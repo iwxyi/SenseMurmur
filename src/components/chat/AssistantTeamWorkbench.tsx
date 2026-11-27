@@ -301,7 +301,7 @@ export default function AssistantTeamWorkbench({ open, onClose, runs, canRun, is
                 <Typography variant="body2" color="text.secondary">{details.role}</Typography>
                 {details.characterId && <Typography variant="body2" color="text.secondary">·</Typography>}
                 {details.characterId && characters.some((item) => item.id === details.characterId && item.deletedAt == null)
-                  ? <Button size="small" color="inherit" onClick={(event) => setCharacterPreview({ characterId: details.characterId, anchorRect: event.currentTarget.getBoundingClientRect() })}
+                  ? <Button size="small" color="primary" onClick={(event) => setCharacterPreview({ characterId: details.characterId, anchorRect: event.currentTarget.getBoundingClientRect() })}
                     sx={{ p: 0.25, minWidth: 0, gap: 0.75, textTransform: 'none' }}>
                     <Avatar src={isImageAvatar(characters.find((item) => item.id === details.characterId)?.avatar) ? characters.find((item) => item.id === details.characterId)?.avatar : undefined}
                       sx={{ width: 24, height: 24, fontSize: 12 }}>{details.character.slice(0, 1)}</Avatar>
@@ -395,7 +395,7 @@ export default function AssistantTeamWorkbench({ open, onClose, runs, canRun, is
                 {[...collaborators.entries()].map(([key, collaborator]) => <Box key={key} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 1, p: 1.5, minWidth: 0 }}>
                   <Typography variant="subtitle2" sx={{ fontWeight: 700, overflowWrap: 'anywhere' }}>{collaborator.role}</Typography>
                   {collaborator.characterId && characters.some((item) => item.id === collaborator.characterId && item.deletedAt == null)
-                    ? <Button size="small" color="inherit" onClick={(event) => setCharacterPreview({ characterId: collaborator.characterId, anchorRect: event.currentTarget.getBoundingClientRect() })}
+                    ? <Button size="small" color="primary" onClick={(event) => setCharacterPreview({ characterId: collaborator.characterId, anchorRect: event.currentTarget.getBoundingClientRect() })}
                       sx={{ justifyContent: 'flex-start', width: 'fit-content', minWidth: 0, gap: 0.75, px: 0.5, textTransform: 'none' }}>
                       <Avatar src={isImageAvatar(characters.find((item) => item.id === collaborator.characterId)?.avatar) ? characters.find((item) => item.id === collaborator.characterId)?.avatar : undefined}
                         sx={{ width: 24, height: 24, fontSize: 12 }}>{collaborator.character.slice(0, 1)}</Avatar>
