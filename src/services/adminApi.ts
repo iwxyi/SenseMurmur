@@ -391,12 +391,16 @@ class AdminApiClient {
     return this.request<Record<string, unknown>>('GET', `/ai/providers/${encodeURIComponent(providerCode)}/config`);
   }
 
-  getAiProviderAccountBalance(providerCode: string) {
-    return this.request<Record<string, unknown>>('POST', `/ai/providers/${encodeURIComponent(providerCode)}/account-balance`);
+  getAiProviderAccountBalance(providerCode: string, options?: { baseUrl?: string; adminBaseUrl?: string; forwardKey?: string; accountToken?: string; applicationId?: string }) {
+    return this.request<Record<string, unknown>>('POST', `/ai/providers/${encodeURIComponent(providerCode)}/account-balance`, options);
   }
 
   getAiProviderPublicModels(providerCode: string, params?: { search?: string; page?: number; limit?: number; all?: boolean }) {
     return this.request<{ items: Array<Record<string, unknown>>; page: number; limit: number; total: number }>('GET', `/ai/providers/${encodeURIComponent(providerCode)}/public-models${this.buildQuery({ search: params?.search, page: params?.page, limit: params?.limit, all: params?.all ? 'true' : undefined })}`);
+  }
+
+  refreshAiProviderModels(providerCode: string) {
+    return this.request<{ modelCount: number }>('POST', `/ai/providers/${encodeURIComponent(providerCode)}/public-models/refresh`);
   }
 
   updateAiProviderConfig(providerCode: string, payload: Record<string, unknown>) {
@@ -408,7 +412,7 @@ class AdminApiClient {
   }
 
   getAceConnection() {
-    return this.request<{ status: string; apiBaseUrl: string; apiKeyConfigured: boolean }>('GET', '/ai/providers/acedata/connection');
+    return this.request<{ status: string; apiBaseUrl: string; apiKeyConfigured: boolean; accountTokenConfigured: boolean; applicationId: string }>('GET', '/ai/providers/acedata/connection');
   }
 
   setAceModelEnabled(model: string, enabled: boolean) {
@@ -419,8 +423,8 @@ class AdminApiClient {
     return this.request<{ models: string[]; enabled: boolean }>('PUT', '/ai/providers/acedata/models/enabled', { models, enabled });
   }
 
-  updateAceConnection(payload: { apiBaseUrl: string; apiKey?: string }) {
-    return this.request<{ status: string; apiBaseUrl: string; apiKeyConfigured: boolean }>('PUT', '/ai/providers/acedata/connection', payload);
+  updateAceConnection(payload: { apiBaseUrl: string; apiKey?: string; accountToken?: string; applicationId?: string }) {
+    return this.request<{ status: string; apiBaseUrl: string; apiKeyConfigured: boolean; accountTokenConfigured: boolean; applicationId: string }>('PUT', '/ai/providers/acedata/connection', payload);
   }
 
   getAiProviderKeys(providerCode: string, params?: { typeId?: string; keyword?: string }) {

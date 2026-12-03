@@ -65,6 +65,7 @@ const OFFICIAL_MOACODE_CODE_MODELS = [
   'codex-mini-latest',
 ];
 const OFFICIAL_MOACODE_TEXT_MODELS = [
+  'gpt-6.2-sol',
   'gpt-5.5',
   'gpt-5.4',
   'gpt-5.4-mini',
@@ -110,8 +111,8 @@ export const AI_PROVIDER_CATALOG: AIProviderCatalogEntry[] = [
     label: '官方2（Claude/GPT）',
     family: '官方模型',
     defaults: {
-      text: { baseUrl: '/api/ai', model: 'gpt-5.4-mini' },
-      document: { baseUrl: '/api/ai', model: 'gpt-5.4-mini' },
+      text: { baseUrl: '/api/ai', model: 'gpt-6.2-sol' },
+      document: { baseUrl: '/api/ai', model: 'gpt-6.2-sol' },
     },
     popularModels: {
       text: OFFICIAL_MOACODE_TEXT_MODELS,
@@ -123,8 +124,8 @@ export const AI_PROVIDER_CATALOG: AIProviderCatalogEntry[] = [
     label: '官方团队（Claude/GPT）',
     family: '官方模型',
     defaults: {
-      text: { baseUrl: '/api/ai', model: 'gpt-5.5' },
-      document: { baseUrl: '/api/ai', model: 'gpt-5.5' },
+      text: { baseUrl: '/api/ai', model: 'gpt-6.2-sol' },
+      document: { baseUrl: '/api/ai', model: 'gpt-6.2-sol' },
     },
     popularModels: {
       text: OFFICIAL_MOACODE_TEXT_MODELS,

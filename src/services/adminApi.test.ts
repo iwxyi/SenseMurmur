@@ -17,6 +17,27 @@ describe('adminApi error messages', () => {
     vi.restoreAllMocks();
   });
 
+  it.each(['moacode', 'moacode-team'])('sends unsaved balance query values for %s in the request body', async (provider) => {
+    const draft = { baseUrl: 'https://draft.example/team', adminBaseUrl: 'https://balance.example', forwardKey: 'draft-cookie' };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ availableBalance: 12 })));
+    await expect(adminApi.getAiProviderAccountBalance(provider, draft)).resolves.toMatchObject({ availableBalance: 12 });
+    const [url, init] = vi.mocked(fetch).mock.calls[0];
+    expect(String(url)).toContain(`/providers/${provider}/account-balance`);
+    expect(String(url)).not.toContain('draft-cookie');
+    expect(JSON.parse(String(init?.body))).toEqual(draft);
+  });
+
+  it('sends ACE account credentials in request bodies and never in URLs', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => Response.json({ accountTokenConfigured: true })));
+    const options = { accountToken: 'private-account-token', applicationId: '00000000-0000-4000-8000-000000000001' };
+    await adminApi.updateAceConnection({ apiBaseUrl: 'https://api.example.com', ...options });
+    await adminApi.getAiProviderAccountBalance('acedata', options);
+    for (const [url, init] of vi.mocked(fetch).mock.calls) {
+      expect(String(url)).not.toContain(options.accountToken);
+      expect(JSON.parse(String(init?.body))).toMatchObject(options);
+    }
+  });
+
   it('surfaces backend login errors instead of a generic failure', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({
       error: '管理员用户名、邮箱或密码错误',

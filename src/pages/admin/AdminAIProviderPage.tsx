@@ -367,6 +367,7 @@ function formatBalance(balance: Record<string, unknown> | null, providerCode: st
     return typeof raw === 'number' && Number.isFinite(raw) ? `成本 ${formatDollarAmount(raw, 2)}` : '已获取';
   }
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return '未获取';
+  if (normalizedProviderCode === 'acedata') return `${formatOptionalPlainNumber(raw, 4)} ${currencyUnit === 'ace_point' ? 'ACE 积分' : currencyUnit}`;
   if (normalizedProviderCode === 'deepseek' || currencyUnit === 'cny' || currencyUnit === 'rmb') {
     return formatCurrencyAmount(raw, '￥', 2);
   }
@@ -563,7 +564,7 @@ function buildPublicModelGroups(rows: Array<Record<string, unknown>>): PublicMod
 }
 
 function buildPublicModelOptions(rows: Array<Record<string, unknown>>): PublicModelOption[] {
-  return buildPublicModelGroups(rows).map((group) => ({
+  return buildPublicModelGroups(rows.filter((row) => row.enabled !== false && row.upstreamAvailable !== false)).map((group) => ({
     modelName: group.modelName,
     displayName: group.displayName,
     providerCount: group.rows.length,
@@ -716,6 +717,7 @@ export default function AdminAIProviderPage() {
     acedataModels: toAceImageModelsForm({}),
     aceDefaultModels: { chat: '', image: DEFAULT_ACE_IMAGE_MODEL, audio: '', video: DEFAULT_ACE_VIDEO_MODEL } as AceDefaultModelsForm,
     aceVideoDefaults: { aspectRatio: '', duration: '', resolution: '720p' } as AceVideoDefaultsForm,
+    moacodeApiType: 'responses',
     moacodeImageModelsEnabled: false,
     nanobananaPricing: {
       pointValue: DEFAULT_NANOBANANA_POINT_VALUE,
@@ -761,13 +763,14 @@ export default function AdminAIProviderPage() {
   const [accountBalanceLoading, setAccountBalanceLoading] = useState(false);
   const [accountBalanceError, setAccountBalanceError] = useState<string | null>(null);
   const [publicModelSearch, setPublicModelSearch] = useState('');
+  const [aceAppliedModelSearch, setAceAppliedModelSearch] = useState('');
   const [publicModels, setPublicModels] = useState<Array<Record<string, unknown>>>([]);
   const [publicModelTotal, setPublicModelTotal] = useState(0);
   const [publicModelLoading, setPublicModelLoading] = useState(false);
   const [publicModelError, setPublicModelError] = useState<string | null>(null);
   const [aceModelCategory, setAceModelCategory] = useState('all');
   const [aceModelSaving, setAceModelSaving] = useState<string | null>(null);
-  const [aceConnection, setAceConnection] = useState({ status: 'inactive', apiBaseUrl: '', apiKey: '', apiKeyConfigured: false });
+  const [aceConnection, setAceConnection] = useState({ status: 'inactive', apiBaseUrl: '', apiKey: '', apiKeyConfigured: false, accountToken: '', accountTokenConfigured: false, applicationId: '' });
   const [aceConnectionLoading, setAceConnectionLoading] = useState(false);
   const [aceConnectionLoaded, setAceConnectionLoaded] = useState(false);
   const [aceConnectionError, setAceConnectionError] = useState<string | null>(null);
@@ -783,7 +786,11 @@ export default function AdminAIProviderPage() {
   const nanobananaBalanceSummary = isNanoBanana ? getNanoBananaBalanceSummary(accountBalance) : {};
   const publicModelGroups = buildPublicModelGroups(publicModels);
   const publicModelOptions = buildPublicModelOptions(publicModels);
-  const visibleAceModels = aceModelCategory === 'all' ? publicModels : publicModels.filter((row) => row.modality === aceModelCategory);
+  const filteredAceModels = aceAppliedModelSearch
+    ? publicModels.filter((row) => [row.modelName, row.displayName, row.providerName, row.providerDisplay]
+      .some((value) => String(value || '').toLowerCase().includes(aceAppliedModelSearch)))
+    : publicModels;
+  const visibleAceModels = aceModelCategory === 'all' ? filteredAceModels : filteredAceModels.filter((row) => row.modality === aceModelCategory);
   const selectableAceModels = visibleAceModels.filter((row) => row.callable === true);
   const enabledAceModelCount = selectableAceModels.filter((row) => row.enabled === true).length;
   const hasPublicModelPricing = isMoacode || isNanoBanana || isAce || isAceNanoBanana;
@@ -797,16 +804,57 @@ export default function AdminAIProviderPage() {
     setPublicModelError(null);
     try {
       const result = await adminApi.getAiProviderPublicModels(providerCode, {
-        search: search.trim(),
+        search: isAce ? '' : search.trim(),
         all: true,
       });
       setPublicModels(result.items || []);
+      if (isAce) setAceAppliedModelSearch(search.trim().toLowerCase());
       setPublicModelTotal(toPageTotal(result.total));
     } catch (loadError) {
       setPublicModelError(getAdminErrorMessage(loadError));
     } finally {
       setPublicModelLoading(false);
     }
+  };
+
+  const renderAceDefaultModelSelect = (type: keyof AceDefaultModelsForm, label: string) => {
+    const options = buildPublicModelOptions(publicModels.filter((row) => row.modality === type && row.callable === true));
+    const current = form.aceDefaultModels[type];
+    const selected = options.find((option) => option.modelName === current)
+      || (current ? { modelName: current, displayName: current, providerCount: 0 } : null);
+    const currentUnavailable = Boolean(current && !options.some((option) => option.modelName === current) && !publicModelLoading && !publicModelError);
+    return (
+      <Autocomplete
+        options={options}
+        value={selected}
+        getOptionLabel={(option) => option.modelName}
+        isOptionEqualToValue={(option, value) => option.modelName === value.modelName}
+        onChange={(_event, option) => setForm((prev) => ({ ...prev, aceDefaultModels: { ...prev.aceDefaultModels, [type]: option?.modelName || '' } }))}
+        disabled={saving || loading || publicModelLoading}
+        loading={publicModelLoading}
+        loadingText="加载模型中…"
+        noOptionsText="暂无此类型的可用模型，请在模型列表中刷新并启用"
+        slotProps={{ listbox: { sx: { '& .MuiAutocomplete-option': { overflowWrap: 'anywhere' } } } }}
+        renderOption={(props, option) => (
+          <Box component="li" {...props}>
+            <Box sx={{ minWidth: 0 }}>
+              <Typography variant="body2">{option.displayName}</Typography>
+              <Typography variant="caption" color="text.secondary">{option.modelName}</Typography>
+            </Box>
+          </Box>
+        )}
+        renderInput={(params) => (
+          <TextField
+            {...params}
+            label={label}
+            error={Boolean(publicModelError) || currentUnavailable}
+            helperText={publicModelLoading ? '加载中' : publicModelError ? `模型列表加载失败：${publicModelError}` : currentUnavailable ? '当前模型已禁用或不可用，请重新选择' : undefined}
+            sx={compactTextFieldSx}
+          />
+        )}
+        sx={{ width: '100%', maxWidth: 340, minWidth: 0 }}
+      />
+    );
   };
 
   const toggleAceModel = async (model: string, enabled: boolean) => {
@@ -844,7 +892,8 @@ export default function AdminAIProviderPage() {
     setAceConnectionError(null);
     try {
       const result = await adminApi.getAceConnection();
-      setAceConnection({ ...result, apiKey: '' });
+      setAceConnection({ ...result, apiKey: '', accountToken: '' });
+      if (result.accountTokenConfigured) void loadAccountBalance();
       setAceConnectionLoaded(true);
     } catch (loadError) {
       setAceConnectionError(getAdminErrorMessage(loadError));
@@ -853,11 +902,15 @@ export default function AdminAIProviderPage() {
     }
   };
 
-  const loadAccountBalance = async () => {
+  const loadAccountBalance = async (useDraft = false) => {
     setAccountBalanceLoading(true);
     setAccountBalanceError(null);
     try {
-      const balance = await adminApi.getAiProviderAccountBalance(providerCode);
+      const balance = await adminApi.getAiProviderAccountBalance(providerCode, isMoacode && useDraft
+        ? { baseUrl: form.baseUrl, adminBaseUrl: form.adminBaseUrl, forwardKey: form.forwardKey }
+        : isAce && useDraft ? { applicationId: aceConnection.applicationId,
+          ...(aceConnection.accountToken.trim() ? { accountToken: aceConnection.accountToken.trim() } : {}),
+        } : undefined);
       setAccountBalance(balance);
     } catch (loadError) {
       setAccountBalance(null);
@@ -915,6 +968,7 @@ export default function AdminAIProviderPage() {
           duration: String(getRecord(providerMetadata.aceVideoDefaults).duration || ''),
           resolution: String(getRecord(providerMetadata.aceVideoDefaults).resolution || '720p'),
         },
+        moacodeApiType: providerMetadata.moacodeApiType === 'chat_completions' ? 'chat_completions' : 'responses',
         moacodeImageModelsEnabled: providerMetadata.moacodeImageModelsEnabled === true,
         nanobananaPricing: toNanoBananaPricingForm(config.tokenPricing),
       });
@@ -957,6 +1011,7 @@ export default function AdminAIProviderPage() {
     });
     setUsageStatsError(null);
     setPublicModels([]);
+    setAceAppliedModelSearch('');
     setPublicModelTotal(0);
     setPublicModelError(null);
   }, [providerCode]);
@@ -1009,6 +1064,7 @@ export default function AdminAIProviderPage() {
       if (isMoacode) {
         payload.metadata = {
           ...getRecord(payload.metadata || providerConfig?.metadata),
+          moacodeApiType: form.moacodeApiType,
           moacodeImageModelsEnabled: form.moacodeImageModelsEnabled,
         };
       }
@@ -1043,8 +1099,10 @@ export default function AdminAIProviderPage() {
         const connection = await adminApi.updateAceConnection({
           apiBaseUrl: aceConnection.apiBaseUrl,
           ...(aceConnection.apiKey.trim() ? { apiKey: aceConnection.apiKey.trim() } : {}),
+          ...(aceConnection.accountToken.trim() ? { accountToken: aceConnection.accountToken.trim() } : {}),
+          applicationId: aceConnection.applicationId.trim(),
         });
-        setAceConnection({ ...connection, apiKey: '' });
+        setAceConnection({ ...connection, apiKey: '', accountToken: '' });
         setAceConnectionError(null);
         aceConnectionPersisted = true;
         savingAceConnection = false;
@@ -1084,6 +1142,7 @@ export default function AdminAIProviderPage() {
           duration: String(getRecord(getRecord(updated.metadata).aceVideoDefaults).duration || ''),
           resolution: String(getRecord(getRecord(updated.metadata).aceVideoDefaults).resolution || '720p'),
         },
+        moacodeApiType: getRecord(updated.metadata).moacodeApiType === 'chat_completions' ? 'chat_completions' : 'responses',
         moacodeImageModelsEnabled: getRecord(updated.metadata).moacodeImageModelsEnabled === true,
         nanobananaPricing: toNanoBananaPricingForm(updated.tokenPricing),
       }));
@@ -1469,10 +1528,24 @@ export default function AdminAIProviderPage() {
                   multiline
                   minRows={2}
                   placeholder={'{"veo-3":"video","gpt-image-1":"images"}'}
-                  helperText="用于没有类型元数据的中转站模型：chat、images、video、audio、embeddings、search"
+                  helperText={isMoacode ? '手动修正模型分类，不改变模型能力。通常保留 {} 即可。' : '用于没有类型元数据的中转站模型：chat、images、video、audio、embeddings、search'}
                   sx={{ ...compactTextFieldSx, minWidth: 280 }}
                 />
               </Box>
+              {isMoacode ? (
+                <TextField
+                  select
+                  label="对话 API 类型"
+                  value={form.moacodeApiType}
+                  onChange={(event) => setForm((prev) => ({ ...prev, moacodeApiType: event.target.value }))}
+                  disabled={saving}
+                  helperText="GPT / Codex 使用所选接口；Claude 使用 Messages API。"
+                  sx={{ ...compactTextFieldSx, width: { xs: '100%', sm: 280 }, maxWidth: '100%', alignSelf: 'flex-start' }}
+                >
+                  <MenuItem value="chat_completions">Chat Completions API</MenuItem>
+                  <MenuItem value="responses">Responses API</MenuItem>
+                </TextField>
+              ) : null}
               {isMoacode ? (
                 <FormControlLabel
                   control={(
@@ -1548,6 +1621,7 @@ export default function AdminAIProviderPage() {
                       : 'API2D 主账号 ForwardKey（用于余额查询）'}
                   value={form.forwardKey}
                   onChange={(e) => setForm((prev) => ({ ...prev, forwardKey: e.target.value }))}
+                  helperText={isMoacode ? '输入 Cookie 后可直接刷新余额，无需先保存配置。' : undefined}
                   fullWidth
                   sx={compactTextFieldSx}
                 />
@@ -1568,8 +1642,8 @@ export default function AdminAIProviderPage() {
                   <Button
                     variant="outlined"
                     size="small"
-                    onClick={() => void loadAccountBalance()}
-                    disabled={!(isApi2d || isMoacode || isNanoBanana ? providerConfig?.forwardKeyConfigured : providerConfig?.adminTokenConfigured) || accountBalanceLoading}
+                    onClick={() => void loadAccountBalance(true)}
+                    disabled={(isMoacode ? !form.forwardKey.trim() : !(isApi2d || isNanoBanana ? providerConfig?.forwardKeyConfigured : providerConfig?.adminTokenConfigured)) || accountBalanceLoading}
                   >
                     刷新余额
                   </Button>
@@ -1743,15 +1817,51 @@ export default function AdminAIProviderPage() {
                     sx={compactTextFieldSx}
                   />
                   </Box>
+                  <Box sx={endpointGridSx}>
+                    <TextField
+                      label="平台账号 Token（Account Token）"
+                      type="password"
+                      autoComplete="new-password"
+                      value={aceConnection.accountToken}
+                      onChange={(event) => { setAceConnection((prev) => ({ ...prev, accountToken: event.target.value })); setAceConnectionSaved(false); setAccountBalance(null); setAccountBalanceError(null); }}
+                      placeholder={aceConnection.accountTokenConfigured ? '已配置，留空保持原 Token' : '可稍后填写'}
+                      helperText="用于查询余额，与模型调用的 API Key 独立；留空不影响模型调用。"
+                      disabled={aceConnectionLoading || saving}
+                      fullWidth
+                      sx={compactTextFieldSx}
+                    />
+                    <TextField
+                      label="余额查询 Application ID（可选）"
+                      value={aceConnection.applicationId}
+                      onChange={(event) => { setAceConnection((prev) => ({ ...prev, applicationId: event.target.value })); setAceConnectionSaved(false); setAccountBalance(null); setAccountBalanceError(null); }}
+                      helperText="可填写全局默认应用 ID；留空查询账号全局积分。"
+                      disabled={aceConnectionLoading || saving}
+                      fullWidth
+                      sx={compactTextFieldSx}
+                    />
+                  </Box>
+                  <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { xs: 'stretch', sm: 'center' }, justifyContent: 'space-between' }}>
+                    <Box>
+                      <Typography variant="caption" color="text.secondary">{aceConnection.applicationId.trim() ? '应用余额' : '账号全局余额'}</Typography>
+                      <Typography variant="h6" sx={{ fontWeight: 800 }}>{accountBalanceLoading ? '查询中' : formatBalance(accountBalance, providerCode)}</Typography>
+                      {accountBalanceError ? <Typography variant="caption" color="error">{accountBalanceError}</Typography> : null}
+                      {!aceConnection.accountTokenConfigured && !aceConnection.accountToken.trim() ? <Typography variant="body2" color="text.secondary">配置平台账号 Token 后即可查询余额。</Typography> : null}
+                      {accountBalance?.keyStatus === 'disabled' ? <Typography variant="body2" color="warning.main">该应用已停用或过期。</Typography> : null}
+                    </Box>
+                    <Button variant="outlined" size="small" onClick={() => void loadAccountBalance(true)}
+                      disabled={aceConnectionLoading || !aceConnectionLoaded || accountBalanceLoading || saving || (!aceConnection.accountTokenConfigured && !aceConnection.accountToken.trim())}>
+                      刷新余额
+                    </Button>
+                  </Stack>
                 </Box>
                 <Box sx={{ display: 'grid', gap: 1, p: 1.25, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
                   <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>文本设置</Typography>
-                  <TextField label="默认文字模型" value={form.aceDefaultModels.chat} onChange={(event) => setForm((prev) => ({ ...prev, aceDefaultModels: { ...prev.aceDefaultModels, chat: event.target.value } }))} disabled={saving} sx={{ ...compactTextFieldSx, width: '100%', maxWidth: { xs: '100%', md: 520 } }} />
+                  {renderAceDefaultModelSelect('chat', '默认文字模型')}
                 </Box>
                 <Box sx={{ display: 'grid', gap: 1, p: 1.25, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
                   <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>图片设置</Typography>
+                  {renderAceDefaultModelSelect('image', '默认图片模型')}
                   <Box sx={shortConfigGridSx}>
-                    <TextField label="默认图片模型" value={form.aceDefaultModels.image} onChange={(event) => setForm((prev) => ({ ...prev, aceDefaultModels: { ...prev.aceDefaultModels, image: event.target.value } }))} disabled={saving} fullWidth sx={compactTextFieldSx} />
                     <TextField select label="默认宽高比" value={form.nanobananaAspectRatio} onChange={(event) => setForm((prev) => ({ ...prev, nanobananaAspectRatio: event.target.value }))} disabled={saving} sx={compactTextFieldSx}>
                       <MenuItem value="">不指定</MenuItem>
                       {NANOBANANA_ASPECT_RATIOS.map((value) => <MenuItem key={value} value={value}>{value}</MenuItem>)}
@@ -1763,11 +1873,11 @@ export default function AdminAIProviderPage() {
                 </Box>
                 <Box sx={{ display: 'grid', gap: 1, p: 1.25, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
                   <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>音频设置</Typography>
-                  <TextField label="默认音频模型" value={form.aceDefaultModels.audio} onChange={(event) => setForm((prev) => ({ ...prev, aceDefaultModels: { ...prev.aceDefaultModels, audio: event.target.value } }))} disabled={saving} sx={{ ...compactTextFieldSx, width: '100%', maxWidth: { xs: '100%', md: 520 } }} />
+                  {renderAceDefaultModelSelect('audio', '默认音频模型')}
                 </Box>
                 <Box sx={{ display: 'grid', gap: 1, p: 1.25, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
                   <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>视频设置</Typography>
-                  <TextField label="默认视频模型" value={form.aceDefaultModels.video} onChange={(event) => setForm((prev) => ({ ...prev, aceDefaultModels: { ...prev.aceDefaultModels, video: event.target.value } }))} disabled={saving} fullWidth sx={compactTextFieldSx} />
+                  {renderAceDefaultModelSelect('video', '默认视频模型')}
                   <Box sx={shortConfigGridSx}>
                     <TextField label="默认宽高比" placeholder="例如 16:9" value={form.aceVideoDefaults.aspectRatio} onChange={(event) => setForm((prev) => ({ ...prev, aceVideoDefaults: { ...prev.aceVideoDefaults, aspectRatio: event.target.value } }))} disabled={saving} sx={compactTextFieldSx} />
                     <TextField label="默认时长（秒）" type="number" value={form.aceVideoDefaults.duration} onChange={(event) => setForm((prev) => ({ ...prev, aceVideoDefaults: { ...prev.aceVideoDefaults, duration: event.target.value } }))} disabled={saving} sx={compactTextFieldSx} />
@@ -1948,6 +2058,14 @@ export default function AdminAIProviderPage() {
                   variant="outlined"
                   disabled={publicModelLoading}
                   onClick={() => {
+                    if (isMoacode) {
+                      setPublicModelLoading(true);
+                      setPublicModelError(null);
+                      void adminApi.refreshAiProviderModels(providerCode)
+                        .then(() => loadPublicModels(publicModelSearch))
+                        .catch((error: unknown) => { setPublicModelError(getAdminErrorMessage(error)); setPublicModelLoading(false); });
+                      return;
+                    }
                     if (!isAce) { void loadPublicModels(publicModelSearch); return; }
                     setPublicModelLoading(true);
                     setPublicModelError(null);
@@ -1960,12 +2078,12 @@ export default function AdminAIProviderPage() {
               </Stack>
               {isAce ? (
                 <Tabs value={aceModelCategory} onChange={(_event, value: string) => setAceModelCategory(value)} variant="scrollable" allowScrollButtonsMobile>
-                  {ACE_MODEL_TABS.map((item) => <Tab key={item.value} value={item.value} label={`${item.label} (${item.value === 'all' ? publicModels.length : publicModels.filter((model) => model.modality === item.value).length})`} />)}
+                  {ACE_MODEL_TABS.map((item) => <Tab key={item.value} value={item.value} label={`${item.label} (${item.value === 'all' ? filteredAceModels.length : filteredAceModels.filter((model) => model.modality === item.value).length})`} />)}
                 </Tabs>
               ) : null}
               {publicModelError ? <Alert severity="error">{publicModelError}</Alert> : null}
               {!publicModels.length && !publicModelLoading && !publicModelError ? <Alert severity="info">暂无模型价格</Alert> : null}
-              {isAce && publicModels.length > 0 && visibleAceModels.length === 0 ? <Alert severity="info">此分类暂无模型</Alert> : null}
+              {isAce && publicModels.length > 0 && visibleAceModels.length === 0 ? <Alert severity="info">当前搜索或分类暂无模型</Alert> : null}
               {publicModels.length && isAce ? (
                 <AdminTableFrame minWidth={850}>
                   <Table size="small">
@@ -2028,6 +2146,7 @@ export default function AdminAIProviderPage() {
                     <TableHead>
                       <TableRow>
                         <TableCell sx={{ width: 260 }}>模型</TableCell>
+                        {isMoacode ? <TableCell>状态</TableCell> : null}
                         <TableCell>供应商</TableCell>
                         <TableCell>倍率</TableCell>
                         <TableCell>输入($/百万)</TableCell>
@@ -2072,6 +2191,14 @@ export default function AdminAIProviderPage() {
                                     {group.rows.length} 家上游
                                   </Typography>
                                 ) : null}
+                              </TableCell>
+                            ) : null}
+                            {isMoacode ? (
+                              <TableCell>
+                                <Chip size="small" variant="outlined"
+                                  color={row.enabled === false || row.upstreamAvailable === false ? 'warning' : 'success'}
+                                  label={row.upstreamAvailable === false ? '已禁用（上游已下架）' : row.enabled === false ? '已禁用' : '可用'}
+                                />
                               </TableCell>
                             ) : null}
                             <TableCell>

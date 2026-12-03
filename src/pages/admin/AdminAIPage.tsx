@@ -43,6 +43,7 @@ function formatBalance(result: Record<string, unknown>, providerCode: string) {
   const normalizedProviderCode = providerCode.trim().toLowerCase();
   const unit = String(result.currencyUnit ?? result.currency_unit ?? '').trim().toLowerCase();
   if (normalizedProviderCode === 'moacode' || normalizedProviderCode === 'moacode-team' || unit === 'moacode_balance' || unit === 'usd') return `$${formatBalanceNumber(value, 2)}`;
+  if (normalizedProviderCode === 'acedata') return `${formatBalanceNumber(value, 4)} ${unit === 'ace_point' ? 'ACE 积分' : unit}`;
   if (normalizedProviderCode === 'api2d') return `${formatBalanceNumber(value, 0)}P`;
   if (normalizedProviderCode === 'deepseek' || unit === 'cny' || unit === 'rmb') return `￥${formatBalanceNumber(value, 2)}`;
   const text = formatBalanceNumber(value, 4);
@@ -459,8 +460,6 @@ export default function AdminAIPage() {
         onRetry={() => void loadGlobalConfig()}
       />
 
-      <OpsSummaryPanel summary={opsSummary} loading={opsLoading} error={opsError} onRetry={() => void loadOpsSummary()} />
-
       <AdminSection
         title="供应商列表"
         subtitle="点击行进入对应供应商配置与用量详情"
@@ -472,6 +471,8 @@ export default function AdminAIPage() {
         </Box>
         <ProviderTable items={items} balances={balances} onOpen={(providerCode) => navigate(`/admin/platform/ai/providers/${encodeURIComponent(providerCode)}`)} />
       </AdminSection>
+
+      <OpsSummaryPanel summary={opsSummary} loading={opsLoading} error={opsError} onRetry={() => void loadOpsSummary()} />
 
       <Dialog open={globalDialogOpen} onClose={() => setGlobalDialogOpen(false)} maxWidth="sm" fullWidth>
         <DialogTitle>AI 全局配置</DialogTitle>
