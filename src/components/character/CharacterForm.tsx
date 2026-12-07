@@ -184,7 +184,7 @@ function dedupeVisualAssets(assets: CharacterVisualReferenceImage[]) {
   });
 }
 
-const MODEL_TYPE_ORDER: Array<Exclude<AIModelType, 'audio'>> = ['text', 'image', 'video', 'tts', 'stt', 'document'];
+const MODEL_TYPE_ORDER: Array<Exclude<AIModelType, 'audio' | 'embedding'>> = ['text', 'image', 'video', 'tts', 'stt', 'document'];
 
 interface CharacterFormProps {
   initial?: Partial<AICharacter>;
@@ -410,6 +410,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const visualImageTargetKey = initial?.id ? `character-visual:${initial.id}` : 'character-form:visual-draft';
 
   const modelTypeLabels: Record<AIModelType, string> = {
+    embedding: i18n.language.startsWith('zh') ? '向量' : 'Embedding',
     text: i18n.language.startsWith('zh') ? '文本' : 'Text',
     image: i18n.language.startsWith('zh') ? '图片' : 'Image',
     video: i18n.language.startsWith('zh') ? '视频' : 'Video',

@@ -176,12 +176,14 @@ export const AI_PROVIDER_CATALOG: AIProviderCatalogEntry[] = [
     label: 'OpenAI (GPT)',
     family: 'GPT',
     defaults: {
+      embedding: { baseUrl: 'https://api.openai.com/v1', model: 'text-embedding-3-small' },
       text: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-5-mini' },
       image: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-image-1' },
       audio: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-audio-mini' },
       document: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-5-mini' },
     },
     popularModels: {
+      embedding: ['text-embedding-3-small', 'text-embedding-3-large', 'text-embedding-ada-002'],
       text: ['gpt-5-mini', 'gpt-5', 'gpt-4.1', 'gpt-4.1-mini'],
       image: ['gpt-image-1'],
       audio: ['gpt-audio-mini', 'gpt-audio', 'gpt-4o-transcribe'],
@@ -339,12 +341,14 @@ export const AI_PROVIDER_CATALOG: AIProviderCatalogEntry[] = [
     label: 'Custom',
     family: 'Custom',
     defaults: {
+      embedding: { baseUrl: '', model: 'text-embedding-3-small' },
       text: { baseUrl: '', model: '' },
       image: { baseUrl: '', model: '' },
       audio: { baseUrl: '', model: '' },
       document: { baseUrl: '', model: '' },
     },
     popularModels: {
+      embedding: [],
       text: [],
       image: [],
       audio: [],
@@ -417,4 +421,13 @@ export function inferImageCapabilities(provider: AIProvider, model: string): AIM
   }
 
   return base;
+}
+
+/** Prefer upstream classification; names are a fallback for compatible model lists. */
+export function isEmbeddingModelInfo(model: { id: string; raw?: unknown }) {
+  const metadata = model.raw && typeof model.raw === 'object' && !Array.isArray(model.raw) ? model.raw as Record<string, unknown> : {};
+  const catalog = metadata.aceCatalog && typeof metadata.aceCatalog === 'object' && !Array.isArray(metadata.aceCatalog) ? metadata.aceCatalog as Record<string, unknown> : {};
+  const family = String(metadata.aceModality || catalog.modality || metadata.family || '').toLowerCase();
+  if (family) return family === 'embedding' || family === 'embeddings';
+  return /embedding|(?:^|[/:_-])bge[-_]|(?:^|[/:_-])e5[-_]|text-vector/i.test(model.id);
 }

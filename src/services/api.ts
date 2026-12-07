@@ -77,7 +77,7 @@ export interface OfficialAiProviderInfo {
   defaultModel: string;
   imageDefaultModel?: string;
   videoDefaultModel?: string;
-  defaultModels?: Partial<Record<'chat' | 'image' | 'audio' | 'video', string>>;
+  defaultModels?: Partial<Record<'chat' | 'image' | 'audio' | 'video' | 'embedding', string>>;
   hidden?: boolean;
   sortOrder?: number;
   defaultForAssignment?: boolean;

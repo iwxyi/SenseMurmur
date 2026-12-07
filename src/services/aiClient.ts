@@ -1313,6 +1313,7 @@ function modelFamilyForType(type?: AIModelType) {
   if (!type) return '';
   if (type === 'text' || type === 'document') return 'chat';
   if (type === 'image') return 'images';
+  if (type === 'embedding') return 'embeddings';
   if (type === 'tts' || type === 'stt' || type === 'audio') return 'audio';
   return type;
 }
@@ -1852,13 +1853,56 @@ async function testMetadataConnection(config: APIConfig) {
   await listAvailableModels(config);
 }
 
+export interface EmbeddingResult {
+  embeddings: number[][];
+  usage?: { prompt_tokens?: number; total_tokens?: number };
+}
+
+/** OpenAI-compatible text embeddings; keeps vector validation out of the UI. */
+export async function generateEmbeddings(config: APIConfig, input: string | string[], options: { signal?: AbortSignal } = {}): Promise<EmbeddingResult> {
+  const texts = typeof input === 'string' ? [input] : input;
+  if (!texts.length || texts.some((text) => typeof text !== 'string' || !text.trim())) throw new Error('向量输入不能为空');
+  if (!config.model.trim()) throw new Error('请先选择向量模型');
+  const official = usesOfficialProxy(config);
+  if (!official && !config.apiKey.trim()) throw new Error('请先填写 API Key');
+  const endpoint = official ? backendUrl('/api/ai/v1/embeddings')
+    : `${trimTrailingSlashes(config.baseUrl).replace(/\/(?:chat\/completions|embeddings)$/i, '')}/embeddings`;
+  const timed = withTimeoutSignal(options.signal, 30_000, '向量请求超时，请稍后重试。');
+  try {
+    const response = await (official ? api.fetchWithAuth.bind(api) : fetch)(endpoint, {
+      method: 'POST', signal: timed.signal,
+      headers: { 'Content-Type': 'application/json', ...(official ? {} : { Authorization: `Bearer ${config.apiKey}` }) },
+      body: JSON.stringify({ model: config.model, input, encoding_format: 'float',
+        ...(official ? { provider: resolveOfficialBackendProvider(config.provider) } : {}) }),
+    });
+    const result = await parseJsonResponse<{ data?: Array<{ index?: number; embedding?: unknown }>; usage?: EmbeddingResult['usage'] }>(response, 'Embedding request failed');
+    if (!Array.isArray(result.data) || result.data.length !== texts.length) throw new Error('向量接口返回数量不匹配');
+    const vectors = new Map<number, number[]>();
+    let dimensions = 0;
+    for (const item of result.data) {
+      if (!item || !Number.isInteger(item.index) || item.index! < 0 || item.index! >= texts.length || vectors.has(item.index!)) throw new Error('向量接口返回索引无效');
+      const vector = item.embedding;
+      if (!Array.isArray(vector) || !vector.length || vector.some((value) => typeof value !== 'number' || !Number.isFinite(value))) throw new Error('向量接口未返回有效的数值向量');
+      if (dimensions && dimensions !== vector.length) throw new Error('向量接口返回维度不一致');
+      dimensions = vector.length;
+      vectors.set(item.index!, vector);
+    }
+    return { embeddings: texts.map((_text, index) => vectors.get(index)!), usage: result.usage };
+  } finally { timed.cleanup(); }
+}
+
 export interface AIConnectionTestResult {
   success: boolean;
+  embeddingDimensions?: number;
   error?: unknown;
 }
 
 export const testConnection = async (config: MaybeTypedConfig): Promise<AIConnectionTestResult> => {
   try {
+    if (config.type === 'embedding') {
+      const result = await generateEmbeddings(config, '向量连接测试');
+      return { success: true, embeddingDimensions: result.embeddings[0].length };
+    }
     if (config.provider === 'microsoft') {
       await synthesizeMicrosoftSpeech(config, { input: 'connection test', voice: config.model });
       return { success: true };

@@ -1,3 +1,4 @@
+import { isEmbeddingModelInfo } from '../constants/aiModelCatalog';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -497,10 +498,6 @@ function isImageModelName(model: string) {
   return normalized.includes('image') || normalized.includes('dall-e') || normalized.includes('seedream') || normalized.startsWith('nano-banana');
 }
 
-function isEmbeddingModelName(model: string) {
-  return model.trim().toLowerCase().includes('embedding');
-}
-
 function isImageModelInfo(model: AvailableModelInfo) {
   if (isImageModelName(model.id)) return true;
   const metadata = model.raw && typeof model.raw === 'object' && !Array.isArray(model.raw)
@@ -512,6 +509,8 @@ function isImageModelInfo(model: AvailableModelInfo) {
 
 function filterModelsForType(models: AvailableModelInfo[], type: AIModelType) {
   return models.filter((model) => {
+    if (isEmbeddingModelInfo(model)) return type === 'embedding';
+    if (type === 'embedding') return false;
     const metadata = getModelMetadata(model);
     const catalog = metadata.aceCatalog && typeof metadata.aceCatalog === 'object' && !Array.isArray(metadata.aceCatalog)
       ? metadata.aceCatalog as Record<string, unknown>
@@ -526,7 +525,7 @@ function filterModelsForType(models: AvailableModelInfo[], type: AIModelType) {
     }
     if (type === 'image') return isImageModelInfo(model);
     if (type === 'video') return /video|seedance|veo/i.test(model.id);
-    if (type === 'text' || type === 'document') return !isImageModelInfo(model) && !isEmbeddingModelName(model.id);
+    if (type === 'text' || type === 'document') return !isImageModelInfo(model) && !isEmbeddingModelInfo(model);
     if (type === 'audio') {
       const normalized = model.id.trim().toLowerCase();
       return normalized.includes('audio') || normalized.includes('voice') || normalized.includes('tts') || normalized.includes('speech');
@@ -772,11 +771,13 @@ function buildOnlineOfficialProviderOption(provider: OfficialAiProviderInfo): (A
   const imageDefaultModel = provider.defaultModels?.image || remoteImageDefaultModel || catalogEntry.defaults.image?.model || '';
   const videoDefaultModel = provider.videoDefaultModel || provider.defaultModels?.video || catalogEntry.defaults.video?.model || '';
   const aceDefaultModels = provider.defaultModels;
+  const embeddingDefaultModel = provider.defaultModels?.embedding || '';
   const textDefaultModel = !isImageModelName(remoteDefaultModel)
     ? remoteDefaultModel
     : (catalogEntry.defaults.text?.model || '');
   const nextDefaults: AIProviderCatalogEntry['defaults'] = {
     ...catalogEntry.defaults,
+    embedding: embeddingDefaultModel ? { baseUrl: '/api/ai', model: embeddingDefaultModel } : undefined,
     audio: aceDefaultModels?.audio || catalogEntry.defaults.audio?.model ? { ...(catalogEntry.defaults.audio || fallbackDefault), model: aceDefaultModels?.audio || catalogEntry.defaults.audio?.model || '' } : catalogEntry.defaults.audio,
     text: aceDefaultModels?.chat || textDefaultModel || catalogEntry.defaults.text?.model
       ? { ...(catalogEntry.defaults.text || fallbackDefault), model: aceDefaultModels?.chat || textDefaultModel || catalogEntry.defaults.text?.model || '' }
@@ -804,6 +805,7 @@ function buildOnlineOfficialProviderOption(provider: OfficialAiProviderInfo): (A
       image: imageDefaultModel ? [imageDefaultModel] : [],
       video: videoDefaultModel ? [videoDefaultModel] : [],
       audio: [],
+      embedding: embeddingDefaultModel ? [embeddingDefaultModel] : [],
       document: textDefaultModel ? [textDefaultModel] : [],
     },
     sortOrder: typeof provider.sortOrder === 'number' ? provider.sortOrder : 999,
@@ -869,6 +871,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
   });
 
   const modelTypeLabels: Record<AIModelType, string> = {
+    embedding: i18n.language.startsWith('zh') ? '向量' : 'Embedding',
     text: i18n.language.startsWith('zh') ? '文本' : 'Text',
     image: i18n.language.startsWith('zh') ? '图片' : 'Image',
     video: i18n.language.startsWith('zh') ? '视频' : 'Video',
@@ -1153,7 +1156,9 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
       const corsHint = i18n.language.startsWith('zh')
         ? '浏览器直连被目标站跨域策略拦截，配置已保存，实际使用建议走服务端代理。'
         : 'Browser-direct request was blocked by the target CORS policy. Config saved; production use should go through your server proxy.';
-      const successMessage = i18n.language.startsWith('zh')
+      const successMessage = result.embeddingDimensions
+        ? (i18n.language.startsWith('zh') ? `向量测试成功，维度 ${result.embeddingDimensions}，配置已保存` : `Embedding test succeeded (${result.embeddingDimensions} dimensions). Config saved.`)
+        : i18n.language.startsWith('zh')
         ? (profile.type === 'video' ? '视频模型列表校验通过，配置已保存；实际生成可用性以提交任务结果为准' : '连接测试成功，配置已保存')
         : (profile.type === 'video' ? 'Video model verified in catalog. Config saved; generation availability is checked on submission.' : 'Connection test succeeded. Config saved.');
       const errorMessage = extractConnectionErrorMessage(result.error);
@@ -1549,6 +1554,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                           <MenuItem value="tts">{modelTypeLabels.tts}</MenuItem>
                           <MenuItem value="stt">{modelTypeLabels.stt}</MenuItem>
                           <MenuItem value="document">{modelTypeLabels.document}</MenuItem>
+                          <MenuItem value="embedding">{modelTypeLabels.embedding}</MenuItem>
                         </Select>
                       </FormControl>
                       <Tooltip title={i18n.language.startsWith('zh') ? '设为该类型默认的模型' : 'Set as the default model for this type'}>
@@ -1563,7 +1569,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                           label={i18n.language.startsWith('zh') ? '默认' : 'Default'}
                         />
                       </Tooltip>
-                      <Button
+                      {activeType !== 'embedding' ? <Button
                         size="small"
                         variant="outlined"
                         onClick={() => setConfirmAssignProfileId(profile.id)}
@@ -1573,9 +1579,15 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                         {assigningId === profile.id
                           ? t('common.loading')
                           : (i18n.language.startsWith('zh') ? '应用到角色' : 'Apply to roles')}
-                      </Button>
+                      </Button> : null}
                     </Box>
                   </FormControl>
+
+                  {activeType === 'embedding' ? (
+                    <Typography variant="body2" color="text.secondary">
+                      {i18n.language.startsWith('zh') ? '将文本转换为向量，用于语义检索。连接测试会实际请求向量并检查维度；此配置不会替换聊天模型。' : 'Convert text to vectors for semantic search. The connection test checks an actual vector and its dimensions; this profile does not replace the chat model.'}
+                    </Typography>
+                  ) : null}
 
                   <FormControl fullWidth size="small" sx={fieldSx()}>
                     <InputLabel>{t('settings.provider')}</InputLabel>
