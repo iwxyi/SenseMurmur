@@ -109,7 +109,7 @@ describe('ChatCard subtitle', () => {
       '本来想问问小夏，明天面试后来怎么样了。',
     );
 
-    expect(subtitle).toBe('苏苏：我在，慢慢说。');
+    expect(subtitle).toBe('我在，慢慢说。');
   });
 
   it('does not use companionship projection for ai direct chats', () => {
@@ -135,7 +135,7 @@ describe('ChatCard subtitle', () => {
       }),
     );
 
-    expect(subtitle).toBe('苏苏：结论 重点：可以用 文档 说明。 第一步：运行 npm test');
+    expect(subtitle).toBe('结论 重点：可以用 文档 说明。 第一步：运行 npm test');
   });
 
   it('labels opening topic guidance instead of God Mode or User', () => {

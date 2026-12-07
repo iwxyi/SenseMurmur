@@ -675,7 +675,7 @@ let messageSyncLifecycleRegistered = false;
 let messageHydrationPromise: Promise<void> | null = null;
 let messageStoreHydrated = false;
 
-function ensureMessageStoreHydrated(): Promise<void> {
+export function ensureMessageStoreHydrated(): Promise<void> {
   if (messageStoreHydrated || useMessageStore.persist.hasHydrated()) {
     messageStoreHydrated = true;
     return Promise.resolve();

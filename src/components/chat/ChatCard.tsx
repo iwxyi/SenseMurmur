@@ -400,9 +400,9 @@ function ChatCard({ chat, characters, onClick, onPrefetch, selected = false, sel
                 </Box>
                 <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1.25, minWidth: 0, width: '100%' }}>
                   <Typography variant="caption" noWrap sx={{ display: 'block', minWidth: 0, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', color: (theme) => theme.palette.mode === 'light' ? 'rgba(15,23,42,0.56)' : 'rgba(226,232,240,0.62)' }}>
-                    {subtitle || chat.name}
+                    {subtitle}
                   </Typography>
-                  {!isList ? <Typography variant="caption" sx={{ flexShrink: 0, color: (theme) => theme.palette.mode === 'light' ? 'rgba(15,23,42,0.48)' : 'rgba(226,232,240,0.52)' }}>
+                  {!isList && !isCompactCard ? <Typography variant="caption" sx={{ flexShrink: 0, color: (theme) => theme.palette.mode === 'light' ? 'rgba(15,23,42,0.48)' : 'rgba(226,232,240,0.52)' }}>
                     {formatRelativeTime(chat.lastMessageAt)}
                   </Typography> : null}
                 </Box>

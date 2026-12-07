@@ -24,7 +24,8 @@ import { useChatStore } from '../stores/useChatStore';
 import { useCharacterStore } from '../stores/useCharacterStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { readPersistentUiValue } from '../utils/persistentUiState';
-import { useMessageStore } from '../stores/useMessageStore';
+import { ensureMessageStoreHydrated, useMessageStore } from '../stores/useMessageStore';
+import { getLatestChatPreviewMessage } from '../services/chatLatestMessage';
 import type { SyncScopeSnapshot } from '../stores/syncScopeMetadata';
 import { getUsableDefaultTextAIProfile, hasUsableDefaultTextAI } from '../types/settings';
 import { getLocalDataUserId } from '../services/authStorageScope';
@@ -531,12 +532,20 @@ export default function HomePage() {
   const recentWindowMessages = useMessageStore(useShallow((state) => (
     recentChats.flatMap((chat) => (state.messageWindowsByChatId[chat.id]?.messages || []).slice(-3))
   )));
+  const recentLatestMessages = useMessageStore(useShallow((state) => recentChats.map((chat) =>
+    getLatestChatPreviewMessage([
+      ...state.messages.filter((message) => message.chatId === chat.id),
+      ...(state.messageWindowsByChatId[chat.id]?.messages || []),
+      chat.latestMessage,
+    ]),
+  )));
 
   useEffect(() => {
     markChatsWarm();
     markCharactersWarm();
     void prefetchChats();
     void prefetchCharacters();
+    void ensureMessageStoreHydrated();
   }, [markCharactersWarm, markChatsWarm, prefetchCharacters, prefetchChats]);
 
   useEffect(() => {
@@ -1481,7 +1490,7 @@ export default function HomePage() {
               {recentChats.map((chat, index) => (
                 <ChatCard
                   key={chat.id}
-                  chat={chat}
+                  chat={recentLatestMessages[index] === chat.latestMessage ? chat : { ...chat, latestMessage: recentLatestMessages[index] }}
                   characters={characters}
                   displayMode={homeChatDisplayMode as 'list' | 'card'}
                   compactCard={homeChatDisplayMode === 'card'}

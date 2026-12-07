@@ -12,14 +12,14 @@ function cleanRelationshipPreview(text: string) {
     .trim();
 }
 
-function buildRelationshipPreview(members: AICharacter[]) {
+function buildRelationshipPreview(members: AICharacter[], showMemberName: boolean) {
   return members
     .flatMap((member) => member.relationships
       .filter((relation) => Boolean(relation.note?.trim()))
       .slice(0, 1)
       .map((relation) => {
         const preview = cleanRelationshipPreview(relation.note || '');
-        return preview ? `${member.name}：${preview}` : '';
+        return preview && showMemberName ? `${member.name}：${preview}` : preview;
       }))
     .find(Boolean) || '';
 }
@@ -70,9 +70,25 @@ export function stripMarkdownForPreview(text: string) {
     .trim();
 }
 
-function buildLatestMessagePreview(message: Message | null, members: AICharacter[]) {
+function buildLatestMessagePreview(message: Message | null, members: AICharacter[], directMemberId?: string) {
   if (!message || message.isDeleted || message.type === 'system' || message.type === 'event') return '';
-  const content = stripMarkdownForPreview(message.content);
+  const attachmentLabels = { image: '图片', audio: '音频', video: '视频', sticker: '表情', file: '文件' };
+  const attachment = [...(message.attachments || []), ...(message.metadata?.attachments || [])]
+    .find((item) => item.status !== 'deleted' && Object.hasOwn(attachmentLabels, item.kind));
+  let content = stripMarkdownForPreview(message.content || '');
+  if (attachment) {
+    const label = attachmentLabels[attachment.kind];
+    const prefix = new RegExp('^(?:\\[' + label + '\\]\\s*|' + label + '\\s*[·：:]\\s*)');
+    const genericLabels = [label, 'AI ' + label, 'AI' + label, '团队生成' + label, label + '生成中'];
+    const description = [attachment.caption, attachment.altText, attachment.promptText, content]
+      .map((value) => stripMarkdownForPreview(value || '').replace(prefix, '').trim())
+      .find((value) => value && !genericLabels.includes(value));
+    content = `[${label}]${description || ''}`;
+  }
+  if (!content) return '';
+  if (message.type === 'ai' && message.senderId === directMemberId) {
+    return clipPreview(sanitizeUserFacingText(content, members));
+  }
   const senderName = getUserFacingMessageSenderLabel(message, members);
   return clipPreview(sanitizeUserFacingText(`${senderName}：${content}`, members));
 }
@@ -83,11 +99,12 @@ export function buildChatSubtitle(
   latestMessage: Message | null,
   companionshipPreview = '',
 ) {
-  const latestMessagePreview = buildLatestMessagePreview(latestMessage, members);
+  const directMemberId = chat.type === 'direct' ? chat.memberIds[0] : undefined;
+  const latestMessagePreview = buildLatestMessagePreview(latestMessage, members, directMemberId);
   if (!latestMessagePreview && chat.type === 'direct' && companionshipPreview) {
     return clipPreview(sanitizeUserFacingText(companionshipPreview, members));
   }
-  const relationshipPreview = buildRelationshipPreview(members);
+  const relationshipPreview = buildRelationshipPreview(members, chat.type !== 'direct');
   const memorySummary = buildMemorySummaryPreview(chat, members);
   const recentEvent = sanitizeUserFacingText(chat.worldState?.recentEvent || '', members);
   return latestMessagePreview || clipPreview(sanitizeUserFacingText(relationshipPreview || memorySummary || recentEvent || chat.topic || '', members));
