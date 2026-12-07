@@ -12,6 +12,7 @@ import { parseWorkflowRevisionImpact } from './workflowRevisionImpact';
 import { parseTeamReviewInput, teamReviewCoversCompletedWork, isPartialTeamReview } from './agentTeamReviewEvidence';
 import { assertWorkflowDecisions, assertWorkflowDecisionTransition, deliveryCopyDecision, type WorkflowDecisionRecord } from './workflowDecision';
 import { assertWorkflowUserResponse, createWorkflowUserResponse, type WorkflowUserResponse } from './workflowUserResponse';
+import { formatConversationAnswer, parseConversationChoices, type ConversationAnswer } from '../types/conversationChoices';
 import { parseWorkflowModelRequest, type WorkflowModelRequest } from './workflowModelRequest';
 import { assertWorkflowApprovals, assertWorkflowApprovalTransition, pendingWorkflowApproval, proposeWorkflowApproval, workflowApprovalMatches,
   parseWorkflowApprovalRequirement, workflowApprovalExecutionDigest,
@@ -1065,15 +1066,16 @@ export function createWorkflowRunRuntime(repository: WorkflowRepository, executo
     });
   }
 
-  async function answerUserInput(runId: string, taskId: string, expectedPlanVersion: number, answer: string) {
-    const output = answer.trim();
-    if (!output || output.length > 4000) throw new Error('答复应为 1 到 4000 个字符');
+  async function answerUserInput(runId: string, taskId: string, expectedPlanVersion: number, answer: ConversationAnswer) {
     return mutate(scope(), runId, (current) => {
       if (current.run.planVersion !== expectedPlanVersion) throw new Error('团队计划已更新，请刷新后重试');
       if (!['paused', 'active'].includes(current.run.status) || current.tasks.some((task) => task.status === 'running')) throw new Error('请等待当前步骤结束后答复');
       const task = current.tasks.find((item) => item.id === taskId);
       if (!task || task.kind !== 'agent_user_input' || task.status !== 'waiting_user'
         || task.userResponse || task.dependsOn.some((id) => current.tasks.find((item) => item.id === id)?.status !== 'completed')) throw new Error('该步骤没有等待用户答复');
+      const choiceConfig = (task.input as { task?: { choices?: unknown } } | undefined)?.task?.choices;
+      const output = formatConversationAnswer(answer, choiceConfig === undefined ? undefined : parseConversationChoices(choiceConfig)).trim();
+      if (!output || output.length > 4000) throw new Error('答复应为 1 到 4000 个字符');
       const now = Date.now();
       const next: WorkflowSnapshot = { ...current,
         run: { ...current.run, planVersion: current.run.planVersion + 1, updatedAt: now },

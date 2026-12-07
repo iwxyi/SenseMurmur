@@ -5,6 +5,7 @@ import { memo, type CSSProperties, type ReactNode, useCallback, useEffect, useLa
 import type { Message, MessageAttachment, NarrativeBlock, NarrativeTurnMetadata } from '../../types/message';
 import type { AICharacter } from '../../types/character';
 import MessageBubble from './MessageBubble';
+import ConversationChoiceList from './ConversationChoiceList';
 import EventMessageItem from './EventMessageItem';
 import type { EventRenderFlags } from './eventMessagePresentation';
 import type { NarrativeStoryChoiceOption } from './messageBubblePresentation';
@@ -191,15 +192,13 @@ function StoryChoicePanel({ options, onChoose, showDeveloperDetails = false, sub
         <Typography variant="caption" color="text.secondary" sx={{ px: 0.5, fontWeight: 700, transition: 'opacity 180ms ease, max-height 220ms ease, margin 220ms ease', opacity: isSubmitting ? 0 : 1, maxHeight: isSubmitting ? 0 : 24, overflow: 'hidden' }}>
           {isSubmitting ? '已选择剧情走向' : '选择接下来的剧情走向'}
         </Typography>
-        {options.map((option) => (
+        <ConversationChoiceList options={options} disabled={isSubmitting} onSubmit={([value]) => onChoose?.(value)} renderSingle={(option, choose) => (
           <Box
             key={option.value}
             component="button"
             type="button"
             disabled={isSubmitting}
-            onClick={() => {
-              if (!isSubmitting) onChoose?.(option.value);
-            }}
+            onClick={choose}
             sx={(theme) => ({
               '--choice-option-max-height': submittingValue && option.value !== submittingValue ? '0px' : '260px',
               '--choice-option-opacity': submittingValue && option.value !== submittingValue ? 0 : 1,
@@ -248,7 +247,7 @@ function StoryChoicePanel({ options, onChoose, showDeveloperDetails = false, sub
               </Stack>
             ) : null}
           </Box>
-        ))}
+        )} />
       </Stack>
     </ChatTimelineFrame>
   );

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { ConversationAnswer } from '../../types/conversationChoices';
 import { Alert, Accordion, AccordionDetails, AccordionSummary, Avatar, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControl, List, ListItemButton, MenuItem, Select, Stack, TextField, Typography } from '@mui/material';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
@@ -30,7 +31,7 @@ interface Props {
   onResume: (run: WorkflowSnapshot) => void;
   onResumeAll: (runs: WorkflowSnapshot[]) => Promise<void>;
   onInstruct: (run: WorkflowSnapshot, task: WorkflowTask, instruction: string, characterId: string | null) => Promise<void>;
-  onAnswer: (run: WorkflowSnapshot, task: WorkflowTask, answer: string) => Promise<void>;
+  onAnswer: (run: WorkflowSnapshot, task: WorkflowTask, answer: ConversationAnswer) => Promise<void>;
   onApproval: (run: WorkflowSnapshot, task: WorkflowTask, outcome: 'approved' | 'rejected') => Promise<void>;
   onPause: (run: WorkflowSnapshot) => Promise<void>;
   onUpdateModelCallLimit: (run: WorkflowSnapshot, limit?: number) => Promise<void>;
@@ -319,7 +320,7 @@ export default function AssistantTeamWorkbench({ open, onClose, runs, canRun, is
             </Box>}
             {task.error && <Alert severity="error"><Typography variant="body2"><strong>执行失败：</strong> {task.error}</Typography>
               {task.capabilityIssue && <Typography variant="caption">{WORKFLOW_CAPABILITY_RECOVERY[task.capabilityIssue.code]}</Typography>}</Alert>}
-            {task.kind === 'agent_user_input' && task.status === 'waiting_user' && !pendingWorkflowApproval(task) && <TeamUserInputPanel run={run} task={task}
+            {task.kind === 'agent_user_input' && task.status === 'waiting_user' && !pendingWorkflowApproval(task) && <TeamUserInputPanel key={`${run.run.id}:${task.id}:${run.run.planVersion}`} run={run} task={task}
               disabled={!canRun || running || !['active', 'paused'].includes(run.run.status)} onAnswer={onAnswer} />}
             {pendingWorkflowApproval(task) && ['active', 'paused'].includes(run.run.status) && <TeamApprovalPanel run={run} task={task}
               disabled={!canRun || running} onDecide={onApproval} />}

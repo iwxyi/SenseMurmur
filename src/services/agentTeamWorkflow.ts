@@ -1,4 +1,5 @@
 import { getUsablePreferredAIProfile, normalizeImageCapabilities, normalizeImageGenerationSize, resolveAIModelInputCapabilities, type APIConfig } from '../types/settings';
+import type { ConversationAnswer } from '../types/conversationChoices';
 import { generateWorkflowModelResponse as generateResponse } from './workflowModelResponse';
 import { agentRoleContractInstruction, directTeamMediaReferences, planAgentTeam, teamTaskMediaKind,
   validateAgentRoleInput, validateAgentRoleOutput, validateAgentTeamPlan, type AgentTeamPlan, type AgentTeamTask } from './agentTeamPlan';
@@ -1089,7 +1090,7 @@ export function createAgentTeamWorkflow(api: APIConfig, scope: () => string) {
           : runtime.addTeamRevision(runId, expectedPlanVersion, task);
       });
     },
-    async answerUserInput(runId: string, taskId: string, expectedPlanVersion: number, answer: string) {
+    async answerUserInput(runId: string, taskId: string, expectedPlanVersion: number, answer: ConversationAnswer) {
       if (!navigator.locks?.request) throw new Error('此设备不支持安全的团队任务修改');
       const storageScope = scope();
       return navigator.locks.request(workflowRunLockName(storageScope, runId), { ifAvailable: true }, async (lock) => {
@@ -1884,7 +1885,7 @@ export async function saveAgentTeamDeliveryCopy(params: { runId: string; expecte
   finally { notifyTeam(); }
 }
 
-export async function answerAgentTeamUserInput(params: { runId: string; taskId: string; expectedPlanVersion: number; answer: string }) {
+export async function answerAgentTeamUserInput(params: { runId: string; taskId: string; expectedPlanVersion: number; answer: ConversationAnswer }) {
   const auth = readAuthSnapshot();
   if (auth.mode === 'cloud' && auth.user?.agentEntitled !== true) throw new Error('当前账号没有 Agent 权限');
   const result = await changeAgentTeamRun(params.runId, () => currentTeamWorkflow().answerUserInput(params.runId, params.taskId, params.expectedPlanVersion, params.answer));

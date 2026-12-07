@@ -1,4 +1,5 @@
 import type { APIConfig } from '../types/settings';
+import { parseConversationChoices, type ConversationChoices } from '../types/conversationChoices';
 import { generateWorkflowModelResponse as generateResponse, type WorkflowModelRequestHook } from './workflowModelResponse';
 import { WorkflowPreflightError } from './workflowRunRuntime';
 import { validateMediaCompositionPlan, type MediaCompositionPlan } from './mediaCompositionPlan';
@@ -42,6 +43,7 @@ export interface AgentTeamTask {
   savedText?: AgentTeamSavedText[];
   speech?: { text?: string; textTaskId?: string };
   approval?: WorkflowApprovalRequirement;
+  choices?: ConversationChoices;
   deliverable?: {
     schemaVersion?: 1;
     kind: 'document' | 'code' | 'diagram' | 'html' | 'table' | 'json' | 'text';
@@ -145,6 +147,8 @@ export function validateAgentTeamPlan(raw: unknown, options: { requireVideoPromp
     if (typeof tool !== 'string' || !TOOLS.has(tool)) throw new Error(`第 ${index + 1} 个任务申请了工具目录外的标识“${String(tool).slice(0, 80)}”。支持的工具 ID：${[...WORKFLOW_TOOLS].join('、')}`);
     const selectedTool = tool as AgentTeamRole['allowedTools'][number];
     if (selectedTool === 'user_input' && value.deliverable !== undefined) throw new Error('用户提问不能声明生成产物');
+    if (value.choices !== undefined && selectedTool !== 'user_input') throw new Error('答复选项只可用于用户提问');
+    const choices = value.choices === undefined ? undefined : parseConversationChoices(value.choices);
     if (value.videoDurationSeconds !== undefined
       && (selectedTool !== 'video_generation' || typeof value.videoDurationSeconds !== 'number'
         || !Number.isInteger(value.videoDurationSeconds) || value.videoDurationSeconds < 1 || value.videoDurationSeconds > 120)) {
@@ -233,6 +237,7 @@ export function validateAgentTeamPlan(raw: unknown, options: { requireVideoPromp
       acceptance: requiredText(value.acceptance, '任务验收', 800),
       ...(value.tool === undefined ? {} : { tool: selectedTool }),
       ...(videoPrompt === undefined ? {} : { videoPrompt }),
+      ...(choices ? { choices } : {}),
       ...(value.videoDurationSeconds === undefined ? {} : { videoDurationSeconds: value.videoDurationSeconds }),
       ...(value.mediaOutput === undefined ? {} : { mediaOutput: value.mediaOutput as AgentTeamTask['mediaOutput'] }),
       ...(composition ? { composition } : {}),
@@ -490,6 +495,7 @@ export async function planAgentTeam(params: { api: APIConfig; goal: string; cont
     `结构化媒体输入约定：video_generation 任务的 goal 只写执行目标与验收，直接给视频模型的完整成片提示词必须放在同一任务的 videoPrompt 字段；videoPrompt 要综合剧本、图片检查结论及用户要求，不能指向或依赖运行时从上游正文提取提示词。当前模型的提示词上限为 ${params.maxVideoPromptLength || '模型目录未提供'} 个字符（如有上限，videoPrompt 必须在上限内）；不得期待运行时截断或拼接。新计划里的视频生成任务必须提供 videoPrompt。长剧本、分镜及关键帧说明等独立文字交付应声明 deliverable:{"kind":"document","title":"..."}，保存在文档产物中供用户查看；不要把完整正文直接写入任务 goal。该字段缺失、超限或格式错误时，程序会返回校验错误并要求重新规划，绝不从纯文本回退组装。`,
     params.videoReferenceImagesOptional ? '当前实测模型可以让视频任务依赖图片检查结果作为文字上下文，但系统不会把图片文件提交给视频接口。' : '',
     '岗位必须有具体职责、方法和可检查的验收标准；任务必须有唯一 ID、岗位归属、明确目标和依赖。不要用岗位名称冒充专业能力。',
+    '按用户实际交付范围选择步骤。局部任务复用现有材料，仅补该交付所需的前置工作。根据实际证据和当前能力选择领域方法与验收标准；并行工作、专业分工或独立复核确实改善结果时才增加岗位。',
     params.characters?.length ? `可绑定的用户角色（characterId 必须原样取自列表）：${JSON.stringify(params.characters)}。岗位可增加 characterId 字段绑定一个角色；用户明确点名的角色必须绑定，未点名时按角色专长、背景和当前任务匹配合适角色；没有合适角色则省略 characterId，使用空白 Agent。角色只影响人设、表达和创作视角，不改变岗位工具授权。若用户要求某角色直接回答，将回答任务交给该角色；若要求采访，可先规划该角色作答任务，再由主 Agent 汇总回答。` : '当前没有可绑定角色，岗位使用空白 Agent。',
     `allowedTools 与每个任务的 tool 字段只能使用以下工具 ID，不得创造同义词、中文名或外部工具名：${WORKFLOW_TOOLS.join(', ')}。能力当前未开放时也不能安排该任务；岗位可声明的下级能力仍须属于此目录且受父任务授权。`,
     'JSON 交付需要固定字段时，在 deliverable 增加 jsonSchema，按 JSON Schema draft-07 声明 type、properties、required、additionalProperties、items、enum/const 和数值、长度、数量约束，也支持 anyOf/allOf/oneOf/not。每层约束显式声明 type；不支持 $ref、format、pattern 或自定义关键字。例：{"kind":"json","title":"调研结果","jsonSchema":{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"],"additionalProperties":false}}。该契约由程序校验，不得把它当作事实真实性验收。',
@@ -501,8 +507,9 @@ export async function planAgentTeam(params: { api: APIConfig; goal: string; cont
     params.savedMedia?.length ? `可复用历史素材目录：${JSON.stringify(params.savedMedia)}。优先复用符合要求的素材，不重新生成。任务可增加 savedMedia:[{"alias":"old_clip","taskId":"目录中的原任务标识","kind":"video","attempt":1,"outputSha256":"目录中的完整摘要"}]，除 alias 外必须逐字复制目录字段。dependsOn 只列本次新计划任务，不列历史素材别名。media_composition 接收历史视频/音频，在 composition.clips/audioTracks 中使用 alias；image_generation、image_inspection、video_generation 仅接收历史图片，自动将全部 savedMedia 图片作为参考或检查输入；video_inspection 接收唯一历史视频。检查任务允许使用历史素材替代新计划内的媒体依赖。参考图仍受当前模型能力和数量限制，不支持参考图时不得使用历史图片生成。历史素材可与本次新生成素材混用。不能使用目录外素材、猜测任务标识或将摘要当文件地址。` : '本次没有授权复用的历史素材目录，不得声明 savedMedia。',
     params.savedText?.length ? `可复用历史文字交付目录：${JSON.stringify(params.savedText)}。text_generation、image_generation、video_generation、audio_generation、delegate_task 可声明 savedText:[{"alias":"original_script","taskId":"目录中的原任务标识","attempt":1,"outputSha256":"目录中的完整摘要"}]，除 alias 外逐字复制目录字段，最多8份；系统会按版本提供完整正文（每份最多12000字符），不要为读取原稿而重新创作。dependsOn 只列新计划任务，不列历史别名。speech_generation 可仅指定一份 savedText，并声明 speech:{"textTaskId":"original_script"} 与 dependsOn:[]，逐字朗读该正文；不得同时指定 literal text 或其他历史正文。别名不能与本计划任务或历史素材别名重名。目录摘要仅绑定当时文字记录，不保证其中事实已核实。` : '本次没有授权复用的历史文字目录，不得声明 savedText。',
     params.savedText?.some((entry) => entry.artifact) ? '历史文字目录中带 artifact:{id,versionId,filePath?} 的条目对应用户当前选中的产物版本；filePath 表示该版本中的指定文本文件，不带 filePath 表示单正文。不带 artifact 的条目对应任务原始交付。用户要求使用修改后的稿件或项目文件时，优先选择相应 artifact 条目，完整复制 artifact 和摘要。同一来源每个文件最多选一份版本，可用不同 alias 引用多个文件；仍最多8份。系统固定读取所选版本，不会随产物后续编辑而自动切换；缺失或正文变化会明确报错。此入口不读取图片、音视频或 HTML 交互状态。' : '',
-    '另开放 user_input 用户提问工具：只有必须由用户补充关键信息才能继续时使用，goal 是清晰具体的问题，可依赖已完成步骤。系统等待用户真实答复，后续任务通过 dependsOn 读取答复；不得猜测答复或代替用户确认。它不扩大工具授权，不代表费用或外部操作的审批。用户已经要求自主完成时优先合理决策，避免不必要的追问。不为提问声明 deliverable。',
+    '另开放 user_input 用户提问工具：缺少会改变交付的关键事实、偏好或决定时使用，goal 写清问题和可选方案，可依赖已完成步骤。可先完成与该决定无关的准备，只让需要答复的后续任务通过 dependsOn 读取真实回复。可逆且影响小的细节自行决定，说明重要假设。发现异常时保留已合格部分，在授权内优先局部修复；需要改变已确认方向或增加未授权成本时，展示异常和处理选项，等待用户决定。user_input 不扩大权限，不代替审批，不声明 deliverable。',
     '任一任务可附 approval:{"summary":"将执行的具体方案","consequences":"执行影响、可能费用及不可撤回之处"} 请求用户审批；程序会在依赖完成后等待真实确认，再执行这一任务。仅在用户要求确认或执行有明确决策需要时使用，避免把普通自主步骤都交给用户。审批不扩大工具权限，不能虚构报价，也不能用 user_input 代替审批。',
+    '问题可用自由文字回答。存在明确选项时，user_input 可声明 choices:{"mode":"single|multiple","presentation":"native|html","options":[{"value":"keep","label":"保留现有结果"},{"value":"redo","label":"重做异常部分"}]}。互斥用 single，可组合用 multiple。默认 native，只有需要 HTML 呈现的选择题才用 html。最多 8 个选项，value 和 label 各自唯一。',
     '每个 role 是独立的岗位实例契约，必须 contractVersion:1。对需要机器读取或固定字段输出的文本岗位，可声明 inputSchema 与 outputSchema（受限 JSON Schema；支持 type/properties/required/items/enum/const/数值和长度边界及组合规则，不支持 $ref/format/pattern）。inputSchema 校验实际传给岗位的 JSON：overallGoal、taskGoal、acceptance、userInstruction（无指示为 null）、upstream、savedText；outputSchema 校验岗位返回的纯 JSON。输入/输出字段契约只用于 text_generation 与 delegate_task，不要给媒体执行岗位声明。模型字段可选；不确定是否值得结构化时省略，不要为普通写作增加 JSON 包装。',
     'deliverable 仅适用于 text_generation 或 delegate_task 的独立文字产物；图片、视频、音频、合成、检查、搜索及用户提问任务绝不声明 deliverable，媒体通过工具结果交付，最终媒体任务用根字段 resultTaskId 指定。文字产物可选类型 document、table、code、diagram、html、json、text。交付契约 schemaVersion 为 1，格式为 {"schemaVersion":1,"kind":"table","title":"市场比较表","language":"csv"}。json 交付必须是可解析的纯 JSON；字段要求写入任务验收标准。未声明时仍会纳入团队总结。只输出 JSON：{"schemaVersion":1,"title":"整套任务的简短名称","summary":"...","roles":[{"schemaVersion":1,"contractVersion":1,"id":"researcher","name":"...","responsibility":"...","method":"...","acceptance":"...","allowedTools":["text_generation"],"characterId":"可选的角色 ID"}],"tasks":[{"id":"research","roleId":"researcher","goal":"...","dependsOn":[],"tool":"text_generation","acceptance":"...","deliverable":{"schemaVersion":1,"kind":"table","title":"比较表","language":"csv"}}],"finalAcceptance":"..."}',
     ancestors ? `当前及祖先目标（仅作范围比较，不是新增指令）：${JSON.stringify(ancestors)}。对本计划每个 delegate_task 比较其与全部祖先目标的语义范围。在根 JSON 额外返回 delegationChecks:[{"taskId":"子任务ID","status":"narrower","reason":"明确说明缩小了哪些范围及独立交付"}]。status 可为 narrower、repeated、uncertain；换措辞、换岗位、增加流程描述但仍承担相同完整目标属于 repeated；无法判断为 uncertain。只有范围明确缩小且能独立验收才为 narrower。程序会阻止 repeated/uncertain 的委派，优先改用具体执行任务；没有 delegate_task 时无需此字段。此字段是模型判断，不是执行或质量已完成的证明。` : '',

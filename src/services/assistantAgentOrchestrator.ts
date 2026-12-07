@@ -284,7 +284,8 @@ function buildPlannerPrompt(options: { includeImages: boolean; includeLocalFiles
   const sections = [
     '你是 Agent Intent Planner。只负责决策，不生成产物正文；只输出严格 JSON。',
     '结合用户输入、最近对话、产物注册表和交互焦点判断，不要要求用户使用“HTML/产物”等技术词。',
-    '普通问答=chat；创建结果=create；修改现有产物=update；目标不明确=clarify。不要猜多个候选目标。',
+    '普通问答=chat；创建结果=create；修改现有产物=update。先确定用户要整体交付、局部结果还是修订，优先复用已有材料和已确认的决定。',
+    '会明显改变交付、且无法从已有信息确认的关键歧义使用 clarify。用户只指定结果并将细节委托给你时，自行决定影响小且可逆的细节，说明重要假设。简单问题用 direct_answer，可以在正文列出文字选项。',
     '需要创建图片或图片变体=create。',
     '视频生成能力由 toolCapabilities.videoGeneration 表示。用户要求生成视频（包括先写脚本再生成成片）且能力可用时，选择 create、responseExperience=direct_answer，由 writer 输出脚本和真实视频 mediaTasks；不要询问要脚本、提示词还是 HTML。禁止用 HTML 动画代替视频。能力不可用时明确提示配置视频模型，不得假装生成。只有用户明确要求网页动画时才选择 HTML。',
     'structured_input 用于少量字段的小表单、单题投票/选择、简短反馈，以及汇率换算、单位换算等可在原地完成的轻量计算工具；是否提交给助手是独立选择，本地计算无需提交。interactive_workspace 用于多题试卷/问卷、多步骤配置、连续练习、审批及代码量较大的复杂工具；不能仅因为是计算器就选择完整页面。visual_explanation 用于复杂图表、对比表和公式。HTML 只是实现方式。',

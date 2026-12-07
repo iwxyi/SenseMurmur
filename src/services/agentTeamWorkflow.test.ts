@@ -504,7 +504,8 @@ describe('agent team workflow', () => {
     const role = { id: 'analyst', name: '分析师', responsibility: '需求分析', method: '先确认关键事实',
       acceptance: '可执行建议', allowedTools: ['user_input', 'text_generation'] };
     generate.mockResolvedValueOnce(JSON.stringify({ summary: '确认市场后研究', roles: [role], tasks: [
-      { id: 'question', roleId: role.id, goal: '目标市场是哪里？', tool: 'user_input', dependsOn: [], acceptance: '用户明确市场' },
+      { id: 'question', roleId: role.id, goal: '目标市场是哪里？', tool: 'user_input', dependsOn: [], acceptance: '用户明确市场',
+        choices: { mode: 'single', presentation: 'html', options: [{ value: 'jp', label: '日本市场' }, { value: 'kr', label: '韩国市场' }] } },
       { id: 'audience', roleId: role.id, goal: '目标用户是谁？', tool: 'user_input', dependsOn: [], acceptance: '用户明确受众' },
       { id: 'independent', roleId: role.id, goal: '列出分析框架', tool: 'text_generation', dependsOn: [], acceptance: '框架' },
       { id: 'report', roleId: role.id, goal: '研究市场', tool: 'text_generation', dependsOn: ['question', 'audience'], acceptance: '对应目标市场和受众' },
@@ -523,7 +524,9 @@ describe('agent team workflow', () => {
       await expect(restored.answerUserInput(runId, 'question', version, answer)).rejects.toThrow('1 到 4000');
     }
     await expect(restored.answerUserInput(runId, 'report', version, '无效')).rejects.toThrow('没有等待');
-    const saved = await restored.answerUserInput(runId, 'question', version, '  日本市场  ');
+    await expect(restored.answerUserInput(runId, 'question', version, { selectedValues: ['jp', 'kr'] })).rejects.toThrow('答复选项无效');
+    await expect(restored.answerUserInput(runId, 'question', version, { selectedValues: ['unknown'] })).rejects.toThrow('未知选项');
+    const saved = await restored.answerUserInput(runId, 'question', version, { selectedValues: ['jp'] });
     const question = saved.tasks.find((task) => task.id === 'question')!;
     expect(saved.run.planVersion).toBe(version + 1);
     expect(question.output).toBe('日本市场');

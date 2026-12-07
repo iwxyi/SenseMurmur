@@ -21,12 +21,12 @@ class Cdp {
       else pending.resolve(message.result);
     });
   }
-  send(method, params = {}) {
+  send(method, params = {}, sessionId) {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => { this.pending.delete(id); reject(new Error(`CDP timeout: ${method}`)); }, 20_000);
       this.pending.set(id, { resolve, reject, timeout });
-      this.ws.send(JSON.stringify({ id, method, params }));
+      this.ws.send(JSON.stringify({ id, method, params, sessionId }));
     });
   }
   async evaluate(expression) {
@@ -48,9 +48,10 @@ async function waitFor(check, label) {
   throw new Error(`Timed out: ${label}${lastError ? `: ${lastError.message}` : ''}`);
 }
 
-const pages = await (await fetch(`${cdpUrl}/json/list`)).json();
-const page = pages.find((item) => item.type === 'page');
-if (!page) throw new Error('Start Chrome with a page and remote debugging enabled');
+const appUrl = new URL('/chats', clientUrl);
+const pageResponse = await fetch(`${cdpUrl}/json/new?${appUrl.href}`, { method: 'PUT' });
+if (!pageResponse.ok) throw new Error(`Cannot open smoke test page: ${pageResponse.status}`);
+const page = await pageResponse.json();
 const cdp = new Cdp(page.webSocketDebuggerUrl);
 await cdp.open();
 let originalAuthStorage;
@@ -58,6 +59,7 @@ let originalAuthStorage;
 try {
   await cdp.send('Page.enable');
   await cdp.send('Runtime.enable');
+  await waitFor(() => cdp.evaluate(`location.origin === ${JSON.stringify(appUrl.origin)} && Boolean(document.querySelector('#root'))`), 'app origin ready');
   originalAuthStorage = await cdp.evaluate(`(() => {
     const snapshotKey = Object.keys(localStorage).find((key) => key.endsWith('auth-session')) || 'pneumata-auth-session';
     return Object.fromEntries(['pneumata-auth-mode', 'pneumata-token', 'pneumata-user', 'pneumata-cloud-sync-enabled', snapshotKey]
@@ -825,7 +827,8 @@ try {
     useChatStore.setState((state) => ({ chats: [...state.chats, { id: questionChatId, type: 'assistant', name: '用户答复验证', memberIds: [], createdAt: now, updatedAt: now, deletedAt: null }] }));
     const questionPlan = { summary: '用户答复验证', roles: [{ id: 'lead', name: '需求分析师', responsibility: '确认需求',
       method: '询问关键事实', acceptance: '实际答复', allowedTools: ['user_input', 'text_generation'] }], tasks: [
-      { id: 'question', roleId: 'lead', goal: '目标市场是哪里？', tool: 'user_input', dependsOn: [], acceptance: '真实答复' },
+      { id: 'question', roleId: 'lead', goal: '目标市场是哪里？', tool: 'user_input', dependsOn: [], acceptance: '真实答复',
+        choices: { mode: 'single', presentation: 'html', options: [{ value: 'jp', label: '日本独立开发者' }, { value: 'kr', label: '韩国独立开发者' }] } },
       { id: 'report', roleId: 'lead', goal: '给出市场建议', tool: 'text_generation', dependsOn: ['question'], acceptance: '对应市场' },
     ], finalAcceptance: '可用建议' };
     let questionRequests = 0;
@@ -916,7 +919,7 @@ try {
           await createAgentTeamWorkflow(config, currentWorkflowScope).resume(item.run.id);
           const saved = await restored.read(item.run.id);
           const response = saved.tasks.find((entry) => entry.id === task.id);
-          if (completed.run.status !== 'completed' || response.output !== answer || response.userResponse.actor !== 'local_user'
+          if (completed.run.status !== 'completed' || response.output !== '日本独立开发者' || response.userResponse.actor !== 'local_user'
             || response.userResponse.planVersion !== item.run.planVersion || questionRequests !== 2) throw new Error('Answer was not saved or recovery repeated generation');
           window.__assistantTeamSmoke.userResponse = { completed: true, modelRequests: questionRequests, answer: response.output };
         } finally { window.fetch = originalFetch; }
@@ -964,6 +967,42 @@ try {
     return true;
   })()`);
   await waitFor(() => cdp.evaluate(`Boolean(document.querySelector('[role="dialog"]'))`), 'workbench mounted');
+  await cdp.evaluate(`document.querySelector('[role="dialog"] [role="combobox"]').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))`);
+  await waitFor(() => cdp.evaluate(`Array.from(document.querySelectorAll('[role="option"]')).some((option) => option.textContent.includes('研究产品受众'))`), 'team task option');
+  await cdp.evaluate(`Array.from(document.querySelectorAll('[role="option"]')).find((option) => option.textContent.includes('研究产品受众')).click()`);
+  await waitFor(() => cdp.evaluate(`document.querySelector('[role="dialog"]').textContent.includes('目标市场是哪里？')`), 'persisted user question visible');
+  await cdp.evaluate(`document.querySelector('[role="dialog"] [aria-label^="步骤"][aria-label$="等待用户"]').click()`);
+  await waitFor(() => cdp.evaluate(`Boolean(document.querySelector('[role="dialog"] iframe'))`), 'HTML choice frame visible');
+  let choiceContext;
+  let choiceSession;
+  await waitFor(async () => {
+    const { targetInfos } = await cdp.send('Target.getTargets');
+    const target = targetInfos.find((info) => info.type === 'iframe' && info.url === 'about:srcdoc' && info.parentId === page.id)
+      || targetInfos.find((info) => info.type === 'iframe' && info.url === 'about:srcdoc' && info.parentFrameId === page.id);
+    if (target) {
+      ({ sessionId: choiceSession } = await cdp.send('Target.attachToTarget', { targetId: target.targetId, flatten: true }));
+      return true;
+    }
+    const { frameTree } = await cdp.send('Page.getFrameTree');
+    const frame = frameTree.childFrames?.find(({ frame }) => frame.url === 'about:srcdoc');
+    if (!frame) return false;
+    ({ executionContextId: choiceContext } = await cdp.send('Page.createIsolatedWorld', { frameId: frame.frame.id }));
+    return true;
+  }, 'HTML choice frame loaded');
+  const choiceClick = await cdp.send('Runtime.evaluate', {
+    contextId: choiceContext,
+    expression: `document.querySelector('input[value="jp"]').click(); document.querySelector('button[type="submit"]').click()`,
+  }, choiceSession);
+  assert.equal(choiceClick.exceptionDetails, undefined);
+  await waitFor(() => cdp.evaluate(`window.__assistantTeamSmoke.userResponse?.completed`), 'user answer persisted and downstream resumed');
+  assert.deepEqual(await cdp.evaluate(`window.__assistantTeamSmoke.userResponse`), { completed: true, modelRequests: 2, answer: '日本独立开发者' });
+  console.log('HTML workflow answer persisted and resumed exactly once');
+  if (process.env.PNEUMATA_SMOKE_USER_RESPONSE_ONLY === '1') {
+    console.log(JSON.stringify(await cdp.evaluate(`window.__assistantTeamSmoke.userResponse`)));
+  } else {
+  await cdp.evaluate(`document.querySelector('[role="dialog"] [role="combobox"]').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))`);
+  await waitFor(() => cdp.evaluate(`Array.from(document.querySelectorAll('[role="option"]')).some((option) => option.textContent.includes('研究市场机会'))`), 'team task option');
+  await cdp.evaluate(`Array.from(document.querySelectorAll('[role="option"]')).find((option) => option.textContent.includes('研究市场机会')).click()`);
   await waitFor(() => cdp.evaluate(`Array.from(document.querySelectorAll('[role="dialog"] [role="button"]')).some((button) => button.textContent?.includes('市场分析师'))`), 'child agent selector');
   await waitFor(() => cdp.evaluate(`document.querySelector('[role="dialog"] [role="alert"]')?.textContent.includes('交付尚未保存完成') && document.querySelector('[role="dialog"]').textContent.includes('交付需要处理')`), 'pending delivery error visible');
   assert.equal(await cdp.evaluate(`Array.from(document.querySelectorAll('[role="dialog"] button')).some((button) => button.textContent === '检查交付')`), true);
@@ -1051,16 +1090,6 @@ try {
   await waitFor(() => cdp.evaluate(`document.querySelector('[role="dialog"] [role="status"]')?.textContent.includes('继续条件') && document.querySelector('[role="dialog"] [role="status"]').textContent.includes('配置对应类型的模型')`), 'persisted capability recovery condition visible');
   await cdp.evaluate(`Array.from(document.querySelectorAll('[role="dialog"] button')).find((button) => button.textContent === '重试该任务并继续').click()`);
   await waitFor(() => cdp.evaluate(`window.__assistantTeamSmoke.capabilityRecovery === true`), 'capability repair retries only blocked step');
-  await cdp.evaluate(`Array.from(document.querySelectorAll('[role="dialog"] [role="button"]')).find((button) => button.textContent === '用户答复验证').click()`);
-  await waitFor(() => cdp.evaluate(`document.querySelector('[role="dialog"]').textContent.includes('目标市场是哪里？')`), 'persisted user question visible');
-  await cdp.evaluate(`(() => {
-    const input = Array.from(document.querySelectorAll('[role="dialog"] textarea')).find((entry) => entry.id && document.querySelector('label[for="' + entry.id + '"]')?.textContent.includes('你的答复'));
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, '日本独立开发者');
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  })()`);
-  await cdp.evaluate(`Array.from(document.querySelectorAll('[role="dialog"] button')).find((button) => button.textContent === '答复并继续').click()`);
-  await waitFor(() => cdp.evaluate(`window.__assistantTeamSmoke.userResponse?.completed`), 'user answer persisted and downstream resumed');
-  assert.deepEqual(await cdp.evaluate(`window.__assistantTeamSmoke.userResponse`), { completed: true, modelRequests: 2, answer: '日本独立开发者' });
   const narrationRequest = await cdp.evaluate(`(async () => {
     const { synthesizeSpeech } = await import('/src/services/speech.ts');
     const originalFetch = window.fetch;
@@ -1156,6 +1185,7 @@ try {
   assert.equal(await cdp.evaluate(`window.__budgetCalls`), 1, 'Rendering and resizing must not poll budgets');
   await cdp.evaluate(`window.__usageCleanup()`);
   console.log(JSON.stringify({ ok: true, capabilityRecovery: await cdp.evaluate(`window.__assistantTeamSmoke.capabilityRecovery`), userResponse: await cdp.evaluate(`window.__assistantTeamSmoke.userResponse`), outputContractRetry: true, roleContracts: await cdp.evaluate(`window.__assistantTeamSmoke.roleContracts`), exactSavedTextRecovery: true, toolHistory: true, deliveryCopy: await cdp.evaluate(`window.__assistantTeamSmoke.deliveryCopy`), deadlineRecovery: true, recursiveDelegation: true, sharedBudgetRecovery: true, recursiveModelRequests: 6, planRevisionJournal: true, revisionRollback: true, executionHistory: '第 1 次执行 · 已完成 · 计划 2', childRole: '市场分析师', resumedRunIds: resumedIds, revisionRequest: request }));
+  }
 } catch (error) {
   console.error(JSON.stringify({ browserErrors: cdp.errors }));
   throw error;
@@ -1171,4 +1201,5 @@ try {
     await cdp.send('Page.navigate', { url: `${clientUrl}/chats` }).catch((error) => console.error('Auth page restore failed:', error));
   }
   cdp.close();
+  await fetch(`${cdpUrl}/json/close/${page.id}`);
 }

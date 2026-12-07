@@ -43,8 +43,8 @@ export async function decideAssistantTaskRoute(params: {
     .slice(-8).map((message) => ({ role: message.type === 'ai' ? 'assistant' as const : 'user' as const, content: message.content.slice(0, 1500) }));
   const raw = await generateResponse(config, [
     '判断用户当前消息应直接由助手回答，还是启动可后台执行的主 Agent 团队工作流。',
-    '用户要求现在执行一个需要自主规划的多步骤目标、调用多种工具、制作多份相互依赖的产物，或明确要求组建/调度 Agent 时选 team。团队可以只有一个岗位，由主 Agent 之后按任务需要动态决定。',
-    '简单问答、讨论方案、解释概念、单个产物生成或修改、要求先给建议而非执行时选 reply。不要因为提到“视频”“研究”“Agent”这些词就直接选 team；结合最近对话判断用户是否要求立即执行完整任务。',
+    '用户要求现在执行一个需要跨步骤验证、依赖协调、可恢复执行或中途决策的目标，或明确要求组建/调度 Agent 时选 team。一个复杂产物也可能需要工作流。团队可以只有一个岗位，由主 Agent 按实际工作决定。',
+    '简单问答、讨论方案、解释概念、可以一次完成的局部生成或修改、要求先给建议时选 reply。结合近期对话确认用户要整体交付、其中一步还是修订已有产物。不要因领域名称或步骤数量扩大任务范围。关键意图仍不明确且可以直接问清时选 reply，由助手先澄清。',
     '只返回严格 JSON。直接回复：{"route":"reply"}；团队任务：{"route":"team","goal":"结合近期对话消解指代后的完整用户目标和验收要求"}。goal 保留用户明确约束，不增加用户没有提出的交付要求。',
   ].join('\n'), context, undefined, { responseFormat: 'json', maxTokens: 1024, signal: params.signal,
     aiUsage: { type: 'assistant_chat', label: '助手任务判断', scope: 'chat', resourceId: latest.chatId } });
