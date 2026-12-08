@@ -239,6 +239,7 @@ export default defineConfig(({ mode }) => {
     server: {
       host: '0.0.0.0',
       port: 5173,
+      strictPort: true,
       cors: false,
       // Runtime settings control updates through DevUpdatePrompt.
       hmr: false,
@@ -281,7 +282,7 @@ export default defineConfig(({ mode }) => {
           clientsClaim: false,
           skipWaiting: false,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
-          globIgnores: ['**/ffmpeg-core*'],
+          globIgnores: ['**/ffmpeg-core*', '**/typescript-*.js'],
           runtimeCaching: [
             {
               urlPattern: /\/assets\/ffmpeg-core-[^/]+\.(?:js|wasm)$/,

@@ -23,7 +23,7 @@ import { buildStoryNodeProgress, type StoryNodeProgressChip } from '../../servic
 import type { MessageBranchVersionInfo } from '../../services/messageBranching';
 import type { AssistantHtmlInteractionPayload, AssistantHtmlRuntimeError } from '../../features/assistantHtml/AssistantHtmlFrame';
 import { buildBubblePreview, resolveCharacterBubbleStyle } from '../../utils/bubbleStyle';
-import { motion, prefersReducedMotion, transition } from '../../styles/motion';
+import { prefersReducedMotion } from '../../styles/motion';
 import { buildMessageListRenderItems, type MessageListRenderItem } from './messageListRenderItems';
 import { extractMessageSelectionRange } from './messageListSelection';
 import { shouldMaintainTailAfterMutation } from './messageListTailOwnership';
@@ -2106,17 +2106,12 @@ export default function MessageList({
         overflowY: 'auto',
         overflowX: 'hidden',
         pt: topInset || 2,
-        pb: bottomInset || 2,
         bgcolor: 'transparent',
         scrollPaddingTop: topInset || 16,
         scrollPaddingBottom: bottomInset || 16,
-        transition: transition(['padding-bottom', 'scroll-padding-bottom'], motion.durations.slow, motion.emphasized),
         overflowAnchor: 'none',
         scrollbarGutter: 'stable',
         visibility: hideUntilInitialViewportPositioned ? 'hidden' : 'visible',
-        '@media (prefers-reduced-motion: reduce)': {
-          transition: 'none',
-        },
       }}
     >
       {messages.length > 0 ? (
@@ -2181,6 +2176,7 @@ export default function MessageList({
           </Box>
         ) : null}
         {tailContent}
+        <Box aria-hidden sx={{ height: bottomInset ?? 16, flexShrink: 0 }} />
       </Box>
       {showJumpToBottom ? (
         <Fab

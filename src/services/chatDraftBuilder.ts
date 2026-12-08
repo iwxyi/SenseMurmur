@@ -545,7 +545,7 @@ export function buildDirectChatDraft(characterId: string, characterName: string)
   };
 }
 
-export function buildAssistantChatDraft(options: { agentAvailable?: boolean; aiSearchAvailable?: boolean } = {}): Omit<GroupChat, 'id' | 'createdAt' | 'updatedAt' | 'lastMessageAt'> {
+export function buildAssistantChatDraft(options: { agentAvailable?: boolean; aiSearchAvailable?: boolean; defaultPermissions?: GroupChat['modeState']['assistantSkillPermissions'] } = {}): Omit<GroupChat, 'id' | 'createdAt' | 'updatedAt' | 'lastMessageAt'> {
   const sessionKind = createDefaultSessionKind('assistant', 'open_chat');
   const agentDefaultEnabled = Boolean(options.agentAvailable && readAssistantAgentDefaultEnabled(true));
   return {
@@ -555,6 +555,7 @@ export function buildAssistantChatDraft(options: { agentAvailable?: boolean; aiS
     modeConfig: { ...DEFAULT_OPEN_CHAT_MODE_CONFIG, allowPrivateThreads: false, allowDirectorInterventions: false, showRoleActions: false },
     modeState: {
       ...DEFAULT_OPEN_CHAT_MODE_STATE,
+      ...(options.defaultPermissions ? { assistantSkillPermissions: { ...options.defaultPermissions } } : {}),
       ...(agentDefaultEnabled ? {
         agentCapabilities: {
           enabled: true,

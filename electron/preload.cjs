@@ -11,6 +11,13 @@ contextBridge.exposeInMainWorld('senseMurmurDesktop', {
 });
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  mcp: {
+    save: (config) => ipcRenderer.invoke('pneumata:mcp-save', config),
+    remove: (id) => ipcRenderer.invoke('pneumata:mcp-remove', id),
+    open: (id) => ipcRenderer.invoke('pneumata:mcp-open', id),
+    send: (request) => ipcRenderer.invoke('pneumata:mcp-send', request),
+    close: (token) => ipcRenderer.invoke('pneumata:mcp-close', token),
+  },
   runCommand(request) {
     return ipcRenderer.invoke('pneumata:run-command', request);
   },

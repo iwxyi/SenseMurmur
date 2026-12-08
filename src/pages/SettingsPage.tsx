@@ -66,6 +66,8 @@ import { AIModelsPanel } from './AIModelsPage';
 import { SETTINGS_TAB_KEYS, buildSettingsPath, getSettingsTabForCard, resolveSettingsTab, type SettingsTabKey } from '../routes/settingsRoute';
 import { clearAllCachedSpeechPlayback } from '../services/speechPlaybackCache';
 import ChatReplyPreferencesSection from '../components/settings/ChatReplyPreferencesSection';
+import AssistantSkillsSection from '../components/settings/AssistantSkillsSection';
+import AssistantMcpSection from '../components/settings/AssistantMcpSection';
 import { normalizeChatReplyPreferences } from '../types/chatReplyPreferences';
 import { getBackgroundExecutionPreferences, getMaxBackgroundConversationsEntitled, setBackgroundExecutionMaxActiveConversations, subscribeBackgroundExecutionPreferences } from '../services/backgroundExecutionPreferences';
 
@@ -1274,6 +1276,7 @@ function filterSettingsForRestore(data: NonNullable<BackupFileShape['settings']>
     if (data.aiGeneration !== undefined) nextSettings.aiGeneration = data.aiGeneration;
     if (data.companionship !== undefined) nextSettings.companionship = data.companionship;
     if (data.chatMemory !== undefined) nextSettings.chatMemory = data.chatMemory;
+    if (data.assistantDefaultPermissions !== undefined) nextSettings.assistantDefaultPermissions = data.assistantDefaultPermissions;
     if (data.chatReplyPreferences !== undefined) nextSettings.chatReplyPreferences = normalizeChatReplyPreferences(data.chatReplyPreferences);
   }
   if (selection['settings.chatDraftDefaults']) {
@@ -2046,7 +2049,7 @@ export default function SettingsPage() {
     general: i18n.language.startsWith('zh') ? '通用' : 'General',
     models: i18n.language.startsWith('zh') ? '模型' : 'Models',
     chat: i18n.language.startsWith('zh') ? '聊天' : 'Chat',
-    plugins: i18n.language.startsWith('zh') ? '插件' : 'Plugins',
+    plugins: i18n.language.startsWith('zh') ? '扩展' : 'Extensions',
   };
   const settingsTabItems = SETTINGS_TAB_KEYS.map((value) => ({ value, label: settingsTabLabels[value] }));
 
@@ -2741,6 +2744,7 @@ export default function SettingsPage() {
           </>
     ),
     plugins: (): ReactNode => (
+        <>
           <SurfaceCard id="settings-card-plugins" contentSx={buildCardBodySx()}>
             <Box sx={buildSectionBodySx()}>
               <SectionHeader
@@ -2759,6 +2763,21 @@ export default function SettingsPage() {
               </Box>
             </Box>
           </SurfaceCard>
+          <SurfaceCard id="settings-card-skills" contentSx={buildCardBodySx()}>
+            <AssistantSkillsSection isZh={i18n.language.startsWith('zh')} />
+          </SurfaceCard>
+          <SurfaceCard id="settings-card-hooks" contentSx={buildCardBodySx()}>
+            <Box sx={buildSectionBodySx()}>
+              <SectionHeader title={i18n.language.startsWith('zh') ? '钩子' : 'Hooks'} />
+              <Typography variant="body2" color="text.secondary">
+                {i18n.language.startsWith('zh') ? '暂无钩子' : 'No hooks installed'}
+              </Typography>
+            </Box>
+          </SurfaceCard>
+          <SurfaceCard id="settings-card-mcp" contentSx={buildCardBodySx()}>
+            <AssistantMcpSection isZh={i18n.language.startsWith('zh')} />
+          </SurfaceCard>
+        </>
     ),
   } satisfies Record<SettingsTabKey, () => ReactNode>;
 

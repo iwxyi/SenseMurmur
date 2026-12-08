@@ -433,6 +433,7 @@ export default function ChatListPage() {
       const agentAvailable = auth.authMode === 'cloud' && auth.user?.agentEntitled === true;
       const chat = await addChat(buildAssistantChatDraft({
         agentAvailable,
+        defaultPermissions: useSettingsStore.getState().assistantDefaultPermissions,
         aiSearchAvailable: agentAvailable && auth.user?.aiSearchEntitled === true,
       }));
       navigate(`/chats/${chat.id}?fromTab=${ASSISTANT_TAB}`);

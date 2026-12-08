@@ -85,6 +85,7 @@
     "@emotion/styled": "^11.14.1",
     "@ffmpeg/core": "^0.12.10",
     "@ffmpeg/ffmpeg": "^0.12.15",
+    "@jitl/quickjs-wasmfile-release-asyncify": "^0.32.0",
     "@mui/icons-material": "^9.0.0",
     "@mui/material": "^9.0.0",
     "@noble/hashes": "2.2.0",
@@ -97,6 +98,7 @@
     "mdast-util-to-string": "^4.0.0",
     "mermaid": "^11.16.0",
     "openai": "^6.34.0",
+    "quickjs-emscripten": "^0.32.0",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
     "react-i18next": "^17.0.2",
@@ -108,6 +110,7 @@
     "remark-stringify": "^11.0.0",
     "unified": "^11.0.5",
     "uuid": "^13.0.0",
+    "yaml": "^2.9.1",
     "zustand": "^5.0.12"
   },
   "devDependencies": {

@@ -13,7 +13,9 @@ export type SettingsCardKey =
   | 'chat-defaults'
   | 'data'
   | 'about'
-  | 'plugins';
+  | 'plugins'
+  | 'skills'
+  | 'mcp';
 
 export const SETTINGS_TAB_KEYS: SettingsTabKey[] = ['general', 'models', 'chat', 'plugins'];
 
@@ -31,6 +33,8 @@ const SETTINGS_CARD_TAB_MAP: Partial<Record<SettingsCardKey, SettingsTabKey>> = 
   'chat-reply-preferences': 'chat',
   'chat-defaults': 'chat',
   plugins: 'plugins',
+  skills: 'plugins',
+  mcp: 'plugins',
 };
 
 export function resolveSettingsTab(value: string | null): SettingsTabKey {

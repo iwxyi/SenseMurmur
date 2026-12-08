@@ -11,6 +11,7 @@ export interface NetworkResourceResult extends NetworkResourceResponse {
   text?: string;
   truncated?: boolean;
   originalLength?: number;
+  links?: Array<{ text: string; url: string }>;
 }
 
 const MAX_DIRECT_BYTES = 20 * 1024 * 1024;
@@ -31,7 +32,9 @@ function assertPublicUrl(value: string, protocols = ['http:', 'https:']) {
   const url = new URL(value);
   if (!protocols.includes(url.protocol) || url.username || url.password) throw new Error('仅支持不包含认证信息的公开网络地址');
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || /^(127\.|10\.|192\.168\.|169\.254\.)/.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host === '::' || host === '::1' || host.startsWith('fc') || host.startsWith('fd') || /^fe[89ab]/.test(host)) {
+  const privateIpv6 = host.includes(':') && (host === '::' || host === '::1' || /^(?:fc|fd|fe[89ab])/.test(host));
+  const privateIpv4 = /^\d+(?:\.\d+){3}$/.test(host) && /^(?:0\.|127\.|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(host);
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || privateIpv4 || privateIpv6) {
     throw new Error('不允许访问本地或内网地址');
   }
   return url.toString();
@@ -148,7 +151,20 @@ export function htmlToReadableMarkdown(html: string, baseUrl: string) {
   const title = (documentNode.querySelector('h1')?.textContent || documentNode.title || '').replace(/\s+/g, ' ').trim();
   const markdown = nodeToMarkdown(root, baseUrl).replace(/\n[ \t]+/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   const content = [title ? `# ${escapeMarkdown(title)}` : '', markdown].filter(Boolean).join('\n\n');
-  return { title, content };
+  const links = new Map<string, { text: string; url: string }>();
+  for (const anchor of documentNode.body.querySelectorAll('a[href]')) {
+    const href = anchor.getAttribute('href')?.trim();
+    if (!href || href.startsWith('#')) continue;
+    let url: URL;
+    try { url = new URL(href, baseUrl); } catch { continue; }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.href.length > 2048) continue;
+    url.hash = '';
+    if (!links.has(url.href)) {
+      links.set(url.href, { text: (anchor.textContent || anchor.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 100), url: url.href });
+    }
+    if (links.size >= 120) break;
+  }
+  return { title, content, links: [...links.values()] };
 }
 
 function finalize(response: NetworkResourceResponse, mode: NetworkResourceMode, transport: NetworkResourceResult['transport']): NetworkResourceResult {
@@ -157,9 +173,9 @@ function finalize(response: NetworkResourceResponse, mode: NetworkResourceMode, 
     const originalLength = response.content.length;
     return { ...response, mode, transport, text: response.content.slice(0, MAX_SOURCE_CHARS), truncated: originalLength > MAX_SOURCE_CHARS, originalLength };
   }
-  const readable = /html|xhtml/i.test(response.contentType) ? htmlToReadableMarkdown(response.content, response.finalUrl) : { title: '', content: response.content };
+  const readable = /html|xhtml/i.test(response.contentType) ? htmlToReadableMarkdown(response.content, response.finalUrl) : { title: '', content: response.content, links: undefined };
   const originalLength = readable.content.length;
-  return { ...response, mode, transport, title: readable.title, text: readable.content.slice(0, MAX_READABLE_CHARS), truncated: originalLength > MAX_READABLE_CHARS, originalLength };
+  return { ...response, mode, transport, title: readable.title, links: readable.links, text: readable.content.slice(0, MAX_READABLE_CHARS), truncated: originalLength > MAX_READABLE_CHARS, originalLength };
 }
 
 export async function fetchNetworkResource(urlValue: string, mode: NetworkResourceMode = 'readable', options: { timeoutMs?: number; allowServerFallback?: boolean; transferToken?: string } = {}) {

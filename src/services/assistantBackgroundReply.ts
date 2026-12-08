@@ -16,6 +16,7 @@ import { flushBufferedPersistenceWrites } from '../stores/storePersistenceScope'
 import { decideAssistantTaskRoute } from './assistantTeamIntent';
 import { readAuthSnapshot } from './authSnapshot';
 import { isCloudSyncEnabled } from './cloudSyncPreference';
+import { allowsAssistantSkill } from './assistantSkills';
 import { waitForMessageCloudConfirmation } from './messageCloudConfirmation';
 import { resolveChatAgentCapabilities } from './chatAgentCapabilities';
 import { assistantTeamFailureReply } from './assistantTeamProgress';
@@ -105,7 +106,12 @@ async function executeAssistantReplyUnlocked(task: WorkflowTask, signal: AbortSi
   if (committed) return { output: committed.id };
   const messages = allMessages.filter((message) => message.timestamp <= userMessage.timestamp);
   const settings = useSettingsStore.getState();
+  const { prepareAssistantToolTurn, runAssistantChatReplyFlow } = await import('./assistantChatFlow');
+  const shouldContinue = () => !signal.aborted && useChatStore.getState().chats.some((item) => item.id === chatId && item.deletedAt == null
+    && (!input.branchRegeneration || item.messageBranchState?.activeLeafNodeId === input.branchRegeneration.rewoundState.activeLeafNodeId));
+  const toolResult = await prepareAssistantToolTurn({ api: settings.api, aiProfiles: settings.aiProfiles, chat, currentMessages: messages, signal, shouldContinue });
   if (!input.branchRegeneration && !input.revisionOfNodeId && !input.selectedArtifactId
+    && !toolResult?.reply && !toolResult?.context
     && !userMessage.metadata?.attachments?.length && !userMessage.metadata?.assistantHtmlSubmission
     && resolveChatAgentCapabilities(chat).enabled
     && (readAuthSnapshot().mode !== 'cloud' || readAuthSnapshot().user?.agentEntitled === true)) {
@@ -113,7 +119,6 @@ async function executeAssistantReplyUnlocked(task: WorkflowTask, signal: AbortSi
     if (route.route === 'team') return { output: { route: 'team', userMessageId: userMessage.id, goal: route.goal,
       sourceBranch: captureTeamSourceBranch(chat) } };
   }
-  const { runAssistantChatReplyFlow } = await import('./assistantChatFlow');
   const result = await runAssistantChatReplyFlow({
     api: settings.api,
     aiProfiles: settings.aiProfiles,
@@ -128,8 +133,8 @@ async function executeAssistantReplyUnlocked(task: WorkflowTask, signal: AbortSi
     revisionOfNodeId: input.revisionOfNodeId,
     replySender: input.replySender,
     signal,
-    shouldContinue: () => !signal.aborted && useChatStore.getState().chats.some((item) => item.id === chatId && item.deletedAt == null
-      && (!input.branchRegeneration || item.messageBranchState?.activeLeafNodeId === input.branchRegeneration.rewoundState.activeLeafNodeId)),
+    shouldContinue,
+    toolTurn: { result: toolResult },
   });
   if (input.branchRegeneration && result) {
     const latestChat = useChatStore.getState().chats.find((item) => item.id === chatId);
@@ -401,7 +406,8 @@ export async function recoverAssistantBackgroundReplies() {
   if (recovered.length) publishRun();
   const routed = (await assistantRuntime.list()).filter((item) => item.run.status === 'completed' && isRoutedTeamReply(item));
   for (const item of routed) {
-    if (!useChatStore.getState().chats.some((chat) => chat.id === item.run.chatId && chat.type === 'assistant' && chat.deletedAt == null)) continue;
+    const chat = useChatStore.getState().chats.find((chat) => chat.id === item.run.chatId && chat.deletedAt == null);
+    if (!chat || !allowsAssistantSkill(chat, 'backgroundExecution') || !allowsAssistantSkill(chat, 'subAgents')) continue;
     const output = item.tasks[0]?.output;
     if (!output || typeof output !== 'object' || Array.isArray(output) || !('userMessageId' in output) || typeof output.userMessageId !== 'string') continue;
     const teamId = `team-${output.userMessageId}`;

@@ -573,7 +573,7 @@ function chatActionChoices(chats: GroupChat[], plan: LocalActionPlan): AppComman
   }));
 }
 
-function chatSearchSpeakerLabel(plan: LocalActionPlan, input: string) {
+function chatSearchSpeakerLabel(plan: LocalActionPlan) {
   return clean(plan.chatSearchSpeakerQuery);
 }
 
@@ -714,9 +714,9 @@ async function openExistingChat(plan: LocalActionPlan, context: AppCommandContex
   };
 }
 
-async function searchChats(plan: LocalActionPlan, context: AppCommandContext): Promise<AppCommandExecutionResult> {
+export async function searchChats(plan: LocalActionPlan, context: Pick<AppCommandContext, 'input'>): Promise<AppCommandExecutionResult> {
   const query = clean(plan.chatQuery || plan.groupTopic || plan.characterName || plan.title);
-  const speakerQuery = chatSearchSpeakerLabel(plan, context.input);
+  const speakerQuery = chatSearchSpeakerLabel(plan);
   const limit = normalizeChatSearchLimit(plan.chatSearchLimit);
   const offset = normalizeChatSearchOffset(plan.chatSearchOffset);
   const sortBy = normalizeChatSearchSortBy(plan, context.input);
@@ -1507,7 +1507,11 @@ async function createAssistantChat(plan: LocalActionPlan, context: AppCommandCon
   const auth = useAuthStore.getState();
   const agentAvailable = auth.authMode === 'cloud' && auth.user?.agentEntitled === true;
   const chat = await useChatStore.getState().addChat({
-    ...buildAssistantChatDraft({ agentAvailable, aiSearchAvailable: agentAvailable && auth.user?.aiSearchEntitled === true }),
+    ...buildAssistantChatDraft({
+      agentAvailable,
+      aiSearchAvailable: agentAvailable && auth.user?.aiSearchEntitled === true,
+      defaultPermissions: useSettingsStore.getState().assistantDefaultPermissions,
+    }),
     name: clean(plan.chatName || plan.title) || '新助手会话',
     topic: clean(plan.summary) || '通用助手聊天',
   });

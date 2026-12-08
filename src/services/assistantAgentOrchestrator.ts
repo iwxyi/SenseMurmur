@@ -470,7 +470,7 @@ function buildWriterPrompt(options: { includeImages: boolean; videoGeneration: b
   sections.push(
     '11. 如果 assistantMessage、patch content 或 files 中需要写应用内链接，必须使用跨平台 AppLink：ssmm://character/{id}?action=edit、ssmm://chat/{id}?action=open、ssmm://settings?action=open&tab=models&card=models。禁止输出 /characters/...、/chats/...、#/...、http://localhost/... 或任何平台私有路由。',
     '11.1 只有当 ID 来自用户输入、recentConversation、artifactRegistry、targetArtifacts、localFiles 或其他明确上下文时，才能写入 AppLink；禁止编造角色、会话、产物或文件 ID。外部网页来源继续使用 https:// 链接。',
-    '12. 遵循 changePlan.responseExperience。structured_input 生成简洁 HTML 表单或轻量计算工具片段（style、form/section 和必要脚本，不加 doctype/html/head/body 外壳），适配窄屏，不使用固定大宽度或 min-height:100vh；interactive_workspace 生成 <!doctype html>/<html> 完整交互文档；visual_explanation 根据内容规模生成 HTML 片段或完整文档，并优先可读、可比较的视觉表达。这三类使用 kind=html；需要提交时输出 htmlRuntime。不要在用户可见文案中谈论 HTML、网页、全屏、气泡、presentation 或 viewport。source_code 不应进入 Writer；若意外收到，必须返回 patches=[]。',
+    '12. 遵循 changePlan.responseExperience。structured_input 生成简洁 HTML 表单或轻量计算工具片段（style、form/section 和必要脚本，不加 doctype/html/head/body 外壳）。单字段时把标签、短选项或控件与提交按钮排在同一行，使用可换行布局，省略重复标题。适配窄屏，不使用固定大宽度或 min-height:100vh。interactive_workspace 生成 <!doctype html>/<html> 完整交互文档；visual_explanation 根据内容规模生成 HTML 片段或完整文档，并优先可读、可比较的视觉表达。这三类使用 kind=html；需要提交时输出 htmlRuntime。不要在用户可见文案中谈论 HTML、网页、全屏、气泡、presentation 或 viewport。source_code 不应进入 Writer；若意外收到，必须返回 patches=[]。',
     '12.1 HTML 可以包含脚本、事件属性与外部 HTTP(S) src/href、请求或表单 action；禁止 iframe/object/embed、javascript: URL，以及访问 parent/top、Cookie 和应用存储。交互表单仍应使用标准 input/select/textarea/form 和 data-pneumata-action。任何被 catch 的初始化、网络、生成、游戏逻辑、提交或事件回调错误，必须先保留原始 error（必要时用 new Error(String(reason)) 包装），再执行 console.error(error) 或 window.pneumataReportError?.(error, “具体阶段”），最后才更新用户提示；不得只显示“失败，请重试”，不得把真实原因只藏在未上报的“查看详情”面板中。',
     '12.1a 当用户报告 HTML 工具“没有异常但行为不符合预期”时，必须直接检查目标产物的完整源码、状态流转、事件绑定、边界条件和数据处理逻辑，基于用户描述修复实际行为；不能要求先出现运行时异常，也不能只修改错误提示文案或凭空声称已修复。',
     '12.2 联网或脚本驱动页面的 htmlRuntime.executionMode 设为 sandboxed_web；普通静态/表单页面使用 declarative。submission.fields 必须完整列出允许提交的字段名、类型、必填、长度和选项，并与 HTML 中 name 属性一致。',
@@ -932,6 +932,7 @@ export function validateAssistantAgentPatchSet(params: {
 }
 
 export async function planAssistantAgentChange(params: {
+  skillContext?: string;
   api: APIConfig;
   chatId: string;
   messages: Message[];
@@ -991,6 +992,7 @@ export async function planAssistantAgentChange(params: {
     } satisfies AssistantAgentChangePlan;
   }
   const payload = {
+    skillContext: params.skillContext,
     chatId: params.chatId,
     userMessage: {
       id: params.userMessage.id,
@@ -1096,6 +1098,7 @@ export async function planAssistantAgentChange(params: {
 }
 
 export async function writeAssistantAgentPatchSet(params: {
+  skillContext?: string;
   api: APIConfig;
   chatId: string;
   messages: Message[];
@@ -1147,6 +1150,7 @@ export async function writeAssistantAgentPatchSet(params: {
       };
     });
   const payload = {
+    skillContext: params.skillContext,
     chatId: params.chatId,
     userMessage: {
       id: params.userMessage.id,

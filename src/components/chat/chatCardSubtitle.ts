@@ -73,7 +73,8 @@ export function stripMarkdownForPreview(text: string) {
 function buildLatestMessagePreview(message: Message | null, members: AICharacter[], directMemberId?: string) {
   if (!message || message.isDeleted || message.type === 'system' || message.type === 'event') return '';
   const attachmentLabels = { image: '图片', audio: '音频', video: '视频', sticker: '表情', file: '文件' };
-  const attachment = [...(message.attachments || []), ...(message.metadata?.attachments || [])]
+  const legacyAttachments = (message as Message & { attachments?: NonNullable<Message['metadata']>['attachments'] }).attachments;
+  const attachment = [...(legacyAttachments || []), ...(message.metadata?.attachments || [])]
     .find((item) => item.status !== 'deleted' && Object.hasOwn(attachmentLabels, item.kind));
   let content = stripMarkdownForPreview(message.content || '');
   if (attachment) {

@@ -39,6 +39,7 @@ interface SettingsStore extends AppSettings {
   setCompanionship: (prefs: Partial<CompanionshipSettings>) => void;
   setChatMemory: (prefs: Partial<ChatMemorySettings>) => void;
   setChatReplyPreferences: (prefs: Partial<ChatReplyPreferences>) => void;
+  setAssistantDefaultPermissions: (permissions: AppSettings['assistantDefaultPermissions']) => void;
   setChatAppearance: (prefs: Partial<ChatAppearanceSettings>) => void;
   setAutoGenerateCharacterAvatar: (enabled: boolean) => void;
   setDeveloperUI: (prefs: Partial<DeveloperUIPrefs>) => void;
@@ -289,6 +290,7 @@ export function buildSettingsPayload(state: AppSettings) {
     companionship: state.companionship,
     chatMemory: state.chatMemory,
     chatReplyPreferences: state.chatReplyPreferences,
+    assistantDefaultPermissions: state.assistantDefaultPermissions,
     developerUI: state.developerUI,
     memoryUI: state.memoryUI,
     artifactAppearance: state.artifactAppearance,
@@ -349,6 +351,7 @@ function syncState(state: Partial<AppSettings> & { api?: APIConfig; aiProfiles?:
     },
     chatMemory: normalizeChatMemorySettings(state.chatMemory || DEFAULT_CHAT_MEMORY_SETTINGS),
     chatReplyPreferences: normalizeChatReplyPreferences(state.chatReplyPreferences),
+    assistantDefaultPermissions: state.assistantDefaultPermissions ?? {},
     developerUI,
     memoryUI: {
       showDeveloperMemory: developerModeAllowed && (state.developerUI?.showMemoryDebug ?? legacyShowMemoryDebug),
@@ -514,6 +517,7 @@ export const useSettingsStore = create<SettingsStore>()(
               },
               chatMemory: normalizeChatMemorySettings((settings as { chatMemory?: ChatMemorySettings }).chatMemory),
               chatReplyPreferences: normalizeChatReplyPreferences(settings.chatReplyPreferences),
+              assistantDefaultPermissions: settings.assistantDefaultPermissions ?? {},
               developerUI: settings.developerUI as DeveloperUIPrefs | undefined,
               memoryUI: settings.memoryUI as { showDeveloperMemory?: boolean } | undefined,
               chatDraftDefaults: {
@@ -755,6 +759,11 @@ export const useSettingsStore = create<SettingsStore>()(
           syncToServer(buildSettingsPayload(next), set);
           return next;
         });
+      },
+
+      setAssistantDefaultPermissions: (permissions) => {
+        set({ assistantDefaultPermissions: { ...permissions } });
+        syncToServer(buildSettingsPayload(get()), set);
       },
 
       setChatAppearance: (prefs) => {
@@ -1042,6 +1051,7 @@ export const useSettingsStore = create<SettingsStore>()(
         companionship: state.companionship,
         chatMemory: state.chatMemory,
         chatReplyPreferences: state.chatReplyPreferences,
+        assistantDefaultPermissions: state.assistantDefaultPermissions,
         developerUI: state.developerUI,
         memoryUI: state.memoryUI,
         chatDraftDefaults: state.chatDraftDefaults,

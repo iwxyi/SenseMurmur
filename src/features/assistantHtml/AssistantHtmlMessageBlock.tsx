@@ -18,14 +18,16 @@ function resolveInlineVersion(artifact: AssistantArtifactItem, ref: ArtifactRef)
   return attempt || referenced;
 }
 
-export default function AssistantHtmlMessageBlock({ artifactRef, onAutosave, onSubmit, onOpenFullscreen, onRequestRepair }: {
+export default function AssistantHtmlMessageBlock({ artifactRef, previewArtifact, onAutosave, onSubmit, onOpenFullscreen, onRequestRepair }: {
   artifactRef: ArtifactRef;
+  previewArtifact?: AssistantArtifactItem;
   onAutosave?: (input: AssistantHtmlInteractionPayload) => void | Promise<void>;
   onSubmit?: (input: AssistantHtmlInteractionPayload) => void | Promise<void>;
   onOpenFullscreen?: (artifactId: string) => void;
   onRequestRepair?: (error: AssistantHtmlRuntimeError) => void | Promise<void>;
 }) {
-  const artifact = useAssistantArtifactStore((state) => state.items.find((item) => item.id === artifactRef.id && item.deletedAt == null) || null);
+  const storedArtifact = useAssistantArtifactStore((state) => state.items.find((item) => item.id === artifactRef.id && item.deletedAt == null) || null);
+  const artifact = previewArtifact ?? storedArtifact;
   if (!artifact || artifact.kind !== 'html') return null;
   const version = resolveInlineVersion(artifact, artifactRef);
   const manifest = version?.htmlRuntime;

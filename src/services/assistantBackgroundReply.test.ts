@@ -13,7 +13,7 @@ import { projectActiveBranchMessages } from './messageBranching';
 const reply = vi.hoisted(() => vi.fn());
 const decideRoute = vi.hoisted(() => vi.fn());
 const runTeam = vi.hoisted(() => vi.fn());
-vi.mock('./assistantChatFlow', () => ({ runAssistantChatReplyFlow: reply }));
+vi.mock('./assistantChatFlow', () => ({ runAssistantChatReplyFlow: reply, prepareAssistantToolTurn: vi.fn() }));
 vi.mock('./assistantTeamIntent', () => ({ decideAssistantTaskRoute: decideRoute }));
 vi.mock('./agentTeamWorkflow', () => ({ runAgentTeam: runTeam }));
 

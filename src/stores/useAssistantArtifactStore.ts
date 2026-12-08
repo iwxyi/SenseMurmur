@@ -290,7 +290,7 @@ function scheduleArtifactLocalWorkspaceWrite(chatId: string, artifacts: Assistan
   if (!artifacts.length || typeof window === 'undefined') return;
   window.setTimeout(() => {
     const chat = useChatStore.getState().chats.find((item) => item.id === chatId);
-    if (!chat || chat.type !== 'assistant') return;
+    if (!chat || chat.type !== 'assistant' || chat.modeState.assistantSkillPermissions?.workspaceWrite !== true) return;
     const workspace = useLocalWorkspaceStore.getState();
     if (!workspace.getDefaultDirectory()) return;
     void Promise.allSettled(

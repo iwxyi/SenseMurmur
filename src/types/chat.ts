@@ -471,6 +471,7 @@ export interface SessionInputSurfaceDefinition {
   key: string;
   type: 'text' | 'form' | 'board' | 'hybrid';
   label?: string;
+  description?: string;
   actorId?: string;
   placeholder?: string;
   mode?: 'guide' | 'speakAs' | 'memberSpeak';
@@ -688,6 +689,7 @@ export interface OpenChatModeState {
     webSearchUserDisabled?: boolean;
     updatedAt?: number;
   };
+  assistantSkillPermissions?: import('../services/assistantSkills').AssistantSkillPermissions;
   agentCapabilities?: {
     enabled?: boolean;
     chatArtifactRead?: boolean;

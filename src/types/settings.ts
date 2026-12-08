@@ -966,6 +966,7 @@ export interface AppSettings {
   companionship: CompanionshipSettings;
   chatMemory: ChatMemorySettings;
   chatReplyPreferences: ChatReplyPreferences;
+  assistantDefaultPermissions: import('../services/assistantSkills').AssistantSkillPermissions;
   developerUI: DeveloperUIPrefs;
   chatDraftDefaults: ChatDraftDefaults;
   customBubbleStyles: BubbleStyleDefinition[];
@@ -1224,6 +1225,7 @@ export const DEFAULT_SETTINGS: AppSettingsWithMemory = {
   companionship: DEFAULT_COMPANIONSHIP_SETTINGS,
   chatMemory: DEFAULT_CHAT_MEMORY_SETTINGS,
   chatReplyPreferences: DEFAULT_CHAT_REPLY_PREFERENCES,
+  assistantDefaultPermissions: {},
   developerUI: DEFAULT_DEVELOPER_UI_PREFS,
   chatDraftDefaults: DEFAULT_CHAT_DRAFT_DEFAULTS,
   customBubbleStyles: [],

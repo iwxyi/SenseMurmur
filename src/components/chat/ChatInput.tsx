@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ChangeEvent, type DragEvent, type ReactNode, type Ref } from 'react';
-import { Box, IconButton, Chip, CircularProgress, Tooltip, Alert } from '@mui/material';
+import { Box, ButtonBase, IconButton, Chip, CircularProgress, Tooltip, Alert, Paper, Typography } from '@mui/material';
 import SendIcon from '@mui/icons-material/Send';
 import StopRoundedIcon from '@mui/icons-material/StopRounded';
 import CloseIcon from '@mui/icons-material/Close';
 import ImageIcon from '@mui/icons-material/ImageOutlined';
 import AttachFileIcon from '@mui/icons-material/AttachFile';
+import { composerGlass } from './composerGlass';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../stores/useUIStore';
@@ -28,7 +29,14 @@ export interface ChatInputHandle {
   insertMention: (character: AICharacter) => boolean;
 }
 
+export interface ChatSlashCommand {
+  name: string;
+  description: string;
+  runOnSelect?: boolean;
+}
+
 interface ChatInputProps {
+  slashCommands?: ChatSlashCommand[];
   inputHandleRef?: Ref<ChatInputHandle>;
   mentionCharacters?: AICharacter[];
   draftKey?: string;
@@ -93,7 +101,7 @@ function buildAttachmentId() {
   return `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export default function ChatInput({ inputHandleRef, mentionCharacters = [], draftKey, mode, characterName, onSend, onClose, placeholderOverride, isStoryRoom = false, sendingLabel, hideSpeakAsChip, onSendError, onOpenPanel, onDraftActivity, inputCapabilities, inputCapabilityWarning, autoFocus, topContent, injectedAttachments, onInjectedAttachmentsConsumed, isReplyPending = false, onStopReply, disabled = false, disabledReason, composerState }: ChatInputProps) {
+export default function ChatInput({ slashCommands, inputHandleRef, mentionCharacters = [], draftKey, mode, characterName, onSend, onClose, placeholderOverride, isStoryRoom = false, sendingLabel, hideSpeakAsChip, onSendError, onOpenPanel, onDraftActivity, inputCapabilities, inputCapabilityWarning, autoFocus, topContent, injectedAttachments, onInjectedAttachmentsConsumed, isReplyPending = false, onStopReply, disabled = false, disabledReason, composerState }: ChatInputProps) {
   const [text, setText] = useState(() => readComposerDraft(draftKey).text);
   const [mentions, setMentions] = useState<CharacterMention[]>(() => readComposerDraft(draftKey).mentions);
   const [attachments, setAttachments] = useState<MessageAttachment[]>(() => readComposerDraft(draftKey).attachments);
@@ -101,6 +109,13 @@ export default function ChatInput({ inputHandleRef, mentionCharacters = [], draf
   useEffect(() => { draftRef.current = { text, mentions, attachments }; }, [text, mentions, attachments]);
   const [isSending, setIsSending] = useState(false);
   const [inputFocused, setInputFocused] = useState(false);
+  const [dismissedSlash, setDismissedSlash] = useState('');
+  const [slashIndex, setSlashIndex] = useState(0);
+  const slashQuery = /^\/([a-z0-9-]*)$/i.exec(text)?.[1]?.toLowerCase();
+  const slashMatches = inputFocused && !disabled && slashQuery !== undefined && dismissedSlash !== text
+    ? (slashCommands?.filter((command) => command.name.startsWith(slashQuery)) ?? [])
+    : [];
+  const selectedSlash = Math.min(slashIndex, slashMatches.length - 1);
   const [isImageDragActive, setIsImageDragActive] = useState(false);
   const { t } = useTranslation();
   const { setRightPanelGestureOffset, setRightPanelGestureDragging } = useUIStore(useShallow((state) => ({
@@ -225,8 +240,8 @@ export default function ChatInput({ inputHandleRef, mentionCharacters = [], draf
     onError: (message) => onSendError?.(message),
   });
 
-  const handleSend = async () => {
-    const { content, mentions: outgoingMentions } = trimMentionDraft(text, mentions);
+  const handleSend = async (commandText?: string) => {
+    const { content, mentions: outgoingMentions } = trimMentionDraft(commandText ?? text, commandText === undefined ? mentions : []);
     const outgoingAttachments = attachments;
     if (effectiveDisabled || (!content && outgoingAttachments.length === 0) || isSending || effectivePending) return;
     setIsSending(true);
@@ -257,7 +272,29 @@ export default function ChatInput({ inputHandleRef, mentionCharacters = [], draf
     }
   };
 
+  const selectSlash = (command: ChatSlashCommand) => {
+    if (command.runOnSelect && !attachments.length && !effectiveDisabled && !isSending && !effectivePending) {
+      void handleSend(`/${command.name}`);
+      return;
+    }
+    const value = `/${command.name} `;
+    pendingInsertionCaretRef.current = value.length;
+    setText(value);
+    setMentions([]);
+    setDismissedSlash('');
+    publishDraftActivity(value, true);
+    textInputRef.current?.focus();
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return;
+    if (slashMatches.length && ['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(e.key) && !e.shiftKey) {
+      e.preventDefault();
+      if (e.key === 'Escape') setDismissedSlash(text);
+      else if (e.key === 'Enter' || e.key === 'Tab') selectSlash(slashMatches[selectedSlash]!);
+      else setSlashIndex((selectedSlash + (e.key === 'ArrowDown' ? 1 : slashMatches.length - 1)) % slashMatches.length);
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       void handleSend();
@@ -537,6 +574,28 @@ export default function ChatInput({ inputHandleRef, mentionCharacters = [], draf
         },
       }}
     >
+      {slashMatches.length > 0 && (
+        <Paper role="listbox" aria-label="Agent 命令和技能" elevation={0} sx={{
+          ...composerGlass, backgroundImage: 'none',
+          position: 'absolute', bottom: 'calc(100% - 4px)', left: '50%', transform: 'translateX(-50%)',
+          width: 'min(440px, calc(100% - 24px))', maxHeight: 220, overflowY: 'auto', '&&': { zIndex: 4 }, py: 0.5,
+        }}>
+          {slashMatches.map((command, index) => (
+            <ButtonBase key={command.name} role="option" tabIndex={-1} aria-selected={index === selectedSlash}
+              ref={(element) => { if (element && index === selectedSlash) element.scrollIntoView({ block: 'nearest' }); }}
+              onMouseDown={(event) => event.preventDefault()} onClick={() => selectSlash(command)}
+              sx={{
+                display: 'grid', gridTemplateColumns: 'minmax(0, max-content) minmax(0, 1fr)',
+                width: '100%', minHeight: 36, px: 2, py: 0.75, gap: 1.5, textAlign: 'left',
+                '&:hover': { bgcolor: 'action.hover' },
+                '&[aria-selected="true"]': { bgcolor: 'action.selected' },
+              }}>
+              <Typography variant="body2" noWrap>/{command.name}</Typography>
+              <Typography variant="caption" color="text.secondary" noWrap>{command.description}</Typography>
+            </ButtonBase>
+          ))}
+        </Paper>
+      )}
       <Box
         onDragEnter={handleImageDragEnter}
         onDragOver={handleImageDragOver}
@@ -547,18 +606,11 @@ export default function ChatInput({ inputHandleRef, mentionCharacters = [], draf
           maxWidth: 760,
           mx: 'auto',
           p: attachments.length || inputCapabilityWarning ? { xs: 0.85, sm: 1 } : { xs: 0.65, sm: 0.75 },
-          borderRadius: 3,
-          border: '1px solid',
-          borderColor: (theme) => theme.palette.mode === 'light' ? 'rgba(15,23,42,0.10)' : 'rgba(226,232,240,0.12)',
+          ...composerGlass,
           bgcolor: (theme) => {
             if (isSending) return theme.palette.mode === 'light' ? 'rgba(255,255,255,0.70)' : 'rgba(20,22,30,0.54)';
-            return theme.palette.mode === 'light' ? 'rgba(255,255,255,0.64)' : 'rgba(13,15,22,0.50)';
+            return composerGlass.bgcolor(theme);
           },
-          backdropFilter: (theme) => theme.palette.mode === 'light' ? 'blur(24px) saturate(1.10)' : 'blur(22px) saturate(1.04)',
-          WebkitBackdropFilter: (theme) => theme.palette.mode === 'light' ? 'blur(24px) saturate(1.10)' : 'blur(22px) saturate(1.04)',
-          boxShadow: (theme) => theme.palette.mode === 'light'
-            ? '0 18px 42px rgba(15,23,42,0.12), 0 1px 0 rgba(255,255,255,0.72) inset'
-            : '0 18px 44px rgba(0,0,0,0.30), 0 1px 0 rgba(255,255,255,0.10) inset',
           outline: isImageDragActive ? '1px solid' : '1px solid transparent',
           outlineColor: isImageDragActive ? 'primary.main' : 'transparent',
           outlineOffset: 3,
@@ -692,6 +744,8 @@ export default function ChatInput({ inputHandleRef, mentionCharacters = [], draf
           placeholder={placeholder}
           value={text}
           onChange={(value, nextMentions) => {
+            setDismissedSlash('');
+            setSlashIndex(0);
             setText(value);
             setMentions(nextMentions);
             publishDraftActivity(value, inputFocused);

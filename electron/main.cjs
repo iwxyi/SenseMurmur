@@ -1,4 +1,5 @@
-const { app, BrowserWindow, protocol, shell, ipcMain } = require('electron');
+const { app, BrowserWindow, protocol, shell, ipcMain, safeStorage, dialog } = require('electron');
+const { registerMcpIpc } = require('./mcp.cjs');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -206,6 +207,13 @@ async function createWindow() {
 
 app.whenReady().then(async () => {
   registerIpcHandlers();
+  registerMcpIpc({ app, ipcMain, safeStorage, dialog, BrowserWindow, isTrusted(event) {
+    if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return false;
+    const url = new URL(event.senderFrame.url);
+    const dev = getDevServerUrl();
+    return (url.protocol === 'app:' && url.hostname === APP_HOST) ||
+      Boolean(dev && url.origin === new URL(dev).origin);
+  } });
   await registerAppProtocol();
   await createWindow();
 

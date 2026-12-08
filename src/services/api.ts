@@ -885,7 +885,7 @@ class ApiClient {
     return this.request<AlapiDoutuResponse>('POST', '/alapi/doutu', { keyword, chatId: options?.chatId, messageId: options?.messageId });
   }
 
-  async searchChatRecords(query: string, options?: { limit?: number; offset?: number; chatTypePreference?: 'group' | 'direct' | 'assistant' | 'any'; sortBy?: 'relevance' | 'time_desc' | 'time_asc'; speakerQuery?: string }) {
+  async searchChatRecords(query: string, options?: { limit?: number; offset?: number; chatTypePreference?: 'group' | 'direct' | 'assistant' | 'any'; sortBy?: 'relevance' | 'time_desc' | 'time_asc'; speakerQuery?: string; excludeChatId?: string; signal?: AbortSignal }) {
     return this.request<ChatRecordSearchResponse>('POST', '/search/chats', {
       query,
       limit: options?.limit,
@@ -893,7 +893,8 @@ class ApiClient {
       chatTypePreference: options?.chatTypePreference,
       sortBy: options?.sortBy,
       speakerQuery: options?.speakerQuery,
-    });
+      excludeChatId: options?.excludeChatId,
+    }, { signal: options?.signal });
   }
 
   async createLocalCaptchaChallenge() {

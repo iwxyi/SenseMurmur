@@ -1,14 +1,20 @@
 import { lazy, Suspense, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useLayoutHeaderActions } from '../components/layout/AppLayoutContext';
 import {
-  Alert, Box, Typography, Button, Dialog, DialogTitle, DialogContent, DialogActions, IconButton, Menu, MenuItem, TextField, Collapse, Slider,
+  Alert, Box, Typography, Button, Dialog, DialogTitle, DialogContent, DialogActions, IconButton, Menu, MenuItem, TextField, Collapse, Slider, Switch, Tooltip,
 } from '@mui/material';
+import { assistantSkillPermissions, isAssistantSkillPermissionAvailable, resolveAssistantSkillPermissions, type AssistantSkillPermission, type AssistantSkillPermissions } from '../services/assistantSkills';
 import DeleteIcon from '@mui/icons-material/Delete';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
 import SaveIcon from '@mui/icons-material/Save';
 import ForumIcon from '@mui/icons-material/Forum';
 import MoreVertIcon from '@mui/icons-material/MoreVert';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
+import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
+import AssistantSkillsSection from '../components/settings/AssistantSkillsSection';
+import AssistantMcpSection from '../components/settings/AssistantMcpSection';
+import { useLocalWorkspaceStore } from '../stores/useLocalWorkspaceStore';
+import { isWebDirectoryPickerSupported } from '../services/localWorkspaceService';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
@@ -247,7 +253,6 @@ export default function CreateChatPage() {
   const isLoggedIn = useAuthStore((state) => state.isLoggedIn);
   const authMode = useAuthStore((state) => state.authMode);
   const currentUser = useAuthStore((state) => state.user);
-  const marketUploadEntitled = currentUser?.marketUploadEntitled === true;
   const [memberDialogOpen, setMemberDialogOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [clearMessagesConfirmOpen, setClearMessagesConfirmOpen] = useState(false);
@@ -260,6 +265,7 @@ export default function CreateChatPage() {
   const [tabTransitionDirection, setTabTransitionDirection] = useState<-1 | 1>(1);
 
   const editingChat = id ? chats.find((chat) => chat.id === id) : null;
+  const marketUploadEntitled = editingChat?.type !== 'assistant' && currentUser?.marketUploadEntitled === true;
 
   const [name, setName] = useState('');
   const [topic, setTopic] = useState('');
@@ -324,6 +330,18 @@ export default function CreateChatPage() {
   const styleOverriddenRef = useRef(false);
 
   const isAssistantEditing = editingChat?.type === 'assistant';
+  const [skillPermissions, setSkillPermissions] = useState<AssistantSkillPermissions>({});
+  const assistantPermissionsTab = 1;
+  const [permissionSettings, setPermissionSettings] = useState<'skills' | 'mcp' | 'workspace' | null>(null);
+  const assistantManagementTab = 2;
+  useEffect(() => {
+    setSkillPermissions({});
+  }, [id]);
+  useEffect(() => {
+    if (isAssistantEditing && new URLSearchParams(location.search).get('tab') === 'permissions') {
+      setConfigTab(assistantPermissionsTab);
+    }
+  }, [isAssistantEditing, location.search, assistantPermissionsTab]);
   const showRuntimeTab = Boolean(editingChat) && !isAssistantEditing;
   const isZh = i18n.language.startsWith('zh');
   const gameplayTabIndex = 1;
@@ -1218,6 +1236,7 @@ export default function CreateChatPage() {
       [
         ...(showGameplayTab ? [gameplayTabIndex] : []),
         0,
+        ...(isAssistantEditing ? [assistantPermissionsTab, assistantManagementTab] : []),
         ...(showManagementTab ? [managementTabIndex] : []),
         ...(showRuntimeTab ? [runtimeTabIndex] : []),
         ...(showDirectorTab ? [directorTabIndex] : []),
@@ -1345,6 +1364,7 @@ export default function CreateChatPage() {
 
   useEffect(() => {
     const availableTabs = [0]
+      .concat(isAssistantEditing ? [assistantPermissionsTab, assistantManagementTab] : [])
       .concat(showGameplayTab ? [gameplayTabIndex] : [])
       .concat(showManagementTab ? [managementTabIndex] : [])
       .concat(showRuntimeTab ? [runtimeTabIndex] : [])
@@ -1354,7 +1374,7 @@ export default function CreateChatPage() {
         setConfigTab(availableTabs[0] || 0);
       }
     });
-  }, [configTab, directorTabIndex, gameplayTabIndex, managementTabIndex, runtimeTabIndex, showDirectorTab, showGameplayTab, showManagementTab, showRuntimeTab]);
+  }, [configTab, directorTabIndex, gameplayTabIndex, managementTabIndex, runtimeTabIndex, showDirectorTab, showGameplayTab, showManagementTab, showRuntimeTab, isAssistantEditing, assistantPermissionsTab, assistantManagementTab]);
 
   const desktopHeaderActions = null;
   void desktopHeaderActions;
@@ -1500,6 +1520,7 @@ export default function CreateChatPage() {
           name: nextName,
           modeState: {
             ...editingChat.modeState,
+            assistantSkillPermissions: { ...editingChat.modeState.assistantSkillPermissions, ...skillPermissions },
             assistantTitle: nextName !== editingChat.name.trim()
               ? { source: 'user', updatedAt: Date.now() }
               : editingChat.modeState.assistantTitle,
@@ -1670,7 +1691,7 @@ export default function CreateChatPage() {
   };
 
   return (
-    <Box sx={{ p: 3, pt: { xs: 1, sm: 1, md: 3 }, pb: { xs: 18, sm: 14, md: 10 }, maxWidth: 860, mx: 'auto' }}>
+    <Box sx={{ width: '100%', maxWidth: 860, boxSizing: 'border-box', mx: 'auto', p: 3, pt: { xs: 1, sm: 1, md: 3 }, pb: { xs: 18, sm: 14, md: 10 } }}>
       <Box sx={{ display: 'flex', flexDirection: 'column', gap: { xs: 1.5, sm: 2 } }}>
         {chatEntitlementUnavailable ? (
           <Alert severity="warning">
@@ -1681,7 +1702,7 @@ export default function CreateChatPage() {
             {isZh ? `聊天数量已达当前会员上限（${chats.filter((chat) => !chat.deletedAt).length}/${maxChats}），升级会员后可创建更多聊天。` : `Chat limit reached (${chats.filter((chat) => !chat.deletedAt).length}/${maxChats}). Upgrade membership to create more chats.`}
           </Alert>
         ) : null}
-        {!isAssistantEditing ? <Box
+        <Box
           sx={{ ...buildFloatingTabContainerSx(), mb: 0 }}
         >
           <FloatingSegmentedTabs
@@ -1691,12 +1712,16 @@ export default function CreateChatPage() {
             items={[
               ...(showGameplayTab ? [{ value: gameplayTabIndex, label: i18n.language.startsWith('zh') ? '玩法' : 'Gameplay' }] : []),
               { value: 0, label: i18n.language.startsWith('zh') ? '设定' : 'Config' },
+              ...(isAssistantEditing ? [
+                { value: assistantPermissionsTab, label: isZh ? '能力与权限' : 'Capabilities and permissions' },
+                { value: assistantManagementTab, label: isZh ? '管理' : 'Management' },
+              ] : []),
               ...(showManagementTab ? [{ value: managementTabIndex, label: i18n.language.startsWith('zh') ? '管理' : 'Management' }] : []),
               ...(showRuntimeTab ? [{ value: runtimeTabIndex, label: i18n.language.startsWith('zh') ? '记忆' : 'Memory' }] : []),
               ...(showDirectorTab ? [{ value: directorTabIndex, label: i18n.language.startsWith('zh') ? '导演控制' : 'Director' }] : []),
             ]}
           />
-        </Box> : null}
+        </Box>
 
         <AnimatedTabContent
           value={configTab}
@@ -1824,7 +1849,78 @@ export default function CreateChatPage() {
               </SurfaceCard>
               ) : null}
             />
-            {editingChat ? (
+            </>
+          ) : null}
+
+          {isAssistantEditing && configTab === assistantPermissionsTab ? (
+            <Box sx={{ display: 'grid', gap: 1.5 }}>
+              {([
+                { title: isZh ? '联网与文件' : 'Network and files', permissions: ['network', 'attachments', 'artifacts', 'workspaceRead', 'workspaceWrite', 'workspaceOverwrite', 'workspaceDelete'] },
+                { title: isZh ? '技能' : 'Skills', permissions: ['read', 'write', 'skillImport', 'delete', 'scripts'] },
+                { title: isZh ? '会话与协作' : 'Conversations and collaboration', permissions: ['crossChatSearch', 'subAgents', 'backgroundExecution'] },
+                { title: isZh ? '外部操作' : 'External actions', permissions: ['externalData', 'externalWrite'] },
+                { title: 'MCP', permissions: ['mcp', 'mcpRead', 'mcpCreate', 'mcpUpdate', 'mcpDelete'] },
+                { title: isZh ? '系统能力' : 'System capabilities', permissions: ['environmentVariables', 'commandExecution'] },
+              ] satisfies Array<{ title: string; permissions: AssistantSkillPermission[] }>).map(({ title, permissions }) => (
+                <SurfaceCard key={title}>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 0.5 }}>{title}</Typography>
+                  {permissions.map((permission) => {
+                    const label = assistantSkillPermissions[permission][isZh ? 'label' : 'labelEn'];
+                    const available = isAssistantSkillPermissionAvailable(permission);
+                    const settings = permission === 'read' ? 'skills'
+                      : permission === 'mcp' ? 'mcp'
+                        : permission === 'workspaceRead' ? 'workspace' : null;
+                    const settingsLabel = isZh ? `${label}设置` : `Configure ${label}`;
+                    return (
+                      <Box key={permission} sx={{ display: 'flex', alignItems: 'center', gap: 1, minHeight: 40 }}>
+                        <Typography component="label" htmlFor={`agent-permission-${permission}`}
+                          color={available ? 'text.primary' : 'text.disabled'} sx={{ flex: 1, minWidth: 0 }}>
+                          {label}
+                        </Typography>
+                        {settings ? (
+                          <Tooltip title={settingsLabel}>
+                            <IconButton size="small" aria-label={settingsLabel} onClick={() => setPermissionSettings(settings)}>
+                              <SettingsOutlinedIcon fontSize="small" />
+                            </IconButton>
+                          </Tooltip>
+                        ) : null}
+                        <Switch id={`agent-permission-${permission}`} size="small" disabled={!available}
+                          sx={{ flexShrink: 0 }}
+                          checked={skillPermissions[permission] ?? editingChat.modeState.assistantSkillPermissions?.[permission] ?? assistantSkillPermissions[permission].defaultValue}
+                          onChange={(_, checked) => setSkillPermissions((previous) => ({ ...previous, [permission]: checked }))} />
+                      </Box>
+                    );
+                  })}
+                </SurfaceCard>
+              ))}
+              <SurfaceCard>
+                <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 0.5 }}>
+                  {isZh ? '会话工具' : 'Conversation tools'}
+                </Typography>
+                {(isZh ? ['压缩会话', '切换模型', '预览会话产物'] : ['Compact conversation', 'Switch model', 'Preview artifacts']).map((label) => (
+                  <Typography key={label} variant="body2" sx={{ py: 0.75 }}>{label}</Typography>
+                ))}
+              </SurfaceCard>
+              <Box sx={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 1 }}>
+                <Button variant="outlined" onClick={() => {
+                  useSettingsStore.getState().setAssistantDefaultPermissions(resolveAssistantSkillPermissions({
+                    ...editingChat.modeState.assistantSkillPermissions,
+                    ...skillPermissions,
+                  }));
+                  setSnackbar({ open: true, severity: 'success', message: isZh ? '已设为新 Agent 会话的默认权限' : 'Defaults set for new Agent chats' });
+                }}>
+                  {isZh ? '设为默认权限' : 'Set as defaults'}
+                </Button>
+                <Button variant="outlined" onClick={() => {
+                  setSkillPermissions(resolveAssistantSkillPermissions(useSettingsStore.getState().assistantDefaultPermissions));
+                }}>
+                  {isZh ? '恢复默认权限' : 'Restore defaults'}
+                </Button>
+              </Box>
+            </Box>
+          ) : null}
+
+          {editingChat && configTab === (isAssistantEditing ? assistantManagementTab : 0) ? (
               <SurfaceCard sx={{ mt: 2, mb: 2, borderColor: 'error.light', bgcolor: 'rgba(211, 47, 47, 0.04)' }}>
                 <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1, color: 'error.main' }}>
                   {isZh ? '危险操作' : 'Danger zone'}
@@ -1841,8 +1937,6 @@ export default function CreateChatPage() {
                   </Button> : null}
                 </Box>
               </SurfaceCard>
-            ) : null}
-            </>
           ) : null}
 
         {showGameplayTab && configTab === gameplayTabIndex ? (
@@ -2157,6 +2251,20 @@ export default function CreateChatPage() {
           />
         </>
       ) : null}
+      <Dialog open={isAssistantEditing && permissionSettings !== null} onClose={() => setPermissionSettings(null)}
+        aria-labelledby="agent-permission-settings-title" fullWidth maxWidth="sm">
+        <DialogTitle id="agent-permission-settings-title">
+          {permissionSettings === 'skills' ? (isZh ? '技能设置' : 'Skill settings')
+            : permissionSettings === 'mcp' ? (isZh ? 'MCP 设置' : 'MCP settings')
+              : (isZh ? '工作区设置' : 'Workspace settings')}
+        </DialogTitle>
+        <DialogContent dividers>
+          {permissionSettings === 'skills' ? <AssistantSkillsSection isZh={isZh} /> : null}
+          {permissionSettings === 'mcp' ? <AssistantMcpSection isZh={isZh} /> : null}
+          {permissionSettings === 'workspace' ? <AgentWorkspaceSettings isZh={isZh} /> : null}
+        </DialogContent>
+        <DialogActions><Button onClick={() => setPermissionSettings(null)}>{isZh ? '关闭' : 'Close'}</Button></DialogActions>
+      </Dialog>
       <Dialog open={Boolean(groupVisualDialog)} onClose={() => setGroupVisualDialog(null)} fullWidth maxWidth="sm">
         <DialogTitle>{groupVisualDialog?.kind === 'avatar' ? '生成群头像' : '生成聊天背景'}</DialogTitle>
         <DialogContent>
@@ -2167,6 +2275,44 @@ export default function CreateChatPage() {
         </DialogContent>
         <DialogActions><Button onClick={() => setGroupVisualDialog(null)}>取消</Button><Button variant="contained" onClick={queueGroupVisualFromDialog}>加入队列</Button></DialogActions>
       </Dialog>
+    </Box>
+  );
+}
+
+function AgentWorkspaceSettings({ isZh }: { isZh: boolean }) {
+  const { directories, defaultDirectoryId, setDefaultDirectory, addDirectory } = useLocalWorkspaceStore(useShallow((state) => ({
+    directories: state.directories,
+    defaultDirectoryId: state.defaultDirectoryId,
+    setDefaultDirectory: state.setDefaultDirectory,
+    addDirectory: state.addDirectory,
+  })));
+  const [adding, setAdding] = useState(false);
+  const [error, setError] = useState('');
+  const add = async () => {
+    setAdding(true);
+    setError('');
+    try {
+      await addDirectory();
+    } catch (cause) {
+      if (!(cause instanceof DOMException && cause.name === 'AbortError')) {
+        setError(isZh ? '无法授权目录' : 'Could not authorize the folder');
+      }
+    } finally {
+      setAdding(false);
+    }
+  };
+  return (
+    <Box sx={{ display: 'grid', gap: 1.5 }}>
+      {error ? <Alert severity="error">{error}</Alert> : null}
+      <TextField select fullWidth size="small" label={isZh ? '默认保存位置' : 'Default save location'}
+        slotProps={{ select: { native: true }, inputLabel: { shrink: true } }}
+        value={defaultDirectoryId ?? ''} onChange={(event) => setDefaultDirectory(event.target.value || null)}>
+        <option value="">{isZh ? '会话内部存储' : 'Conversation storage'}</option>
+        {directories.map((directory) => <option key={directory.id} value={directory.id}>{directory.name}</option>)}
+      </TextField>
+      <Button variant="outlined" sx={{ justifySelf: 'start' }} disabled={adding || !isWebDirectoryPickerSupported()} onClick={() => void add()}>
+        {isZh ? '授权目录' : 'Authorize folder'}
+      </Button>
     </Box>
   );
 }

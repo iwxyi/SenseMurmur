@@ -1,5 +1,11 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useState, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
 import { Box, IconButton, Button, Typography, Switch, Stack, TextField, Chip, Alert, Dialog, DialogTitle, DialogContent, DialogActions, Slider, FormControl, InputLabel, Select, MenuItem, Divider, FormControlLabel, Checkbox, CircularProgress, Tooltip, Collapse } from '@mui/material';
+import { allowsAssistantSkill, assistantBuiltinCommands, assistantSkillPermissions, isAssistantSkillActive, isAssistantSkillsEnabled, listAssistantSkills, requiredWorkspaceMutationPermissions, skillLibraryEvent } from '../services/assistantSkills';
+import { useAssistantPermissionRequests } from '../services/assistantPermissionRequest';
+import { buildSettingsPath } from '../routes/settingsRoute';
+import { downloadChatFile } from '../services/chatFileTransfer';
+import RichMarkdownText from '../components/common/RichMarkdownText';
+import { assistantSkillOwner } from '../services/assistantSkillTurn';
 import PageSection from '../components/common/PageSection';
 import AppSnackbar from '../components/common/AppSnackbar';
 import LoadingState from '../components/common/LoadingState';
@@ -28,7 +34,7 @@ import { type DriverMessageCommitResult, type GroupChat, type MessageBranchState
 import MessageList, { type MessageListScrollPosition, type MessageListScrollRequest } from '../components/chat/MessageList';
 import type { NarrativeStoryChoiceOption } from '../components/chat/messageBubblePresentation';
 import SessionComposerHost from '../components/session/SessionComposerHost';
-import type { ChatInputHandle } from '../components/chat/ChatInput';
+import type { ChatInputHandle, ChatSlashCommand } from '../components/chat/ChatInput';
 import RightPanel from '../components/layout/RightPanel';
 import GlassHeader from '../components/layout/GlassHeader';
 import { buildRuntimeEventMessageContent, normalizeRuntimeEvent } from '../services/runtimeEventFactory';
@@ -85,6 +91,9 @@ import { isAssistantArtifactCloudSyncEnabled, setAssistantArtifactCloudSyncEnabl
 import { hasRoomCapability } from '../services/capabilityRuntime';
 import { useAssistantArtifactStore } from '../stores/useAssistantArtifactStore';
 import type { AssistantHtmlInteractionPayload, AssistantHtmlRuntimeError } from '../features/assistantHtml/AssistantHtmlFrame';
+import AssistantHtmlMessageBlock from '../features/assistantHtml/AssistantHtmlMessageBlock';
+import { normalizeAssistantHtmlRuntime } from '../features/assistantHtml/assistantHtmlValidation';
+import type { AssistantArtifactItem } from '../types/assistantArtifact';
 import { formatAssistantHtmlSubmission } from '../features/assistantHtml/assistantHtmlSubmission';
 import { readAssistantAgentDefaultEnabled, writeAssistantAgentDefaultEnabled } from '../services/assistantAgentPreference';
 import { isChatBlockedByMissingRequiredCharacters } from '../services/chatAvailability';
@@ -800,8 +809,73 @@ function cloneMessageImagesForComposer(message: Message, attachments: MessageAtt
     }));
 }
 
+const previewOptions = ['简洁', '标准', '详细'].map((label) => ({ value: label, label }));
+const previewSelect = { key: 'style', type: 'single_select' as const, label: '输出风格', required: true, options: previewOptions };
+const formPreviews = {
+  'test-combo': {
+    type: 'form', label: '混合表单预览', fields: [
+      { key: 'title', type: 'text', label: '标题', required: true },
+      { key: 'count', type: 'number', label: '数量' },
+      { key: 'notes', type: 'textarea', label: '说明' },
+      previewSelect,
+    ],
+  },
+  'test-select': { type: 'form', label: '单选预览', fields: [previewSelect] },
+  'test-dropdown': { type: 'form', label: '下拉框预览', fields: [{
+    ...previewSelect,
+    key: 'language',
+    label: '语言',
+    options: ['中文', 'English', '日本語', '한국어', 'Español'].map((label) => ({ value: label, label })),
+  }] },
+  'test-choice': { type: 'form', label: '即时选项预览', fields: [previewSelect] },
+  'test-multi': { type: 'form', label: '多选预览', fields: [{
+    key: 'formats', type: 'multi_select', label: '输出格式', required: true,
+    options: ['Markdown', 'PDF', 'Word'].map((label) => ({ value: label, label })),
+  }] },
+} satisfies Record<string, Omit<import('../types/chat').SessionInputSurfaceDefinition, 'key'>>;
+
+const htmlPreviewCommands = [
+  { name: 'test-html-small', description: '消息内 HTML 表单' },
+  { name: 'test-html-large', description: '全屏 HTML 表单' },
+];
+
+function buildHtmlFormPreview(chatId: string, large: boolean, timestamp: number): AssistantArtifactItem {
+  const title = large ? '完整表单预览' : '快速反馈';
+  const id = `html-preview-${timestamp}`;
+  const versionId = `${id}-version`;
+  const formStyle = large ? 'display:grid;gap:12px;max-width:38rem;margin:auto;padding:16px'
+    : 'display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:auto;padding:12px';
+  const form = '<form style="' + formStyle + '">'
+    + '<label>标题 <input name="title" required maxlength="80"></label>'
+    + (large ? '<label>说明 <textarea name="notes" rows="5"></textarea></label><label>数量 <input name="count" type="number" min="1"></label>' : '')
+    + '<button type="submit">提交</button></form>';
+  const content = large ? '<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>完整表单预览</title></head><body>' + form + '</body></html>' : form;
+  const htmlRuntime = normalizeAssistantHtmlRuntime({
+    submission: {
+      interactionId: id,
+      resultType: 'form',
+      fields: [
+        { name: 'title', type: 'text', required: true, maxLength: 80 },
+        ...(large ? [{ name: 'notes', type: 'textarea' }, { name: 'count', type: 'number' }] : []),
+      ],
+    },
+  }, content, large ? 'artifact_page' : 'inline_interaction');
+  return {
+    id, chatId, title, kind: 'html', currentVersionId: versionId, createdAt: timestamp, updatedAt: timestamp,
+    sourceMessageId: id, versions: [{ id: versionId, artifactId: id, sourceMessageId: id, content, htmlRuntime, createdAt: timestamp }],
+  };
+}
+
 export default function ChatDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const permissionRequest = useAssistantPermissionRequests((state) => id ? state[id] : undefined);
+  const developerMode = useSettingsStore((state) => state.developerMode);
+  const [htmlPreview, setHtmlPreview] = useState<AssistantArtifactItem | null>(null);
+  const [htmlPreviewOpen, setHtmlPreviewOpen] = useState(false);
+  const activeHtmlPreview = developerMode && htmlPreview?.chatId === id ? htmlPreview : null;
+  const closeHtmlPreviewPage = useCallback(() => setHtmlPreviewOpen(false), []);
+  const [formPreview, setFormPreview] = useState<{ chatId: string; command: keyof typeof formPreviews; version: number } | null>(null);
+  const activeFormPreview = developerMode && formPreview?.chatId === id ? formPreview : null;
   const navigate = useNavigate();
   const location = useLocation();
   const { t, i18n } = useTranslation();
@@ -843,6 +917,15 @@ export default function ChatDetailPage() {
   const confirmWorkspaceMutationPlan = useCallback(async (message: Message) => {
     const plan = message.metadata?.workspaceMutationPlan;
     if (!plan || plan.status !== 'pending') return;
+    const currentChat = useChatStore.getState().chats.find((entry) => entry.id === message.chatId);
+    if (!currentChat || currentChat.deletedAt) return;
+    const denied = currentChat.type === 'assistant'
+      ? requiredWorkspaceMutationPermissions(plan.mutations).find((permission) => !allowsAssistantSkill(currentChat, permission))
+      : undefined;
+    if (denied) {
+      setSnackbar({ open: true, message: `当前会话未授权「${assistantSkillPermissions[denied].label}」。`, severity: 'error' });
+      return;
+    }
     const workspace = useLocalWorkspaceStore.getState();
     const directory = workspace.directories.find((item) => item.id === plan.directoryId);
     if (!directory) {
@@ -906,6 +989,7 @@ export default function ChatDetailPage() {
   const [chatPageSettingsOpen, setChatPageSettingsOpen] = useState(false);
   const [uiHydrated, setUiHydrated] = useState(() => useUIStore.persist.hasHydrated());
   const [selectedAssistantArtifactId, setSelectedAssistantArtifactId] = useState<string | null>(null);
+  const [slashResult, setSlashResult] = useState<{ chatId: string; title: string; text: string; markdown?: boolean } | null>(null);
   const [fullscreenAssistantArtifactId, setFullscreenAssistantArtifactId] = useState<string | null>(null);
   const [pendingAppCommand, setPendingAppCommand] = useState<PendingAppCommand | null>(null);
   const [visiblePendingAppCommand, setVisiblePendingAppCommand] = useState<PendingAppCommand | null>(null);
@@ -1553,6 +1637,45 @@ export default function ChatDetailPage() {
   const isStoryRoom = chat?.sessionKind?.scenarioId === 'story-reader';
   const isStudyRoom = Boolean(chat && hasRoomCapability(chat, 'knowledge'));
   const isAssistantChat = chat?.type === 'assistant';
+  const [skillLibraryRevision, setSkillLibraryRevision] = useState(0);
+  useEffect(() => {
+    const refresh = () => setSkillLibraryRevision((revision) => revision + 1);
+    window.addEventListener(skillLibraryEvent, refresh);
+    window.addEventListener('storage', refresh);
+    return () => {
+      window.removeEventListener(skillLibraryEvent, refresh);
+      window.removeEventListener('storage', refresh);
+    };
+  }, []);
+  const skillOwner = assistantSkillOwner();
+  const slashCommands = useMemo<ChatSlashCommand[] | undefined>(() => {
+    if (!chat) return undefined;
+    const previews = developerMode ? [
+      ...Object.entries(formPreviews).map(([name, { label }]) => ({ name, description: label })),
+      ...htmlPreviewCommands,
+    ].map((command) => ({ ...command, runOnSelect: true })) : [];
+    if (!isAssistantSkillsEnabled(chat)) return previews.length ? previews : undefined;
+    const skills = allowsAssistantSkill(chat, 'read') ? listAssistantSkills(skillOwner).filter((skill) =>
+      isAssistantSkillActive(skill) && !assistantBuiltinCommands.some(({ name }) => name === skill.name)
+      && (!developerMode || !Object.hasOwn(formPreviews, skill.name))) : [];
+    return [
+      ...previews,
+      ...assistantBuiltinCommands.filter(({ name }) =>
+        (name !== 'fork' || isMessageBranchingEnabled(chat))
+        && (name !== 'tasks' || teamRuns.length > 0)
+        && (name !== 'diff' || selectedAssistantArtifactId !== null))
+        .map((command) => ({
+          ...command,
+          runOnSelect: ['help', 'resume', 'model', 'status', 'permissions', 'config', 'mcp', 'files', 'workspace',
+            'artifacts', 'tasks', 'export', 'diff', 'fork'].includes(command.name),
+        })),
+      ...(skills.length ? [
+        { name: 'skills', description: '查看已安装技能', runOnSelect: true },
+        ...skills.map(({ name, description }) => ({ name, description })),
+      ] : []),
+      ...(allowsAssistantSkill(chat, 'network') && allowsAssistantSkill(chat, 'write') ? [{ name: 'skill-import', description: '从链接导入技能' }] : []),
+    ];
+  }, [chat, developerMode, skillOwner, skillLibraryRevision, teamRuns.length, selectedAssistantArtifactId]);
   const isLearningProgressRoom = Boolean(chat && hasRoomCapability(chat, 'html-interactive'));
   useEffect(() => {
     if (!id || !detailBootstrapComplete || isMissingRequiredCharacterChat || !relationshipInitialization.required || relationshipInitialization.status === 'failed') return undefined;
@@ -3892,7 +4015,7 @@ export default function ChatDetailPage() {
     const observer = new ResizeObserver(measure);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [hasStoryTailStatusContent, isRemoteDeletedChat, pendingAppCommand]);
+  }, [chatInteractionDisabled, hasStoryTailStatusContent, id, isRemoteDeletedChat, pendingAppCommand]);
 
   const htmlRepairErrorContent = htmlRepairRetry?.chatId === id ? (
     <Alert
@@ -4855,7 +4978,17 @@ export default function ChatDetailPage() {
             bottomInset={messageListBottomInset}
             emptyContent={isStoryRoom && storyRoomOpeningPreview ? <StoryRoomOpeningEmptyState preview={storyRoomOpeningPreview} /> : undefined}
             privateConversation={chat.type !== 'group'}
-            tailContent={undefined}
+            tailContent={activeHtmlPreview ? (
+              <Box sx={{ px: 2, py: 1, maxWidth: 760 }}>
+                <Button size="small" onClick={() => setHtmlPreview(null)}>关闭预览</Button>
+                <AssistantHtmlMessageBlock key={activeHtmlPreview.id}
+                  artifactRef={{ id: activeHtmlPreview.id, versionId: activeHtmlPreview.currentVersionId, kind: 'html', title: activeHtmlPreview.title }}
+                  previewArtifact={activeHtmlPreview}
+                  onOpenFullscreen={() => setHtmlPreviewOpen(true)}
+                  onSubmit={({ payload }) => setSlashResult({ chatId: chat.id, title: '表单预览结果', text: JSON.stringify(payload, null, 2) })}
+                />
+              </Box>
+            ) : undefined}
             storyChoiceMessageId={displayedStoryChoiceMessageId}
             storyChoiceOptions={displayedStoryChoiceOptions}
             storyChoiceSubmittingValue={displayedStoryChoiceSubmittingValue}
@@ -4939,6 +5072,7 @@ export default function ChatDetailPage() {
             left: 0,
             right: 0,
             bottom: { xs: `${keyboardInset}px`, sm: 0 },
+            '--composer-viewport-height': { xs: `calc(100dvh - ${keyboardInset}px)`, sm: '100dvh' },
             zIndex: 2,
             display: 'grid',
             gap: 0.75,
@@ -4961,7 +5095,35 @@ export default function ChatDetailPage() {
             draftActorId={effectiveSpeakAsChar?.id}
             mentionCharacters={activeMembers}
             inputHandleRef={composerInputRef}
-            surfaces={effectiveComposerSurfaces}
+            slashCommands={slashCommands}
+            immediateFormKey={permissionRequest?.id ?? (activeFormPreview?.command === 'test-choice' ? `preview-${activeFormPreview.version}` : undefined)}
+            surfaces={permissionRequest && chat.type === 'assistant' ? [
+              ...effectiveComposerSurfaces,
+              {
+                key: permissionRequest.id,
+                type: 'form',
+                label: assistantSkillPermissions[permissionRequest.permission][isZh ? 'label' : 'labelEn'],
+                description: permissionRequest.detail,
+                fields: [{
+                  key: 'decision',
+                  type: 'single_select',
+                  label: isZh ? '授权决定' : 'Permission decision',
+                  required: true,
+                  options: [
+                    { value: 'once', label: isZh ? '仅允许本次' : 'Allow once' },
+                    ...(permissionRequest.allowAlways ? [{ value: 'always', label: isZh ? '此会话始终允许' : 'Always allow in this chat' }] : []),
+                    { value: 'deny', label: isZh ? '拒绝' : 'Deny' },
+                  ],
+                }],
+              },
+            ] : activeFormPreview ? [
+              ...effectiveComposerSurfaces,
+              {
+                ...formPreviews[activeFormPreview.command],
+                label: activeFormPreview.command === 'test-select' ? undefined : formPreviews[activeFormPreview.command].label,
+                key: `preview-${activeFormPreview.version}`,
+              },
+            ] : effectiveComposerSurfaces}
             speakAsCharacterName={effectiveSpeakAsChar?.name}
             onCloseSpeakAs={effectiveSpeakAsChar && chat.type !== 'ai_direct' ? () => setSpeakAsCharacter(null) : undefined}
             sendingLabel="等待角色发言结束"
@@ -4991,7 +5153,119 @@ export default function ChatDetailPage() {
                 if (isRunningRef.current) cancelActiveConversationLoop('user_started_before_opening');
               }
             }}
-            onSubmitText={(submission, surface) => {
+            onSubmitText={async (submission, surface) => {
+              const [, commandName, argument = ''] = /^\/([a-z-]+)(?:\s+([\s\S]*))?$/i.exec(submission.content.trim()) || [];
+              const command = commandName?.toLowerCase();
+              if (developerMode && !argument && !submission.attachments?.length && (command === 'test-html-small' || command === 'test-html-large')) {
+                setHtmlPreview(buildHtmlFormPreview(chat.id, command === 'test-html-large', Date.now()));
+                setHtmlPreviewOpen(false);
+                setFormPreview(null);
+                return;
+              }
+              if (developerMode && command && !argument && !submission.attachments?.length && Object.hasOwn(formPreviews, command)) {
+                setFormPreview((previous) => ({
+                  chatId: chat.id,
+                  command: command as keyof typeof formPreviews,
+                  version: (previous?.version ?? 0) + 1,
+                }));
+                return;
+              }
+              const requests = {
+                review: '审阅当前选中的产物或本轮附件。指出具体问题、证据及改进建议。只提交审阅意见。',
+                handoff: '整理任务交接摘要，涵盖目标、明确约束、已完成事项、待办及可用产物。',
+                summary: '总结当前对话，保留主要结论及未解决的问题。',
+              } as const;
+              if (isAssistantSkillsEnabled(chat) && command && Object.hasOwn(requests, command)) {
+                if (command === 'review' && !selectedAssistantArtifactId && !submission.attachments?.length && !argument) {
+                  throw new Error('请选择产物、附上文件，或输入审阅对象。');
+                }
+                return normalizeAndRunSurfaceIntent(surface, { ...submission,
+                  content: [requests[command as keyof typeof requests], argument].filter(Boolean).join('\n\n'),
+                  mentions: undefined,
+                });
+              }
+              if (isAssistantSkillsEnabled(chat) && !submission.attachments?.length) {
+                const show = (title: string, text: string, markdown = false) => setSlashResult({ chatId: chat.id, title, text, markdown });
+                if (command === 'permissions') { navigate(`/chats/${chat.id}/edit?tab=permissions`); return; }
+                if (command === 'config' || command === 'mcp' || command === 'model' || command === 'workspace') {
+                  const cards = { config: 'skills', mcp: 'mcp', model: 'models', workspace: 'local-workspace' } as const;
+                  navigate(buildSettingsPath({ card: cards[command] }));
+                  return;
+                }
+                if (command === 'help') { show('可用命令', (slashCommands || []).map(({ name, description }) => `/${name}  ${description}`).join('\n')); return; }
+                if (command === 'resume') { navigate('/chats?tab=3'); return; }
+                if (command === 'files') { navigate('/files'); return; }
+                if (command === 'artifacts') { setRightPanelOpen(true); return; }
+                if (command === 'tasks') {
+                  if (!teamRuns.length) throw new Error('当前会话暂无团队任务。');
+                  setTeamWorkbenchOpen(true);
+                  return;
+                }
+                if (command === 'new' || command === 'search') {
+                  if (command === 'search' && !argument) throw new Error('请在 /search 后输入关键词。');
+                  const { executeAppCommandRoute, searchChats } = await import('../features/appCommand/executeCommand');
+                  if (command === 'search') {
+                    const result = await searchChats({ action: 'search_chats', chatQuery: argument, chatTypePreference: 'any' }, { input: argument });
+                    show(result.title, result.markdown || result.message, Boolean(result.markdown));
+                    return;
+                  }
+                  const result = await executeAppCommandRoute({
+                    mode: 'local_action', action: 'create_assistant_chat', riskLevel: 'low', requiresConfirmation: false,
+                    plan: { action: 'create_assistant_chat', chatName: argument },
+                  }, { source: 'assistant', chatId: chat.id, input: argument, apiConfig: api, aiProfiles });
+                  if (result.navigateTo) navigate(result.navigateTo);
+                  else show(result.title, result.markdown || result.message, Boolean(result.markdown));
+                  return;
+                }
+                if (command === 'rename') {
+                  const name = argument.trim();
+                  if (!name || name.length > 100) throw new Error('请在 /rename 后输入 1 到 100 个字符的名称。');
+                  const current = useChatStore.getState().chats.find((entry) => entry.id === chat.id) || chat;
+                  await updateChat(chat.id, { name, modeState: { ...current.modeState, assistantTitle: { source: 'user', updatedAt: Date.now() } } });
+                  setSnackbar({ open: true, severity: 'success', message: '会话已重命名' });
+                  return;
+                }
+                if (command === 'export') {
+                  const messages = currentChatMessages.filter((message) => !message.isDeleted && (message.type === 'user' || message.type === 'ai') && message.content.trim());
+                  if (!messages.length) throw new Error('当前分支暂无可导出的消息。');
+                  const textContent = messages.map((message) => `## ${message.senderName.replace(/[\r\n]+/g, ' ')}\n\n${message.content}`).join('\n\n');
+                  downloadChatFile({ name: `${chat.name.replace(/[<>:"/\\|?*\r\n]/g, '_')}.md`, mimeType: 'text/markdown;charset=utf-8', textContent });
+                  return;
+                }
+                if (command === 'diff') {
+                  const item = useAssistantArtifactStore.getState().getArtifactsForChat(chat.id).find((artifact) => artifact.id === selectedAssistantArtifactId && artifact.deletedAt == null);
+                  const version = item?.versions.find((entry) => entry.id === item.currentVersionId);
+                  const index = version && item ? item.versions.indexOf(version) : -1;
+                  const previous = version?.baseVersionId ? item?.versions.find((entry) => entry.id === version.baseVersionId) : item?.versions[index - 1];
+                  if (!item || !version || !previous) throw new Error('请选择有历史版本的产物。');
+                  const oldFiles = new Map(previous.files?.map((file) => [file.path, file.content]));
+                  const newFiles = new Map(version.files?.map((file) => [file.path, file.content]));
+                  const changes = [...new Set([...oldFiles.keys(), ...newFiles.keys()])].flatMap((path) => {
+                    const before = oldFiles.get(path);
+                    const after = newFiles.get(path);
+                    return before === after ? [] : [`${before === undefined ? '+' : after === undefined ? '-' : '~'} ${path}`];
+                  });
+                  show(`版本对比 · ${item.title}`, [
+                    changes.join('\n'),
+                    previous.content === version.content ? '正文无变化' : `旧版正文\n${previous.content.slice(0, 6000)}\n\n当前正文\n${version.content.slice(0, 6000)}`,
+                  ].filter(Boolean).join('\n\n'));
+                  return;
+                }
+                if (command === 'status') {
+                  const model = getUsablePreferredAIProfile(aiProfiles, 'text')?.model || useSettingsStore.getState().api.model;
+                  const count = allowsAssistantSkill(chat, 'read') ? listAssistantSkills(skillOwner).filter(isAssistantSkillActive).length : 0;
+                  setSnackbar({ open: true, severity: 'info', message: `${model || '未设置文本模型'} · ${count} 个启用技能` });
+                  return;
+                }
+                if (command === 'fork' && isMessageBranchingEnabled(chat)) {
+                  const current = useChatStore.getState().chats.find((entry) => entry.id === chat.id) || chat;
+                  const head = current.messageBranchState?.activeLeafNodeId;
+                  if (!head) { showErrorToast('发送一条消息后即可创建分支'); return; }
+                  const name = `branch-${Date.now()}`;
+                  const branch = forkBranchState(current.messageBranchState, head, name);
+                  return updateChat(chat.id, { messageBranchState: { ...branch, activeBranchName: name } });
+                }
+              }
               if (shouldRouteTextAsStoryCustomDirection({
                 isStoryRoom,
                 hasSpeakAsCharacter: Boolean(effectiveSpeakAsChar),
@@ -5011,7 +5285,28 @@ export default function ChatDetailPage() {
               return normalizeAndRunSurfaceIntent(effectiveSurface, effectiveSubmission);
             }}
             onSendError={showErrorToast}
+            onDismissSurface={(surface) => {
+              if (surface.key === permissionRequest?.id) {
+                permissionRequest.cancel();
+                return true;
+              }
+              if (activeFormPreview && surface.key === `preview-${activeFormPreview.version}`) {
+                setFormPreview(null);
+                return true;
+              }
+              return false;
+            }}
             onSubmitForm={(submission, surface) => {
+              if (permissionRequest && surface.key === permissionRequest.id) {
+                const decision = submission.fields.decision;
+                if (decision === 'once' || decision === 'always' || decision === 'deny') permissionRequest.decide(decision);
+                return;
+              }
+              if (activeFormPreview && surface.key === `preview-${activeFormPreview.version}`) {
+                setFormPreview(null);
+                setSlashResult({ chatId: chat.id, title: '表单预览结果', text: JSON.stringify(submission.fields, null, 2) });
+                return;
+              }
               return normalizeAndRunSurfaceIntent(surface, submission);
             }}
             onSubmitBoard={(submission, surface) => {
@@ -5021,6 +5316,16 @@ export default function ChatDetailPage() {
         </Box>}
       </Box>
 
+      <Dialog open={slashResult?.chatId === chat.id} onClose={() => setSlashResult(null)} fullWidth maxWidth="md">
+        <DialogTitle>{slashResult?.title}</DialogTitle>
+        <DialogContent dividers sx={{ overflowWrap: 'anywhere' }}>
+          {slashResult?.markdown ? <RichMarkdownText text={slashResult.text} /> : (
+            <Typography component="pre" variant="body2" sx={{ whiteSpace: 'pre-wrap', m: 0 }}>{slashResult?.text}</Typography>
+          )}
+        </DialogContent>
+        <DialogActions><Button onClick={() => setSlashResult(null)}>关闭</Button></DialogActions>
+      </Dialog>
+
       {(isAssistantChat || (chat && hasRoomCapability(chat, 'html-interactive'))) && fullscreenAssistantArtifactId ? (
         <Suspense fallback={null}>
           <AssistantHtmlFullscreenDialog
@@ -5029,6 +5334,17 @@ export default function ChatDetailPage() {
             onAutosave={handleHtmlAutosave}
           onSubmit={handleHtmlSubmit}
           onRepair={handleHtmlRepair}
+          />
+        </Suspense>
+      ) : null}
+      {activeHtmlPreview && htmlPreviewOpen ? (
+        <Suspense fallback={null}>
+          <AssistantHtmlFullscreenDialog artifactId={activeHtmlPreview.id} previewArtifact={activeHtmlPreview}
+            onClose={closeHtmlPreviewPage}
+            onSubmit={({ payload }) => {
+              setHtmlPreviewOpen(false);
+              setSlashResult({ chatId: chat.id, title: '表单预览结果', text: JSON.stringify(payload, null, 2) });
+            }}
           />
         </Suspense>
       ) : null}

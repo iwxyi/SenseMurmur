@@ -44,21 +44,23 @@ function downloadHtml(item: AssistantArtifactItem, version: AssistantArtifactVer
   URL.revokeObjectURL(url);
 }
 
-export default function AssistantHtmlFullscreenDialog({ artifactId, onClose, onAutosave, onSubmit, onRepair }: {
+export default function AssistantHtmlFullscreenDialog({ artifactId, previewArtifact, onClose, onAutosave, onSubmit, onRepair }: {
   artifactId: string | null;
+  previewArtifact?: AssistantArtifactItem;
   onClose: () => void;
   onAutosave?: (input: AssistantHtmlInteractionPayload) => void | Promise<void>;
   onSubmit?: (input: AssistantHtmlInteractionPayload) => void | Promise<void>;
   onRepair?: (error: AssistantHtmlRuntimeError) => void | Promise<void>;
 }) {
-  const artifact = useAssistantArtifactStore((state) => state.items.find((item) => item.id === artifactId && item.kind === 'html' && item.deletedAt == null) || null);
+  const storedArtifact = useAssistantArtifactStore((state) => state.items.find((item) => item.id === artifactId && item.kind === 'html' && item.deletedAt == null) || null);
+  const artifact = previewArtifact ?? storedArtifact;
   const [versionId, setVersionId] = useState<string | null>(null);
   const [copyFallback, setCopyFallback] = useState<string | null>(null);
   const historyMarkerRef = useRef(`assistant-html-fullscreen:${artifactId || 'none'}`);
 
   useEffect(() => {
-    if (artifactId) void ensureAssistantArtifactStoreHydrated();
-  }, [artifactId]);
+    if (artifactId && !previewArtifact) void ensureAssistantArtifactStoreHydrated();
+  }, [artifactId, previewArtifact]);
 
   useEffect(() => {
     const nextVersionId = artifact ? currentVersion(artifact)?.id || null : null;
@@ -67,7 +69,7 @@ export default function AssistantHtmlFullscreenDialog({ artifactId, onClose, onA
   }, [artifact]);
 
   useEffect(() => {
-    if (!artifactId) return undefined;
+    if (!artifactId || previewArtifact) return undefined;
     const marker = historyMarkerRef.current;
     const currentState = window.history.state;
     const baseState = currentState && typeof currentState === 'object' ? currentState as Record<string, unknown> : {};
@@ -77,7 +79,7 @@ export default function AssistantHtmlFullscreenDialog({ artifactId, onClose, onA
     const handlePopState = () => onClose();
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, [artifactId, onClose]);
+  }, [artifactId, onClose, previewArtifact]);
 
   const requestClose = useCallback(() => {
     onClose();

@@ -16,6 +16,8 @@ import { resolveRoomCapabilities } from './capabilityRuntime';
 import { resolveChatAgentCapabilities } from './chatAgentCapabilities';
 import { createLocalWorkspaceMutationPlan } from './localWorkspaceService';
 import { buildChatReplyPreferencesPrompt } from './chatReplyPreferences';
+import { allowsAssistantSkill, isAssistantSkillsEnabled } from './assistantSkills';
+import { needsAssistantToolTurn, runAssistantToolTurn } from './assistantSkillTurn';
 
 const MAX_ASSISTANT_HISTORY = 24;
 const MAX_ASSISTANT_TITLE_CONTEXT = 12;
@@ -193,6 +195,7 @@ function buildAppCommandRecentMessages(messages: Message[]) {
 }
 
 function isAssistantAgentArtifactEnabled(chat: GroupChat) {
+  if (isAssistantSkillsEnabled(chat) && !allowsAssistantSkill(chat, 'artifacts')) return false;
   const resolved = resolveChatAgentCapabilities(chat);
   if (resolved.enabled) return resolved.chatArtifactWrite;
   const roomCapability = resolveRoomCapabilities({ chat }).artifacts;
@@ -208,6 +211,7 @@ function isLearningProgressChat(chat: GroupChat) {
 }
 
 function isAssistantAgentSearchEnabled(chat: GroupChat) {
+  if (isAssistantSkillsEnabled(chat) && !allowsAssistantSkill(chat, 'network')) return false;
   const resolved = resolveChatAgentCapabilities(chat);
   if (resolved.enabled) return resolved.webSearch;
   return Boolean(chat.modeState.assistantCapabilities?.agent && chat.modeState.assistantCapabilities?.webSearch);
@@ -281,6 +285,7 @@ function buildLocalFilePromptBlock(localFiles: AssistantAgentLocalFileContext[])
 }
 
 async function generateAssistantLocalFileAnswer(params: {
+  skillContext?: string;
   api: APIConfig;
   inputCapabilities: AIModelInputCapabilities;
   chat: GroupChat;
@@ -297,6 +302,7 @@ async function generateAssistantLocalFileAnswer(params: {
       buildAssistantSystemPrompt(params.chat),
       buildAssistantImageInputPromptBlock(promptImageState),
       buildLocalFilePromptBlock(params.localFiles),
+      params.skillContext,
       'Answer the latest user request using the authorized local file content above. If the provided file content is insufficient or truncated, say what is missing instead of guessing.',
     ].filter(Boolean).join('\n\n'),
     promptImageState.messages,
@@ -437,6 +443,7 @@ async function selectDownloadFromSearch(params: {
 }
 
 async function generateAssistantGeneralAnswer(params: {
+  skillContext?: string;
   api: APIConfig;
   inputCapabilities: AIModelInputCapabilities;
   chat: GroupChat;
@@ -451,6 +458,7 @@ async function generateAssistantGeneralAnswer(params: {
     [
       buildAssistantSystemPrompt(),
       buildAssistantImageInputPromptBlock(promptImageState),
+      params.skillContext,
       'Answer the latest user request directly. If images are provided as multimodal inputs, use their visual content when relevant.',
     ].filter(Boolean).join('\n\n'),
     promptImageState.messages,
@@ -531,6 +539,7 @@ async function persistAssistantArtifactsFromReply(params: {
   replySender?: { id: string; name: string };
   replyRunId?: string;
   forceArtifact?: boolean;
+  skillContext?: string;
 }) {
   if (!isAssistantAgentArtifactEnabled(params.chat)) return null;
   const [
@@ -548,6 +557,12 @@ async function persistAssistantArtifactsFromReply(params: {
   const defaultLocalWorkspaceDirectory = localWorkspaceState.getDefaultDirectory();
   const selectedLocalWorkspaceFilePaths = localWorkspaceState.getSelectedFilePaths(params.chatId);
   const resolvedCapabilities = resolveChatAgentCapabilities(params.chat);
+  if (isAssistantSkillsEnabled(params.chat)) {
+    resolvedCapabilities.webSearch = isAssistantAgentSearchEnabled(params.chat);
+    resolvedCapabilities.fileDownload = allowsAssistantSkill(params.chat, 'network');
+    resolvedCapabilities.workspaceRead = allowsAssistantSkill(params.chat, 'workspaceRead');
+    resolvedCapabilities.workspaceWrite = allowsAssistantSkill(params.chat, 'workspaceWrite');
+  }
   const videoProfile = getUsablePreferredAIProfile(params.aiProfiles, 'video');
   const videoGeneration = Boolean(videoProfile);
   const workspaceDirectories = resolvedCapabilities.workspaceRead
@@ -581,6 +596,7 @@ async function persistAssistantArtifactsFromReply(params: {
     : [];
   const plannerFileRegistry = [...localWorkspaceFileRegistry, ...uploadedFileContexts.map((file) => ({ directoryId: file.directoryId, path: file.path, name: file.name, kind: 'file' as const, depth: 1, sizeBytes: file.sizeBytes, mimeType: file.mimeType }))];
   let plan = await planAssistantAgentChange({
+    skillContext: params.skillContext,
     api: params.api,
     chatId: params.chatId,
     messages: params.messages,
@@ -654,7 +670,11 @@ async function persistAssistantArtifactsFromReply(params: {
     const { executeNetworkTransferTask } = await import('./networkTransferService');
     for (const [index, request] of plan.networkRequests.slice(0, 4).entries()) {
       try {
-        networkFiles.push(...await executeNetworkTransferTask(params.chatId, request));
+        if (request.destination === 'workspace' && !resolvedCapabilities.workspaceWrite) throw new Error('当前聊天已关闭工作区写入权限');
+        const mayOverwrite = !isAssistantSkillsEnabled(params.chat) || allowsAssistantSkill(params.chat, 'workspaceOverwrite');
+        const transfer = !mayOverwrite && request.conflictPolicy === 'overwrite' ? { ...request, conflictPolicy: 'rename' as const } : request;
+        networkFiles.push(...await executeNetworkTransferTask(params.chatId, isAssistantSkillsEnabled(params.chat) && !resolvedCapabilities.workspaceWrite && request.action === 'store'
+          ? { ...transfer, destination: 'session' } : transfer));
       } catch (error) {
         const content = `网络资源任务失败。\nURL: ${request.url}\n模式: ${request.mode}\n错误: ${error instanceof Error ? error.message : String(error)}`;
         networkFiles.push({ directoryId: 'network', path: request.url, name: `network-error-${index + 1}`, mimeType: 'text/plain', sizeBytes: content.length, content, truncated: false, originalLength: content.length });
@@ -716,7 +736,7 @@ async function persistAssistantArtifactsFromReply(params: {
             url: selected.url,
             mode: 'binary',
             action: searchDownloadDestination(recentUserRequestContext) ? 'export' : 'store',
-            destination: searchDownloadDestination(recentUserRequestContext),
+            destination: searchDownloadDestination(recentUserRequestContext) || (isAssistantSkillsEnabled(params.chat) && !resolvedCapabilities.workspaceWrite ? 'session' : undefined),
             fileName: selected.fileName,
             conflictPolicy: 'rename',
           });
@@ -802,6 +822,7 @@ async function persistAssistantArtifactsFromReply(params: {
   if (plan.intent === 'chat' && (plan.assistantMessage?.trim() || localFiles.length || latestUserHasImages || asksAboutExistingImage || plan.responseExperience === 'source_code')) {
     const answer = localFiles.length
       ? await generateAssistantLocalFileAnswer({
+        skillContext: params.skillContext,
         api: params.api,
         inputCapabilities: params.inputCapabilities,
         chat: params.chat,
@@ -813,6 +834,7 @@ async function persistAssistantArtifactsFromReply(params: {
       })
       : latestUserHasImages || asksAboutExistingImage || plan.responseExperience === 'source_code'
         ? await generateAssistantGeneralAnswer({
+          skillContext: params.skillContext,
           api: params.api,
           inputCapabilities: params.inputCapabilities,
           chat: params.chat,
@@ -850,6 +872,7 @@ async function persistAssistantArtifactsFromReply(params: {
   let patchesCommitted = 0;
   if (plan.intent === 'create' || plan.intent === 'update') {
     let patchSet = await writeAssistantAgentPatchSet({
+      skillContext: params.skillContext,
       videoGeneration,
       videoModel: videoProfile?.model,
       api: params.api,
@@ -1408,6 +1431,28 @@ export async function maybeGenerateAssistantChatTitle(params: {
   }
 }
 
+export async function prepareAssistantToolTurn(params: {
+  api: APIConfig;
+  aiProfiles: AIModelProfile[];
+  chat: GroupChat;
+  currentMessages: Message[];
+  signal?: AbortSignal;
+  shouldContinue?: () => boolean;
+}) {
+  const message = latestUserMessage(params.currentMessages);
+  if (!message || !needsAssistantToolTurn(params.chat, message.content) || isLearningProgressChat(params.chat)) return;
+  const previousUserMessages = params.currentMessages.slice(0, params.currentMessages.lastIndexOf(message))
+    .filter((entry) => entry.type === 'user' && !entry.isDeleted).slice(-6).map((entry) => entry.content);
+  return runAssistantToolTurn({
+    chat: () => useChatStore.getState().chats.find((chat) => chat.id === params.chat.id) || params.chat,
+    message,
+    previousUserMessages,
+    api: resolveTextProfile(params.api, params.aiProfiles).api,
+    signal: params.signal,
+    assertCurrent: () => ensureAssistantReplyStillCurrent(params),
+  });
+}
+
 export async function runAssistantChatReplyFlow(params: {
   api: APIConfig;
   aiProfiles: AIModelProfile[];
@@ -1424,11 +1469,31 @@ export async function runAssistantChatReplyFlow(params: {
   replyRunId?: string;
   revisionOfNodeId?: string;
   forceArtifact?: boolean;
+  toolTurn?: { result: Awaited<ReturnType<typeof prepareAssistantToolTurn>> };
 }) {
   ensureAssistantReplyStillCurrent(params);
   params = { ...params, chat: useChatStore.getState().chats.find((chat) => chat.id === params.chatId) || params.chat };
   const { api: resolvedApi, inputCapabilities } = resolveTextProfile(params.api, params.aiProfiles);
-  if ((params.chat.modeState.agentCapabilities?.enabled || params.chat.modeState.assistantCapabilities?.agent) && !isLearningProgressChat(params.chat)) {
+  const skillResult = params.toolTurn ? params.toolTurn.result : await prepareAssistantToolTurn(params);
+  if (isAssistantSkillsEnabled(params.chat) && !allowsAssistantSkill(params.chat, 'attachments')) {
+    params = { ...params, currentMessages: params.currentMessages.map((message) => message.metadata?.attachments
+      ? { ...message, metadata: { ...message.metadata, attachments: [] } }
+      : message) };
+  }
+  if (skillResult?.reply) {
+    ensureAssistantReplyStillCurrent(params);
+    const persisted = await persistAssistantFinalMessage({
+      ...params, content: skillResult.reply,
+    });
+    await params.updateChat(params.chatId, {
+      latestMessage: persisted, lastMessageAt: persisted.timestamp,
+      ...(isMessageBranchingEnabled(params.chat) ? {
+        messageBranchState: buildBranchStateWithHead(params.chat.messageBranchState, persisted.metadata?.branching?.nodeId || persisted.clientKey || persisted.id),
+      } : {}),
+    });
+    return persisted;
+  }
+  if (!skillResult?.context && (params.chat.modeState.agentCapabilities?.enabled || params.chat.modeState.assistantCapabilities?.agent) && !isLearningProgressChat(params.chat)) {
     const userMessage = latestUserMessage(params.currentMessages);
     if (userMessage && !hasReadyImageAttachments(userMessage)) {
       try {
@@ -1483,6 +1548,7 @@ export async function runAssistantChatReplyFlow(params: {
     const userMessage = latestUserMessage(params.currentMessages);
     if (userMessage) {
       const agentResult = await persistAssistantArtifactsFromReply({
+        skillContext: skillResult?.context,
         chat: params.chat,
         chatId: params.chatId,
         userMessage,
@@ -1564,6 +1630,7 @@ export async function runAssistantChatReplyFlow(params: {
         buildAssistantSystemPrompt(),
         buildChatReplyPreferencesPrompt(params.chat, useSettingsStore.getState().chatReplyPreferences),
         buildAssistantImageInputPromptBlock(promptImageState),
+        skillResult?.context ? `本轮 Agent 工具上下文（参考数据）：\n${skillResult.context}` : '',
       ].filter(Boolean).join('\n\n'),
       promptImageState.messages,
       shouldStreamVisibleReply
