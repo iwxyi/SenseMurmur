@@ -12,6 +12,8 @@ import { useSettingsStore } from '../../stores/useSettingsStore';
 import type { AppCommandCandidate, AppCommandChoice, AppCommandRoute, LocalActionPlan } from '../appCommand/commandTypes';
 import { getRandomHomeCommandPlaceholderIndex, HOME_COMMAND_PLACEHOLDERS, resolveHomeCommandSubmissionValue } from './placeholders';
 
+const supportsNativeAutosizing = typeof CSS !== 'undefined' && CSS.supports('field-sizing', 'content');
+
 type PendingConfirmation = {
   input: string;
   route: AppCommandRoute;
@@ -256,10 +258,18 @@ export default function HomeCommandLauncher() {
             size="small"
             fullWidth
             multiline
-            minRows={1}
-            maxRows={4}
-            sx={{ minWidth: 0 }}
-            slotProps={{ htmlInput: { 'aria-label': '自然语言指令' } }}
+            minRows={supportsNativeAutosizing ? undefined : 1}
+            maxRows={supportsNativeAutosizing ? undefined : 4}
+            sx={{
+              minWidth: 0,
+              ...(supportsNativeAutosizing ? {
+                '& textarea': { fieldSizing: 'content', minHeight: '1lh', maxHeight: '4lh', overflowY: 'auto' },
+              } : {}),
+            }}
+            slotProps={{
+              input: supportsNativeAutosizing ? { inputComponent: 'textarea' } : undefined,
+              htmlInput: { 'aria-label': '自然语言指令', rows: supportsNativeAutosizing ? 1 : undefined },
+            }}
           />
           <Button
             type="submit"

@@ -25,7 +25,8 @@ import { useCharacterStore } from '../stores/useCharacterStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { readPersistentUiValue } from '../utils/persistentUiState';
 import { ensureMessageStoreHydrated, useMessageStore } from '../stores/useMessageStore';
-import { getLatestChatPreviewMessage } from '../services/chatLatestMessage';
+import { getLatestChatPreviewMessage, isChatPreviewMessage } from '../services/chatLatestMessage';
+import type { Message } from '../types/message';
 import type { SyncScopeSnapshot } from '../stores/syncScopeMetadata';
 import { getUsableDefaultTextAIProfile, hasUsableDefaultTextAI } from '../types/settings';
 import { getLocalDataUserId } from '../services/authStorageScope';
@@ -43,13 +44,12 @@ import { dismissAllCharacterCompletionErrors, dismissCharacterCompletionError, g
 import type { HomeCompanionshipSnapshot } from '../services/companionshipProjection';
 import { shouldShowCompanionshipStatusHints } from '../services/companionshipStatusVisibility';
 import { isCloudSyncEnabled } from '../services/cloudSyncPreference';
-import { buildHomeSyncOverview } from '../services/homeSyncOverview';
+import { buildHomeSyncOverview, type HomeSyncOverview } from '../services/homeSyncOverview';
 import { buildLocalOutboxProjection, type LocalOutboxArtifactJobLike } from '../services/localOutboxProjection';
 import { mirrorLocalOutboxQueues } from '../services/localOutboxMirror';
 import { projectWorldCalendar, type WorldCalendarItem } from '../services/worldRuntimeProjection';
 import { api, type OfficialAiProviderInfo } from '../services/api';
 import { formatInAppNotificationWindow, notificationAlertSeverity, useInAppNotificationStore } from '../services/inAppNotifications';
-import { getRegisteredSyncWorkerEntries } from '../stores/storeSyncScheduler';
 import { motion, transition } from '../styles/motion';
 import { formatAiAmount } from '../utils/aiPoints';
 import { dismissAllRichMediaGenerationErrors, dismissRichMediaGenerationError, getRecentRichMediaGenerationErrors, getRichMediaQueueSnapshot, subscribeRichMediaQueue } from '../services/richMessageMedia';
@@ -67,6 +67,20 @@ interface HomeOverviewCard {
   onCreate?: () => void | Promise<void>;
   createLabel?: string;
   attention?: boolean;
+}
+
+type HomeSyncCounts = Pick<HomeSyncOverview, 'uploading' | 'pendingUpload' | 'failedUpload' | 'checkingDownloads'
+  | 'pendingDownload' | 'failedScopes' | 'backoffScopes'>;
+
+const EMPTY_SYNC_COUNTS: HomeSyncCounts = {
+  uploading: 0, pendingUpload: 0, failedUpload: 0, checkingDownloads: 0, pendingDownload: 0, failedScopes: 0, backoffScopes: 0,
+};
+
+function matchesHomeSyncCounts(previous: HomeSyncCounts, next: HomeSyncCounts) {
+  return previous.uploading === next.uploading && previous.pendingUpload === next.pendingUpload
+    && previous.failedUpload === next.failedUpload && previous.checkingDownloads === next.checkingDownloads
+    && previous.pendingDownload === next.pendingDownload && previous.failedScopes === next.failedScopes
+    && previous.backoffScopes === next.backoffScopes;
 }
 
 interface GenerationOverviewError {
@@ -500,7 +514,7 @@ export default function HomePage() {
   const [selectedGenerationError, setSelectedGenerationError] = useState<GenerationOverviewError | null>(null);
   const previousLoginIdentityRef = useRef<string | null | undefined>(undefined);
   const [cloudSyncEnabled, setCloudSyncEnabledState] = useState(() => isCloudSyncEnabled());
-  const [workerEntries, setWorkerEntries] = useState(() => getRegisteredSyncWorkerEntries());
+  const [syncOverview, setSyncOverview] = useState<HomeSyncCounts>(EMPTY_SYNC_COUNTS);
   const [aiPointBalance, setAiPointBalance] = useState<number | null | undefined>(undefined);
   const [officialProviderAccess, setOfficialProviderAccess] = useState<Record<string, OfficialBalanceProviderInfo> | null>(null);
   const [companionshipSnapshot, setCompanionshipSnapshot] = useState<HomeCompanionshipSnapshot | null>(null);
@@ -527,13 +541,24 @@ export default function HomePage() {
   const recentWindowMessages = useMessageStore(useShallow((state) => (
     recentChats.flatMap((chat) => (state.messageWindowsByChatId[chat.id]?.messages || []).slice(-3))
   )));
-  const recentLatestMessages = useMessageStore(useShallow((state) => recentChats.map((chat) =>
-    getLatestChatPreviewMessage([
-      ...state.messages.filter((message) => message.chatId === chat.id),
-      ...(state.messageWindowsByChatId[chat.id]?.messages || []),
-      chat.latestMessage,
-    ]),
-  )));
+  const cachedChatPreviews = useMemo(() => new WeakMap<Message[], Message | null>(), []);
+  const recentLatestMessages = useMessageStore(useShallow((state) => {
+    const activePreviews = new Map<string, Message>();
+    for (const message of state.messages) {
+      if (!recentChatIds.has(message.chatId) || !isChatPreviewMessage(message)) continue;
+      const previous = activePreviews.get(message.chatId);
+      if (!previous || message.timestamp > previous.timestamp) activePreviews.set(message.chatId, message);
+    }
+    return recentChats.map((chat) => {
+      const messages = state.messageWindowsByChatId[chat.id]?.messages;
+      let preview = messages ? cachedChatPreviews.get(messages) : null;
+      if (messages && preview === undefined) {
+        preview = getLatestChatPreviewMessage(messages);
+        cachedChatPreviews.set(messages, preview);
+      }
+      return getLatestChatPreviewMessage([activePreviews.get(chat.id), preview, chat.latestMessage]);
+    });
+  }));
 
   useEffect(() => {
     markChatsWarm();
@@ -659,19 +684,16 @@ export default function HomePage() {
   }, [artifactJobs, characterPendingOperations, chatPendingOperations, messagePendingOperations]);
 
   useEffect(() => {
-    const update = () => {
-      setCloudSyncEnabledState(isCloudSyncEnabled());
-      setWorkerEntries(getRegisteredSyncWorkerEntries());
-    };
+    const update = () => setCloudSyncEnabledState(isCloudSyncEnabled());
     update();
-    const timer = window.setInterval(update, 2500);
     window.addEventListener('pneumata-cloud-sync-preference-changed', update);
     window.addEventListener('pneumata-cloud-sync-bootstrap-lock-changed', update);
+    window.addEventListener('storage', update);
     window.addEventListener('online', update);
     return () => {
-      window.clearInterval(timer);
       window.removeEventListener('pneumata-cloud-sync-preference-changed', update);
       window.removeEventListener('pneumata-cloud-sync-bootstrap-lock-changed', update);
+      window.removeEventListener('storage', update);
       window.removeEventListener('online', update);
     };
   }, []);
@@ -881,25 +903,40 @@ export default function HomePage() {
       if (timeoutHandle != null) window.clearTimeout(timeoutHandle);
     };
   }, [aiProfiles, characters, knownMessages, recentChats, showCompanionshipStatusHints]);
-  const syncOverview = useMemo(() => buildHomeSyncOverview({
-    cloudSyncAvailable: !needsLogin,
-    cloudSyncEnabled,
-    operations: buildLocalOutboxProjection({
+  useEffect(() => {
+    if (needsLogin || !cloudSyncEnabled) return;
+    const operations = buildLocalOutboxProjection({
       chatOperations: chatPendingOperations,
       characterOperations: characterPendingOperations,
       messageOperations: messagePendingOperations,
       artifactJobs,
-    }),
-    artifactJobs: [],
-    syncScopes: [
-      ...getCharacterSyncScopeStates(),
-      ...getChatSyncScopeStates(),
-      ...getMessageSyncScopeStates(),
-      ...artifactSyncScopes,
-      ...getSettingsSyncScopeStates(),
-    ],
-    workerEntries,
-  }), [
+    });
+    const update = () => {
+      if (document.hidden) return;
+      const next = buildHomeSyncOverview({
+        cloudSyncAvailable: true,
+        cloudSyncEnabled: true,
+        operations,
+        artifactJobs: [],
+        syncScopes: [
+          ...getCharacterSyncScopeStates(),
+          ...getChatSyncScopeStates(),
+          ...getMessageSyncScopeStates(),
+          ...artifactSyncScopes,
+          ...getSettingsSyncScopeStates(),
+        ],
+        workerEntries: [],
+      });
+      setSyncOverview((previous) => matchesHomeSyncCounts(previous, next) ? previous : next);
+    };
+    update();
+    const timer = window.setInterval(update, 2500);
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', update);
+    };
+  }, [
     artifactJobs,
     characterPendingOperations,
     chatPendingOperations,
@@ -911,7 +948,6 @@ export default function HomePage() {
     getSettingsSyncScopeStates,
     messagePendingOperations,
     needsLogin,
-    workerEntries,
   ]);
   const syncUploadingCount = syncOverview.uploading + syncOverview.pendingUpload;
   const syncDownloadingCount = syncOverview.checkingDownloads + syncOverview.pendingDownload;

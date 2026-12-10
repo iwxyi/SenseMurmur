@@ -8,8 +8,12 @@ export function sanitizeChatLatestMessage(message: Message | null | undefined): 
   return isChatPreviewMessage(message) ? message : null;
 }
 
-export function getLatestChatPreviewMessage(messages: Array<Message | null | undefined>): Message | null {
-  return messages
-    .filter(isChatPreviewMessage)
-    .sort((a, b) => b.timestamp - a.timestamp)[0] || null;
+export function getLatestChatPreviewMessage(messages: ReadonlyArray<Message | null | undefined>): Message | null {
+  let latest: Message | null = null;
+  for (const message of messages) {
+    if (isChatPreviewMessage(message) && (!latest || message.timestamp > latest.timestamp)) {
+      latest = message;
+    }
+  }
+  return latest;
 }

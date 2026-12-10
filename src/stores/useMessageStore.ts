@@ -635,10 +635,34 @@ function getPendingChatIds(pendingOperations: PendingMessageOperation[] = []) {
   return new Set(pendingOperations.map((operation) => operation.chatId).filter(Boolean));
 }
 
+// Updates replace the affected window. Keep other windows and their arrays
+// stable so each committed message does not reprocess all cached chats.
+const trimmedMessageWindows = new WeakMap<CachedMessageWindow, CachedMessageWindow>();
+const recoverableMediaByWindow = new WeakMap<CachedMessageWindow, boolean>();
+
+function getTrimmedMessageWindow(window: CachedMessageWindow) {
+  let trimmed = trimmedMessageWindows.get(window);
+  if (!trimmed) {
+    trimmed = { ...window, messages: trimMessagesWithBranchContext(window.messages) };
+    trimmedMessageWindows.set(window, trimmed);
+    if (trimmed.messages.length === window.messages.length) trimmedMessageWindows.set(trimmed, trimmed);
+  }
+  return trimmed;
+}
+
+function hasRecoverableMediaInWindow(window: CachedMessageWindow) {
+  let recoverable = recoverableMediaByWindow.get(window);
+  if (recoverable === undefined) {
+    recoverable = window.messages.some(hasRecoverableMediaTask);
+    recoverableMediaByWindow.set(window, recoverable);
+  }
+  return recoverable;
+}
+
 function trimCache(cache: Record<string, CachedMessageWindow>, pendingOperations: PendingMessageOperation[] = []) {
   const pendingChatIds = getPendingChatIds(pendingOperations);
   const recoverableChatIds = new Set(Object.entries(cache)
-    .filter(([, window]) => window.messages.some(hasRecoverableMediaTask))
+    .filter(([, window]) => hasRecoverableMediaInWindow(window))
     .map(([chatId]) => chatId));
   const entries = Object.entries(cache).sort((a, b) => {
     const aPending = pendingChatIds.has(a[0]) ? 1 : 0;
@@ -665,10 +689,7 @@ function trimCache(cache: Record<string, CachedMessageWindow>, pendingOperations
       })),
     });
   }
-  return Object.fromEntries(
-    kept
-      .map(([chatId, window]) => [chatId, { ...window, messages: trimMessagesWithBranchContext(window.messages) }])
-  );
+  return Object.fromEntries(kept.map(([chatId, window]) => [chatId, getTrimmedMessageWindow(window)]));
 }
 
 const messageStorage = createMessageStorage();

@@ -34,4 +34,13 @@ describe('chat latest message helpers', () => {
     expect(sanitizeChatLatestMessage(message({ type: 'system' }))).toBeNull();
     expect(sanitizeChatLatestMessage(message({ type: 'ai' }))?.type).toBe('ai');
   });
+
+  it('picks the latest preview from an unsorted window and preserves precedence for equal timestamps', () => {
+    const active = message({ id: 'active', timestamp: 10 });
+    const cached = message({ id: 'cached', timestamp: 10 });
+    const older = message({ id: 'older', timestamp: 5 });
+
+    expect(getLatestChatPreviewMessage([older, active, cached])).toBe(active);
+    expect(getLatestChatPreviewMessage([cached, older, active])).toBe(cached);
+  });
 });

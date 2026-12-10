@@ -100,6 +100,18 @@ describe('message runtime persistence', () => {
     });
   });
 
+  it('keeps other chat windows stable when a message is committed', async () => {
+    const { useMessageStore } = await import('./useMessageStore');
+    const upsert = useMessageStore.getState().upsertMessage;
+    upsert(message({ id: 'nearby', chatId: 'chat-2' }));
+    const before = useMessageStore.getState();
+
+    upsert(message({ content: '另一会话的新消息' }));
+    const after = useMessageStore.getState();
+    expect(after.messageWindowsByChatId['chat-2']).toBe(before.messageWindowsByChatId['chat-2']);
+    expect(after.messageWindowsByChatId['chat-1']?.messages[0]?.content).toBe('另一会话的新消息');
+  });
+
   it('keeps ready inline image urls in the local message window cache', async () => {
     const { __messageRuntimePersistenceForTests } = await import('./useMessageStore');
     const { buildPersistedMessageState } = __messageRuntimePersistenceForTests;

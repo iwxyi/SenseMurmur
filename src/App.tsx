@@ -129,7 +129,19 @@ const [
   loadAdminProfilePage,
 ] = routePreloaders;
 
-const HomePage = lazy(loadHomePage);
+function preloadInitialHomePage() {
+  if (typeof window === 'undefined') return;
+  const hashRouter = import.meta.env.VITE_APP_ROUTER === 'hash';
+  const path = hashRouter ? window.location.hash.slice(1).split(/[?#]/, 1)[0] || '/' : window.location.pathname;
+  if (path !== '/') return;
+  return loadHomePage();
+}
+
+let homePageLoad = preloadInitialHomePage();
+void homePageLoad?.catch(() => {
+  homePageLoad = undefined;
+});
+const HomePage = lazy(() => homePageLoad ?? loadHomePage());
 const ChatListPage = lazy(loadChatListPage);
 const CreateChatPage = lazy(loadCreateChatPage);
 const ChatDetailPage = lazy(loadChatDetailPage);
