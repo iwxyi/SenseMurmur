@@ -208,13 +208,17 @@ export function forkBranchState(
   };
 }
 
-export function projectActiveBranchMessages(
+function sharedBranchMessages(messages: Message[]) {
+  return { loadedMessages: messages, messages };
+}
+
+export function projectActiveBranchMessageViews(
   chat: BranchableChat | null | undefined,
   messages: Message[],
   options?: { fallbackMessages?: Message[] },
 ) {
   const visible = messages.filter((message) => !message.isDeleted);
-  if (!isMessageBranchingEnabled(chat)) return visible.slice().sort(compareMessageOrder);
+  if (!isMessageBranchingEnabled(chat)) return sharedBranchMessages(visible.sort(compareMessageOrder));
   // Some older/seeded chats may carry an enabled branch flag without any
   // branch metadata on their messages. Treat those as ordinary timelines;
   // otherwise the default head (the latest message) would make every other
@@ -225,13 +229,13 @@ export function projectActiveBranchMessages(
   // older messages/metadata have not arrived yet.
   if (branchingMessageCount <= 1 && visible.length > branchingMessageCount
     && !visible.some((message) => getBranchingMetadata(message)?.revisionOfNodeId || getBranchingMetadata(message)?.revisionOfMessageId)) {
-    return visible.slice().sort(compareMessageOrder);
+    return sharedBranchMessages(visible.sort(compareMessageOrder));
   }
   const nodes = resolveMessageBranchNodes(visible);
-  if (!nodes.length) return [];
+  if (!nodes.length) return sharedBranchMessages([]);
   const byId = nodeLookup(nodes);
   const headId = getActiveHeadNodeId(chat, nodes);
-  if (!headId) return [];
+  if (!headId) return sharedBranchMessages([]);
 
   const path: ResolvedBranchingNode[] = [];
   const seen = new Set<string>();
@@ -301,12 +305,17 @@ export function projectActiveBranchMessages(
     && nodes.some((node) => !pathIds.has(node.nodeId) && !excluded.has(node.nodeId) && !timelineIds.has(node.nodeId)
       && compareMessageOrder(node.message, oldestPathNode.message) < 0)) failure = 'disconnected-history';
   if (failure) {
-    const liveIds = new Set(messages.flatMap((message) => [message.id, stableMessageId(message), resolveMessageNodeId(message)]));
-    const fallback = [
-      ...(options?.fallbackMessages || []).filter((message) => message.chatId === visible[0]?.chatId
-        && !message.isDeleted && !liveIds.has(message.id) && !liveIds.has(resolveMessageNodeId(message))),
-      ...visible,
-    ].filter((message) => !excluded.has(resolveMessageNodeId(message))).sort(compareMessageOrder);
+    const loaded = visible.filter((message) => !excluded.has(resolveMessageNodeId(message))).sort(compareMessageOrder);
+    let fallback = loaded;
+    if (options?.fallbackMessages?.length) {
+      const liveIds = new Set(messages.flatMap((message) => [message.id, stableMessageId(message), resolveMessageNodeId(message)]));
+      const recovered = options.fallbackMessages.filter((message) => {
+        if (message.chatId !== visible[0]?.chatId || message.isDeleted || liveIds.has(message.id)) return false;
+        const nodeId = resolveMessageNodeId(message);
+        return !liveIds.has(nodeId) && !excluded.has(nodeId);
+      });
+      if (recovered.length) fallback = [...recovered, ...loaded].sort(compareMessageOrder);
+    }
     const logKey = `${chat?.id || visible[0]?.chatId}:${headId}:${failure}:${cursor}:${nodes.length}:${fallback.length}`;
     if (!missingParentLogKeys.has(logKey)) {
       missingParentLogKeys.add(logKey);
@@ -326,12 +335,20 @@ export function projectActiveBranchMessages(
       };
       console.error(formatDeveloperDiagnosticLine('message-branch:projection-fallback', new Date().toISOString(), 'error', diagnostic));
     }
-    return fallback;
+    return { loadedMessages: loaded, messages: fallback };
   }
   path.reverse();
-  if (!timelineIds.size) return path.map((node) => node.message);
-  return nodes.filter((node) => pathIds.has(node.nodeId) || timelineIds.has(node.nodeId))
-    .map((node) => node.message).sort(compareMessageOrder);
+  if (!timelineIds.size) return sharedBranchMessages(path.map((node) => node.message));
+  return sharedBranchMessages(nodes.filter((node) => pathIds.has(node.nodeId) || timelineIds.has(node.nodeId))
+    .map((node) => node.message).sort(compareMessageOrder));
+}
+
+export function projectActiveBranchMessages(
+  chat: BranchableChat | null | undefined,
+  messages: Message[],
+  options?: { fallbackMessages?: Message[] },
+) {
+  return projectActiveBranchMessageViews(chat, messages, options).messages;
 }
 
 export function getActiveBranchTail(chat: BranchableChat | null | undefined, messages: Message[]) {

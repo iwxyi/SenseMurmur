@@ -1,7 +1,7 @@
 import type { Message } from '../types/message';
 import type { GroupChat } from '../types/chat';
 import { buildMessageIdentityKeys, getMessageRenderIdentity, messagesShareIdentity } from './messageIdentity';
-import { isMessageBranchingEnabled, projectActiveBranchMessages } from './messageBranching';
+import { isMessageBranchingEnabled, projectActiveBranchMessageViews } from './messageBranching';
 
 export interface MessageWindowLike {
   messages?: Message[];
@@ -208,34 +208,40 @@ export function projectMergedChatMessages(params: {
   return Array.from(byId.values()).sort(compareByTimeline);
 }
 
-export function projectCurrentChatMessages(params: {
+interface ChatMessageProjectionParams {
   chatId: string;
   chat?: Pick<GroupChat, 'sessionKind' | 'messageBranchState'> & Partial<Pick<GroupChat, 'mode'>> | null;
   activeMessages: Message[];
   cachedWindow?: MessageWindowLike | null;
   fallbackMessages?: Message[];
-}) {
-  const branchAwareParams = params.chat && isMessageBranchingEnabled(params.chat)
-    ? {
-        ...params,
-        cachedWindow: params.cachedWindow
-          ? { ...params.cachedWindow, preserveBranchContext: true }
-          : params.cachedWindow,
-      }
-    : params;
-  const projected = projectMergedChatMessages(branchAwareParams);
-  if (!isMessageBranchingEnabled(params.chat)) return projected;
+}
+
+export function projectChatMessageViews(params: ChatMessageProjectionParams) {
+  const branching = isMessageBranchingEnabled(params.chat);
+  const mergedMessages = projectMergedChatMessages({
+    ...params,
+    cachedWindow: branching && params.cachedWindow
+      ? { ...params.cachedWindow, preserveBranchContext: true }
+      : params.cachedWindow,
+  });
+  if (!branching) {
+    return { mergedMessages, loadedBranchMessages: mergedMessages, currentMessages: mergedMessages };
+  }
+  const branch = projectActiveBranchMessageViews(params.chat, mergedMessages, { fallbackMessages: params.fallbackMessages });
   const activeRange = getMessageRange(params.activeMessages.filter((message) => message.chatId === params.chatId));
-  const branched = projectActiveBranchMessages(params.chat, projected, { fallbackMessages: params.fallbackMessages });
-  if (!activeRange || !params.activeMessages.length) return branched;
   // Branch selection needs the complete retained cache, but rendering should
   // stay within the store's current paging window. Use the active window's
   // timestamp range as the stable viewport boundary after projection.
-  return branched.filter((message) => {
+  const currentMessages = activeRange ? branch.messages.filter((message) => {
     if (message.timestamp >= activeRange.min && message.timestamp <= activeRange.max) return true;
     // Team media are durable task deliverables. Keep them visible on the
     // selected branch even after later review and delivery messages move the
     // paged viewport past them.
     return Boolean(message.metadata?.agentTeamMedia);
-  });
+  }) : branch.messages;
+  return { mergedMessages, loadedBranchMessages: branch.loadedMessages, currentMessages };
+}
+
+export function projectCurrentChatMessages(params: ChatMessageProjectionParams) {
+  return projectChatMessageViews(params).currentMessages;
 }

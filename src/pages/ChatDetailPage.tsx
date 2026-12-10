@@ -74,7 +74,7 @@ import type { LocalInterceptionEvent } from '../services/chatEngine';
 import { api, type ChatShareState } from '../services/api';
 import { copyTextToClipboard } from '../utils/clipboard';
 import { getInputCapabilityWarning, getUsablePreferredAIProfile, resolveAIModelInputCapabilities } from '../types/settings';
-import { logDeveloperDiagnostic } from '../services/developerDiagnostics';
+import { isDeveloperDiagnosticScopeEnabled, logDeveloperDiagnostic } from '../services/developerDiagnostics';
 import { isGenerationCancelledError } from '../services/generationCancellation';
 import { isCloudSyncEnabled } from '../services/cloudSyncPreference';
 import { getStoryChoiceGateState, resolveStoryReaderRole, sanitizeStoryChoicePrompt } from '../services/storyChoices';
@@ -83,7 +83,7 @@ import { buildStoryRoomOpeningPreview, type StoryRoomOpeningPreview } from '../s
 import { motion, prefersReducedMotion, transition } from '../styles/motion';
 import { attachMessageToActiveBranch, buildBranchStateWithHead, buildMessageBranchVersionInfoByMessageId, createMessageRevisionDraft, forkBranchState, getBranchRevisionGroup, getMessageBranchVersionInfo, isMessageBranchingEnabled, projectActiveBranchMessages, resolveMessageBranchNodes } from '../services/messageBranching';
 import { getLatestChatPreviewMessage } from '../services/chatLatestMessage';
-import { pendingAgentTeamMediaMessages, projectCurrentChatMessages, projectMergedChatMessages } from '../services/currentChatMessages';
+import { pendingAgentTeamMediaMessages, projectChatMessageViews, projectMergedChatMessages } from '../services/currentChatMessages';
 import { overlayTransientMessages, releaseConfirmedTransientMessages, removeTransientMessage, upsertTransientMessage } from '../services/transientMessageOverlay';
 import { assistantTeamProgressMessage, assistantTeamTaskOutputMessages } from '../services/assistantTeamProgress';
 import { resolveSessionFamilyKey } from '../services/sessionEngineKeys';
@@ -1329,42 +1329,41 @@ export default function ChatDetailPage() {
     () => sessionInfoCards.filter((card) => card.key !== 'ai-direct-source-chat'),
     [sessionInfoCards]
   );
-  const currentChatAllMessages = useMemo(() => (id
-    ? projectMergedChatMessages({
-      chatId: id,
-      activeMessages: messages,
-      cachedWindow: rawCurrentMessageWindow ? { ...rawCurrentMessageWindow, preserveBranchContext: Boolean(chat && isMessageBranchingEnabled(chat)) } : rawCurrentMessageWindow,
-    })
-    : []), [chat, id, messages, rawCurrentMessageWindow]);
   const stableBranchProjectionRef = useRef<{ key: string; messages: Message[] } | null>(null);
-  const currentChatMessages = useMemo(() => {
-    if (!id) return [];
+  const { mergedMessages: currentChatAllMessages, loadedBranchMessages, currentMessages: currentChatMessages } = useMemo(() => {
+    if (!id) return { mergedMessages: EMPTY_MESSAGES, loadedBranchMessages: EMPTY_MESSAGES, currentMessages: EMPTY_MESSAGES };
     const branchName = chat?.messageBranchState?.activeBranchName || 'main';
     const head = chat?.messageBranchState?.refs?.[branchName]?.headNodeId
       || chat?.messageBranchState?.activeLeafNodeId || '';
     const branchKey = `${id}:${branchName}:${head}`;
-    const result = projectCurrentChatMessages({
+    const result = projectChatMessageViews({
       chatId: id, chat, activeMessages: messages, cachedWindow: rawCurrentMessageWindow,
       fallbackMessages: stableBranchProjectionRef.current?.key === branchKey
         ? stableBranchProjectionRef.current.messages : undefined,
     });
-    if (chat && isMessageBranchingEnabled(chat) && result.length > 0) {
-      stableBranchProjectionRef.current = { key: branchKey, messages: result };
+    if (isMessageBranchingEnabled(chat) && result.currentMessages.length > 0) {
+      stableBranchProjectionRef.current = { key: branchKey, messages: result.currentMessages };
     }
     return result;
   }, [chat, rawCurrentMessageWindow, id, messages]);
+  const teamMedia = useMemo(() => {
+    if (!id) return EMPTY_MESSAGES;
+    const candidates = pendingAgentTeamMediaMessages(id, [
+      ...messages, ...(rawCurrentMessageWindow?.messages || []), ...currentChatAllMessages,
+    ]);
+    if (!candidates.length || !isMessageBranchingEnabled(chat)) return candidates;
+    const branchIds = new Set(loadedBranchMessages.map((message) => message.id));
+    const branchClientKeys = new Set(loadedBranchMessages.map((message) => message.clientKey));
+    return candidates.filter((message) => branchIds.has(message.id)
+      || Boolean(message.clientKey && branchClientKeys.has(message.clientKey)));
+  }, [chat, currentChatAllMessages, id, loadedBranchMessages, messages, rawCurrentMessageWindow]);
+  const visibleSourceMessageIds = useMemo(() => chat?.type === 'assistant'
+    ? new Set(loadedBranchMessages.flatMap((message) => [message.id, message.clientKey, message.metadata?.branching?.nodeId]
+      .filter((value): value is string => Boolean(value))))
+    : new Set<string>(), [chat?.type, loadedBranchMessages]);
   const visibleChatMessages = useMemo(
     () => {
-      const branchMessages = chat && isMessageBranchingEnabled(chat)
-        ? projectActiveBranchMessages(chat, currentChatAllMessages) : currentChatMessages;
-      const visibleSourceMessageIds = new Set(branchMessages.flatMap((message) => [message.id, message.clientKey, message.metadata?.branching?.nodeId].filter((value): value is string => Boolean(value))));
       const progress = chat?.type === 'assistant' && id ? assistantTeamProgressMessage(id, teamRuns, visibleSourceMessageIds) : null;
-      const allMessageSources = [...messages, ...(rawCurrentMessageWindow?.messages || []), ...currentChatAllMessages];
-      const activeBranchIdentity = new Set(branchMessages.map((message) => message.id));
-      const teamMedia = id ? pendingAgentTeamMediaMessages(id, allMessageSources).filter((message) =>
-        !chat || !isMessageBranchingEnabled(chat) || activeBranchIdentity.has(message.id)
-          || Boolean(message.clientKey && branchMessages.some((candidate) => candidate.clientKey === message.clientKey))
-      ) : [];
       const taskOutputs = chat?.type === 'assistant' && id
         ? assistantTeamTaskOutputMessages(id, teamRuns.filter((snapshot) => snapshot.run.status !== 'completed'), visibleSourceMessageIds) : [];
       return overlayTransientMessages(currentChatMessages, [
@@ -1375,17 +1374,15 @@ export default function ChatDetailPage() {
         ...(progress ? [progress] : []),
       ]);
     },
-    [chat, currentChatAllMessages, currentChatMessages, transientMessages, assistantBackgroundStreamingMessages, id, teamRuns, messages, rawCurrentMessageWindow],
+    [chat?.type, currentChatMessages, transientMessages, assistantBackgroundStreamingMessages, id, teamRuns, teamMedia, visibleSourceMessageIds],
   );
   useEffect(() => {
-    if (!id) return;
-    const allBranchMessages = chat && isMessageBranchingEnabled(chat)
-      ? projectActiveBranchMessages(chat, currentChatAllMessages) : currentChatMessages;
+    if (!id || !isDeveloperDiagnosticScopeEnabled('team-media')) return;
     const storeIds = new Set(messages.map((message) => message.id));
     const cachedIds = new Set((rawCurrentMessageWindow?.messages || []).map((message) => message.id));
     const mergedIds = new Set(currentChatAllMessages.map((message) => message.id));
     const projectedIds = new Set(currentChatMessages.map((message) => message.id));
-    const branchIds = new Set(allBranchMessages.map((message) => message.id));
+    const branchIds = new Set(loadedBranchMessages.map((message) => message.id));
     const renderedIds = new Set(visibleChatMessages.map((message) => message.id));
     const tracked = new Map<string, Message>();
     for (const message of [...messages, ...(rawCurrentMessageWindow?.messages || []), ...currentChatAllMessages]) {
@@ -1420,7 +1417,7 @@ export default function ChatDetailPage() {
       logDeveloperDiagnostic('agent-team:image-bubble-removed-from-state', { messageKey: diagnosticMessageKey(messageId.slice(id.length + 1)) }, 'warn', 'team-media');
     }
     teamImageProjectionTraceRef.current = next;
-  }, [chat, currentChatAllMessages, currentChatMessages, id, messages, rawCurrentMessageWindow, visibleChatMessages]);
+  }, [currentChatAllMessages, currentChatMessages, id, loadedBranchMessages, messages, rawCurrentMessageWindow, visibleChatMessages]);
   useEffect(() => {
     setTransientMessages((current) => releaseConfirmedTransientMessages(current, currentChatMessages));
   }, [currentChatMessages]);
@@ -1479,7 +1476,7 @@ export default function ChatDetailPage() {
   const messageWindowDebugSignatureRef = useRef('');
   const pageStateDebugSignatureRef = useRef('');
   useEffect(() => {
-    if (!id || typeof console === 'undefined') return;
+    if (!id || !isDeveloperDiagnosticScopeEnabled('message-window')) return;
     const signature = [
       id,
       authMode,
@@ -1501,11 +1498,12 @@ export default function ChatDetailPage() {
     }, 'debug', 'message-window');
   }, [authMode, currentChatMessages.length, id, isLoading, messages.length, rawCurrentMessageWindow?.activeLimit, rawCurrentMessageWindow?.messages?.length]);
   useEffect(() => {
-    if (!id) return;
+    if (!id || !isDeveloperDiagnosticScopeEnabled('message-window')) return;
     const branchState = chat?.messageBranchState;
+    const activeStoreMessages = messages.filter((message) => message.chatId === id).length;
     const signature = [
       id,
-      messages.filter((message) => message.chatId === id).length,
+      activeStoreMessages,
       rawCurrentMessageWindow?.messages?.length || 0,
       rawCurrentMessageWindow?.activeLimit || 0,
       currentChatAllMessages.length,
@@ -1522,7 +1520,7 @@ export default function ChatDetailPage() {
     pageStateDebugSignatureRef.current = signature;
     logDeveloperDiagnostic('message-pagination:page-state', {
       chatId: id,
-      activeStoreMessages: messages.filter((message) => message.chatId === id).length,
+      activeStoreMessages,
       cachedMessages: rawCurrentMessageWindow?.messages?.length || 0,
       cachedActiveLimit: rawCurrentMessageWindow?.activeLimit || null,
       mergedMessages: currentChatAllMessages.length,

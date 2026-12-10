@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Message } from '../types/message';
-import { pendingAgentTeamMediaMessages, projectCurrentChatMessages, projectMergedChatMessages } from './currentChatMessages';
+import { pendingAgentTeamMediaMessages, projectChatMessageViews, projectCurrentChatMessages, projectMergedChatMessages } from './currentChatMessages';
 
 function message(patch: Partial<Message>): Message {
   return {
@@ -18,6 +18,31 @@ function message(patch: Partial<Message>): Message {
 }
 
 describe('projectCurrentChatMessages', () => {
+  it('shares the merged timeline across all views of an unbranched chat', () => {
+    const active = message({ id: 'active' });
+    const result = projectChatMessageViews({ chatId: 'chat-1', activeMessages: [active] });
+    expect(result.mergedMessages).toEqual([active]);
+    expect(result.loadedBranchMessages).toBe(result.mergedMessages);
+    expect(result.currentMessages).toBe(result.mergedMessages);
+  });
+
+  it('keeps fallback history out of the loaded branch used for team media', () => {
+    const selected = message({ id: 'selected', timestamp: 2,
+      metadata: { branching: { nodeId: 'selected', parentNodeId: 'cached-prefix' } } });
+    const alternative = message({ id: 'alternative', timestamp: 3,
+      metadata: { branching: { nodeId: 'alternative', parentNodeId: 'cached-prefix', revisionOfNodeId: 'selected' } } });
+    const recovered = message({ id: 'cached-prefix', type: 'user', timestamp: 2 });
+    const chat = { messageBranchState: { enabled: true, activeLeafNodeId: 'selected' } } as never;
+    const result = projectChatMessageViews({
+      chatId: 'chat-1', chat, activeMessages: [selected],
+      cachedWindow: { messages: [selected, alternative] },
+      fallbackMessages: [recovered, selected],
+    });
+    expect(result.mergedMessages.map((item) => item.id)).toEqual(['selected', 'alternative']);
+    expect(result.loadedBranchMessages.map((item) => item.id)).toEqual(['selected']);
+    expect(result.currentMessages.map((item) => item.id)).toEqual(['cached-prefix', 'selected']);
+  });
+
   it('retains pending team image bubbles from the local store or cached message window', () => {
     const queued = message({ id: 'team-image', metadata: { agentTeamMedia: { runId: 'run', taskId: 'frame' },
       attachments: [{ id: 'image', kind: 'image', status: 'queued', altText: '关键帧', promptText: '丛林', createdAt: 2, updatedAt: 2 }] } });
