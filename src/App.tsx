@@ -354,32 +354,44 @@ function DataLoader({ children }: { children: React.ReactNode }) {
   const isAdminRoute = location.pathname.startsWith('/admin');
 
   useEffect(() => {
-    if (!isAdminRoute && isWorkspaceReady && (isLoggedIn || authMode === 'local')) {
-      const settingsReady = loadSettings();
+    if (isAdminRoute || !isWorkspaceReady || (!isLoggedIn && authMode !== 'local')) return;
+    const settingsReady = loadSettings();
+    let disposed = false;
+    const canRecover = () => !disposed && isWorkspaceActive();
+    const runRecovery = async (recover: () => Promise<unknown>) => {
+      if (canRecover()) await recover();
+    };
+    // Keep workflow and media recovery imports out of the initial route load.
+    const recoveryTimer = window.setTimeout(() => {
+      if (!canRecover()) return;
       void import('./services/backgroundExecutionPreferences').then(({ canContinueConversationsInBackground }) => {
-        if (!canContinueConversationsInBackground()) return;
-        void import('./services/assistantBackgroundReply').then(({ recoverAssistantBackgroundReplies }) => recoverAssistantBackgroundReplies()).catch((error) => {
+        if (!canRecover() || !canContinueConversationsInBackground()) return;
+        void import('./services/assistantBackgroundReply').then(({ recoverAssistantBackgroundReplies }) => runRecovery(recoverAssistantBackgroundReplies)).catch((error) => {
           console.error('[assistant-workflow:recovery-failed]', error);
         });
-        void import('./services/directBackgroundReply').then(({ recoverDirectBackgroundReplies }) => recoverDirectBackgroundReplies()).catch((error) => {
+        void import('./services/directBackgroundReply').then(({ recoverDirectBackgroundReplies }) => runRecovery(recoverDirectBackgroundReplies)).catch((error) => {
           console.error('[direct-workflow:recovery-failed]', error);
         });
-        void import('./services/aiDirectBackgroundReply').then(({ recoverAiDirectBackgroundReplies }) => recoverAiDirectBackgroundReplies()).catch((error) => {
+        void import('./services/aiDirectBackgroundReply').then(({ recoverAiDirectBackgroundReplies }) => runRecovery(recoverAiDirectBackgroundReplies)).catch((error) => {
           console.error('[ai-direct-workflow:recovery-failed]', error);
         });
-        void import('./services/groupBackgroundConversation').then(({ recoverGroupBackgroundConversations }) => recoverGroupBackgroundConversations()).catch((error) => {
+        void import('./services/groupBackgroundConversation').then(({ recoverGroupBackgroundConversations }) => runRecovery(recoverGroupBackgroundConversations)).catch((error) => {
           console.error('[group-workflow:recovery-failed]', error);
         });
-        void settingsReady.then(() => import('./services/agentTeamWorkflow')).then(({ recoverAgentTeamRuns }) => recoverAgentTeamRuns()).catch((error) => {
+        void settingsReady.then(() => import('./services/agentTeamWorkflow')).then(({ recoverAgentTeamRuns }) => runRecovery(recoverAgentTeamRuns)).catch((error) => {
           console.error('[agent-team:recovery-failed]', error);
         });
       }).catch((error) => {
         console.error('[background-execution:capability-check-failed]', error);
       });
-      void import('./services/backgroundVideoRecovery').then(({ recoverBackgroundVideoTasks }) => recoverBackgroundVideoTasks()).catch((error) => {
+      void import('./services/backgroundVideoRecovery').then(({ recoverBackgroundVideoTasks }) => runRecovery(recoverBackgroundVideoTasks)).catch((error) => {
         console.error('[media-task:recovery-failed]', error);
       });
-    }
+    }, 2_000);
+    return () => {
+      disposed = true;
+      window.clearTimeout(recoveryTimer);
+    };
   }, [authMode, isAdminRoute, isLoggedIn, isWorkspaceReady, loadSettings]);
 
   // Admin pages use their own authentication and API surface; they must not
@@ -722,7 +734,7 @@ function CachedAppRoutes() {
       }) : null}
       {resolvedCache.entries.filter((entry) => !split || getMasterDetailSection(entry.location.pathname) === null).map((entry) => (
         <Activity
-          key={entry.id}
+          key={`${accountScope}:${entry.id}`}
           mode={entry.id === resolvedCache.activeId ? 'visible' : 'hidden'}
         >
           <UNSAFE_LocationContext.Provider value={{ location: entry.location, navigationType: entry.navigationType }}>

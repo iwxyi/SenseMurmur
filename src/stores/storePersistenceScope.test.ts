@@ -52,6 +52,29 @@ describe('storePersistenceScope', () => {
     expect(rawStorage.getItem('scope-key')).toBe(JSON.stringify({ state: { value: 2 }, version: 2 }));
   });
 
+  it('writes each unchanged snapshot once and allows the same snapshot after removal', async () => {
+    const raw = createStorageMock();
+    const setItem = vi.fn(raw.setItem);
+    const storage = createBufferedJsonStorage({ ...raw, setItem }, { deduplicateSnapshots: true });
+    const key = 'stable-snapshot';
+    const state = { value: 1 };
+    storage.setItem(key, { state, version: 1 });
+    storage.setItem(key, { state, version: 1 });
+    await commitBufferedPersistenceWrites([key]);
+    storage.setItem(key, { state, version: 1 });
+    await commitBufferedPersistenceWrites([key]);
+    expect(setItem).toHaveBeenCalledTimes(1);
+
+    storage.setItem(key, { state, version: 2 });
+    await commitBufferedPersistenceWrites([key]);
+    storage.removeItem(key);
+    await commitBufferedPersistenceWrites([key]);
+    storage.setItem(key, { state, version: 2 });
+    await commitBufferedPersistenceWrites([key]);
+    expect(setItem).toHaveBeenCalledTimes(3);
+    expect(raw.getItem(key)).toBe(JSON.stringify({ state, version: 2 }));
+  });
+
   it('bounds slow async writes and persists the newest snapshot after commit', async () => {
     const commits: Array<() => void> = [];
     const saved: string[] = [];
@@ -156,7 +179,7 @@ describe('storePersistenceScope', () => {
     const raw = createStorageMock();
     const setItem = vi.fn().mockRejectedValueOnce(new Error('disk unavailable'))
       .mockImplementation((name: string, value: string) => { raw.setItem(name, value); });
-    const storage = createBufferedJsonStorage<{ value: number }>({ ...raw, setItem });
+    const storage = createBufferedJsonStorage<{ value: number }>({ ...raw, setItem }, { deduplicateSnapshots: true });
     const key = 'durable-retry';
     storage.setItem(key, { state: { value: 7 } });
     await expect(commitBufferedPersistenceWrites([key])).rejects.toThrow('disk unavailable');

@@ -50,4 +50,16 @@ describe('route cache', () => {
     expect(switched.entries).toHaveLength(1);
     expect(switched.activeId).toBe('new-account');
   });
+
+  it('evicts the least recently visited page, keeping the identity of a revisited page', () => {
+    const cache = visit([
+      ['/chats', 'list', 'POP'],
+      ...Array.from({ length: 15 }, (_, index): [string, string, NavigationType] => [`/chats/${index}`, `chat-${index}`, 'PUSH']),
+      ['/chats', 'return', 'PUSH'],
+      ['/settings', 'settings', 'PUSH'],
+    ]);
+    expect(cache.entries).toHaveLength(16);
+    expect(cache.entries.some(({ id }) => id === 'list')).toBe(true);
+    expect(cache.entries.some(({ id }) => id === 'chat-0')).toBe(false);
+  });
 });

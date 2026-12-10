@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '../types/message';
 
 function createStorageMock() {
@@ -35,6 +35,33 @@ describe('message runtime persistence', () => {
   beforeEach(() => {
     vi.resetModules();
     vi.stubGlobal('localStorage', createStorageMock());
+  });
+
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('keeps streaming chunks in memory and only writes the final message', async () => {
+    const { useMessageStore } = await import('./useMessageStore');
+    const { commitBufferedPersistenceWrites } = await import('./storePersistenceScope');
+    const { scopedStorageKey } = await import('../constants/brand');
+    const storage = vi.spyOn(localStorage, 'setItem');
+    const key = scopedStorageKey('messages-guest');
+    const writes = () => storage.mock.calls.filter(([name]) => name === key);
+
+    useMessageStore.setState({ activeChatId: 'chat-1' });
+    await commitBufferedPersistenceWrites([key]);
+    storage.mockClear();
+
+    for (let index = 1; index <= 20; index++) {
+      useMessageStore.getState().upsertMessage(message({ content: '字'.repeat(index), isStreaming: true }));
+      await commitBufferedPersistenceWrites([key]);
+    }
+    expect(useMessageStore.getState().messages[0]?.content).toBe('字'.repeat(20));
+    expect(writes()).toHaveLength(0);
+
+    useMessageStore.getState().upsertMessage(message({ content: '已完成' }));
+    await commitBufferedPersistenceWrites([key]);
+    expect(writes()).toHaveLength(1);
+    expect(localStorage.getItem(key)).toContain('已完成');
   });
 
   it('strips inline data url media from pending message payloads', async () => {

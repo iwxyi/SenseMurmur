@@ -6,6 +6,7 @@ import type { MediaCompositionPlan } from './mediaCompositionPlan';
 import { fetchMediaAssetContent } from './mediaAssetContent';
 
 const MAX_INPUT_BYTES = 256 * 1024 * 1024;
+const ENGINE_LOAD_TIMEOUT_MS = 60_000;
 
 export function canComposeMediaLocally() {
   return typeof Worker !== 'undefined' && typeof WebAssembly !== 'undefined' && Boolean(globalThis.navigator?.locks?.request);
@@ -64,8 +65,20 @@ export async function composeLocalMedia(params: {
     try {
       params.signal.throwIfAborted();
       params.onProgress?.('正在加载本地合成引擎');
-      await ffmpeg.load({ coreURL: new URL(coreURL, document.baseURI).href, wasmURL: new URL(wasmURL, document.baseURI).href,
-        classWorkerURL: new URL(classWorkerURL, document.baseURI).href });
+      let engineLoadTimedOut = false;
+      const loadTimer = setTimeout(() => {
+        engineLoadTimedOut = true;
+        ffmpeg.terminate();
+      }, ENGINE_LOAD_TIMEOUT_MS);
+      try {
+        await ffmpeg.load({ coreURL: new URL(coreURL, document.baseURI).href, wasmURL: new URL(wasmURL, document.baseURI).href,
+          classWorkerURL: new URL(classWorkerURL, document.baseURI).href });
+      } catch (error) {
+        if (engineLoadTimedOut) throw new Error('本地合成引擎加载超时，请重试', { cause: error });
+        throw error;
+      } finally {
+        clearTimeout(loadTimer);
+      }
       const files = new Map<string, { file: string; probe: Probe }>();
       let totalBytes = 0;
       const sources = new Map<string, 'video' | 'audio'>();
@@ -101,6 +114,9 @@ export async function composeLocalMedia(params: {
       let requestedDuration = 0;
       let totalFrames = 0;
       const clipDurations: number[] = [];
+      const tracks = params.plan.audioTracks || [];
+      const audioSourceIds = new Set(tracks.map((track) => track.taskId));
+      const lastClipIndexBySource = new Map(params.plan.clips.map((clip, index) => [clip.taskId, index]));
       for (const [index, clip] of params.plan.clips.entries()) {
         const source = files.get(clip.taskId)!;
         if (!source.probe.width || !source.probe.height) throw new Error('视频片段中没有画面轨道');
@@ -119,13 +135,15 @@ export async function composeLocalMedia(params: {
           '-map', '0:v:0', '-map', source.probe.hasAudio ? '0:a:0' : '1:a:0', '-t', String(duration),
           '-vf', `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,setpts=PTS-STARTPTS`,
           '-af', 'aresample=48000,asetpts=PTS-STARTPTS', '-ac', '2', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '23', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-y', `clip_${index}.mp4`]);
+        if (lastClipIndexBySource.get(clip.taskId) === index && !audioSourceIds.has(clip.taskId)) {
+          await ffmpeg.deleteFile(source.file);
+        }
       }
       // AAC padding changes container duration; explicit visual durations preserve the edit boundaries.
       await ffmpeg.writeFile('clips.txt', new TextEncoder().encode(clipDurations.map((duration, index) => `file 'clip_${index}.mp4'\nduration ${duration}`).join('\n')));
       params.onProgress?.('正在合并视频片段');
       await exec(['-f', 'concat', '-safe', '0', '-i', 'clips.txt', '-c', 'copy', '-t', String(totalDuration), '-movflags', '+faststart', '-y', 'joined.mp4']);
       for (const index of params.plan.clips.keys()) await ffmpeg.deleteFile(`clip_${index}.mp4`);
-      const tracks = params.plan.audioTracks || [];
       let output = 'joined.mp4';
       if (tracks.length || params.plan.originalAudioVolume !== undefined) {
         const args = ['-i', 'joined.mp4'];

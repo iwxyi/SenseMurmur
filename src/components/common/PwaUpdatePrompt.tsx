@@ -25,7 +25,6 @@ export default function PwaUpdatePrompt() {
       return;
     }
     updateSWRef.current = registerSW({
-      immediate: true,
       onNeedRefresh() {
         setNeedRefresh(true);
       },

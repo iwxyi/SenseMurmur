@@ -3,7 +3,7 @@ import { useChatStore } from '../stores/useChatStore';
 import { useCharacterStore } from '../stores/useCharacterStore';
 import { getLocalDataUserId } from '../services/authStorageScope';
 import { reportRecoverableError } from '../services/diagnostics';
-import { runPrivateSocialIntentFlow } from '../services/privateSocialIntentFlow';
+import { getUnsettledSocialIntents } from '../services/socialIntentArtifact';
 
 export function usePrivateSocialIntentFlow() {
   const chats = useChatStore((state) => state.chats);
@@ -16,6 +16,9 @@ export function usePrivateSocialIntentFlow() {
     queue.current = queue.current.then(async () => {
       if (!isCurrent()) return;
       try {
+        if (!chats.some((chat) => chat.type === 'group' && chat.deletedAt == null && getUnsettledSocialIntents(chat).length)) return;
+        const { runPrivateSocialIntentFlow } = await import('../services/privateSocialIntentFlow');
+        if (!isCurrent()) return;
         await runPrivateSocialIntentFlow({
           isCurrent,
           getChats: () => useChatStore.getState().chats,

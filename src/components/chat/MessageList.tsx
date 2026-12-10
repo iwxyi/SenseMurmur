@@ -142,7 +142,7 @@ interface MessageListProps {
 
 function buildChatImageTimeline(messages: Message[]) {
   return messages
-    .filter((message) => !message.isDeleted)
+    .filter((message) => !message.isDeleted && message.metadata?.attachments?.length)
     .sort((left, right) => left.timestamp - right.timestamp)
     .flatMap((message) => (message.metadata?.attachments || [])
       .filter((attachment) => (attachment.kind === 'image' || attachment.kind === 'video') && attachment.status === 'ready' && Boolean(attachment.url))
@@ -736,7 +736,11 @@ export default function MessageList({
   }, []);
 
   const viewerIndex = viewerKey ? chatImageTimeline.findIndex((item) => item.key === viewerKey) : -1;
-  const viewerImages = diagramViewerItem ? [diagramViewerItem] : chatImageTimeline.map((item) => item.key === videoPoster?.key ? { ...item, poster: videoPoster.src } : item);
+  const viewerImages = useMemo(() => {
+    if (diagramViewerItem) return [diagramViewerItem];
+    if (!videoPoster) return chatImageTimeline;
+    return chatImageTimeline.map((item) => item.key === videoPoster.key ? { ...item, poster: videoPoster.src } : item);
+  }, [chatImageTimeline, diagramViewerItem, videoPoster]);
   const viewerOpen = !viewerClosing && (Boolean(diagramViewerItem) || viewerIndex >= 0);
   const activeViewerIndex = diagramViewerItem ? 0 : Math.max(0, viewerIndex);
 

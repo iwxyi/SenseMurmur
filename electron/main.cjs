@@ -146,19 +146,23 @@ function contentTypeFor(filePath) {
   return 'application/octet-stream';
 }
 
-function resolveDistPath(requestUrl) {
+async function resolveDistPath(requestUrl) {
   const distRoot = path.resolve(__dirname, '..', 'dist');
   const url = new URL(requestUrl);
   const requestedPath = decodeURIComponent(url.pathname.replace(/^\/+/, '')) || 'index.html';
   const target = path.resolve(distRoot, requestedPath);
-  if (!target.startsWith(distRoot)) return path.join(distRoot, 'index.html');
-  if (fs.existsSync(target) && fs.statSync(target).isFile()) return target;
+  if (!target.startsWith(distRoot + path.sep)) return path.join(distRoot, 'index.html');
+  try {
+    if ((await fs.promises.stat(target)).isFile()) return target;
+  } catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+  }
   return path.join(distRoot, 'index.html');
 }
 
 async function registerAppProtocol() {
   protocol.handle(APP_PROTOCOL, async (request) => {
-    const filePath = resolveDistPath(request.url);
+    const filePath = await resolveDistPath(request.url);
     const body = await fs.promises.readFile(filePath);
     return new Response(body, {
       headers: { 'content-type': contentTypeFor(filePath) },

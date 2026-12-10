@@ -2,14 +2,12 @@ import { useEffect, useRef } from 'react';
 import { useChatStore } from '../stores/useChatStore';
 import { useCharacterStore } from '../stores/useCharacterStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
-import { useMessageStore } from '../stores/useMessageStore';
 import { createChatAutoSocialScheduler } from './useChatAutoSocialFlow';
-import { runAutoSocialEventFlowImpl, type AutoSocialEventFlowContext } from '../services/chatSurfaceActions';
+import type { AutoSocialEventFlowContext } from '../services/chatSurfaceActions';
 import { buildPrivateSessionEvent } from '../services/directSessionHelpers';
 import { buildRuntimeEventMessageContent, normalizeRuntimeEvent } from '../services/runtimeEventFactory';
 import { persistLocalFirstMessage } from '../services/chatCommitMessage';
 import { reportRecoverableError } from '../services/diagnostics';
-import { runDailyMomentFlow } from '../services/dailyMomentRuntime';
 import { getLocalDataUserId } from '../services/authStorageScope';
 import type { GroupChat } from '../types/chat';
 import { getUsablePreferredAIProfile } from '../types/settings';
@@ -57,6 +55,7 @@ export function createApplicationSocialScheduler() {
 }
 
 const appendEventMessage: AutoSocialEventFlowContext['appendEventMessage'] = async (chatId, payload) => {
+  const { useMessageStore } = await import('../stores/useMessageStore');
   const chat = useChatStore.getState().getChat(chatId);
   if (!chat || chat.deletedAt != null) return;
   const event = normalizeRuntimeEvent(buildPrivateSessionEvent(chat, payload));
@@ -90,6 +89,8 @@ export function useApplicationSocialFlow() {
       let dailyFailure: { error: unknown } | undefined;
       let nextCheckAt: number | undefined;
       try {
+        const { runDailyMomentFlow } = await import('../services/dailyMomentRuntime');
+        if (!isCurrentSource()) return;
         const dailyResult = await runDailyMomentFlow(chat.id, {
           isCurrentSource,
           getChats: () => useChatStore.getState().chats,
@@ -108,6 +109,10 @@ export function useApplicationSocialFlow() {
       } catch (error) {
         dailyFailure = { error };
       }
+      const [{ runAutoSocialEventFlowImpl }, { useMessageStore }] = await Promise.all([
+        import('../services/chatSurfaceActions'),
+        import('../stores/useMessageStore'),
+      ]);
       if (!isCurrentSource()) return;
       const result = await runAutoSocialEventFlowImpl(loaded, {
         chats: useChatStore.getState().chats,

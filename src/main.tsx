@@ -47,9 +47,3 @@ root.render(
     <App />
   </StartupErrorBoundary>,
 );
-
-root.render(
-  <StartupErrorBoundary>
-    <App />
-  </StartupErrorBoundary>,
-);

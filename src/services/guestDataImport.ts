@@ -3,8 +3,6 @@ import { getLocalDataUserId } from './authStorageScope';
 import { createScopedIndexedDbStorage, flushBufferedPersistenceWrites } from '../stores/storePersistenceScope';
 import { useCharacterStore } from '../stores/useCharacterStore';
 import { useChatStore } from '../stores/useChatStore';
-import { useMessageStore } from '../stores/useMessageStore';
-import { useCharacterArtifactStore } from '../stores/useCharacterArtifactStore';
 import { runWithCloudSyncBootstrapLock } from './cloudSyncBootstrapLock';
 import { isCloudSyncEnabled } from './cloudSyncPreference';
 
@@ -185,15 +183,21 @@ export function hasPendingGuestImportForUser(userId: string, snapshot: GuestImpo
 }
 
 export async function importGuestDataToCurrentAccount(snapshot: GuestImportSnapshot) {
+  const currentUserId = getLocalDataUserId();
+  if (!currentUserId || currentUserId === 'guest') return;
+  const [{ useMessageStore }, { useCharacterArtifactStore }] = await Promise.all([
+    import('../stores/useMessageStore'),
+    import('../stores/useCharacterArtifactStore'),
+  ]);
   await runWithCloudSyncBootstrapLock(async () => {
-    const currentUserId = getLocalDataUserId();
-    if (!currentUserId || currentUserId === 'guest') return;
+    if (getLocalDataUserId() !== currentUserId) return;
     await Promise.allSettled([
       useCharacterStore.persist.rehydrate(),
       useChatStore.persist.rehydrate(),
       useMessageStore.persist.rehydrate(),
       useCharacterArtifactStore.persist.rehydrate(),
     ]);
+    if (getLocalDataUserId() !== currentUserId) return;
     useCharacterStore.setState((state) => ({
       characters: mergeById(state.characters, snapshot.characters as typeof state.characters, (item) => item.id || null),
     }));
@@ -217,7 +221,7 @@ export async function importGuestDataToCurrentAccount(snapshot: GuestImportSnaps
       removePersistedState(scopedStorageKey('character-artifacts-guest'), scopedStorageKey('character-artifacts')),
     ]);
   });
-  if (isCloudSyncEnabled()) {
+  if (getLocalDataUserId() === currentUserId && isCloudSyncEnabled()) {
     const importedCharacters = snapshot.characters
       .filter((item): item is { id: string; isPreset?: boolean; deletedAt?: number | null } => (
         typeof (item as { id?: unknown })?.id === 'string'

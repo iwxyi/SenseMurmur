@@ -1,9 +1,9 @@
-import { isRecoverableAgentTeamRun, listAgentTeamRuns as listTeamRuns, runAgentTeam } from './agentTeamWorkflow';
-import { listAssistantBackgroundReplies, resumeAssistantBackgroundReply } from './assistantBackgroundReply';
-import { getBackgroundExecutionSummary } from './backgroundExecutionScheduler';
-import { listDirectBackgroundReplies, resumeDirectBackgroundReply } from './directBackgroundReply';
-import { listAiDirectBackgroundReplies, resumeAiDirectBackgroundReply } from './aiDirectBackgroundReply';
-import { listAiDirectBackgroundConversations, listGroupBackgroundConversations, startAiDirectBackgroundConversation, startGroupBackgroundConversation } from './groupBackgroundConversation';
+import { isRecoverableAgentTeamRun, listAgentTeamRuns as listTeamRuns, runAgentTeam, subscribeAgentTeamRuns } from './agentTeamWorkflow';
+import { listAssistantBackgroundReplies, resumeAssistantBackgroundReply, subscribeAssistantBackgroundRunChanges } from './assistantBackgroundReply';
+import { getBackgroundExecutionSummary, subscribeBackgroundExecution } from './backgroundExecutionScheduler';
+import { listDirectBackgroundReplies, resumeDirectBackgroundReply, subscribeDirectBackgroundReplies } from './directBackgroundReply';
+import { listAiDirectBackgroundReplies, resumeAiDirectBackgroundReply, subscribeAiDirectBackgroundReplies } from './aiDirectBackgroundReply';
+import { listAiDirectBackgroundConversations, listGroupBackgroundConversations, startAiDirectBackgroundConversation, startGroupBackgroundConversation, subscribeGroupBackgroundConversations } from './groupBackgroundConversation';
 import { useChatStore } from '../stores/useChatStore';
 import { resolveSessionFamilyKey } from './sessionEngineKeys';
 import type { WorkflowSnapshot } from './workflowRunRuntime';
@@ -37,6 +37,18 @@ export interface BackgroundExecutionOverview {
   blocked: number;
   resumable: number;
   chatId: string | null;
+}
+
+export function subscribeBackgroundExecutionOverview(listener: () => void) {
+  const unsubscribers = [
+    subscribeBackgroundExecution(listener),
+    subscribeAssistantBackgroundRunChanges(listener),
+    subscribeDirectBackgroundReplies(listener),
+    subscribeAiDirectBackgroundReplies(listener),
+    subscribeGroupBackgroundConversations(listener),
+    subscribeAgentTeamRuns(listener),
+  ];
+  return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
 }
 
 type RecoverableSnapshotLists = {

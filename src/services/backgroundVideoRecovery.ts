@@ -17,6 +17,10 @@ function mediaTaskKeys(message: Message) {
     .map((attachment) => `${message.id}:${attachment.id}:${attachment.mediaTaskId || attachment.generationJobId}`);
 }
 
+function canAffectMediaRecovery(message: Message) {
+  return message.isDeleted || Boolean(message.metadata?.attachments?.length);
+}
+
 export function findPendingVideoMessages(messages: Message[], activeChatIds: Set<string>, requiresServerId: boolean) {
   const latest = new Map<string, Message>();
   for (const message of messages) {
@@ -94,8 +98,12 @@ export async function recoverBackgroundVideoTasks() {
   };
   let pending = false;
   const unsubscribe = useMessageStore.subscribe((next, previous) => {
-    if (next.messages === previous.messages && next.messageWindowsByChatId === previous.messageWindowsByChatId) return;
     if (pending) return;
+    if (next.messageWindowsByChatId === previous.messageWindowsByChatId) {
+      if (next.messages === previous.messages) return;
+      // Plain text updates cannot add, supersede, or hide a recoverable attachment.
+      if (!next.messages.some(canAffectMediaRecovery) && !previous.messages.some(canAffectMediaRecovery)) return;
+    }
     pending = true;
     queueMicrotask(() => { pending = false; scan(); });
   });

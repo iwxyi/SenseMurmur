@@ -23,20 +23,19 @@ interface UseChatAutoSocialFlowParams {
   onError: (error: unknown) => void;
 }
 
-function hasHandledSocialEventMarker(chat: GroupChat, eventId: string) {
-  return (chat.runtimeEventsV2 || []).some((event) => (
-    event.kind === 'artifact'
-    && event.summary === `handled_social_event:${eventId}`
-  ));
-}
-
 export function hasPendingAutoSocialEventCandidate(chat: GroupChat) {
   return getPendingCandidateIds(chat).length > 0;
 }
 
 function getPendingCandidateIds(chat: GroupChat) {
-  return (chat.runtimeEventsV2 || []).filter((event) => {
-    if (event.kind !== 'event_candidate' || !event.id || hasHandledSocialEventMarker(chat, event.id)) return false;
+  const events = chat.runtimeEventsV2 || [];
+  const handledPrefix = 'handled_social_event:';
+  const handled = new Set<string>();
+  for (const event of events) {
+    if (event.kind === 'artifact' && event.summary?.startsWith(handledPrefix)) handled.add(event.summary.slice(handledPrefix.length));
+  }
+  return events.filter((event) => {
+    if (event.kind !== 'event_candidate' || !event.id || handled.has(event.id)) return false;
     const eventKind = (event.payload as { eventKind?: unknown } | null | undefined)?.eventKind;
     return typeof eventKind === 'string' && AUTO_SOCIAL_EVENT_KINDS.has(eventKind);
   }).map((event) => event.id);

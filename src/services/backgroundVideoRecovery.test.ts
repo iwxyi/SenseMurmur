@@ -259,4 +259,17 @@ describe('background video recovery', () => {
     }
   });
 
+  it('does not scan cached media when only the active text changes', async () => {
+    const plain = { ...message('text-only', 'queued'), metadata: undefined };
+    useMessageStore.setState({ messages: [plain], messageWindowsByChatId: {} });
+    await recoverBackgroundVideoTasks();
+    vi.mocked(getRichMediaQueueSnapshot).mockClear();
+
+    for (const content of ['新', '新消息']) {
+      useMessageStore.setState({ messages: [{ ...plain, content, isStreaming: true }] });
+      await Promise.resolve();
+    }
+    expect(getRichMediaQueueSnapshot).not.toHaveBeenCalled();
+  });
+
 });

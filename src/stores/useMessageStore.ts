@@ -517,6 +517,7 @@ function createMessageStorage(key = getMessageStorageKey()) {
     storageName: getMessageStoreStorageName(),
     syncTaskField: 'pendingOperations',
     flushDelayMs: 64,
+    deduplicateSnapshots: true,
   });
 }
 
@@ -589,15 +590,10 @@ function stripLargeInlineMediaForPersistence<T>(value: T, key = '', seen = new W
   return next as T;
 }
 
-function compactMessageForPersistence(message: Message, options: { stripInlineMedia?: boolean } = {}) {
-  const normalized = compactMessage(normalizeMessage(message), { dropContextText: true });
-  const persisted = { ...normalized };
-  delete persisted.isStreaming;
-  if (options.stripInlineMedia === false) return persisted;
-  return {
-    ...persisted,
-    metadata: stripLargeInlineMediaForPersistence(normalized.metadata),
-  };
+function compactMessageForPersistence(message: Message) {
+  const normalized = normalizeMessage(message);
+  delete normalized.isStreaming;
+  return normalized;
 }
 
 function compactPendingMessageOperation(operation: PendingMessageOperation): PendingMessageOperation {
@@ -612,13 +608,27 @@ function buildPersistedMessageState(state: PersistedMessageState): PersistedMess
   const pendingOperations = recoverInterruptedOperations(state.pendingOperations || []).map(compactPendingMessageOperation);
   const compactedWindows = Object.fromEntries(Object.entries(state.messageWindowsByChatId || {}).map(([chatId, window]) => [chatId, {
     ...window,
-    messages: (window.messages || []).map((message) => compactMessageForPersistence(message, { stripInlineMedia: false })),
+    messages: (window.messages || []).map(compactMessageForPersistence),
   }]));
   const persisted = {
     messageWindowsByChatId: trimCache(compactedWindows, pendingOperations),
     pendingOperations,
   };
   return persisted;
+}
+
+let lastPersistenceSource: PersistedMessageState | undefined;
+let lastPersistenceSnapshot: PersistedMessageState | undefined;
+
+function partializeMessageState({ messageWindowsByChatId, pendingOperations }: MessageStore) {
+  if (lastPersistenceSnapshot && lastPersistenceSource?.messageWindowsByChatId === messageWindowsByChatId
+    && lastPersistenceSource.pendingOperations === pendingOperations) {
+    return lastPersistenceSnapshot;
+  }
+  const source = { messageWindowsByChatId, pendingOperations };
+  lastPersistenceSnapshot = buildPersistedMessageState(source);
+  lastPersistenceSource = source;
+  return lastPersistenceSnapshot;
 }
 
 function getPendingChatIds(pendingOperations: PendingMessageOperation[] = []) {
@@ -1496,13 +1506,15 @@ export const useMessageStore = create<MessageStore>()(
                 : item)
               : merged;
           };
-          const nextActiveMessages = trimActiveMessages(merge(state.messages));
+          const nextActiveMessages = state.activeChatId === message.chatId
+            ? trimActiveMessages(merge(state.messages))
+            : state.messages;
           const pendingOperations = state.pendingOperations.length > 0 && hasPendingCreateOperation(state.pendingOperations, message)
             ? upsertPendingCreateOperation(state.pendingOperations, message)
             : state.pendingOperations;
           if (message.isStreaming) {
             return {
-              messages: state.activeChatId === message.chatId ? nextActiveMessages : state.messages,
+              messages: nextActiveMessages,
               pendingOperations,
             };
           }
@@ -1517,7 +1529,7 @@ export const useMessageStore = create<MessageStore>()(
             incomingTimestamp: message.timestamp,
           });
           return {
-            messages: state.activeChatId === message.chatId ? nextActiveMessages : state.messages,
+            messages: nextActiveMessages,
             pendingOperations,
             messageWindowsByChatId: trimCache({
               ...state.messageWindowsByChatId,
@@ -1767,10 +1779,7 @@ export const useMessageStore = create<MessageStore>()(
           pendingOperations,
         } satisfies PersistedMessageState;
       },
-      partialize: (state: MessageStore) => buildPersistedMessageState({
-        messageWindowsByChatId: state.messageWindowsByChatId,
-        pendingOperations: state.pendingOperations,
-      }),
+      partialize: partializeMessageState,
       merge: (persistedState, currentState) => {
         const persisted = persistedState as Partial<PersistedMessageState>;
         const pendingOperations = (persisted.pendingOperations || []).map(compactPendingMessageOperation);

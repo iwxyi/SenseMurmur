@@ -14,6 +14,7 @@ interface BufferedJsonStorageOptions {
   replacer?: (key: string, value: unknown) => unknown;
   reviver?: (key: string, value: unknown) => unknown;
   resolveStorageTarget?: (name: string) => BufferedStorageTarget;
+  deduplicateSnapshots?: boolean;
 }
 
 type BufferedFlushHandle = ReturnType<typeof globalThis.setTimeout> | number;
@@ -488,6 +489,7 @@ export function createBufferedJsonStorage<T>(
   const completions = new Map<string, Promise<void>>();
   const failedWrites = new Map<string, PendingBufferedWrite<T>>();
   const failures = new Map<string, unknown>();
+  const committedSnapshots = new Map<string, { state: WeakRef<object>; version: number | undefined }>();
   const flushDelayMs = options.flushDelayMs ?? 96;
 
   const resolveStorageTarget = (name: string): BufferedStorageTarget => {
@@ -509,6 +511,16 @@ export function createBufferedJsonStorage<T>(
     failedWrites.delete(key);
     cancelBufferedFlush(pending.handle);
     let serializedValue = '';
+    const recordCommit = () => {
+      failures.delete(key);
+      if (!options.deduplicateSnapshots) return;
+      const state = pending.value?.state;
+      if (state && typeof state === 'object' && typeof WeakRef !== 'undefined') {
+        committedSnapshots.set(key, { state: new WeakRef(state), version: pending.value?.version });
+      } else {
+        committedSnapshots.delete(key);
+      }
+    };
     try {
       if (pending.value != null) serializedValue = JSON.stringify(prepareValue(pending.target, pending.value), options.replacer);
       const setResult = pending.value == null
@@ -516,9 +528,7 @@ export function createBufferedJsonStorage<T>(
         : pending.target.setItem(serializedValue);
       if (setResult instanceof Promise) {
         inFlightWrites.set(key, pending);
-        const completion = setResult.then(() => {
-          failures.delete(key);
-        }).catch((error: unknown) => {
+        const completion = setResult.then(recordCommit).catch((error: unknown) => {
           failures.set(key, error);
           failedWrites.set(key, pending);
           recordPersistenceFailure({ name: pending.name, reason: 'write_failed', error, serializedValue });
@@ -536,7 +546,7 @@ export function createBufferedJsonStorage<T>(
         });
         completions.set(key, completion);
       } else {
-        failures.delete(key);
+        recordCommit();
       }
     } catch (error) {
       failures.set(key, error);
@@ -605,6 +615,13 @@ export function createBufferedJsonStorage<T>(
       target.assertWritable?.();
       const key = target.key;
       const pending = pendingWrites.get(key);
+      if (options.deduplicateSnapshots && !failedWrites.has(key)) {
+        const latest = pending ?? inFlightWrites.get(key);
+        const committed = committedSnapshots.get(key);
+        if (latest
+          ? latest.value?.state === value.state && latest.value?.version === value.version
+          : committed && committed.state.deref() === value.state && committed.version === value.version) return;
+      }
       pendingWrites.set(key, {
         name,
         target,
@@ -650,10 +667,11 @@ export function createScopedBufferedJsonStorage<T>(
 }
 
 export function createScopedIndexedDbBufferedJsonStorage<T>(
-  params: ScopedStorageParams & { flushDelayMs?: number },
+  params: ScopedStorageParams & Pick<BufferedJsonStorageOptions, 'flushDelayMs' | 'deduplicateSnapshots'>,
 ): PersistStorage<T, void> {
   return createBufferedJsonStorage<T>(createScopedIndexedDbStorage(params), {
     flushDelayMs: params.flushDelayMs,
+    deduplicateSnapshots: params.deduplicateSnapshots,
     resolveStorageTarget: (name) => {
       if (name !== params.storageName) {
         return {

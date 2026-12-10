@@ -42,8 +42,6 @@ export function advanceRouteCache(
   const nextEntry: CachedRoute = existing
     ? { ...existing, location, navigationType }
     : { id: location.key, location, navigationType };
-  const entries = existing
-    ? current.entries.map((entry) => entry.id === existing.id ? nextEntry : entry)
-    : [...current.entries, nextEntry].slice(-16);
+  const entries = [...current.entries.filter((entry) => entry.id !== nextEntry.id), nextEntry].slice(-16);
   return { accountScope, location, activeId: nextEntry.id, entries };
 }

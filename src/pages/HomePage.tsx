@@ -56,13 +56,7 @@ import { dismissAllRichMediaGenerationErrors, dismissRichMediaGenerationError, g
 import { dismissAllChatCompletionErrors, dismissChatCompletionError, getChatCompletionSummary, subscribeChatCompletionQueue, type ChatCompletionSummary } from '../services/chatCompletionQueue';
 import { isImageAvatar } from '../utils/avatar';
 import { buildCardAvatarHoverMotionSx } from '../styles/avatarHoverMotion';
-import { loadBackgroundExecutionOverview, resumeAllSafelyRecoverableBackgroundRuns, type BackgroundExecutionOverview } from '../services/backgroundExecutionOverview';
-import { subscribeBackgroundExecution } from '../services/backgroundExecutionScheduler';
-import { subscribeAssistantBackgroundRunChanges } from '../services/assistantBackgroundReply';
-import { subscribeDirectBackgroundReplies } from '../services/directBackgroundReply';
-import { subscribeAiDirectBackgroundReplies } from '../services/aiDirectBackgroundReply';
-import { subscribeGroupBackgroundConversations } from '../services/groupBackgroundConversation';
-import { subscribeAgentTeamRuns } from '../services/agentTeamWorkflow';
+import type { BackgroundExecutionOverview } from '../services/backgroundExecutionOverview';
 
 interface HomeOverviewCard {
   label: string;
@@ -499,6 +493,7 @@ export default function HomePage() {
   const [characterCompletionSummary, setCharacterCompletionSummary] = useState<CharacterCompletionSummary>(() => getCharacterCompletionSummary());
   const [chatCompletionSummary, setChatCompletionSummary] = useState<ChatCompletionSummary>(() => getChatCompletionSummary());
   const [backgroundOverview, setBackgroundOverview] = useState<BackgroundExecutionOverview | null>(null);
+  const refreshBackgroundOverview = useRef<(() => void) | null>(null);
   const [resumingBackgroundRuns, setResumingBackgroundRuns] = useState(false);
   const [backgroundResumeNotice, setBackgroundResumeNotice] = useState<string | null>(null);
   const [generationErrorsDialogOpen, setGenerationErrorsDialogOpen] = useState(false);
@@ -579,6 +574,7 @@ export default function HomePage() {
     setResumingBackgroundRuns(true);
     setBackgroundResumeNotice(null);
     try {
+      const { resumeAllSafelyRecoverableBackgroundRuns } = await import('../services/backgroundExecutionOverview');
       const result = await resumeAllSafelyRecoverableBackgroundRuns();
       setBackgroundResumeNotice(result.submitted > 0
         ? `已启动 ${result.submitted} 个后台任务`
@@ -587,7 +583,7 @@ export default function HomePage() {
       setBackgroundResumeNotice(error instanceof Error ? `恢复失败：${error.message}` : '恢复后台任务失败');
     } finally {
       setResumingBackgroundRuns(false);
-      void loadBackgroundExecutionOverview().then(setBackgroundOverview);
+      refreshBackgroundOverview.current?.();
     }
   };
   const dismissGenerationError = (error: GenerationOverviewError) => {
@@ -612,26 +608,38 @@ export default function HomePage() {
   useEffect(() => { const unsubscribe = subscribeChatCompletionQueue(setChatCompletionSummary); return () => { unsubscribe(); }; }, []);
 
   useEffect(() => {
-    let mounted = true;
-    let revision = 0;
-    const refresh = () => {
-      const requestRevision = ++revision;
-      void loadBackgroundExecutionOverview().then((overview) => {
-        if (mounted && requestRevision === revision) setBackgroundOverview(overview);
-      }).catch((error) => {
-        if (mounted && requestRevision === revision) console.error('[home-background-execution] 状态读取失败', error);
-      });
+    let disposed = false;
+    let unsubscribe: (() => void) | undefined;
+    void import('../services/backgroundExecutionOverview').then(({ loadBackgroundExecutionOverview, subscribeBackgroundExecutionOverview }) => {
+      if (disposed) return;
+      let loading = false;
+      let refreshRequested = false;
+      const refresh = async () => {
+        refreshRequested = true;
+        if (loading || disposed) return;
+        loading = true;
+        do {
+          refreshRequested = false;
+          try {
+            const overview = await loadBackgroundExecutionOverview();
+            if (!disposed) setBackgroundOverview(overview);
+          } catch (error) {
+            if (!disposed) console.error('[home-background-execution] 状态读取失败', error);
+          }
+        } while (refreshRequested && !disposed);
+        loading = false;
+      };
+      refreshBackgroundOverview.current = () => { void refresh(); };
+      unsubscribe = subscribeBackgroundExecutionOverview(refreshBackgroundOverview.current);
+      void refresh();
+    }).catch((error) => {
+      if (!disposed) console.error('[home-background-execution] 初始化失败', error);
+    });
+    return () => {
+      disposed = true;
+      refreshBackgroundOverview.current = null;
+      unsubscribe?.();
     };
-    const unsubscribers = [
-      subscribeBackgroundExecution(refresh),
-      subscribeAssistantBackgroundRunChanges(refresh),
-      subscribeDirectBackgroundReplies(refresh),
-      subscribeAiDirectBackgroundReplies(refresh),
-      subscribeGroupBackgroundConversations(refresh),
-      subscribeAgentTeamRuns(refresh),
-    ];
-    refresh();
-    return () => { mounted = false; unsubscribers.forEach((unsubscribe) => unsubscribe()); };
   }, []);
 
   useEffect(() => {
