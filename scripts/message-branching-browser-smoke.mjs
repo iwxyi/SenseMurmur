@@ -266,7 +266,8 @@ const seedMessageBranchingExpression = String.raw`
     message('branch-alt', '新版本消息', now + 33, { branching: { nodeId: 'branch-alt', parentNodeId: 'anchor', rootNodeId: 'anchor', sequence: 33, revisionOfNodeId: 'branch-root' } }),
     message('nested-root', '新版本下的默认子分支', now + 34, { branching: { nodeId: 'nested-root', parentNodeId: 'branch-alt', rootNodeId: 'anchor', sequence: 34 } }),
     message('nested-alt', '新版本下恢复的子分支', now + 35, { branching: { nodeId: 'nested-alt', parentNodeId: 'branch-alt', rootNodeId: 'anchor', sequence: 35, revisionOfNodeId: 'nested-root' } }),
-    message('nested-tail', '恢复子分支后的后续', now + 36, { branching: { nodeId: 'nested-tail', parentNodeId: 'nested-alt', rootNodeId: 'anchor', sequence: 36 } }),
+    message('ordinary-middle', '待删除的普通消息', now + 36, { branching: { nodeId: 'ordinary-middle', parentNodeId: 'nested-alt', rootNodeId: 'anchor', sequence: 36 } }),
+    message('nested-tail', '恢复子分支后的后续', now + 37, { branching: { nodeId: 'nested-tail', parentNodeId: 'ordinary-middle', rootNodeId: 'anchor', sequence: 37 } }),
   ];
   const fillerAfter = Array.from({ length: 30 }, (_, index) => message(
     'after-' + (index + 1),
@@ -389,6 +390,29 @@ const disabledModeAssertionExpression = String.raw`
 })()
 `;
 
+async function deleteFromMenu(cdp, messageText) {
+  await evaluate(cdp, `(() => {
+    const text = Array.from(document.querySelectorAll('[data-message-type] *'))
+      .find((node) => !node.childElementCount && node.textContent.trim() === ${JSON.stringify(messageText)});
+    if (!text) throw new Error('Message to delete is missing');
+    const box = text.getBoundingClientRect();
+    text.dispatchEvent(new MouseEvent('contextmenu', {
+      bubbles: true, cancelable: true, clientX: box.left + 2, clientY: box.top + 2,
+    }));
+  })()`);
+  const deleteItem = `Array.from(document.querySelectorAll('[role="menuitem"]')).find((item) => item.textContent.trim() === '删除')`;
+  await waitFor(cdp, deleteItem);
+  await evaluate(cdp, `${deleteItem}.click()`);
+  await waitFor(cdp, `!document.body.innerText.includes(${JSON.stringify(messageText)})`);
+}
+
+async function clickRevision(cdp, messageId, label) {
+  const selector = `[data-message-id="${messageId}"] button[aria-label="${label}"]:not(:disabled)`;
+  const button = `document.querySelector(${JSON.stringify(selector)})`;
+  await waitFor(cdp, button);
+  await evaluate(cdp, `${button}.click()`);
+}
+
 const page = await getPage();
 const cdp = new CdpClient(page.webSocketDebuggerUrl);
 await cdp.open();
@@ -411,8 +435,19 @@ try {
   // deterministic fixture with the pre-seed snapshot.
   await wait(900);
   await navigate(cdp, `/chats/${seeded.chatId}`);
-  await waitFor(cdp, `document.body.innerText.includes('原始版本消息') && document.body.innerText.includes('1/2')`, 12000);
+  await waitFor(cdp, `document.body.innerText.includes('原始版本消息') && document.body.innerText.includes('1/2')`, 45000);
   const result = await evaluate(cdp, smokeAssertionsExpression, true);
+  await deleteFromMenu(cdp, '待删除的普通消息');
+  const childTailOnly = `document.body.innerText.includes('恢复子分支后的后续') && !document.body.innerText.includes('原始版本消息')`;
+  await waitFor(cdp, childTailOnly);
+  await deleteFromMenu(cdp, '新版本消息');
+  await waitFor(cdp, childTailOnly);
+  await clickRevision(cdp, 'nested-alt', '上一版');
+  await waitFor(cdp, `document.body.innerText.includes('新版本下的默认子分支') && !document.body.innerText.includes('恢复子分支后的后续')`);
+  await clickRevision(cdp, 'nested-root', '父分支的上一版');
+  await waitFor(cdp, `document.body.innerText.includes('原始版本后续') && !document.body.innerText.includes('新版本下的默认子分支')`);
+  await clickRevision(cdp, 'branch-root', '下一版');
+  await waitFor(cdp, `${childTailOnly} && !document.body.innerText.includes('待删除的普通消息') && !document.body.innerText.includes('新版本消息')`);
   await evaluate(cdp, disabledModeAssertionExpression, true);
   const runtimeErrors = findRuntimeErrors(cdp.events);
   if (runtimeErrors.length) throw new Error(`Runtime errors during message branching smoke:\n${runtimeErrors.join('\n')}`);

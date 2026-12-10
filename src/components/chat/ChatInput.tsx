@@ -23,6 +23,10 @@ import { useSettingsStore } from '../../stores/useSettingsStore';
 import { readUploadedChatFiles } from '../../services/chatFileTransfer';
 import VoiceInputButton from '../common/VoiceInputButton';
 import { useSpeechInput } from '../../hooks/useSpeechInput';
+import { prefersReducedMotion } from '../../styles/motion';
+import { captureComposerSendOrigin, type ComposerSendOrigin } from './outgoingMessageMotion';
+import { prepareJellyComposer, type JellyComposerLaunch } from './jellySendMotion';
+import { shouldUseRichMarkdown } from '../common/MarkdownText';
 
 export interface ChatInputHandle {
   insertText: (value: string) => void;
@@ -42,7 +46,7 @@ interface ChatInputProps {
   draftKey?: string;
   mode: 'guide' | 'speakAs' | 'memberSpeak';
   characterName?: string;
-  onSend: (content: string, attachments?: MessageAttachment[], mentions?: CharacterMention[]) => void | Promise<void>;
+  onSend: (content: string, attachments?: MessageAttachment[], mentions?: CharacterMention[], origin?: ComposerSendOrigin) => void | Promise<void>;
   onClose?: () => void;
   placeholderOverride?: string;
   isStoryRoom?: boolean;
@@ -240,10 +244,44 @@ export default function ChatInput({ slashCommands, inputHandleRef, mentionCharac
     onError: (message) => onSendError?.(message),
   });
 
+  const composerRef = useRef<HTMLDivElement>(null);
+  const sendButtonRef = useRef<HTMLButtonElement>(null);
+  const sendPressAnimation = useRef<Animation | null>(null);
+  const jellyLaunchRef = useRef<JellyComposerLaunch | undefined>(undefined);
+  useEffect(() => () => jellyLaunchRef.current?.cancel(), []);
+
   const handleSend = async (commandText?: string) => {
     const { content, mentions: outgoingMentions } = trimMentionDraft(commandText ?? text, commandText === undefined ? mentions : []);
     const outgoingAttachments = attachments;
     if (effectiveDisabled || (!content && outgoingAttachments.length === 0) || isSending || effectivePending) return;
+    let origin: ComposerSendOrigin | undefined;
+    const animation = useSettingsStore.getState().chatAppearance.sendAnimation;
+    const reduce = prefersReducedMotion();
+    const button = sendButtonRef.current;
+    const composer = composerRef.current;
+    const editor = textInputRef.current;
+    if (animation !== 'off' && (!reduce || animation === 'jelly')) {
+      jellyLaunchRef.current?.cancel();
+      if (commandText === undefined && mode !== 'speakAs' && composer && editor) {
+        const plainText = !reduce && !outgoingAttachments.length && !outgoingMentions.length
+          && (animation !== 'jelly' || !shouldUseRichMarkdown(content)) ? content : '';
+        origin = captureComposerSendOrigin(composer, editor, plainText);
+        if (origin) {
+          origin.animation = animation;
+          if (animation === 'jelly' && !reduce && button) {
+            origin.jelly = prepareJellyComposer(composer, editor, button, origin);
+            jellyLaunchRef.current = origin.jelly;
+          }
+        }
+      }
+      if (!reduce && !origin?.jelly && typeof button?.animate === 'function') {
+        sendPressAnimation.current?.cancel();
+        sendPressAnimation.current = button.animate([
+          { transform: 'scale(.96)' },
+          { transform: 'scale(1)' },
+        ], { duration: 130, easing: 'cubic-bezier(.2,.63,.28,1)' });
+      }
+    }
     setIsSending(true);
     setText('');
     setMentions([]);
@@ -254,8 +292,9 @@ export default function ChatInput({ slashCommands, inputHandleRef, mentionCharac
       textInputRef.current?.focus({ preventScroll: true });
     });
     try {
-      await onSend(content, outgoingAttachments.length ? outgoingAttachments : undefined, outgoingMentions.length ? outgoingMentions : undefined);
+      await onSend(content, outgoingAttachments.length ? outgoingAttachments : undefined, outgoingMentions.length ? outgoingMentions : undefined, origin);
     } catch (error) {
+      origin?.jelly?.cancel();
       if (!draftRef.current.text) {
         draftRef.current = { ...draftRef.current, text: content, mentions: outgoingMentions };
         setText(content); setMentions(outgoingMentions);
@@ -597,6 +636,8 @@ export default function ChatInput({ slashCommands, inputHandleRef, mentionCharac
         </Paper>
       )}
       <Box
+        ref={composerRef}
+        data-chat-composer-surface
         onDragEnter={handleImageDragEnter}
         onDragOver={handleImageDragOver}
         onDragLeave={handleImageDragLeave}
@@ -765,6 +806,7 @@ export default function ChatInput({ slashCommands, inputHandleRef, mentionCharac
         <Tooltip title={showStopReply ? '停止当前处理' : effectivePending ? (composerState?.label || '处理中') : isSending ? (sendingLabel || '发送中') : ''} disableHoverListener={!showStopReply && !effectivePending && !isSending} arrow>
           <span>
             <IconButton
+              ref={sendButtonRef}
               color="primary"
               aria-label={showStopReply ? '停止回答' : '发送'}
               onClick={() => {
@@ -798,7 +840,7 @@ export default function ChatInput({ slashCommands, inputHandleRef, mentionCharac
                   />
                   <StopRoundedIcon fontSize="small" />
                 </>
-              ) : isSending || effectivePending ? <CircularProgress size={22} /> : <SendIcon />}
+              ) : isSending || effectivePending ? <CircularProgress size={22} /> : <SendIcon data-send-icon />}
             </IconButton>
           </span>
         </Tooltip>

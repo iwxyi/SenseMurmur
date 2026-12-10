@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Box, Typography, Avatar, Dialog, DialogContent, DialogTitle, DialogActions, Menu, MenuItem, Tooltip, Divider, Button, TextField, Stack, IconButton, ListItemIcon, CircularProgress } from '@mui/material';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
@@ -13,6 +13,7 @@ import PersonOutlineIcon from '@mui/icons-material/PersonOutlined';
 import RateReviewIcon from '@mui/icons-material/RateReview';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { Message, MessageAttachment } from '../../types/message';
+import { resolveMessageNodeId, type MessageBranchVersionInfo } from '../../services/messageBranching';
 import type { AICharacter } from '../../types/character';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 import { buildBubblePreview, resolveCharacterBubbleStyle } from '../../utils/bubbleStyle';
@@ -40,6 +41,7 @@ import { cacheSpeechPlayback, clearCachedSpeechPlayback, getCachedSpeechPlayback
 
 interface MessageBubbleProps {
   message: Message;
+  playOutgoingMotion?: (bubble: HTMLElement) => (() => void) | undefined;
   continuesPreviousSender?: boolean;
   character?: AICharacter;
   characters?: AICharacter[];
@@ -57,10 +59,10 @@ interface MessageBubbleProps {
   currentUser?: { nickname?: string; avatar?: string };
   selfMemberId?: string | null;
   privateConversation?: boolean;
-  branchVersionInfo?: { index: number; total: number; isActive: boolean } | null;
+  branchVersionInfo?: MessageBranchVersionInfo[];
   onCreateRevision?: (message: Message, content: string) => void | Promise<void>;
   onRegenerate?: (message: Message) => void | Promise<void>;
-  onSwitchRevision?: (message: Message, direction: -1 | 1) => void | Promise<void>;
+  onSwitchRevision?: (message: Message, targetNodeId: string) => void | Promise<void>;
   onOpenArtifact?: (artifactId: string) => void;
   onOpenHtmlFullscreen?: (artifactId: string) => void;
   onHtmlAutosave?: (input: AssistantHtmlInteractionPayload) => void | Promise<void>;
@@ -132,7 +134,12 @@ function buildWithdrawalDebugTitle(withdrawal: NonNullable<Message['metadata']>[
   );
 }
 
-function MessageBubble({ message, continuesPreviousSender = false, character, characters = [], onDelete, onWithdraw, onAnalyze, onExpressionFeedback, onRetryMedia, onOpenImage, onAddImagesToReference, onOpenDiagram, onCharacterAvatarClick, onMentionCharacter, pending = false, currentUser, selfMemberId = null, privateConversation = false, branchVersionInfo, onCreateRevision, onRegenerate, onSwitchRevision, onOpenArtifact, onOpenHtmlFullscreen, onHtmlAutosave, onHtmlSubmit, onHtmlRepair, onConfirmWorkspaceMutationPlan }: MessageBubbleProps) {
+function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = false, character, characters = [], onDelete, onWithdraw, onAnalyze, onExpressionFeedback, onRetryMedia, onOpenImage, onAddImagesToReference, onOpenDiagram, onCharacterAvatarClick, onMentionCharacter, pending = false, currentUser, selfMemberId = null, privateConversation = false, branchVersionInfo, onCreateRevision, onRegenerate, onSwitchRevision, onOpenArtifact, onOpenHtmlFullscreen, onHtmlAutosave, onHtmlSubmit, onHtmlRepair, onConfirmWorkspaceMutationPlan }: MessageBubbleProps) {
+  const outgoingBubbleRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const bubble = outgoingBubbleRef.current;
+    if (bubble) return playOutgoingMotion?.(bubble);
+  }, [playOutgoingMotion]);
   const avatarPressRef = useRef<{ timer: ReturnType<typeof setTimeout> | null; x: number; y: number; fired: boolean }>({ timer: null, x: 0, y: 0, fired: false });
   const clearAvatarPress = () => {
     if (avatarPressRef.current.timer) clearTimeout(avatarPressRef.current.timer);
@@ -634,43 +641,53 @@ function MessageBubble({ message, continuesPreviousSender = false, character, ch
         ) : null}
 
         <Box sx={{ width: hiddenIdentityMessageWidth, maxWidth: bubbleContentMaxWidth, minWidth: 0, display: 'grid', gap: 0.35, justifyItems: isUser ? 'end' : 'start' }}>
-          {!hidePrivateChatIdentity || (branchVersionInfo && branchVersionInfo.total > 1 && onSwitchRevision && !message.isStreaming && !pending) ? (
+          {!hidePrivateChatIdentity || (branchVersionInfo?.length && onSwitchRevision && !message.isStreaming && !pending) ? (
           <Stack
             direction="row"
             spacing={0.5}
+            useFlexGap
+            data-send-meta={isUser ? '' : undefined}
             title={formatTimestamp(message.timestamp)}
-            sx={{ color: 'text.secondary', px: 0.5, width: 'fit-content', maxWidth: '100%', alignItems: 'center' }}
+            sx={{ color: 'text.secondary', px: 0.5, width: 'fit-content', maxWidth: '100%', alignItems: 'center', flexWrap: 'wrap' }}
           >
             {!hidePrivateChatIdentity && !continuesPreviousSender ? (
               <Typography variant="caption" sx={{ fontWeight: 500, textAlign: isUser ? 'right' : 'left', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {displaySenderName}
               </Typography>
             ) : null}
-            {branchVersionInfo && branchVersionInfo.total > 1 && onSwitchRevision && !message.isStreaming && !pending ? (
-              <Stack direction="row" spacing={0.25} sx={{ flexShrink: 0, alignItems: 'center' }}>
-                <Tooltip title="上一版" arrow>
-                  <span>
-                    <IconButton size="small" disabled={branchVersionInfo.index <= 1} onClick={() => onSwitchRevision(message, -1)} sx={{ width: 22, height: 22 }}>
-                      <ChevronLeftIcon fontSize="inherit" />
-                    </IconButton>
-                  </span>
-                </Tooltip>
-                <Typography variant="caption" sx={{ fontWeight: 700, minWidth: 24, textAlign: 'center' }}>
-                  {branchVersionInfo.index}/{branchVersionInfo.total}
-                </Typography>
-                <Tooltip title="下一版" arrow>
-                  <span>
-                    <IconButton size="small" disabled={branchVersionInfo.index >= branchVersionInfo.total} onClick={() => onSwitchRevision(message, 1)} sx={{ width: 22, height: 22 }}>
-                      <ChevronRightIcon fontSize="inherit" />
-                    </IconButton>
-                  </span>
-                </Tooltip>
-              </Stack>
-            ) : null}
+            {onSwitchRevision && !message.isStreaming && !pending ? branchVersionInfo?.map((version) => {
+              const isParentVersion = version.revisionNodeId !== resolveMessageNodeId(message);
+              const previous = version.nodeIds[version.index - 2];
+              const next = version.nodeIds[version.index];
+              const previousLabel = isParentVersion ? '父分支的上一版' : '上一版';
+              const nextLabel = isParentVersion ? '父分支的下一版' : '下一版';
+              return (
+                <Stack key={version.revisionNodeId} direction="row" spacing={0.25} sx={{ flexShrink: 0, alignItems: 'center' }}>
+                  <Tooltip title={previousLabel} arrow>
+                    <span>
+                      <IconButton aria-label={previousLabel} size="small" disabled={!previous} onClick={() => onSwitchRevision(message, previous)} sx={{ width: 22, height: 22 }}>
+                        <ChevronLeftIcon fontSize="inherit" />
+                      </IconButton>
+                    </span>
+                  </Tooltip>
+                  <Typography variant="caption" sx={{ fontWeight: 700, minWidth: 24, textAlign: 'center' }}>
+                    {version.index}/{version.total}
+                  </Typography>
+                  <Tooltip title={nextLabel} arrow>
+                    <span>
+                      <IconButton aria-label={nextLabel} size="small" disabled={!next} onClick={() => onSwitchRevision(message, next)} sx={{ width: 22, height: 22 }}>
+                        <ChevronRightIcon fontSize="inherit" />
+                      </IconButton>
+                    </span>
+                  </Tooltip>
+                </Stack>
+              );
+            }) : null}
           </Stack>
           ) : null}
           <Box
             {...bubbleHandlers}
+            ref={playOutgoingMotion ? outgoingBubbleRef : undefined}
             sx={(theme) => ({
               width: compactMediaBubble ? 'fit-content' : undefined,
               minWidth: 0,
@@ -768,7 +785,7 @@ function MessageBubble({ message, continuesPreviousSender = false, character, ch
         </Box>
 
         {isUser && !hidePrivateChatIdentity ? (
-          <Box {...roleAvatarHandlers} sx={{ flexShrink: 0, cursor: isPerspectiveSelf && !pending ? 'pointer' : undefined }}>
+          <Box data-send-meta {...roleAvatarHandlers} sx={{ flexShrink: 0, cursor: isPerspectiveSelf && !pending ? 'pointer' : undefined }}>
             {selfAvatarValue && isImageAvatar(selfAvatarValue) ? (
               <Avatar src={resolveSafeAvatarSrc(selfAvatarValue)} alt={selfAvatarAlt} slotProps={{ img: { loading: 'lazy', decoding: 'async', onError: () => rememberFailedAvatarUrl(selfAvatarValue) } }} sx={{ width: 38, height: 38 }} />
             ) : (
@@ -1007,6 +1024,7 @@ function MessageBubble({ message, continuesPreviousSender = false, character, ch
 
 function areMessageBubblePropsEqual(previous: MessageBubbleProps, next: MessageBubbleProps) {
   return previous.message === next.message
+    && previous.playOutgoingMotion === next.playOutgoingMotion
     && previous.continuesPreviousSender === next.continuesPreviousSender
     && previous.character === next.character
     && previous.characters === next.characters

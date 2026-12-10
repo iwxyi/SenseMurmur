@@ -5,6 +5,8 @@ import { memo, type CSSProperties, type ReactNode, useCallback, useEffect, useLa
 import type { Message, MessageAttachment, NarrativeBlock, NarrativeTurnMetadata } from '../../types/message';
 import type { AICharacter } from '../../types/character';
 import MessageBubble from './MessageBubble';
+import type { OutgoingMessageMotion } from './outgoingMessageMotion';
+import { getMessageRenderIdentity } from '../../services/messageIdentity';
 import ConversationChoiceList from './ConversationChoiceList';
 import EventMessageItem from './EventMessageItem';
 import type { EventRenderFlags } from './eventMessagePresentation';
@@ -86,6 +88,7 @@ export interface MessageListScrollRequest extends ScrollAnchorSnapshot {
  */
 interface MessageListProps {
   messages: Message[];
+  outgoingMessageMotion?: OutgoingMessageMotion | null;
   characters: AICharacter[];
   currentUser?: { nickname?: string; avatar?: string };
   onDeleteMessage?: (id: string) => void;
@@ -101,7 +104,7 @@ interface MessageListProps {
   onMentionCharacter?: (character: AICharacter) => void;
   onCreateRevision?: (message: Message, content: string) => void | Promise<void>;
   onRegenerate?: (message: Message) => void | Promise<void>;
-  onSwitchRevision?: (message: Message, direction: -1 | 1) => void | Promise<void>;
+  onSwitchRevision?: (message: Message, targetNodeId: string) => void | Promise<void>;
   onOpenArtifact?: (artifactId: string) => void;
   onOpenHtmlFullscreen?: (artifactId: string) => void;
   onHtmlAutosave?: (input: AssistantHtmlInteractionPayload) => void | Promise<void>;
@@ -109,7 +112,7 @@ interface MessageListProps {
   onHtmlRepair?: (error: AssistantHtmlRuntimeError) => void | Promise<void>;
   onConfirmWorkspaceMutationPlan?: (message: Message) => void | Promise<void>;
   readOnly?: boolean;
-  branchVersionInfoByMessageId?: Record<string, MessageBranchVersionInfo | null | undefined>;
+  branchVersionInfoByMessageId?: Record<string, MessageBranchVersionInfo[] | undefined>;
   onReachTop?: () => void | Promise<void>;
   onReachBottom?: () => void | Promise<void>;
   onJumpToConversationBottom?: () => void | Promise<void>;
@@ -518,6 +521,7 @@ const LightweightNarrativeBlock = memo(function LightweightNarrativeBlock({
 
 export default function MessageList({
   messages,
+  outgoingMessageMotion,
   characters,
   currentUser,
   onDeleteMessage,
@@ -773,6 +777,10 @@ export default function MessageList({
     <MessageBubble
       key={options?.key || item.key}
       message={options?.message || item.message}
+      playOutgoingMotion={!options?.message && !item.pending && outgoingMessageMotion
+        && (item.message.type === 'user' || item.message.type === 'god')
+        && outgoingMessageMotion.messageKey === getMessageRenderIdentity(item.message)
+        ? outgoingMessageMotion.play : undefined}
       continuesPreviousSender={!options?.message && continuousAiMessageKeys.has(item.key)}
       characters={characters}
       character={options?.character || (item.message.type === 'ai' ? resolveCharacterOrDeleted(characters, item.message.senderId, item.message.senderName) : undefined)}
@@ -796,12 +804,12 @@ export default function MessageList({
       onHtmlSubmit={item.pending || readOnly ? undefined : onHtmlSubmit}
       onHtmlRepair={item.pending || readOnly ? undefined : onHtmlRepair}
       onConfirmWorkspaceMutationPlan={item.pending || readOnly ? undefined : onConfirmWorkspaceMutationPlan}
-      branchVersionInfo={branchVersionInfoByMessageId?.[options?.message?.id || item.message.id] || null}
+      branchVersionInfo={branchVersionInfoByMessageId?.[options?.message?.id || item.message.id]}
       pending={item.pending}
       selfMemberId={selfMemberId}
       privateConversation={privateConversation}
     />
-  ), [branchVersionInfoByMessageId, characters, continuousAiMessageKeys, currentUser, onAddImagesToReference, onAnalyzeMessage, onCharacterAvatarClick, onMentionCharacter, onConfirmWorkspaceMutationPlan, onCreateRevision, onDeleteMessage, onExpressionFeedback, onHtmlAutosave, onHtmlRepair, onHtmlSubmit, onOpenArtifact, onOpenHtmlFullscreen, onRegenerate, onRetryMedia, onSwitchRevision, onWithdrawMessage, openChatDiagram, openChatImage, privateConversation, readOnly, selfMemberId]);
+  ), [branchVersionInfoByMessageId, characters, continuousAiMessageKeys, currentUser, onAddImagesToReference, onAnalyzeMessage, onCharacterAvatarClick, onMentionCharacter, onConfirmWorkspaceMutationPlan, onCreateRevision, onDeleteMessage, onExpressionFeedback, onHtmlAutosave, onHtmlRepair, onHtmlSubmit, onOpenArtifact, onOpenHtmlFullscreen, onRegenerate, onRetryMedia, onSwitchRevision, onWithdrawMessage, openChatDiagram, openChatImage, outgoingMessageMotion, privateConversation, readOnly, selfMemberId]);
 
   const renderMessageItem = useCallback((item: MessageListRenderItem) => {
     const anchorProps = {
@@ -2022,7 +2030,15 @@ export default function MessageList({
         const container = containerRef.current;
         if (!container) return;
 
-        if (isProgrammaticTailScrollActive()) {
+        // When the composer shrinks after sending, the browser clamps
+        // scrollTop to the new bottom. Keep the existing tail ownership.
+        const clampedAtTail = shouldStickToBottomRef.current
+          && container.scrollTop < lastScrollTopRef.current - 2
+          && getDistanceFromBottom(container) <= 1
+          && !isUserPointerHeldRef.current
+          && !isRecentScrollWriteIntent('userScroll')
+          && !isUserScrollMomentumActive();
+        if (isProgrammaticTailScrollActive() || clampedAtTail) {
           lastScrollTopRef.current = container.scrollTop;
           shouldStickToBottomRef.current = !hasMoreNewer;
           updateJumpToBottomVisibility(false);

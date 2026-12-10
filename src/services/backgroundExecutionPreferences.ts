@@ -1,11 +1,14 @@
-import { scopedStorageKey } from '../constants/brand';
+import { scopedStorageKey, storageKey } from '../constants/brand';
+import { readAuthSnapshot } from './authSnapshot';
 import { getLocalDataUserId } from './authStorageScope';
 import { useAuthStore } from '../stores/useAuthStore';
 
 const DEFAULT_MAX_ACTIVE_CONVERSATIONS = 3;
 const MIN_MAX_ACTIVE_CONVERSATIONS = 0;
+const FOREGROUND_NOTICE_KEY = storageKey('foreground-reply-notice');
 const listeners = new Set<() => void>();
 let memoryPreference: { userId: string; maxActiveConversations: number } | null = null;
+let shownForegroundNoticeSession: string | null = null;
 
 function preferenceKey() {
   return scopedStorageKey(`background-execution:${getLocalDataUserId()}`);
@@ -47,6 +50,29 @@ export function setBackgroundExecutionMaxActiveConversations(value: number) {
 export function canContinueConversationsInBackground() {
   return typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function'
     && getBackgroundExecutionPreferences().maxActiveConversations > 0;
+}
+
+export function takeForegroundReplyNotice() {
+  let session: ReturnType<typeof readAuthSnapshot>;
+  try {
+    session = readAuthSnapshot();
+  } catch {
+    // The hint is optional when the browser blocks access to its login state.
+    return false;
+  }
+  if (session.mode !== 'cloud' || !session.token) return false;
+
+  const login = session.generation ?? `legacy:${session.user?.id ?? ''}`;
+  if (shownForegroundNoticeSession === login) return false;
+  shownForegroundNoticeSession = login;
+  try {
+    if (localStorage.getItem(FOREGROUND_NOTICE_KEY) === login) return false;
+    localStorage.setItem(FOREGROUND_NOTICE_KEY, login);
+  } catch {
+    // Retain the in-memory marker if storage can't persist the notice.
+    return true;
+  }
+  return true;
 }
 
 export function subscribeBackgroundExecutionPreferences(listener: () => void) {

@@ -120,6 +120,13 @@ describe('storeMigrations', () => {
     expect(migrated?.developerUI).toMatchObject({ autoApplyCodeUpdates: true });
   });
 
+  it('preserves send animation choice and defaults older appearance settings to gentle lift', () => {
+    expect(migrateSettingsStoreState({ chatAppearance: { voiceWaveformStyle: 'orbit' } })?.chatAppearance)
+      .toMatchObject({ voiceWaveformStyle: 'orbit', sendAnimation: 'lift' });
+    expect(migrateSettingsStoreState({ chatAppearance: { sendAnimation: 'jelly' } })?.chatAppearance)
+      .toMatchObject({ sendAnimation: 'jelly' });
+  });
+
   it('normalizes chat memory settings during migration', () => {
     const migrated = migrateSettingsStoreState({
       chatMemory: {

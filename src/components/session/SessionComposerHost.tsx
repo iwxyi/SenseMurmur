@@ -5,10 +5,11 @@ import { composerGlass } from '../chat/composerGlass';
 import { useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { motion, prefersReducedMotion, transition } from '../../styles/motion';
 import ChatInput, { type ChatInputHandle, type ChatSlashCommand } from '../chat/ChatInput';
+import type { ComposerSendOrigin } from '../chat/outgoingMessageMotion';
 import type { SessionInputSurfaceDefinition } from '../../types/chat';
 import type { SessionBoardComposerSubmission, SessionFormComposerSubmission, SessionTextComposerSubmission } from '../../types/sessionEngine';
 import type { UserDraftActivity } from '../../services/userInputBuffer';
-import type { CharacterMention, MessageAttachment } from '../../types/message';
+import type { MessageAttachment } from '../../types/message';
 import type { AICharacter } from '../../types/character';
 import { composerDraftKey } from '../../services/composerDrafts';
 import type { AIModelInputCapabilities } from '../../types/settings';
@@ -24,7 +25,7 @@ interface SessionComposerHostProps {
   isStoryRoom?: boolean;
   draftActorId?: string;
   surfaces: SessionInputSurfaceDefinition[];
-  onSubmitText: (submission: SessionTextComposerSubmission, surface: SessionInputSurfaceDefinition) => void | Promise<void>;
+  onSubmitText: (submission: SessionTextComposerSubmission, surface: SessionInputSurfaceDefinition, origin?: ComposerSendOrigin) => void | Promise<void>;
   onSubmitForm?: (submission: SessionFormComposerSubmission, surface: SessionInputSurfaceDefinition) => void;
   onSubmitBoard?: (submission: SessionBoardComposerSubmission, surface: SessionInputSurfaceDefinition) => void;
   speakAsCharacterName?: string;
@@ -289,7 +290,7 @@ export default function SessionComposerHost({ immediateFormKey, onDismissSurface
           mode={speakAsCharacterName ? 'speakAs' : 'memberSpeak'}
           isStoryRoom={isStoryRoom}
           characterName={speakAsCharacterName || undefined}
-          onSend={(content, attachments?: MessageAttachment[], mentions?: CharacterMention[]) => onSubmitText({ content, attachments, mentions }, { key: 'fallback-text', type: 'text', mode: speakAsCharacterName ? 'speakAs' : 'memberSpeak' })}
+          onSend={(content, attachments, mentions, origin) => onSubmitText({ content, attachments, mentions }, { key: 'fallback-text', type: 'text', mode: speakAsCharacterName ? 'speakAs' : 'memberSpeak' }, origin)}
           onClose={speakAsCharacterName ? onCloseSpeakAs : undefined}
           sendingLabel={sendingLabel}
           hideSpeakAsChip={hideSpeakAsChip}
@@ -330,7 +331,7 @@ export default function SessionComposerHost({ immediateFormKey, onDismissSurface
             isStoryRoom={isStoryRoom}
             characterName={mode === 'speakAs' ? speakAsCharacterName : undefined}
             placeholderOverride={placeholderOverride}
-            onSend={(content, attachments?: MessageAttachment[], mentions?: CharacterMention[]) => onSubmitText({ content, actorId: primarySurface.actorId, attachments, mentions }, primarySurface)}
+            onSend={(content, attachments, mentions, origin) => onSubmitText({ content, actorId: primarySurface.actorId, attachments, mentions }, primarySurface, origin)}
             onClose={mode === 'speakAs' ? onCloseSpeakAs : undefined}
             sendingLabel={sendingLabel}
             hideSpeakAsChip={hideSpeakAsChip}

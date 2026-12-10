@@ -53,7 +53,7 @@ import { buildFloatingTabContainerSx } from '../components/common/FloatingSegmen
 import AnimatedTabContent from '../components/common/AnimatedTabContent';
 import { resolveTabTransitionDirection } from '../components/common/tabTransition';
 import { PAPER_SURFACE_VARIANTS, type PaperSurfaceVariant } from '../types/artifactAppearance';
-import type { AppSettingsWithMemory, ChatAppearanceSettings, CompanionshipRitualKind } from '../types/settings';
+import type { AppSettingsWithMemory, ChatAppearanceSettings, CompanionshipRitualKind, SendAnimationStyle } from '../types/settings';
 import { migrateLegacyBrandStorageKeys } from '../constants/brand';
 import BubbleStylePickerDialog from '../components/bubble/BubbleStylePickerDialog';
 import { DefaultUserAvatarIcon } from '../components/common/IdentityIcons';
@@ -258,6 +258,12 @@ function buildPaperToggleSx() {
 }
 
 type VoiceWaveformStyle = ChatAppearanceSettings['voiceWaveformStyle'];
+
+const SEND_ANIMATION_OPTIONS: ReadonlyArray<{ value: SendAnimationStyle; zh: string; en: string }> = [
+  { value: 'lift', zh: '轻盈上浮', en: 'Gentle lift' },
+  { value: 'jelly', zh: '文字吹泡泡 + 果冻落位', en: 'Bubble & jelly' },
+  { value: 'off', zh: '关闭', en: 'Off' },
+];
 
 const VOICE_STYLE_OPTIONS: Array<{ value: VoiceWaveformStyle; zh: string; en: string }> = [
   { value: 'wave', zh: '流畅波形', en: 'Wave' },
@@ -2387,6 +2393,25 @@ export default function SettingsPage() {
                   {i18n.language.startsWith('zh') ? '设置' : 'Set'}
                 </Button>
               </Box>
+            </Box>
+            <Box>
+              <Typography id="chat-send-animation-label" variant="body2" sx={{ fontWeight: 500 }} gutterBottom>
+                {i18n.language.startsWith('zh') ? '消息发送动画' : 'Message send animation'}
+              </Typography>
+              <ToggleButtonGroup
+                aria-labelledby="chat-send-animation-label"
+                value={settings.chatAppearance.sendAnimation}
+                exclusive
+                size="small"
+                onChange={(_, value: SendAnimationStyle | null) => value && settings.setChatAppearance({ sendAnimation: value })}
+                sx={{ display: 'flex', width: '100%', '& .MuiToggleButton-root': { flex: '1 1 auto', px: 1, minWidth: 0, textTransform: 'none', whiteSpace: 'normal' } }}
+              >
+                {SEND_ANIMATION_OPTIONS.map((option) => (
+                  <ToggleButton key={option.value} value={option.value}>
+                    {i18n.language.startsWith('zh') ? option.zh : option.en}
+                  </ToggleButton>
+                ))}
+              </ToggleButtonGroup>
             </Box>
             <Box>
               <Typography variant="body2" sx={{ fontWeight: 500 }} gutterBottom>{i18n.language.startsWith('zh') ? '语音条样式' : 'Voice bar style'}</Typography>

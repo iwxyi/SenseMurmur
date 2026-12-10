@@ -144,12 +144,97 @@ describe('messageBranching v2', () => {
     expect(resolveMessageBranchNodes(messages)).toHaveLength(3);
   });
 
+  it.each(['follow-up', 'reply'])('keeps only the selected revision after deleting %s', (deletedId) => {
+    const prefix = message('prefix', 'ai', null, 1);
+    const revisions = Array.from({ length: 4 }, (_, index) => message(
+      `revision-${index}`, 'user', prefix.id, index + 2, `版本 ${index + 1}`, index ? 'revision-0' : undefined,
+    ));
+    const selected = revisions[3];
+    const followUp = { ...message('follow-up', 'ai', selected.id, 6), serverId: 'cloud-follow-up' };
+    const reply = message('reply', 'user', followUp.serverId, 7);
+    let state = buildBranchStateWithHead({ enabled: true }, reply.id);
+    for (const revision of revisions.slice(0, -1)) state = forkBranchState(state, revision.id, revision.id);
+    const current = chat({ messageBranchState: state });
+    const beforeDeletion = [prefix, selected, followUp, reply];
+    const messages = [prefix, ...revisions, followUp, reply].map((item) => ({ ...item, isDeleted: item.id === deletedId }));
+
+    expect(projectActiveBranchMessages(current, messages, { fallbackMessages: beforeDeletion }).map((item) => item.id))
+      .toEqual(beforeDeletion.filter((item) => item.id !== deletedId).map((item) => item.id));
+    expect(getRevisionSiblingIndex(current, messages, selected.id)).toBe('4/4');
+    const original = chat({ messageBranchState: { ...state, activeBranchName: revisions[0].id } });
+    expect(projectActiveBranchMessages(original, messages).map((item) => item.id)).toEqual([prefix.id, revisions[0].id]);
+  });
+
+  it('keeps a deleted parent revision selectable and preserves both child revisions and their replies', () => {
+    const messages = [
+      message('shared', 'user', null, 1),
+      { ...message('parent', 'ai', 'shared', 2), isDeleted: true },
+      message('other-parent', 'ai', 'shared', 3, '另一父版本', 'parent'),
+      message('child', 'user', 'parent', 4),
+      message('child-reply', 'ai', 'child', 5),
+      message('edited-child', 'user', 'parent', 6, '另一子版本', 'child'),
+      message('edited-child-reply', 'ai', 'edited-child', 7),
+    ];
+    let state = buildBranchStateWithHead({ enabled: true }, 'edited-child-reply');
+    state = forkBranchState(state, 'child-reply', 'original-child');
+    state = forkBranchState(state, 'other-parent', 'other-parent');
+    for (const [name, child, reply] of [
+      ['main', 'edited-child', 'edited-child-reply'],
+      ['original-child', 'child', 'child-reply'],
+    ]) {
+      const current = chat({ messageBranchState: { ...state, activeBranchName: name } });
+      expect(projectActiveBranchMessages(current, messages).map((item) => item.id)).toEqual(['shared', child, reply]);
+      const info = buildMessageBranchVersionInfoByMessageId(current, messages, [child, 'parent']);
+      expect(info.parent).toBeUndefined();
+      expect(info[child]).toMatchObject([
+        { revisionNodeId: 'parent', index: 1, total: 2, isActive: true, nodeIds: ['parent', 'other-parent'] },
+        { revisionNodeId: child, index: child === 'child' ? 1 : 2, total: 2, isActive: true, nodeIds: ['child', 'edited-child'] },
+      ]);
+    }
+    const other = chat({ messageBranchState: { ...state, activeBranchName: 'other-parent' } });
+    expect(projectActiveBranchMessages(other, messages).map((item) => item.id)).toEqual(['shared', 'other-parent']);
+    expect(buildMessageBranchVersionInfoByMessageId(other, messages, ['other-parent'])['other-parent']).toMatchObject([
+      { revisionNodeId: 'other-parent', index: 2, total: 2, nodeIds: ['parent', 'other-parent'] },
+    ]);
+  });
+
+  it('puts the switch on a surviving reply when both parent and child revisions are deleted', () => {
+    const messages = [
+      message('prefix', 'user', null, 1),
+      { ...message('parent', 'ai', 'prefix', 2), isDeleted: true },
+      message('alternate-parent', 'ai', 'prefix', 3, '另一父版本', 'parent'),
+      { ...message('child', 'user', 'parent', 4), isDeleted: true },
+      message('reply', 'ai', 'child', 5),
+      message('alternate-child', 'user', 'parent', 6, '另一子版本', 'child'),
+    ];
+    const current = chat({ messageBranchState: buildBranchStateWithHead({ enabled: true }, 'reply') });
+    expect(projectActiveBranchMessages(current, messages).map((item) => item.id)).toEqual(['prefix', 'reply']);
+    expect(buildMessageBranchVersionInfoByMessageId(current, messages, ['reply']).reply).toMatchObject([
+      { revisionNodeId: 'parent', nodeIds: ['parent', 'alternate-parent'] },
+      { revisionNodeId: 'child', nodeIds: ['child', 'alternate-child'] },
+    ]);
+  });
+
+  it('omits a deleted revision without visible descendants while retaining the other versions', () => {
+    const messages = [
+      message('prefix', 'ai', null, 1),
+      { ...message('deleted-original', 'user', 'prefix', 2), isDeleted: true },
+      message('edit-1', 'user', 'prefix', 3, '第一次编辑', 'deleted-original'),
+      message('edit-2', 'user', 'prefix', 4, '第二次编辑', 'deleted-original'),
+    ];
+    const current = chat({ messageBranchState: buildBranchStateWithHead({ enabled: true }, 'edit-2') });
+    expect(projectActiveBranchMessages(current, messages).map((item) => item.id)).toEqual(['prefix', 'edit-2']);
+    expect(buildMessageBranchVersionInfoByMessageId(current, messages, ['edit-2'])['edit-2']).toMatchObject([
+      { revisionNodeId: 'edit-2', index: 2, total: 2, nodeIds: ['edit-1', 'edit-2'] },
+    ]);
+  });
+
   it('treats siblings under one parent as revisions', () => {
     const messages = [message('u1', 'user', null, 1), message('a1', 'ai', 'u1', 2), message('a2', 'ai', 'u1', 3, '新回答', 'a1')];
     const state = buildBranchStateWithHead({ enabled: true }, 'a2');
     const info = buildMessageBranchVersionInfoByMessageId(chat({ messageBranchState: state }), messages, ['a1', 'a2']);
-    expect(info.a1).toMatchObject({ index: 1, total: 2, isActive: false });
-    expect(info.a2).toMatchObject({ index: 2, total: 2, isActive: true });
+    expect(info.a1).toMatchObject([{ index: 1, total: 2, isActive: false }]);
+    expect(info.a2).toMatchObject([{ index: 2, total: 2, isActive: true }]);
     expect(getRevisionSiblingIndex(chat({ messageBranchState: state }), messages, 'a2')).toBe('2/2');
   });
 

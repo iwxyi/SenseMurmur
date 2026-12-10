@@ -934,9 +934,12 @@ export interface UsageStats {
   updatedAt: number;
 }
 
+export type SendAnimationStyle = 'lift' | 'jelly' | 'off';
+
 export interface ChatAppearanceSettings {
   maxContentWidth: number;
   maxContentWidthUnlimited: boolean;
+  sendAnimation: SendAnimationStyle;
   voiceWaveformStyle: 'wave' | 'blocks' | 'neon' | 'spectrum' | 'pulse' | 'orbit' | 'ribbon' | 'echo' | 'constellation' | 'helix' | 'comet';
   storyReader: {
     fontFamily: 'default' | 'serif' | 'sans';
@@ -1072,6 +1075,7 @@ export const DEFAULT_USAGE_STATS: UsageStats = {
 export const DEFAULT_CHAT_APPEARANCE_SETTINGS: ChatAppearanceSettings = {
   maxContentWidth: 760,
   maxContentWidthUnlimited: false,
+  sendAnimation: 'lift',
   voiceWaveformStyle: 'wave',
   storyReader: {
     fontFamily: 'default',

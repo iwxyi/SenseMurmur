@@ -35,6 +35,8 @@ import MessageList, { type MessageListScrollPosition, type MessageListScrollRequ
 import type { NarrativeStoryChoiceOption } from '../components/chat/messageBubblePresentation';
 import SessionComposerHost from '../components/session/SessionComposerHost';
 import type { ChatInputHandle, ChatSlashCommand } from '../components/chat/ChatInput';
+import { createOutgoingMessageMotion, type OutgoingMessageMotion } from '../components/chat/outgoingMessageMotion';
+import { getMessageRenderIdentity } from '../services/messageIdentity';
 import RightPanel from '../components/layout/RightPanel';
 import GlassHeader from '../components/layout/GlassHeader';
 import { buildRuntimeEventMessageContent, normalizeRuntimeEvent } from '../services/runtimeEventFactory';
@@ -59,7 +61,7 @@ import { getActiveAssistantBackgroundChats, getAssistantBackgroundRunRevision, g
 import type { WorkflowSnapshot } from '../services/workflowRunRuntime';
 import { abandonAgentTeamReview, answerAgentTeamUserInput, decideAgentTeamApproval, delegateAgentTeamTask, getAgentTeamRunRevision, hasActiveAgentTeamRuns, importRemoteAgentTeamRun, instructAgentTeamTask, isAgentTeamRunActive, listAgentTeamRuns, listRemoteAgentTeamRuns, pauseAgentTeamAfterCurrentBatch, retryAgentTeamTask, retryAgentTeamReview, runAgentTeam, saveAgentTeamDeliveryCopy, subscribeAgentTeamRuns, updateAgentTeamDeadline, updateAgentTeamModelCallLimit } from '../services/agentTeamWorkflow';
 import { getDirectBackgroundRevision, isDirectBackgroundActive, listDirectBackgroundReplies, resumeDirectBackgroundReply, startDirectBackgroundReply, subscribeDirectBackgroundReplies } from '../services/directBackgroundReply';
-import { canContinueConversationsInBackground } from '../services/backgroundExecutionPreferences';
+import { canContinueConversationsInBackground, takeForegroundReplyNotice } from '../services/backgroundExecutionPreferences';
 import { getAiDirectBackgroundRevision, isAiDirectBackgroundActive, listAiDirectBackgroundReplies, resumeAiDirectBackgroundReply, startAiDirectBackgroundReply, subscribeAiDirectBackgroundReplies } from '../services/aiDirectBackgroundReply';
 import { getGroupBackgroundRevision, listAiDirectBackgroundConversations, listGroupBackgroundConversations, subscribeGroupBackgroundConversations } from '../services/groupBackgroundConversation';
 import AssistantTeamWorkbench from '../components/chat/AssistantTeamWorkbench';
@@ -81,7 +83,7 @@ import { getStoryChoiceGateState, resolveStoryReaderRole, sanitizeStoryChoicePro
 import { resolveSessionScrollCapabilities } from '../services/sessionScrollCapabilities';
 import { buildStoryRoomOpeningPreview, type StoryRoomOpeningPreview } from '../services/storyRoomOpeningPreview';
 import { motion, prefersReducedMotion, transition } from '../styles/motion';
-import { attachMessageToActiveBranch, buildBranchStateWithHead, buildMessageBranchVersionInfoByMessageId, createMessageRevisionDraft, forkBranchState, getBranchRevisionGroup, getMessageBranchVersionInfo, isMessageBranchingEnabled, projectActiveBranchMessages, resolveMessageBranchNodes } from '../services/messageBranching';
+import { attachMessageToActiveBranch, buildBranchStateWithHead, buildMessageBranchVersionInfoByMessageId, createMessageRevisionDraft, forkBranchState, isMessageBranchingEnabled, projectActiveBranchMessages, resolveMessageBranchNodes, resolveMessageNodeId } from '../services/messageBranching';
 import { getLatestChatPreviewMessage } from '../services/chatLatestMessage';
 import { pendingAgentTeamMediaMessages, projectChatMessageViews, projectMergedChatMessages } from '../services/currentChatMessages';
 import { overlayTransientMessages, releaseConfirmedTransientMessages, removeTransientMessage, upsertTransientMessage } from '../services/transientMessageOverlay';
@@ -749,6 +751,7 @@ function buildBranchTopologySignature(messages: Message[]) {
       branching?.nodeId || '',
       branching?.parentNodeId ?? '',
       branching?.revisionRootId || '',
+      branching?.revisionOfNodeId || '',
       branching?.revisionOfMessageId || '',
     ].join(':');
   }).join('|');
@@ -977,6 +980,7 @@ export default function ChatDetailPage() {
   const [guideTargetMemberId, setGuideTargetMemberId] = useState<string | null>(null);
   const [pendingStoryChoiceKey, setPendingStoryChoiceKey] = useState<string | null>(null);
   const [messageScrollRequest, setMessageScrollRequest] = useState<MessageListScrollRequest | null>(null);
+  const [outgoingMessageMotion, setOutgoingMessageMotion] = useState<OutgoingMessageMotion | null>(null);
   const [pendingStoryChoiceVisual, setPendingStoryChoiceVisual] = useState<PendingStoryChoiceVisual | null>(null);
   const [isStoryReaderAtTail, setIsStoryReaderAtTail] = useState(true);
   const [hasStoryReaderReachedTailIntent, setHasStoryReaderReachedTailIntent] = useState(false);
@@ -1544,12 +1548,12 @@ export default function ChatDetailPage() {
     [currentChatMessages],
   );
   const branchVersionInfoByMessageId = useMemo(() => {
-    if (!chat || !isMessageBranchingEnabled(chat)) return {} as Record<string, NonNullable<ReturnType<typeof getMessageBranchVersionInfo>>>;
+    if (!chat || !isMessageBranchingEnabled(chat)) return {};
     return buildMessageBranchVersionInfoByMessageId(
       chat,
       currentChatAllMessages,
       currentChatMessages.map((message) => message.id),
-    ) as Record<string, NonNullable<ReturnType<typeof getMessageBranchVersionInfo>>>;
+    );
   }, [branchTopologySignature, chat?.messageBranchState, chat?.mode, chat?.sessionKind?.scenarioId, visibleMessageIdSignature]);
   const sidebarMessages = sidebarMessagesReady ? currentChatMessages : EMPTY_MESSAGES;
   const {
@@ -2823,38 +2827,20 @@ export default function ChatDetailPage() {
     }
   }, [beginReplyOperation, directReplyEpochRef, finishReplyOperation, aiProfiles, api, chat, chatInteractionDisabled, chatReadOnlyReason, currentChatAllMessages, enqueueManualInput, getNextMessageTimestamp, id, selectedAssistantArtifactId, setSnackbar, showErrorToast, cancelActiveConversationLoop, startConversationLoopIfNeeded, updateChat, upsertMessageStable]);
 
-  const handleSwitchMessageRevision = useCallback(async (sourceMessage: Message, direction: -1 | 1) => {
+  const handleSwitchMessageRevision = useCallback(async (sourceMessage: Message, targetNodeId: string) => {
     // A streaming placeholder is not a revision yet. It must be finalized
     // before branch navigation is exposed; otherwise cancelling it can leave
     // a second sibling ref and make the next generated answer look like a
     // third branch.
     if (!chat || !id || !isMessageBranchingEnabled(chat) || sourceMessage.isStreaming) return;
+    const allNodes = resolveMessageBranchNodes(currentChatAllMessages, { includeDeleted: true });
+    const nodeById = new Map(allNodes.map((node) => [node.nodeId, node]));
+    const targetNode = nodeById.get(targetNodeId);
+    if (!targetNode) return;
     cancelReplyOperation();
     const cancelledRunningLoop = isRunningRef.current;
     if (cancelledRunningLoop) cancelActiveConversationLoop('message_revision_switched');
     const scrollRestoreRequest = captureMessageListScrollRequest('branch-switch', sourceMessage.id);
-    const group = getBranchRevisionGroup(currentChatAllMessages, sourceMessage.id);
-    const sourceKeys = new Set([sourceMessage.id, sourceMessage.clientKey, sourceMessage.serverId].filter(Boolean));
-    const currentIndex = group.findIndex((message) => [message.id, message.clientKey, message.serverId].some((key) => key && sourceKeys.has(key)));
-    const target = group[currentIndex + direction];
-    if (!target) {
-      logDeveloperDiagnostic('chat-branch:switch-missing-target', {
-        chatId: id,
-        direction,
-        sourceId: sourceMessage.id,
-        sourceClientKey: sourceMessage.clientKey || null,
-        groupSize: group.length,
-        currentIndex,
-      }, 'warn', 'message-window');
-      return;
-    }
-    const targetNode = resolveMessageBranchNodes(currentChatAllMessages)
-      .find((node) => node.message.id === target.id || node.nodeId === target.id);
-    if (!targetNode) return;
-
-    const targetNodeId = targetNode.nodeId || target.id;
-    const allNodes = resolveMessageBranchNodes(currentChatAllMessages);
-    const nodeById = new Map(allNodes.map((node) => [node.nodeId, node]));
     const isDescendantOfTarget = (node: typeof targetNode) => {
       let cursor = node.parentNodeId;
       const seen = new Set<string>();
@@ -2866,7 +2852,7 @@ export default function ChatDetailPage() {
       return false;
     };
     const branchTail = allNodes
-      .filter((node) => node.nodeId === targetNodeId || isDescendantOfTarget(node))
+      .filter((node) => !node.message.isDeleted && (node.nodeId === targetNodeId || isDescendantOfTarget(node)))
       .sort((left, right) => (right.sequence - left.sequence) || (right.message.timestamp - left.message.timestamp))[0];
     const activeHeadId = branchTail?.nodeId || targetNodeId;
     const nextBranchState: MessageBranchState = buildBranchStateWithHead(chat.messageBranchState, activeHeadId);
@@ -2896,12 +2882,18 @@ export default function ChatDetailPage() {
     }).catch((error) => {
       showErrorToast(error instanceof Error ? error.message : '分支状态保存失败');
     });
-    if (scrollRestoreRequest) {
+    const scrollTarget = targetNode.message.isDeleted
+      ? activeBranchMessages.find((message) => {
+          const node = nodeById.get(resolveMessageNodeId(message));
+          return node && isDescendantOfTarget(node);
+        })
+      : targetNode.message;
+    if (scrollRestoreRequest && scrollTarget) {
       setMessageScrollRequest({
         ...scrollRestoreRequest,
-        key: `branch-switch:${target.id}:${Date.now()}`,
-        messageId: target.id,
-        sourceTimestamp: target.timestamp,
+        key: `branch-switch:${scrollTarget.id}:${Date.now()}`,
+        messageId: scrollTarget.id,
+        sourceTimestamp: scrollTarget.timestamp,
       });
     }
     if (cancelledRunningLoop) {
@@ -3288,7 +3280,13 @@ export default function ChatDetailPage() {
     regenerationResumeRef.current = null;
   }, [cancelReplyOperation]);
 
-  const handleMemberSpeakSend = useCallback(async (content: string, attachments: MessageAttachment[] = [], mentions: CharacterMention[] = []) => {
+  const showForegroundReplyNotice = useCallback(() => {
+    if (takeForegroundReplyNotice()) {
+      setSnackbar({ open: true, message: '当前连接不支持后台运行，回复期间请保持此页面打开。', severity: 'info' });
+    }
+  }, []);
+
+  const handleMemberSpeakSend = useCallback(async (content: string, attachments: MessageAttachment[] = [], mentions: CharacterMention[] = [], onLocalMessage?: (message: Message) => void) => {
     if (!chat || !id) return;
     if (chatInteractionDisabled) {
       setSnackbar({ open: true, message: chatReadOnlyReason || '当前会话不可继续', severity: 'info' });
@@ -3305,6 +3303,7 @@ export default function ChatDetailPage() {
         timestamp: getNextMessageTimestamp(),
         metadata: attachments.length || mentions.length ? { attachments, mentions } : undefined,
       });
+      onLocalMessage?.(userMessage);
       void updateChat(id, { lastMessageAt: userMessage.timestamp, latestMessage: userMessage });
       // Read both values after the optimistic user commit. The render
       // closure can still hold the pre-clear branch head, which would attach
@@ -3322,7 +3321,7 @@ export default function ChatDetailPage() {
           });
           return;
         }
-        setSnackbar({ open: true, message: '当前连接不支持后台运行，回复期间请保持此页面打开。', severity: 'info' });
+        showForegroundReplyNotice();
         const { controller: directReplyAbortController, epoch: directReplyEpoch } = beginReplyOperation();
         void (async () => {
           try {
@@ -3360,7 +3359,7 @@ export default function ChatDetailPage() {
       }
       if (chat.type === 'assistant') {
         if (!canContinueConversationsInBackground()) {
-          setSnackbar({ open: true, message: '当前连接不支持后台运行，回复期间请保持此页面打开。', severity: 'info' });
+          showForegroundReplyNotice();
           const { controller, epoch } = beginReplyOperation();
           void import('../services/assistantChatFlow').then(({ runAssistantChatReplyFlow }) => runAssistantChatReplyFlow({
             api,
@@ -3458,13 +3457,13 @@ export default function ChatDetailPage() {
           });
           return;
         }
-        setSnackbar({ open: true, message: '当前连接不支持后台运行，回复期间请保持此页面打开。', severity: 'info' });
+        showForegroundReplyNotice();
         startConversationLoopIfNeeded(latestChat, { allowDirect: true, immediate: true });
         return;
       }
       startConversationLoopIfNeeded(latestChat);
     });
-  }, [beginReplyOperation, directReplyEpochRef, finishReplyOperation, addMessageStable, aiProfiles, api, appendEventMessageStable, appendEventMessagesStable, appendLocalInterceptionHint, applyChatRuntimeDelta, characters, chat, chatInteractionDisabled, chatReadOnlyReason, commitPersistedManualRuntime, currentChatMessages, currentUser?.nickname, enqueueManualInput, getNextMessageTimestamp, id, recordSpeak, selectedAssistantArtifactId, setSnackbar, showErrorToast, startConversationLoopIfNeeded, updateCharacter, updateCharacters, updateChat, upsertMessageStable]);
+  }, [beginReplyOperation, directReplyEpochRef, finishReplyOperation, addMessageStable, aiProfiles, api, appendEventMessageStable, appendEventMessagesStable, appendLocalInterceptionHint, applyChatRuntimeDelta, characters, chat, chatInteractionDisabled, chatReadOnlyReason, commitPersistedManualRuntime, currentChatMessages, currentUser?.nickname, enqueueManualInput, getNextMessageTimestamp, id, recordSpeak, selectedAssistantArtifactId, setSnackbar, showErrorToast, showForegroundReplyNotice, startConversationLoopIfNeeded, updateCharacter, updateCharacters, updateChat, upsertMessageStable]);
 
   const handlePendingAppCommandChoice = useCallback(async (choiceId: string) => {
     if (!chat || !id || chat.type !== 'assistant') return;
@@ -3537,7 +3536,7 @@ export default function ChatDetailPage() {
     void handleMemberSpeakSend(initialMessage);
   }, [agentEntitled, chat, handleMemberSpeakSend, id, location.hash, location.pathname, location.search, location.state, navigate, updateChat]);
 
-  const handleGuideSend = useCallback(async (content: string, attachments: MessageAttachment[] = [], mentions: CharacterMention[] = []) => {
+  const handleGuideSend = useCallback(async (content: string, attachments: MessageAttachment[] = [], mentions: CharacterMention[] = [], onLocalMessage?: (message: Message) => void) => {
     if (!chat || !id) return;
     if (chatInteractionDisabled) {
       setSnackbar({ open: true, message: chatReadOnlyReason || '当前会话不可继续', severity: 'info' });
@@ -3555,6 +3554,7 @@ export default function ChatDetailPage() {
         timestamp: getNextMessageTimestamp(),
         metadata: attachments.length || mentions.length ? { attachments, mentions } : undefined,
       });
+      onLocalMessage?.(guidedMessage);
       void updateChat(id, { lastMessageAt: guidedMessage.timestamp, latestMessage: guidedMessage });
       const recentMessagesWithGuide = [...recentMessages.filter((message) => message.id !== guidedMessage.id), guidedMessage];
       await commitPersistedManualRuntime(guidedMessage, recentMessagesWithGuide);
@@ -3791,7 +3791,7 @@ export default function ChatDetailPage() {
     }
   }, [addMessageStable, chat, currentUser?.nickname, getNextMessageTimestamp, id, runSessionAction, setSnackbar, startConversationLoopIfNeeded, storyBranchOptions, storyChoiceGate, storyChoiceSourceMessage?.id, updateChat]);
 
-  const handleStoryCustomDirectionSend = useCallback(async (content: string, attachments: MessageAttachment[] = [], mentions: CharacterMention[] = []) => {
+  const handleStoryCustomDirectionSend = useCallback(async (content: string, attachments: MessageAttachment[] = [], mentions: CharacterMention[] = [], onLocalMessage?: (message: Message) => void) => {
     if (!chat || !id) return;
     const storyDirection = sanitizeStoryChoicePrompt(content);
     if (!storyDirection) return;
@@ -3836,6 +3836,7 @@ export default function ChatDetailPage() {
             },
           },
         });
+        onLocalMessage?.(choiceMessage);
         void updateChat(id, { lastMessageAt: choiceMessage.timestamp, latestMessage: choiceMessage });
         const actionResult = await runSessionAction(
           { type: 'choose_story_branch', actorId: 'user' },
@@ -4718,7 +4719,7 @@ export default function ChatDetailPage() {
         overflow: 'hidden',
       }}
     >
-      <Box sx={{
+      <Box data-chat-flight-surface sx={{
         flex: 1,
         minWidth: 0,
         minHeight: 0,
@@ -4902,6 +4903,7 @@ export default function ChatDetailPage() {
           {shouldDelayStoryMessageListForRestore ? null : <MessageList
             key={id}
             messages={visibleChatMessages}
+            outgoingMessageMotion={outgoingMessageMotion}
             characters={characters}
             currentUser={currentUser ? { nickname: currentUser.nickname, avatar: currentUser.avatar } : undefined}
             onCreateRevision={isMessageBranchingEnabled(chat) && !chatInteractionDisabled ? handleCreateMessageRevision : undefined}
@@ -5003,6 +5005,7 @@ export default function ChatDetailPage() {
             readOnly={chatInteractionDisabled}
           />}
         </Box>
+        <Box data-chat-flight-layer aria-hidden sx={{ position: 'absolute', inset: 0, zIndex: 3, overflow: 'clip', pointerEvents: 'none' }} />
         {chatInteractionDisabled ? (
           <Box sx={{
             position: 'absolute',
@@ -5151,7 +5154,12 @@ export default function ChatDetailPage() {
                 if (isRunningRef.current) cancelActiveConversationLoop('user_started_before_opening');
               }
             }}
-            onSubmitText={async (submission, surface) => {
+            onSubmitText={async (submission, surface, origin) => {
+              const onLocalMessage = origin ? (message: Message) => {
+                if (activeChatIdRef.current === message.chatId) {
+                  setOutgoingMessageMotion(createOutgoingMessageMotion(getMessageRenderIdentity(message), origin));
+                }
+              } : undefined;
               const [, commandName, argument = ''] = /^\/([a-z-]+)(?:\s+([\s\S]*))?$/i.exec(submission.content.trim()) || [];
               const command = commandName?.toLowerCase();
               if (developerMode && !argument && !submission.attachments?.length && (command === 'test-html-small' || command === 'test-html-large')) {
@@ -5270,17 +5278,17 @@ export default function ChatDetailPage() {
                 hasGuideTargetMember: Boolean(guideTargetMember),
                 content: submission.content,
               })) {
-                return handleStoryCustomDirectionSend(submission.content, submission.attachments || [], submission.mentions || []);
+                return handleStoryCustomDirectionSend(submission.content, submission.attachments, submission.mentions, onLocalMessage);
               }
               if (!effectiveSpeakAsChar && guideTargetMember && surface.mode === 'guide') {
                 const guidedContent = `${guideTargetMember.name}，${submission.content}`;
                 setGuideTargetMemberId(null);
                 return normalizeAndRunSurfaceIntent(surface, { ...submission, content: guidedContent, actorId: guideTargetMember.id,
-                  mentions: submission.mentions?.map((mention) => ({ ...mention, start: mention.start + guideTargetMember.name.length + 1, end: mention.end + guideTargetMember.name.length + 1 })) });
+                  mentions: submission.mentions?.map((mention) => ({ ...mention, start: mention.start + guideTargetMember.name.length + 1, end: mention.end + guideTargetMember.name.length + 1 })) }, onLocalMessage);
               }
               const effectiveSurface = effectiveSpeakAsChar ? { ...surface, mode: 'speakAs' as const, actorId: effectiveSpeakAsChar.id } : surface;
               const effectiveSubmission = effectiveSpeakAsChar ? { ...submission, actorId: effectiveSpeakAsChar.id } : submission;
-              return normalizeAndRunSurfaceIntent(effectiveSurface, effectiveSubmission);
+              return normalizeAndRunSurfaceIntent(effectiveSurface, effectiveSubmission, onLocalMessage);
             }}
             onSendError={showErrorToast}
             onDismissSurface={(surface) => {

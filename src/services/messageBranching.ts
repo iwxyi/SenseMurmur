@@ -15,6 +15,7 @@ export interface ResolvedBranchingNode {
 
 export interface MessageBranchVersionInfo {
   rootId: string;
+  revisionNodeId: string;
   index: number;
   total: number;
   isActive: boolean;
@@ -116,8 +117,8 @@ function resolveNode(message: Message): ResolvedBranchingNode {
   };
 }
 
-export function resolveMessageBranchNodes(messages: Message[]) {
-  const nodes = messages.filter((message) => !message.isDeleted).map(resolveNode);
+export function resolveMessageBranchNodes(messages: Message[], options?: { includeDeleted?: boolean }) {
+  const nodes = messages.filter((message) => options?.includeDeleted || !message.isDeleted).map(resolveNode);
   const aliases = new Map<string, string>();
   for (const node of nodes) {
     aliases.set(node.nodeId, node.nodeId);
@@ -219,11 +220,12 @@ export function projectActiveBranchMessageViews(
 ) {
   const visible = messages.filter((message) => !message.isDeleted);
   if (!isMessageBranchingEnabled(chat)) return sharedBranchMessages(visible.sort(compareMessageOrder));
+  if (!visible.length) return sharedBranchMessages([]);
   // Some older/seeded chats may carry an enabled branch flag without any
   // branch metadata on their messages. Treat those as ordinary timelines;
   // otherwise the default head (the latest message) would make every other
   // historical message disappear from the conversation.
-  const branchingMessageCount = visible.filter((message) => isRecord(message.metadata?.branching)).length;
+  const branchingMessageCount = messages.filter((message) => isRecord(message.metadata?.branching)).length;
   // A single branch-marked message is not enough evidence to hide an ordinary
   // timeline. This occurs when a sync window contains one newer message but
   // older messages/metadata have not arrived yet.
@@ -231,8 +233,8 @@ export function projectActiveBranchMessageViews(
     && !visible.some((message) => getBranchingMetadata(message)?.revisionOfNodeId || getBranchingMetadata(message)?.revisionOfMessageId)) {
     return sharedBranchMessages(visible.sort(compareMessageOrder));
   }
-  const nodes = resolveMessageBranchNodes(visible);
-  if (!nodes.length) return sharedBranchMessages([]);
+  // Soft-deleted messages still carry the edges that connect the branch.
+  const nodes = resolveMessageBranchNodes(messages, { includeDeleted: true });
   const byId = nodeLookup(nodes);
   const headId = getActiveHeadNodeId(chat, nodes);
   if (!headId) return sharedBranchMessages([]);
@@ -296,13 +298,13 @@ export function projectActiveBranchMessageViews(
   const oldestPathNode = path.at(-1);
   // Opening messages and runtime events can be written outside the reply
   // chain. They are timeline entries, not evidence of a severed branch.
-  const timelineIds = new Set(nodes.filter((node) => !isRecord(node.message.metadata?.branching)
+  const timelineIds = new Set(nodes.filter((node) => !node.message.isDeleted && !isRecord(node.message.metadata?.branching)
     && !excluded.has(node.nodeId)
     && (node.message.type === 'event'
       || (oldestPathNode && compareMessageOrder(node.message, oldestPathNode.message) < 0)))
     .map((node) => node.nodeId));
   if (!failure && oldestPathNode && isRecord(oldestPathNode.message.metadata?.branching)
-    && nodes.some((node) => !pathIds.has(node.nodeId) && !excluded.has(node.nodeId) && !timelineIds.has(node.nodeId)
+    && nodes.some((node) => !node.message.isDeleted && !pathIds.has(node.nodeId) && !excluded.has(node.nodeId) && !timelineIds.has(node.nodeId)
       && compareMessageOrder(node.message, oldestPathNode.message) < 0)) failure = 'disconnected-history';
   if (failure) {
     const loaded = visible.filter((message) => !excluded.has(resolveMessageNodeId(message))).sort(compareMessageOrder);
@@ -338,8 +340,8 @@ export function projectActiveBranchMessageViews(
     return { loadedMessages: loaded, messages: fallback };
   }
   path.reverse();
-  if (!timelineIds.size) return sharedBranchMessages(path.map((node) => node.message));
-  return sharedBranchMessages(nodes.filter((node) => pathIds.has(node.nodeId) || timelineIds.has(node.nodeId))
+  if (!timelineIds.size) return sharedBranchMessages(path.map((node) => node.message).filter((message) => !message.isDeleted));
+  return sharedBranchMessages(nodes.filter((node) => !node.message.isDeleted && (pathIds.has(node.nodeId) || timelineIds.has(node.nodeId)))
     .map((node) => node.message).sort(compareMessageOrder));
 }
 
@@ -399,57 +401,72 @@ export function attachMessageToActiveBranch<const T extends { metadata?: Message
   };
 }
 
-export function getBranchRevisionGroup(messages: Message[], messageId: string) {
-  const nodes = resolveMessageBranchNodes(messages);
-  const target = nodeLookup(nodes).get(messageId);
-  if (!target) return [];
-  const siblings = nodes
-    .filter((node) => node.parentNodeId === target.parentNodeId)
-    .sort(compareNodeOrder);
-  // A shared parent alone does not make revisions. Root-level messages (and
-  // ordinary sequential messages after a legacy/imported node) naturally
-  // share a null parent. Only an explicit revision link can turn siblings
-  // into a switchable revision group.
-  const hasRevisionLink = siblings.some((node) => (
-    Boolean(node.revisionOfMessageId)
-    && siblings.some((candidate) => candidate.nodeId === node.revisionOfMessageId)
-  ));
-  return hasRevisionLink ? siblings.map((node) => node.message) : [];
-}
-
 export function buildMessageBranchVersionInfoByMessageId(
   chat: BranchableChat | null | undefined,
   messages: Message[],
   messageIds?: string[],
 ) {
-  const nodes = resolveMessageBranchNodes(messages);
+  const nodes = resolveMessageBranchNodes(messages, { includeDeleted: true }).sort(compareNodeOrder);
   const byId = nodeLookup(nodes);
-  const activeIds = new Set(projectActiveBranchMessages(chat, messages).flatMap((message) => [message.id, message.clientKey, message.serverId].filter((value): value is string => Boolean(value))));
-  const requested = messageIds?.length ? messageIds : messages.map((message) => message.id);
-  const result: Record<string, MessageBranchVersionInfo> = {};
-  for (const requestedId of requested) {
-    const target = byId.get(requestedId);
-    if (!target) continue;
-    const siblings = getBranchRevisionGroup(messages, target.nodeId)
-      .map((message) => byId.get(resolveMessageNodeId(message)))
-      .filter((node): node is ResolvedBranchingNode => Boolean(node));
-    if (siblings.length < 2) continue;
-    const index = siblings.findIndex((node) => node.nodeId === target.nodeId);
-    const activeHead = getActiveHeadNodeId(chat, nodes) || '';
-    result[requestedId] = {
-      rootId: target.parentNodeId || target.rootNodeId,
-      index: index + 1,
-      total: siblings.length,
-      isActive: activeIds.has(target.message.id) || Boolean(target.message.clientKey && activeIds.has(target.message.clientKey)),
-      activeNodeId: activeHead,
-      nodeIds: siblings.map((node) => node.nodeId),
-    };
+  const activeMessages = projectActiveBranchMessages(chat, messages);
+  const activeIds = new Set(activeMessages.map(resolveMessageNodeId));
+  const representatives = new Map<string, string>();
+  // Put a deleted revision's switch on its first visible descendant. Prefer
+  // the selected path if the revision has multiple descendant branches.
+  for (const message of [...activeMessages, ...nodes.map((node) => node.message)]) {
+    if (message.isDeleted) continue;
+    const nodeId = resolveMessageNodeId(message);
+    if (representatives.has(nodeId)) continue;
+    representatives.set(nodeId, nodeId);
+    let parent = byId.get(byId.get(nodeId)?.parentNodeId || '');
+    while (parent?.message.isDeleted && !representatives.has(parent.nodeId)) {
+      representatives.set(parent.nodeId, nodeId);
+      parent = byId.get(parent.parentNodeId || '');
+    }
   }
-  return result;
+
+  const siblingsByParent = new Map<string | null, ResolvedBranchingNode[]>();
+  for (const node of nodes) {
+    const siblings = siblingsByParent.get(node.parentNodeId) || [];
+    siblings.push(node);
+    siblingsByParent.set(node.parentNodeId, siblings);
+  }
+  const byRepresentative = new Map<string, MessageBranchVersionInfo[]>();
+  const activeNodeId = getActiveHeadNodeId(chat, nodes) || '';
+  for (const [parentId, siblings] of siblingsByParent) {
+    // The revision link can point to a deleted node with no visible children.
+    // It still identifies the other siblings as members of the same group.
+    if (!siblings.some((node) => node.revisionOfMessageId && byId.get(node.revisionOfMessageId)?.parentNodeId === parentId)) continue;
+    const selectable = siblings.flatMap((node) => {
+      const representative = representatives.get(node.nodeId);
+      return representative ? [{ node, representative }] : [];
+    });
+    const nodeIds = selectable.map(({ node }) => node.nodeId);
+    if (nodeIds.length < 2) continue;
+    selectable.forEach(({ node, representative }, index) => {
+      const groups = byRepresentative.get(representative) || [];
+      groups.push({
+        rootId: parentId || node.rootNodeId,
+        revisionNodeId: node.nodeId,
+        index: index + 1,
+        total: nodeIds.length,
+        isActive: activeIds.has(representative),
+        activeNodeId,
+        nodeIds,
+      });
+      byRepresentative.set(representative, groups);
+    });
+  }
+  const requested = messageIds?.length ? messageIds : messages.map((message) => message.id);
+  return Object.fromEntries(requested.flatMap((id) => {
+    const node = byId.get(id);
+    const groups = node && byRepresentative.get(node.nodeId);
+    return groups ? [[id, groups] as const] : [];
+  }));
 }
 
 export function getMessageBranchVersionInfo(chat: BranchableChat | null | undefined, messages: Message[], messageId: string) {
-  return buildMessageBranchVersionInfoByMessageId(chat, messages, [messageId])[messageId] || null;
+  return buildMessageBranchVersionInfoByMessageId(chat, messages, [messageId])[messageId]?.[0] || null;
 }
 
 export function createMessageRevisionDraft(params: {

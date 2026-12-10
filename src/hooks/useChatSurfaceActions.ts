@@ -8,6 +8,8 @@ import type { AIModelProfile } from '../types/settings';
 import { runAutoSocialEventFlowImpl, runSessionActionImpl, runSurfaceIntentImpl, type ChatSurfaceActionContext } from '../services/chatSurfaceActions';
 import { useChatStore } from '../stores/useChatStore';
 
+type OnLocalMessage = (message: Message) => void;
+
 interface UseChatSurfaceActionsParams {
   chat: GroupChat | undefined;
   chats: GroupChat[];
@@ -32,14 +34,15 @@ interface UseChatSurfaceActionsParams {
   actionSchema: SessionActionSchema | null;
   aiProfiles?: AIModelProfile[];
   speakAsChar: AICharacter | null;
-  handleGuideSend: (content: string, attachments?: MessageAttachment[], mentions?: CharacterMention[]) => Promise<void>;
-  handleMemberSpeakSend: (content: string, attachments?: MessageAttachment[], mentions?: CharacterMention[]) => Promise<void>;
+  handleGuideSend: (content: string, attachments?: MessageAttachment[], mentions?: CharacterMention[], onLocalMessage?: OnLocalMessage) => Promise<void>;
+  handleMemberSpeakSend: (content: string, attachments?: MessageAttachment[], mentions?: CharacterMention[], onLocalMessage?: OnLocalMessage) => Promise<void>;
   handleSpeakAs: (content: string, attachments?: MessageAttachment[], mentions?: CharacterMention[]) => Promise<void>;
   setSnackbar: (value: { open: boolean; message: string; severity: 'error' | 'success' }) => void;
 }
 
 export function useChatSurfaceActions(params: UseChatSurfaceActionsParams) {
   const navigate = useNavigate();
+  const { handleGuideSend, handleMemberSpeakSend, handleSpeakAs } = params;
   const context: ChatSurfaceActionContext = {
     chat: params.chat,
     chats: params.chats,
@@ -73,18 +76,22 @@ export function useChatSurfaceActions(params: UseChatSurfaceActionsParams) {
     return runSessionActionImpl(context, action, payload, triggerPairPrivateThread);
   }, [context, triggerPairPrivateThread]);
 
-  const runSurfaceIntent = useCallback(async (surfaceResult: SessionNormalizedIntentResult) => {
+  const runSurfaceIntent = useCallback(async (surfaceResult: SessionNormalizedIntentResult, onLocalMessage?: OnLocalMessage) => {
     await runSurfaceIntentImpl(context, surfaceResult, {
       runSessionAction,
-      handleGuideSend: params.handleGuideSend,
-      handleMemberSpeakSend: params.handleMemberSpeakSend,
-      handleSpeakAs: params.handleSpeakAs,
+      handleGuideSend: (content, attachments, mentions) => handleGuideSend(content, attachments, mentions, onLocalMessage),
+      handleMemberSpeakSend: (content, attachments, mentions) => handleMemberSpeakSend(content, attachments, mentions, onLocalMessage),
+      handleSpeakAs,
     });
-  }, [context, params.handleGuideSend, params.handleMemberSpeakSend, params.handleSpeakAs, runSessionAction]);
+  }, [context, handleGuideSend, handleMemberSpeakSend, handleSpeakAs, runSessionAction]);
 
-  const normalizeAndRunSurfaceIntent = useCallback(async (...args: Parameters<typeof import('../types/sessionEngine')['buildNormalizedIntentResult']>) => {
+  const normalizeAndRunSurfaceIntent = useCallback(async (
+    surface: Parameters<typeof import('../types/sessionEngine')['buildNormalizedIntentResult']>[0],
+    submission: Parameters<typeof import('../types/sessionEngine')['buildNormalizedIntentResult']>[1],
+    onLocalMessage?: OnLocalMessage,
+  ) => {
     const { buildNormalizedIntentResult } = await import('../types/sessionEngine');
-    await runSurfaceIntent(buildNormalizedIntentResult(...args));
+    await runSurfaceIntent(buildNormalizedIntentResult(surface, submission), onLocalMessage);
   }, [runSurfaceIntent]);
 
   const runAutoSocialEventFlow = useCallback(async (sourceChat: GroupChat) => {
