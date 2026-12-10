@@ -1,4 +1,4 @@
-import { Activity, lazy, Suspense, useMemo, useEffect, useRef, useState } from 'react';
+import { Activity, createContext, lazy, Suspense, useCallback, useContext, useMemo, useEffect, useRef, useState } from 'react';
 import { BrowserRouter, HashRouter, Routes, Route, Navigate, Outlet, useLocation, useNavigate, useNavigationType, useParams, UNSAFE_LocationContext } from 'react-router-dom';
 import { Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, ThemeProvider, CssBaseline, Typography, useMediaQuery } from '@mui/material';
 import { createAppTheme } from './theme';
@@ -171,6 +171,7 @@ const AdminCloudStoragePage = lazy(loadAdminCloudStoragePage);
 const AdminSendRecordsPage = lazy(loadAdminSendRecordsPage);
 const AdminProfilePage = lazy(loadAdminProfilePage);
 const AppRouter = import.meta.env.VITE_APP_ROUTER === 'hash' ? HashRouter : BrowserRouter;
+const InitialRouteReadyContext = createContext<(() => void) | null>(null);
 
 function RouteFallback() {
   return (
@@ -180,8 +181,19 @@ function RouteFallback() {
   );
 }
 
+function MarkInitialRouteReady() {
+  const markReady = useContext(InitialRouteReadyContext);
+  useEffect(() => { markReady?.(); }, [markReady]);
+  return null;
+}
+
 function RouteElement({ children }: { children: React.ReactNode }) {
-  return <Suspense fallback={<RouteFallback />}>{children}</Suspense>;
+  return (
+    <Suspense fallback={<RouteFallback />}>
+      {children}
+      <MarkInitialRouteReady />
+    </Suspense>
+  );
 }
 
 function ChatDetailRouteElement() {
@@ -345,17 +357,24 @@ function AuthSessionRedirectHandler() {
   return null;
 }
 
-function DataLoader({ children }: { children: React.ReactNode }) {
+function DataLoader({ children, initialRouteReady }: { children: React.ReactNode; initialRouteReady: boolean }) {
   const isLoggedIn = useAuthStore((s) => s.isLoggedIn);
   const authMode = useAuthStore((s) => s.authMode);
   const isWorkspaceReady = useAuthStore((s) => s.isWorkspaceReady);
   const loadSettings = useSettingsStore((s) => s.loadSettings);
   const location = useLocation();
   const isAdminRoute = location.pathname.startsWith('/admin');
+  const settingsReady = useRef<Promise<void> | null>(null);
 
   useEffect(() => {
     if (isAdminRoute || !isWorkspaceReady || (!isLoggedIn && authMode !== 'local')) return;
-    const settingsReady = loadSettings();
+    settingsReady.current = loadSettings();
+    return () => { settingsReady.current = null; };
+  }, [authMode, isAdminRoute, isLoggedIn, isWorkspaceReady, loadSettings]);
+
+  useEffect(() => {
+    const initialSettings = settingsReady.current;
+    if (!initialRouteReady || !initialSettings) return;
     let disposed = false;
     const canRecover = () => !disposed && isWorkspaceActive();
     const runRecovery = async (recover: () => Promise<unknown>) => {
@@ -378,7 +397,7 @@ function DataLoader({ children }: { children: React.ReactNode }) {
         void import('./services/groupBackgroundConversation').then(({ recoverGroupBackgroundConversations }) => runRecovery(recoverGroupBackgroundConversations)).catch((error) => {
           console.error('[group-workflow:recovery-failed]', error);
         });
-        void settingsReady.then(() => import('./services/agentTeamWorkflow')).then(({ recoverAgentTeamRuns }) => runRecovery(recoverAgentTeamRuns)).catch((error) => {
+        void initialSettings.then(() => import('./services/agentTeamWorkflow')).then(({ recoverAgentTeamRuns }) => runRecovery(recoverAgentTeamRuns)).catch((error) => {
           console.error('[agent-team:recovery-failed]', error);
         });
       }).catch((error) => {
@@ -392,7 +411,7 @@ function DataLoader({ children }: { children: React.ReactNode }) {
       disposed = true;
       window.clearTimeout(recoveryTimer);
     };
-  }, [authMode, isAdminRoute, isLoggedIn, isWorkspaceReady, loadSettings]);
+  }, [authMode, initialRouteReady, isAdminRoute, isLoggedIn, isWorkspaceReady, loadSettings]);
 
   // Admin pages use their own authentication and API surface; they must not
   // wait for the user workspace bootstrap (which is intentionally skipped on
@@ -814,6 +833,8 @@ export default function App() {
   const [settingsHydrated, setSettingsHydrated] = useState(() => useSettingsStore.persist.hasHydrated());
   const [siteThemeColor, setSiteThemeColor] = useState<string | null>(null);
   const [routeThemeColor, setRouteThemeColor] = useState<string | null>(null);
+  const [initialRouteReady, setInitialRouteReady] = useState(false);
+  const markInitialRouteReady = useCallback(() => setInitialRouteReady(true), []);
 
   useEffect(() => {
     if (settingsHydrated) return;
@@ -842,23 +863,25 @@ export default function App() {
     <ThemeProvider theme={theme}>
       <CssBaseline />
       <DevUpdatePrompt />
-      <PwaUpdatePrompt />
+      <PwaUpdatePrompt ready={initialRouteReady} />
       {settingsHydrated ? (
-        <AppRouter>
-          <SiteConfigBootstrap onThemeColor={setSiteThemeColor} />
-          <RouteThemeColorBootstrap onThemeColor={setRouteThemeColor} />
-          <AuthBootstrap />
-          <AuthSessionRedirectHandler />
-          <AdminAuthRedirectHandler />
-          <AdminAuthBootstrap />
-          <GuestImportPrompt />
-          <InAppNotificationBootstrap />
-          <MultimediaPermissionDialog />
-          <AppUsageSessionBootstrap />
-          <DataLoader>
-            <RoutedApp />
-          </DataLoader>
-        </AppRouter>
+        <InitialRouteReadyContext.Provider value={initialRouteReady ? null : markInitialRouteReady}>
+          <AppRouter>
+            <SiteConfigBootstrap onThemeColor={setSiteThemeColor} />
+            <RouteThemeColorBootstrap onThemeColor={setRouteThemeColor} />
+            <AuthBootstrap />
+            <AuthSessionRedirectHandler />
+            <AdminAuthRedirectHandler />
+            <AdminAuthBootstrap />
+            <GuestImportPrompt />
+            <InAppNotificationBootstrap />
+            <MultimediaPermissionDialog />
+            <AppUsageSessionBootstrap />
+            <DataLoader initialRouteReady={initialRouteReady}>
+              <RoutedApp />
+            </DataLoader>
+          </AppRouter>
+        </InitialRouteReadyContext.Provider>
       ) : (
         <RouteFallback />
       )}

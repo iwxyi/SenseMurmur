@@ -4,12 +4,13 @@ import { registerSW } from 'virtual:pwa-register';
 import AppSnackbar from './AppSnackbar';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 
-export default function PwaUpdatePrompt() {
+export default function PwaUpdatePrompt({ ready }: { ready: boolean }) {
   const [needRefresh, setNeedRefresh] = useState(false);
   const updateSWRef = useRef<ReturnType<typeof registerSW> | null>(null);
   const autoApplyUpdates = useSettingsStore((state) => state.developerMode && state.developerUI.autoApplyCodeUpdates);
 
   useEffect(() => {
+    if (!ready) return;
     if (import.meta.env.DEV) {
       if ('serviceWorker' in navigator) {
         void navigator.serviceWorker.getRegistrations()
@@ -29,7 +30,7 @@ export default function PwaUpdatePrompt() {
         setNeedRefresh(true);
       },
     });
-  }, []);
+  }, [ready]);
 
   useEffect(() => {
     if (needRefresh && autoApplyUpdates) void updateSWRef.current?.(true);
