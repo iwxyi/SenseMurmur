@@ -1075,7 +1075,7 @@ export const useMessageStore = create<MessageStore>()(
               const nextCache = trimCache({
                 ...state.messageWindowsByChatId,
                 [chatId]: {
-              messages: trimMessagesWithBranchContext(trimmed),
+                  messages: trimmed.length === merged.length ? trimmed : trimMessagesWithBranchContext(trimmed),
                   lastSyncedAt: Date.now(),
                   updatedAt: trimmed.at(-1)?.timestamp || currentWindow.updatedAt || Date.now(),
                   remoteExhausted: fetchedFromChanges ? currentWindow.remoteExhausted : fetched.length < DEFAULT_MESSAGE_WINDOW_LIMIT,

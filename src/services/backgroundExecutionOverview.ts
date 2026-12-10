@@ -1,12 +1,12 @@
-import { isRecoverableAgentTeamRun, listAgentTeamRuns as listTeamRuns, runAgentTeam, subscribeAgentTeamRuns } from './agentTeamWorkflow';
-import { listAssistantBackgroundReplies, resumeAssistantBackgroundReply, subscribeAssistantBackgroundRunChanges } from './assistantBackgroundReply';
+import { isRecoverableAgentTeamRun, runAgentTeam, subscribeAgentTeamRuns } from './agentTeamWorkflow';
+import { isRoutedTeamReply, resumeAssistantBackgroundReply, subscribeAssistantBackgroundRunChanges } from './assistantBackgroundReply';
 import { getBackgroundExecutionSummary, subscribeBackgroundExecution } from './backgroundExecutionScheduler';
-import { listDirectBackgroundReplies, resumeDirectBackgroundReply, subscribeDirectBackgroundReplies } from './directBackgroundReply';
-import { listAiDirectBackgroundReplies, resumeAiDirectBackgroundReply, subscribeAiDirectBackgroundReplies } from './aiDirectBackgroundReply';
-import { listAiDirectBackgroundConversations, listGroupBackgroundConversations, startAiDirectBackgroundConversation, startGroupBackgroundConversation, subscribeGroupBackgroundConversations } from './groupBackgroundConversation';
+import { resumeDirectBackgroundReply, subscribeDirectBackgroundReplies } from './directBackgroundReply';
+import { resumeAiDirectBackgroundReply, subscribeAiDirectBackgroundReplies } from './aiDirectBackgroundReply';
+import { startAiDirectBackgroundConversation, startGroupBackgroundConversation, subscribeGroupBackgroundConversations } from './groupBackgroundConversation';
 import { useChatStore } from '../stores/useChatStore';
 import { resolveSessionFamilyKey } from './sessionEngineKeys';
-import type { WorkflowSnapshot } from './workflowRunRuntime';
+import { currentWorkflowScope, indexedDbWorkflowRepository, type WorkflowSnapshot } from './workflowRunRuntime';
 import { canContinueConversationsInBackground } from './backgroundExecutionPreferences';
 
 export function isSafelyResumableWorkflow(snapshot: WorkflowSnapshot) {
@@ -59,6 +59,28 @@ type RecoverableSnapshotLists = {
   aiDirectConversations: WorkflowSnapshot[];
   team: WorkflowSnapshot[];
 };
+
+const workflowCategory = new Map<string, keyof RecoverableSnapshotLists>([
+  ['assistant_reply', 'assistant'],
+  ['direct_reply', 'direct'],
+  ['ai_direct_reply', 'aiDirect'],
+  ['group_conversation_turn', 'group'],
+  ['ai_direct_conversation_turn', 'aiDirectConversations'],
+  ['team_plan', 'team'],
+]);
+
+async function listBackgroundRuns(): Promise<RecoverableSnapshotLists> {
+  const runs: RecoverableSnapshotLists = { assistant: [], direct: [], aiDirect: [], group: [], aiDirectConversations: [], team: [] };
+  const snapshots = await indexedDbWorkflowRepository.list(currentWorkflowScope());
+  for (const snapshot of snapshots) {
+    const firstTask = snapshot.tasks[0];
+    if (!firstTask) continue;
+    const category = workflowCategory.get(firstTask.kind);
+    if (!category || (category === 'assistant' && isRoutedTeamReply(snapshot))) continue;
+    runs[category].push(snapshot);
+  }
+  return runs;
+}
 
 function collectSafelyRecoverableRuns({ assistant, direct, aiDirect, group, aiDirectConversations, team }: RecoverableSnapshotLists, chats: ReturnType<typeof useChatStore.getState>['chats']) {
   return [
@@ -114,33 +136,20 @@ export function projectBackgroundExecutionOverview(
 }
 
 export async function loadBackgroundExecutionOverview() {
-  const [assistant, direct, aiDirect, group, aiDirectConversations, team] = await Promise.all([
-    listAssistantBackgroundReplies(),
-    listDirectBackgroundReplies(),
-    listAiDirectBackgroundReplies(),
-    listGroupBackgroundConversations(),
-    listAiDirectBackgroundConversations(),
-    listTeamRuns(),
-  ]);
+  const lists = await listBackgroundRuns();
+  const { assistant, direct, aiDirect, group, aiDirectConversations, team } = lists;
   const runs = [...assistant, ...direct, ...aiDirect, ...group, ...aiDirectConversations, ...team];
   const overview = projectBackgroundExecutionOverview(
     runs,
     getBackgroundExecutionSummary().activeWorkIds,
   );
-  overview.resumable = collectSafelyRecoverableRuns({ assistant, direct, aiDirect, group, aiDirectConversations, team }, useChatStore.getState().chats).length;
+  overview.resumable = collectSafelyRecoverableRuns(lists, useChatStore.getState().chats).length;
   return overview;
 }
 
 export async function resumeAllSafelyRecoverableBackgroundRuns() {
-  const [assistant, direct, aiDirect, group, aiDirectConversations, team] = await Promise.all([
-    listAssistantBackgroundReplies(),
-    listDirectBackgroundReplies(),
-    listAiDirectBackgroundReplies(),
-    listGroupBackgroundConversations(),
-    listAiDirectBackgroundConversations(),
-    listTeamRuns(),
-  ]);
-  const candidates = collectSafelyRecoverableRuns({ assistant, direct, aiDirect, group, aiDirectConversations, team }, useChatStore.getState().chats);
+  const lists = await listBackgroundRuns();
+  const candidates = collectSafelyRecoverableRuns(lists, useChatStore.getState().chats);
   const tasks = candidates.map(({ snapshot, start }) => Promise.resolve().then(async () => { await start(); }).catch((error: unknown) => {
     console.error('[background-run:bulk-resume-failed]', { runId: snapshot.run.id, error });
   }));

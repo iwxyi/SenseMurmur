@@ -280,7 +280,7 @@ async function runAssistantBackgroundReply(runId: string, chatId: string, comman
   }
 }
 
-function isRoutedTeamReply(result: WorkflowSnapshot) {
+export function isRoutedTeamReply(result: WorkflowSnapshot) {
   const output = result.tasks[0]?.output;
   return Boolean(output && typeof output === 'object' && !Array.isArray(output) && 'route' in output && output.route === 'team');
 }

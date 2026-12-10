@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
-import { isSafelyResumableConversation, isSafelyResumableWorkflow, projectBackgroundExecutionOverview } from './backgroundExecutionOverview';
+import { describe, expect, it, vi } from 'vitest';
+import { isSafelyResumableConversation, isSafelyResumableWorkflow, loadBackgroundExecutionOverview, projectBackgroundExecutionOverview, resumeAllSafelyRecoverableBackgroundRuns } from './backgroundExecutionOverview';
 import { normalizeConversation } from '../types/chat';
-import type { WorkflowSnapshot, WorkflowTaskStatus } from './workflowRunRuntime';
+import { currentWorkflowScope, indexedDbWorkflowRepository, type WorkflowSnapshot, type WorkflowTaskStatus } from './workflowRunRuntime';
 
 function sample(id: string, status: WorkflowSnapshot['run']['status'], taskStatus: WorkflowTaskStatus): WorkflowSnapshot {
   return {
@@ -11,6 +11,32 @@ function sample(id: string, status: WorkflowSnapshot['run']['status'], taskStatu
 }
 
 describe('background execution overview', () => {
+  it('reads each account snapshot once per action and keeps the existing workflow categories and ordering', async () => {
+    const kinds = ['team_plan', 'ai_direct_conversation_turn', 'group_conversation_turn', 'ai_direct_reply', 'direct_reply', 'assistant_reply'];
+    const snapshots = kinds.map((kind) => {
+      const snapshot = sample(kind, 'active', 'queued');
+      snapshot.tasks[0].kind = kind;
+      return snapshot;
+    });
+    const routed = sample('routed-to-team', 'active', 'queued');
+    routed.tasks[0].output = { route: 'team' };
+    const unrelated = sample('other-workflow', 'active', 'queued');
+    unrelated.tasks[0].kind = 'unrelated';
+    const list = vi.spyOn(indexedDbWorkflowRepository, 'list')
+      .mockResolvedValueOnce([routed, unrelated, ...snapshots])
+      .mockResolvedValueOnce([]);
+    try {
+      expect(await loadBackgroundExecutionOverview()).toEqual({
+        running: 0, queued: 6, interrupted: 0, blocked: 0, resumable: 0, chatId: 'assistant_reply',
+      });
+      expect(list).toHaveBeenCalledExactlyOnceWith(currentWorkflowScope());
+      expect(await resumeAllSafelyRecoverableBackgroundRuns()).toEqual({ submitted: 0 });
+      expect(list.mock.calls).toEqual([[currentWorkflowScope()], [currentWorkflowScope()]]);
+    } finally {
+      list.mockRestore();
+    }
+  });
+
   it('projects persisted runs and live ownership without counting completed work', () => {
     const overview = projectBackgroundExecutionOverview([
       sample('active', 'active', 'running'),

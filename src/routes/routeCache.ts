@@ -1,4 +1,10 @@
-import type { Location, NavigationType } from 'react-router-dom';
+import { matchPath, type Location, type NavigationType } from 'react-router-dom';
+
+export const AI_MODELS_REDIRECT_PATH = '/ai-models';
+
+function isRedirect(location: Location) {
+  return matchPath(AI_MODELS_REDIRECT_PATH, location.pathname) !== null;
+}
 
 export interface CachedRoute {
   id: string;
@@ -33,15 +39,20 @@ export function advanceRouteCache(
   if (current.accountScope !== accountScope) return createRouteCache(location, navigationType, accountScope);
   if (current.location === location) return current;
 
+  const retained = isRedirect(current.location) ? current.entries.slice(0, -1) : current.entries;
+  if (isRedirect(location)) {
+    return { accountScope, location, activeId: location.key, entries: [...retained, { id: location.key, location, navigationType }] };
+  }
+
   const targetUrl = routeUrl(location);
-  const existing = current.entries.find((entry) => entry.location.key === location.key)
-    ?? current.entries.find((entry) => routeUrl(entry.location) === targetUrl)
+  const existing = retained.find((entry) => entry.location.key === location.key)
+    ?? retained.find((entry) => routeUrl(entry.location) === targetUrl)
     ?? (navigationType === 'REPLACE'
-      ? current.entries.find((entry) => entry.id === current.activeId && entry.location.pathname === location.pathname)
+      ? retained.find((entry) => entry.id === current.activeId && entry.location.pathname === location.pathname)
       : undefined);
   const nextEntry: CachedRoute = existing
     ? { ...existing, location, navigationType }
     : { id: location.key, location, navigationType };
-  const entries = [...current.entries.filter((entry) => entry.id !== nextEntry.id), nextEntry].slice(-16);
+  const entries = [...retained.filter((entry) => entry.id !== nextEntry.id), nextEntry].slice(-16);
   return { accountScope, location, activeId: nextEntry.id, entries };
 }

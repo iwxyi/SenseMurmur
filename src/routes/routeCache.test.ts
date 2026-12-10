@@ -62,4 +62,21 @@ describe('route cache', () => {
     expect(cache.entries.some(({ id }) => id === 'list')).toBe(true);
     expect(cache.entries.some(({ id }) => id === 'chat-0')).toBe(false);
   });
+
+  it('renders the legacy model redirect without evicting the oldest page or retaining the redirect', () => {
+    const before = visit([
+      ['/chats?tab=1', 'list', 'POP'],
+      ...Array.from({ length: 14 }, (_, index): [string, string, NavigationType] => [`/chats/${index}`, `chat-${index}`, 'PUSH']),
+      ['/settings?tab=models', 'settings', 'PUSH'],
+    ]);
+    const redirect = advanceRouteCache(before, location('/AI-MODELS/', 'redirect'), 'PUSH', 'guest');
+    expect(redirect.activeId).toBe('redirect');
+    expect(redirect.entries.at(-1)?.id).toBe('redirect');
+
+    const settings = advanceRouteCache(redirect, location('/settings?tab=models', 'replacement'), 'REPLACE', 'guest');
+    expect(settings.activeId).toBe('settings');
+    expect(settings.entries.map(({ id }) => id)).toEqual(before.entries.map(({ id }) => id));
+    const back = advanceRouteCache(settings, location('/chats?tab=1', 'list'), 'POP', 'guest');
+    expect(back.activeId).toBe('list');
+  });
 });

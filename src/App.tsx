@@ -16,7 +16,7 @@ import { api, type SystemAnnouncementItem } from './services/api';
 import { AUTH_SESSION_EXPIRED_EVENT, type AuthSessionExpiredDetail } from './services/authSession';
 import { APP_DESCRIPTION, APP_TITLE } from './constants/brand';
 import { buildSettingsPath } from './routes/settingsRoute';
-import { advanceRouteCache, createRouteCache, type CachedRoute } from './routes/routeCache';
+import { advanceRouteCache, AI_MODELS_REDIRECT_PATH, createRouteCache, type CachedRoute } from './routes/routeCache';
 import { getMasterDetailSection, type MasterDetailSection } from './routes/masterDetailRoutes';
 import { useDetailCollapsedState } from './components/layout/masterDetailState';
 import DevUpdatePrompt from './components/common/DevUpdatePrompt';
@@ -786,7 +786,7 @@ function CachedAppRoutes() {
               <Route path="/market" element={<RouteElement><MarketPage /></RouteElement>} />
               <Route path="/files" element={<RouteElement><FilesPage /></RouteElement>} />
               <Route path="/intro" element={<RouteElement><IntroPage /></RouteElement>} />
-              <Route path="/ai-models" element={<Navigate to={buildSettingsPath({ tab: 'models' })} replace />} />
+              <Route path={AI_MODELS_REDIRECT_PATH} element={<Navigate to={buildSettingsPath({ tab: 'models' })} replace />} />
               <Route path="/ai-proxy" element={<RouteElement><AIProxyPage /></RouteElement>} />
               <Route path="/membership" element={<RouteElement><MembershipPage /></RouteElement>} />
               <Route path="/account" element={<RouteElement><AccountPage /></RouteElement>} />
