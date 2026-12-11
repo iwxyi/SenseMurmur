@@ -128,6 +128,11 @@ export async function setDetailedFactArchived(fact: RecalledFact, archived: bool
 
 interface MaintenanceCandidate extends FactMergeCandidate { sources: FactEvidence[] }
 
+function hasPendingFactBranch(chatId: string) {
+  return useChatStore.getState().pendingOperations.some((operation) =>
+    operation.entityId === chatId && (operation.kind === 'create' || 'messageBranchState' in operation.patch));
+}
+
 async function factMaintenanceContext(chat: GroupChat, anchor: FactEvidence, signal: AbortSignal): Promise<MaintenanceCandidate[]> {
   const archive = useFactArchiveStore.getState().chats[chat.id];
   const active = new Set<string>();
@@ -154,9 +159,12 @@ async function factMaintenanceContext(chat: GroupChat, anchor: FactEvidence, sig
       userDeleted: localDeletion(chat.id, `${entry.messageId}:${factIndex}`)?.deleted, sources: sources as FactEvidence[] }];
   }));
   if (!cloudMode()) return collapseMergedFacts(local);
+  const serverAnchorId = resolveServerId(anchor.id);
+  const sourceNotUploaded = anchor.id.startsWith('local-message-') && serverAnchorId === anchor.id;
+  if (sourceNotUploaded || hasPendingFactBranch(chat.id)) return collapseMergedFacts(local);
   let cloud: { items: MaintenanceCandidate[] };
   try {
-    cloud = await api.request('POST', `/chats/${encodeURIComponent(chat.id)}/fact-maintenance-context`, { messageId: resolveServerId(anchor.id) });
+    cloud = await api.request('POST', `/chats/${encodeURIComponent(chat.id)}/fact-maintenance-context`, { messageId: serverAnchorId });
   } catch (error) {
     assertWorkspaceActive(signal);
     if (!(error instanceof ApiError) || error.code !== 'MEMORY_BRANCH_SOURCE_MISSING') throw error;
@@ -316,7 +324,7 @@ async function syncEntry(chatId: string, entry: FactArchiveEntry) {
   }
   const serverAnchorId = resolveServerId(entry.messageId);
   // The local-first outbox may not have created the server source row yet.
-  if (entry.messageId.startsWith('local-message-') && serverAnchorId === entry.messageId) return;
+  if ((entry.messageId.startsWith('local-message-') && serverAnchorId === entry.messageId) || hasPendingFactBranch(chatId)) return;
   const usedIds = new Set(entry.facts.flatMap((fact) => fact.sourceIds));
   try {
     await api.request('POST', `/chats/${encodeURIComponent(chatId)}/fact-archive`, {

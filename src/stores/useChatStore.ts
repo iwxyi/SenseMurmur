@@ -1044,7 +1044,14 @@ function scheduleChatScopeRefresh(flush: () => Promise<void>, scope: SyncChangeS
 
 function mergeChatPatchOperations(operations: PendingChatOperation[]) {
   const merged = new Map<string, PendingChatOperation>();
+  const inFlight: PendingChatOperation[] = [];
   for (const operation of operations) {
+    // The request and its acknowledgement still refer to this operation ID.
+    // New edits must remain pending under their own ID until it completes.
+    if (operation.status === 'syncing') {
+      inFlight.push(operation);
+      continue;
+    }
     const cloudPatch = compactChatPatchForCloud(operation.patch);
     if (Object.keys(cloudPatch).length === 0) continue;
     const compactedOperation = {
@@ -1070,7 +1077,7 @@ function mergeChatPatchOperations(operations: PendingChatOperation[]) {
         ...(compactedOperation.patch || {}),
       },
       clientTimestamp: compactedOperation.clientTimestamp,
-      status: replacesFailedPatch ? 'pending' : terminalFailure ? 'failed' : existing.status === 'syncing' ? 'syncing' : compactedOperation.status,
+      status: replacesFailedPatch ? 'pending' : terminalFailure ? 'failed' : compactedOperation.status,
       attemptCount: Math.max(existing.attemptCount || 0, compactedOperation.attemptCount || 0),
       lastError: replacesFailedPatch ? undefined : compactedOperation.lastError || existing.lastError,
       retryAt: replacesFailedPatch ? 0 : existing.retryAt,
@@ -1078,7 +1085,7 @@ function mergeChatPatchOperations(operations: PendingChatOperation[]) {
       targetIds: compactedOperation.targetIds?.length ? compactedOperation.targetIds : existing.targetIds,
     });
   }
-  return Array.from(merged.values()).sort((left, right) => left.clientTimestamp - right.clientTimestamp);
+  return [...inFlight, ...merged.values()].sort((left, right) => left.clientTimestamp - right.clientTimestamp);
 }
 
 async function executeChatOperation(operation: PendingChatOperation) {
@@ -1210,7 +1217,11 @@ export const useChatStore = create<ChatStore>()(
       const flushPendingOperations = async () => {
         await mirrorLocalOutboxWorkerQueue('chat', get().pendingOperations);
         await runPendingOperationQueue<PendingChatOperation>({
-          getOperations: () => filterCancelledSyncTasks(getChatStorageKey(), get().pendingOperations),
+          getOperations: () => {
+            const operations = filterCancelledSyncTasks(getChatStorageKey(), get().pendingOperations);
+            const inFlight = new Set(operations.filter((operation) => operation.status === 'syncing').map((operation) => operation.entityId));
+            return operations.filter((operation) => !inFlight.has(operation.entityId));
+          },
           canRun: canSyncChats,
           retryDelays: CHAT_SYNC_DELAYS,
           isTerminalError: isTerminalSyncError,
@@ -1982,7 +1993,9 @@ export const useChatStore = create<ChatStore>()(
         updateChat: async (id, updates) => {
           const currentChat = get().chats.find((chat) => chat.id === id);
           const cleanUpdates = sanitizeChatLatestPatch(currentChat, updates);
-          await prepareAssistantLocalWorkspaceChatRename(id, cleanUpdates, get().chats);
+          if (currentChat?.type === 'assistant' && typeof cleanUpdates.name === 'string') {
+            await prepareAssistantLocalWorkspaceChatRename(id, cleanUpdates, get().chats);
+          }
           if (shouldSkipCloudSync()) {
             set((state) => ({
               chats: state.chats.map((chat) => chat.id === id ? applyLocalChatUpdate(chat, cleanUpdates) : chat),

@@ -5,7 +5,8 @@ import type { Message } from '../types/message';
 import type { APIConfig } from '../types/settings';
 
 const mocks = vi.hoisted(() => ({ generate: vi.fn(), flush: vi.fn(), report: vi.fn(), warn: vi.fn(), request: vi.fn(), cloud: false,
-  messages: [] as Message[], chats: [] as GroupChat[] }));
+  messages: [] as Message[], chats: [] as GroupChat[],
+  pendingOperations: [] as Array<{ entityId: string; kind: 'patch'; patch: Partial<GroupChat> }> }));
 vi.mock('./aiClient', () => ({ generateJsonResponse: mocks.generate }));
 vi.mock('./api', async (importOriginal) => ({
   ...await importOriginal<typeof import('./api')>(), api: { request: mocks.request },
@@ -13,7 +14,7 @@ vi.mock('./api', async (importOriginal) => ({
 vi.mock('./diagnostics', () => ({ reportRecoverableError: mocks.report, reportRecoverableWarning: mocks.warn }));
 vi.mock('./cloudSyncPreference', () => ({ isCloudSyncEnabled: () => mocks.cloud }));
 vi.mock('../stores/useAuthStore', () => ({ useAuthStore: { getState: () => ({ authMode: 'cloud' }) } }));
-vi.mock('../stores/useChatStore', () => ({ useChatStore: { getState: () => ({ chats: mocks.chats }) } }));
+vi.mock('../stores/useChatStore', () => ({ useChatStore: { getState: () => ({ chats: mocks.chats, pendingOperations: mocks.pendingOperations }) } }));
 vi.mock('../stores/useMessageStore', () => ({ useMessageStore: { getState: () => ({ messages: mocks.messages, messageWindowsByChatId: {} }) } }));
 vi.mock('../stores/storePersistenceScope', async (importOriginal) => ({
   ...await importOriginal<typeof import('../stores/storePersistenceScope')>(),
@@ -39,6 +40,7 @@ describe('detailed fact recording notifications', () => {
     mocks.cloud = false;
     mocks.messages = [];
     mocks.chats = [];
+    mocks.pendingOperations = [];
     mocks.flush.mockResolvedValue(undefined);
     mocks.generate.mockResolvedValue(JSON.stringify({ facts }));
   });
@@ -207,6 +209,19 @@ describe('detailed fact recording notifications', () => {
     await flushFactRecording();
     expect(mocks.request).toHaveBeenCalledExactlyOnceWith('POST', '/chats/chat-1/fact-maintenance-context', { messageId: 'empty' });
     expect(useFactArchiveStore.getState().chats[chat.id].entries.empty.synced).toBe(true);
+  });
+
+  it.each(['message', 'branch'])('records facts locally while the cloud %s is pending', async (pending) => {
+    mocks.cloud = true;
+    const anchor = pending === 'message' ? { ...message, id: 'local-message-100-test' } : message;
+    if (pending === 'branch') mocks.pendingOperations.push({ entityId: chat.id, kind: 'patch', patch: { messageBranchState: null } });
+    mocks.generate.mockResolvedValue(JSON.stringify({ facts: [{ ...facts[0], sourceIds: [anchor.id] }] }));
+    scheduleFactRecording({ api: {} as APIConfig, chat, messages: [], message: anchor, appendEventMessage: vi.fn() });
+    await flushFactRecording();
+    expect(mocks.request).not.toHaveBeenCalled();
+    expect(useFactArchiveStore.getState().chats[chat.id].entries[anchor.id]).toMatchObject({
+      facts: [{ ...facts[0], sourceIds: [anchor.id] }],
+    });
   });
 
   it.each([false, true])('presents, syncs and restores a merged fact when old evidence is inherited: %s', async (inheritEvidence) => {

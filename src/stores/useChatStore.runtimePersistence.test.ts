@@ -246,6 +246,18 @@ function message(overrides: Partial<Message>): Message {
 }
 
 describe('chat runtime persistence', () => {
+  it('keeps the next branch head queued when a chat patch is already in flight', async () => {
+    const { __chatRuntimePersistenceForTests } = await import('./useChatStore');
+    const { mergeChatPatchOperations } = __chatRuntimePersistenceForTests;
+    const base = { entityId: 'chat-1', targetIds: ['chat-1'], attemptCount: 0, kind: 'patch' as const };
+    const inFlight = { ...base, id: 'sending', clientTimestamp: 1, status: 'syncing' as const,
+      patch: { messageBranchState: { activeLeafNodeId: 'user-message' } } };
+    const next = { ...base, id: 'reply', clientTimestamp: 2, status: 'pending' as const,
+      patch: { messageBranchState: { activeLeafNodeId: 'ai-reply' } } };
+
+    expect(mergeChatPatchOperations([inFlight, next])).toEqual([inFlight, next]);
+  });
+
   it('keeps chat patches from different execution fences as separate outbox operations', async () => {
     const { __chatRuntimePersistenceForTests } = await import('./useChatStore');
     const { mergeChatPatchOperations } = __chatRuntimePersistenceForTests;
