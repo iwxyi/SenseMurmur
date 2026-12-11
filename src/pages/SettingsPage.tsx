@@ -36,6 +36,7 @@ import StarBorderIcon from '@mui/icons-material/StarBorder';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useChatSendAnimation, useSettingsStore } from '../stores/useSettingsStore';
+import SendAnimationPreviewOption from '../components/settings/SendAnimationPreview';
 import { ApiError, api } from '../services/api';
 import { useAuthStore } from '../stores/useAuthStore';
 import { useCharacterStore } from '../stores/useCharacterStore';
@@ -284,14 +285,15 @@ const VOICE_STYLE_OPTIONS: Array<{ value: VoiceWaveformStyle; zh: string; en: st
 
 const POPULAR_VOICE_STYLE_COUNT = 4;
 
-function VoiceStylePreview({ style, selected }: { style: VoiceWaveformStyle; selected: boolean }) {
+function VoiceStylePreview({ style }: { style: VoiceWaveformStyle }) {
   const bars = [8, 13, 18, 11, 16, 20, 14, 9, 17, 12, 7];
-  const playState = selected ? 'running' : 'paused';
-  const svgMotionStyle = { animationPlayState: playState } as const;
+  const playState = 'var(--voice-preview-play-state)';
   return (
     <Box className="voice-style-preview" aria-hidden="true" sx={(theme) => ({
       '--voice-preview-primary': theme.palette.primary.main,
       '--voice-preview-secondary': theme.palette.secondary.main,
+      '--voice-preview-play-state': 'paused',
+      '.MuiToggleButton-root:is(:hover, .Mui-focusVisible, .Mui-selected) &': { '--voice-preview-play-state': 'running' },
       height: 20,
       display: 'flex',
       alignItems: 'center',
@@ -318,7 +320,7 @@ function VoiceStylePreview({ style, selected }: { style: VoiceWaveformStyle; sel
       {style === 'wave' ? (
         <svg viewBox="0 0 76 20" style={{ width: 76, height: 20, overflow: 'visible' }}>
           <path d="M1 10 C7 10 8 4 14 4 S22 16 28 16 S36 5 42 5 S50 14 56 14 S64 7 75 7" fill="none" stroke="var(--voice-preview-primary)" strokeWidth="1.8" strokeLinecap="round" opacity=".22" />
-          <path className="voice-preview-motion" d="M1 10 C7 10 8 4 14 4 S22 16 28 16 S36 5 42 5 S50 14 56 14 S64 7 75 7" fill="none" stroke="var(--voice-preview-primary)" strokeWidth="2.2" strokeLinecap="round" strokeDasharray="9 5" style={{ ...svgMotionStyle, animation: 'voicePreviewWaveDrift 1.45s linear infinite, voicePreviewWaveBreathe 2.2s ease-in-out infinite', animationPlayState: playState, transformOrigin: 'center' }} />
+          <path className="voice-preview-motion" d="M1 10 C7 10 8 4 14 4 S22 16 28 16 S36 5 42 5 S50 14 56 14 S64 7 75 7" fill="none" stroke="var(--voice-preview-primary)" strokeWidth="2.2" strokeLinecap="round" strokeDasharray="9 5" style={{ animation: 'voicePreviewWaveDrift 1.45s linear infinite, voicePreviewWaveBreathe 2.2s ease-in-out infinite', animationPlayState: playState, transformOrigin: 'center' }} />
         </svg>
       ) : style === 'blocks' ? bars.map((height, index) => (
         <Box key={index} className="voice-preview-motion" sx={{ width: 4, height, borderRadius: 0.75, bgcolor: 'var(--voice-preview-primary)', transformOrigin: 'center', animation: `voicePreviewBlockBeat 1.35s cubic-bezier(.2,.8,.25,1) ${-(index % 6) * 0.11}s infinite`, animationPlayState: playState }} />
@@ -2412,13 +2414,13 @@ export default function SettingsPage() {
                   display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', sm: 'repeat(3, minmax(0, 1fr))' },
                   width: '100%', gap: 0.65,
                   '& .MuiToggleButtonGroup-grouped': { m: 0, border: '1px solid', borderColor: 'divider', borderRadius: 1.5 },
-                  '& .MuiToggleButton-root': { px: 0.75, minHeight: 42, textTransform: 'none', whiteSpace: 'normal' },
+                  '& .MuiToggleButton-root': { display: 'flex', flexDirection: 'column', gap: 0.25, p: 0.75, minHeight: 72, textTransform: 'none', whiteSpace: 'normal' },
                 }}
               >
                 {SEND_ANIMATION_OPTIONS.map((option) => (
-                  <ToggleButton key={option.value} value={option.value}>
+                  <SendAnimationPreviewOption key={option.value} preset={option.value}>
                     {i18n.language.startsWith('zh') ? option.zh : option.en}
-                  </ToggleButton>
+                  </SendAnimationPreviewOption>
                 ))}
               </ToggleButtonGroup>
             </Box>
@@ -2427,7 +2429,7 @@ export default function SettingsPage() {
               <ToggleButtonGroup value={settings.chatAppearance.voiceWaveformStyle} exclusive onChange={(_, value) => value && settings.setChatAppearance({ voiceWaveformStyle: value as VoiceWaveformStyle })} size="small" sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', sm: 'repeat(4, minmax(0, 1fr))' }, gap: 0.55, width: '100%' }}>
                 {visibleVoiceStyles.map((option) => (
                   <ToggleButton key={option.value} value={option.value} sx={{ display: 'grid', gap: 0.25, px: 0.65, py: 0.5, minWidth: 0, minHeight: 50, borderRadius: 1.5, textTransform: 'none', whiteSpace: 'normal', '&.Mui-selected': { boxShadow: '0 0 0 1px color-mix(in srgb, var(--mui-palette-primary-main) 45%, transparent)' } }}>
-                    <VoiceStylePreview style={option.value} selected={settings.chatAppearance.voiceWaveformStyle === option.value} />
+                    <VoiceStylePreview style={option.value} />
                     <Typography variant="caption" sx={{ fontWeight: 650, lineHeight: 1.1 }}>{i18n.language.startsWith('zh') ? option.zh : option.en}</Typography>
                   </ToggleButton>
                 ))}
