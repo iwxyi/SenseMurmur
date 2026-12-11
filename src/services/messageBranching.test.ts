@@ -215,6 +215,25 @@ describe('messageBranching v2', () => {
     ]);
   });
 
+  it('preserves both child paths when their shared parent message is deleted', () => {
+    const messages = [
+      { ...message('shared-parent', 'user', null, 1), isDeleted: true },
+      message('first-child', 'ai', 'shared-parent', 2),
+      message('first-reply', 'user', 'first-child', 3),
+      message('second-child', 'ai', 'shared-parent', 4, '另一子版本', 'first-child'),
+      message('second-reply', 'user', 'second-child', 5),
+    ];
+    let state = buildBranchStateWithHead({ enabled: true }, 'second-reply');
+    state = forkBranchState(state, 'first-reply', 'original');
+    const reloaded = JSON.parse(JSON.stringify(messages)) as Message[];
+    const selected = chat({ messageBranchState: state });
+    const original = chat({ messageBranchState: { ...state, activeBranchName: 'original' } });
+    expect(projectActiveBranchMessages(selected, reloaded).map((item) => item.id)).toEqual(['second-child', 'second-reply']);
+    expect(getRevisionSiblingIndex(selected, reloaded, 'second-child')).toBe('2/2');
+    expect(projectActiveBranchMessages(original, reloaded).map((item) => item.id)).toEqual(['first-child', 'first-reply']);
+    expect(getRevisionSiblingIndex(original, reloaded, 'first-child')).toBe('1/2');
+  });
+
   it('omits a deleted revision without visible descendants while retaining the other versions', () => {
     const messages = [
       message('prefix', 'ai', null, 1),
