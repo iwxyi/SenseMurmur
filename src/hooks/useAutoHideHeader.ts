@@ -12,53 +12,48 @@ type AutoHideHeaderMetrics = {
   clientHeight: number;
 };
 
-export function useAutoHideHeader(disabled = false) {
-  const lastScrollTopRef = useRef(0);
-  const [hidden, setHidden] = useState(false);
+export function shouldHideHeader(hidden: boolean, previousTop: number, nextTop: number, metrics?: AutoHideHeaderMetrics) {
+  const scrollRange = metrics ? Math.max(0, metrics.scrollHeight - metrics.clientHeight) : Number.POSITIVE_INFINITY;
+  const bottomSlack = Math.max(0, scrollRange - nextTop);
+  if (nextTop <= SHOW_THRESHOLD || scrollRange < MIN_HIDE_SCROLL_RANGE) return false;
+  if (!hidden && bottomSlack < MIN_HIDE_BOTTOM_SLACK) return false;
+  const delta = nextTop - previousTop;
+  if (Math.abs(delta) < MIN_DELTA) return hidden;
+  return delta > 0 && (hidden || nextTop >= HIDE_THRESHOLD);
+}
 
-  const reset = useCallback(() => {
-    lastScrollTopRef.current = 0;
-    setHidden(false);
+export function useAutoHideHeader(disabled: boolean, activeKey: string) {
+  const lastScrollTop = useRef(new Map<string, number>());
+  const [hiddenKeys, setHiddenKeys] = useState(() => new Set<string>());
+
+  const reset = useCallback((key: string) => {
+    lastScrollTop.current.delete(key);
+    setHiddenKeys((current) => {
+      if (!current.has(key)) return current;
+      const next = new Set(current);
+      next.delete(key);
+      return next;
+    });
   }, []);
 
-  const syncScrollTop = useCallback((nextTop: number) => {
-    lastScrollTopRef.current = nextTop;
+  const syncScrollTop = useCallback((nextTop: number, key: string) => {
+    lastScrollTop.current.set(key, nextTop);
   }, []);
 
-  const handleScrollTop = useCallback((nextTop: number, metrics?: AutoHideHeaderMetrics) => {
+  const handleScrollTop = useCallback((nextTop: number, metrics: AutoHideHeaderMetrics, key: string) => {
     if (disabled) return;
-    const previousTop = lastScrollTopRef.current;
-    const delta = nextTop - previousTop;
-    lastScrollTopRef.current = nextTop;
+    const previousTop = lastScrollTop.current.get(key) ?? 0;
+    lastScrollTop.current.set(key, nextTop);
+    setHiddenKeys((current) => {
+      const hidden = current.has(key);
+      const nextHidden = shouldHideHeader(hidden, previousTop, nextTop, metrics);
+      if (nextHidden === hidden) return current;
+      const next = new Set(current);
+      if (nextHidden) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }, [disabled]);
 
-    const scrollRange = metrics ? Math.max(0, metrics.scrollHeight - metrics.clientHeight) : Number.POSITIVE_INFINITY;
-    const bottomSlack = Math.max(0, scrollRange - nextTop);
-    const setHiddenIfChanged = (next: boolean) => {
-      setHidden((current) => current === next ? current : next);
-    };
-    if (scrollRange < MIN_HIDE_SCROLL_RANGE) {
-      setHiddenIfChanged(false);
-      return;
-    }
-    if (!hidden && bottomSlack < MIN_HIDE_BOTTOM_SLACK) {
-      setHiddenIfChanged(false);
-      return;
-    }
-
-    if (nextTop <= SHOW_THRESHOLD) {
-      setHiddenIfChanged(false);
-      return;
-    }
-
-    if (Math.abs(delta) < MIN_DELTA) return;
-
-    if (delta > 0) {
-      if (!hidden && nextTop >= HIDE_THRESHOLD) setHiddenIfChanged(true);
-      return;
-    }
-
-    if (hidden) setHiddenIfChanged(false);
-  }, [disabled, hidden]);
-
-  return { hidden: disabled ? false : hidden, reset, syncScrollTop, handleScrollTop };
+  return { hidden: !disabled && hiddenKeys.has(activeKey), reset, syncScrollTop, handleScrollTop };
 }

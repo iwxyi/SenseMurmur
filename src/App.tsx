@@ -7,7 +7,8 @@ import { useAuthStore } from './stores/useAuthStore';
 import { readAuthSnapshot } from './services/authSnapshot';
 import { isWorkspaceActive } from './services/workspaceLifecycle';
 import AppLayout from './components/layout/AppLayout';
-import MasterDetailLayout, { clearPaneScrollPositions } from './components/layout/MasterDetailLayout';
+import AppRouteScroll from './components/layout/AppRouteScroll';
+import MasterDetailLayout from './components/layout/MasterDetailLayout';
 import AdminPermissionGate from './components/admin/AdminPermissionGate';
 import { useAdminAuthStore } from './stores/useAdminAuthStore';
 import { ADMIN_DASHBOARD_PERMISSIONS, ADMIN_PERMISSION_CODES } from './constants/adminPermissions';
@@ -16,9 +17,9 @@ import { api, type SystemAnnouncementItem } from './services/api';
 import { AUTH_SESSION_EXPIRED_EVENT, type AuthSessionExpiredDetail } from './services/authSession';
 import { APP_DESCRIPTION, APP_TITLE } from './constants/brand';
 import { buildSettingsPath } from './routes/settingsRoute';
-import { advanceRouteCache, AI_MODELS_REDIRECT_PATH, createRouteCache, type CachedRoute } from './routes/routeCache';
+import { advanceRouteCache, AI_MODELS_REDIRECT_PATH, createRouteCache, getRouteScrollKey, type CachedRoute } from './routes/routeCache';
 import { getMasterDetailSection, type MasterDetailSection } from './routes/masterDetailRoutes';
-import { useDetailCollapsedState } from './components/layout/masterDetailState';
+import { clearPaneScrollPositions, useDetailCollapsedState } from './components/layout/masterDetailState';
 import DevUpdatePrompt from './components/common/DevUpdatePrompt';
 import PwaUpdatePrompt from './components/common/PwaUpdatePrompt';
 import MultimediaPermissionDialog from './components/common/MultimediaPermissionDialog';
@@ -759,7 +760,9 @@ function CachedAppRoutes() {
         if (!entries.length) return null;
         return (
           <Activity key={`${accountScope}:${section}`} mode={entries.some((entry) => entry.id === resolvedCache.activeId) ? 'visible' : 'hidden'}>
-            <SplitSectionRoutes section={section} entries={entries} activeId={resolvedCache.activeId} />
+            <AppRouteScroll scrollKey={`${accountScope}:${section}`} internal>
+              <SplitSectionRoutes section={section} entries={entries} activeId={resolvedCache.activeId} />
+            </AppRouteScroll>
           </Activity>
         );
       }) : null}
@@ -768,33 +771,39 @@ function CachedAppRoutes() {
           key={`${accountScope}:${entry.id}`}
           mode={entry.id === resolvedCache.activeId ? 'visible' : 'hidden'}
         >
-          <UNSAFE_LocationContext.Provider value={{ location: entry.location, navigationType: entry.navigationType }}>
-            <Routes location={entry.location}>
-              <Route path="/" element={<RouteElement><HomePage /></RouteElement>} />
-              <Route path="/chats" element={<ChatMasterDetailRouteElement detail={null} fallback="master" />} />
-              <Route path="/chats/create" element={<ChatMasterDetailRouteElement detail={<RouteElement><CreateChatPage /></RouteElement>} />} />
-              <Route path="/direct/create" element={<ChatMasterDetailRouteElement detail={<RouteElement><CreateDirectChatPage /></RouteElement>} />} />
-              <Route path="/chats/:id/edit" element={<ChatMasterDetailRouteElement detail={<RouteElement><CreateChatPage /></RouteElement>} />} />
-              <Route path="/chats/:id" element={<ChatMasterDetailRouteElement detail={<ChatDetailRouteElement />} detailTitle={null} />} />
-              <Route path="/characters" element={<CharacterMasterDetailRouteElement detail={null} fallback="master" />} />
-              <Route path="/characters/create" element={<CharacterMasterDetailRouteElement detail={<RouteElement><CharacterEditorPage /></RouteElement>} />} />
-              <Route path="/characters/:id/edit" element={<CharacterMasterDetailRouteElement detail={<RouteElement><CharacterEditorPage /></RouteElement>} />} />
-              <Route path="/characters/batch-generate" element={<RouteElement><BatchGenerateCharactersPage /></RouteElement>} />
-              <Route path="/letters" element={<RouteElement><LettersPage /></RouteElement>} />
-              <Route path="/calendar" element={<RouteElement><CalendarPage /></RouteElement>} />
-              <Route path="/moments" element={<RouteElement><MomentsPage /></RouteElement>} />
-              <Route path="/market" element={<RouteElement><MarketPage /></RouteElement>} />
-              <Route path="/files" element={<RouteElement><FilesPage /></RouteElement>} />
-              <Route path="/intro" element={<RouteElement><IntroPage /></RouteElement>} />
-              <Route path={AI_MODELS_REDIRECT_PATH} element={<Navigate to={buildSettingsPath({ tab: 'models' })} replace />} />
-              <Route path="/ai-proxy" element={<RouteElement><AIProxyPage /></RouteElement>} />
-              <Route path="/membership" element={<RouteElement><MembershipPage /></RouteElement>} />
-              <Route path="/account" element={<RouteElement><AccountPage /></RouteElement>} />
-              <Route path="/account/sync-status" element={<RouteElement><SyncStatusPage /></RouteElement>} />
-              <Route path="/settings" element={<RouteElement><SettingsPage /></RouteElement>} />
-              <Route path="/settings/recycle-bin" element={<RouteElement><RecycleBinPage /></RouteElement>} />
-            </Routes>
-          </UNSAFE_LocationContext.Provider>
+          <AppRouteScroll
+            scrollKey={`${accountScope}:${getRouteScrollKey(entry.location)}`}
+            internal={(/^\/chats\/[^/]+$/.test(entry.location.pathname) && entry.location.pathname !== '/chats/create')
+              || entry.location.pathname === '/account/sync-status'}
+          >
+            <UNSAFE_LocationContext.Provider value={{ location: entry.location, navigationType: entry.navigationType }}>
+              <Routes location={entry.location}>
+                <Route path="/" element={<RouteElement><HomePage /></RouteElement>} />
+                <Route path="/chats" element={<ChatMasterDetailRouteElement detail={null} fallback="master" />} />
+                <Route path="/chats/create" element={<ChatMasterDetailRouteElement detail={<RouteElement><CreateChatPage /></RouteElement>} />} />
+                <Route path="/direct/create" element={<ChatMasterDetailRouteElement detail={<RouteElement><CreateDirectChatPage /></RouteElement>} />} />
+                <Route path="/chats/:id/edit" element={<ChatMasterDetailRouteElement detail={<RouteElement><CreateChatPage /></RouteElement>} />} />
+                <Route path="/chats/:id" element={<ChatMasterDetailRouteElement detail={<ChatDetailRouteElement />} detailTitle={null} />} />
+                <Route path="/characters" element={<CharacterMasterDetailRouteElement detail={null} fallback="master" />} />
+                <Route path="/characters/create" element={<CharacterMasterDetailRouteElement detail={<RouteElement><CharacterEditorPage /></RouteElement>} />} />
+                <Route path="/characters/:id/edit" element={<CharacterMasterDetailRouteElement detail={<RouteElement><CharacterEditorPage /></RouteElement>} />} />
+                <Route path="/characters/batch-generate" element={<RouteElement><BatchGenerateCharactersPage /></RouteElement>} />
+                <Route path="/letters" element={<RouteElement><LettersPage /></RouteElement>} />
+                <Route path="/calendar" element={<RouteElement><CalendarPage /></RouteElement>} />
+                <Route path="/moments" element={<RouteElement><MomentsPage /></RouteElement>} />
+                <Route path="/market" element={<RouteElement><MarketPage /></RouteElement>} />
+                <Route path="/files" element={<RouteElement><FilesPage /></RouteElement>} />
+                <Route path="/intro" element={<RouteElement><IntroPage /></RouteElement>} />
+                <Route path={AI_MODELS_REDIRECT_PATH} element={<Navigate to={buildSettingsPath({ tab: 'models' })} replace />} />
+                <Route path="/ai-proxy" element={<RouteElement><AIProxyPage /></RouteElement>} />
+                <Route path="/membership" element={<RouteElement><MembershipPage /></RouteElement>} />
+                <Route path="/account" element={<RouteElement><AccountPage /></RouteElement>} />
+                <Route path="/account/sync-status" element={<RouteElement><SyncStatusPage /></RouteElement>} />
+                <Route path="/settings" element={<RouteElement><SettingsPage /></RouteElement>} />
+                <Route path="/settings/recycle-bin" element={<RouteElement><RecycleBinPage /></RouteElement>} />
+              </Routes>
+            </UNSAFE_LocationContext.Provider>
+          </AppRouteScroll>
         </Activity>
       ))}
     </>

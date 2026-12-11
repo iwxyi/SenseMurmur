@@ -22,8 +22,13 @@ export interface RouteCacheState {
 function routeUrl(location: Pick<Location, 'pathname' | 'search' | 'hash'>) {
   const params = new URLSearchParams(location.search);
   params.delete('restoreDraft');
+  if (location.pathname === '/chats') params.delete('tab');
   const search = params.toString();
   return `${location.pathname}${search ? `?${search}` : ''}${location.hash}`;
+}
+
+export function getRouteScrollKey(location: Pick<Location, 'pathname' | 'search'>) {
+  return routeUrl({ ...location, hash: '' });
 }
 
 export function createRouteCache(location: Location, navigationType: NavigationType, accountScope: string): RouteCacheState {

@@ -2825,7 +2825,7 @@ export default function SettingsPage() {
 
   return (
     <Box sx={buildPageSx(activeSettingsTab)}>
-      <PageSection spacing={2.25}>
+      <PageSection spacing={2.25} animate={false}>
         <Box sx={{ ...buildFloatingTabContainerSx(), order: -100, mb: 0.5, animation: 'none !important', transform: 'none !important' }}>
           <FloatingSegmentedTabs
             value={activeSettingsTab}

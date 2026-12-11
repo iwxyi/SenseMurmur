@@ -1,18 +1,19 @@
 import { Box } from '@mui/material';
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useMediaQuery } from '@mui/material';
 import { storageKey } from '../../constants/brand';
 import { PaneLayoutProvider } from './PaneLayoutContext';
 import { LayoutHeaderActionsContext } from './AppLayoutContext';
 import GlassHeader, { GLASS_HEADER_HEIGHT } from './GlassHeader';
 import { useAutoHideHeader } from '../../hooks/useAutoHideHeader';
-import { useDetailCollapsedState, writeDetailCollapsedState } from './masterDetailState';
+import { paneScrollPositions, useDetailCollapsedState, writeDetailCollapsedState } from './masterDetailState';
 import PaneResizeDivider, { PANE_RESIZE_DIVIDER_LAYOUT_WIDTH } from './PaneResizeDivider';
-import { CONTENT_SCROLL_TO_TOP_EVENT, type ContentScrollToTopDetail } from '../../services/contentScrollRegion';
+import { CONTENT_SCROLL_TO_TOP_EVENT, restoreContentScrollTop, type ContentScrollToTopDetail } from '../../services/contentScrollRegion';
 import { motion } from '../../styles/motion';
 import { useLocation } from 'react-router-dom';
 import { getMasterDetailSection } from '../../routes/masterDetailRoutes';
+import { useAuthStore } from '../../stores/useAuthStore';
 
 const MIN_MASTER_WIDTH = 320;
 const DEFAULT_MASTER_WIDTH = 430;
@@ -20,11 +21,6 @@ const MAX_MASTER_WIDTH = 720;
 const MIN_DETAIL_WIDTH = 240;
 const DIVIDER_LAYOUT_WIDTH = PANE_RESIZE_DIVIDER_LAYOUT_WIDTH;
 const MASTER_WIDTH_STORAGE_KEY = storageKey('master-detail-master-width');
-const paneScrollPositions = new Map<string, number>();
-
-export function clearPaneScrollPositions() {
-  paneScrollPositions.clear();
-}
 
 function paneScrollKey(role: 'master' | 'detail', pathname: string) {
   if (role === 'detail') return `${role}:${pathname}`;
@@ -51,40 +47,41 @@ function getInitialMasterWidth() {
 
 function PaneShell({ role, title, children }: { role: 'master' | 'detail'; title: ReactNode | null; children: ReactNode }) {
   const location = useLocation();
+  const accountScope = useAuthStore((state) => `${state.authMode}:${state.user?.id || 'anonymous'}`);
   const [headerTitle, setHeaderTitleState] = useState<ReactNode | null>(null);
   const [headerActions, setHeaderActions] = useState<ReactNode>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const suppressHeaderScrollRef = useRef(false);
   const releaseHeaderScrollFrameRef = useRef<number | null>(null);
   const restoringScrollRef = useRef(false);
+  const restoredTopRef = useRef<number | null>(null);
   const resolvedTitle = headerTitle ?? title;
   const showHeader = resolvedTitle != null || headerActions != null;
-  const autoHide = useAutoHideHeader(!showHeader);
+  const scrollKey = `${accountScope}:${paneScrollKey(role, location.pathname)}`;
+  const autoHide = useAutoHideHeader(!showHeader, scrollKey);
   const { syncScrollTop } = autoHide;
   const topInset = showHeader && !autoHide.hidden ? GLASS_HEADER_HEIGHT : 0;
-  const scrollKey = paneScrollKey(role, location.pathname);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const container = scrollContainerRef.current;
     if (!container) return undefined;
     const storedTop = paneScrollPositions.get(scrollKey);
-    if (storedTop == null) return undefined;
     restoringScrollRef.current = true;
     let settled = false;
     const restore = () => {
-      if (settled) return;
-      const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
+      if (settled || !restoringScrollRef.current) return;
       // Async list data may not have laid out yet. Keep retrying while the
       // container grows, then stop as soon as the saved position is reachable.
-      const nextTop = Math.min(storedTop, maxTop);
-      container.scrollTop = nextTop;
-      syncScrollTop(nextTop);
-      if (maxTop >= storedTop || storedTop === 0) {
+      const reached = restoreContentScrollTop(container, storedTop);
+      restoredTopRef.current = container.scrollTop;
+      syncScrollTop(container.scrollTop, scrollKey);
+      if (reached) {
         settled = true;
         restoringScrollRef.current = false;
       }
     };
     restore();
+    if (settled) return undefined;
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(restore);
     observer?.observe(container);
     const mutationObserver = typeof MutationObserver === 'undefined' ? null : new MutationObserver(restore);
@@ -123,9 +120,12 @@ function PaneShell({ role, title, children }: { role: 'master' | 'detail'; title
     const handleScrollToTop = (event: Event) => {
       const detail = (event as CustomEvent<ContentScrollToTopDetail>).detail;
       const preserveHeader = detail?.preserveHeader === true;
+      restoringScrollRef.current = false;
+      restoredTopRef.current = 0;
+      paneScrollPositions.set(scrollKey, 0);
       if (!preserveHeader) {
         container.scrollTop = 0;
-        autoHide.reset();
+        autoHide.reset(scrollKey);
         return;
       }
 
@@ -133,7 +133,7 @@ function PaneShell({ role, title, children }: { role: 'master' | 'detail'; title
         window.cancelAnimationFrame(releaseHeaderScrollFrameRef.current);
       }
       suppressHeaderScrollRef.current = true;
-      autoHide.syncScrollTop(0);
+      autoHide.syncScrollTop(0, scrollKey);
       container.scrollTop = 0;
       releaseHeaderScrollFrameRef.current = window.requestAnimationFrame(() => {
         suppressHeaderScrollRef.current = false;
@@ -149,7 +149,7 @@ function PaneShell({ role, title, children }: { role: 'master' | 'detail'; title
         releaseHeaderScrollFrameRef.current = null;
       }
     };
-  }, [autoHide]);
+  }, [autoHide, scrollKey]);
 
   return (
     <LayoutHeaderActionsContext.Provider value={contextValue}>
@@ -166,24 +166,24 @@ function PaneShell({ role, title, children }: { role: 'master' | 'detail'; title
           }}
         >
           {showHeader ? (
-            <GlassHeader title={resolvedTitle} actions={headerActions} hidden={autoHide.hidden} overlay zIndex={1} />
+            <GlassHeader key={scrollKey} title={resolvedTitle} actions={headerActions} hidden={autoHide.hidden} overlay zIndex={1} />
           ) : null}
           <Box
             ref={scrollContainerRef}
             data-pneumata-scroll-region={`pane-${role}`}
             onScroll={(event) => {
               const { currentTarget } = event;
+              const top = currentTarget.scrollTop;
+              if (currentTarget.getClientRects().length === 0 || restoredTopRef.current === top) return;
+              restoredTopRef.current = null;
               if (!restoringScrollRef.current) {
-                paneScrollPositions.set(scrollKey, currentTarget.scrollTop);
+                paneScrollPositions.set(scrollKey, top);
               }
-              if (suppressHeaderScrollRef.current) {
-                autoHide.syncScrollTop(currentTarget.scrollTop);
+              if (restoringScrollRef.current || suppressHeaderScrollRef.current) {
+                autoHide.syncScrollTop(top, scrollKey);
                 return;
               }
-              autoHide.handleScrollTop(currentTarget.scrollTop, {
-                scrollHeight: currentTarget.scrollHeight,
-                clientHeight: currentTarget.clientHeight,
-              });
+              autoHide.handleScrollTop(top, currentTarget, scrollKey);
             }}
             sx={{
               flex: 1,
@@ -298,14 +298,10 @@ export default function MasterDetailLayout({
             display: 'flex',
             flexDirection: 'column',
           } : isPhone ? { height: '100%' } : {}),
-          ...(isPhone ? {
-            animation: `${showingDetail ? 'masterDetailPhoneIn' : 'masterDetailPhoneBack'} ${showingDetail ? motion.durations.slow : motion.durations.base}ms ${showingDetail ? motion.emphasized : motion.standard}`,
+          ...(isPhone && showingDetail ? {
+            animation: `masterDetailPhoneIn ${motion.durations.slow}ms ${motion.emphasized}`,
             '@keyframes masterDetailPhoneIn': {
               from: { opacity: 0.72 },
-              to: { opacity: 1 },
-            },
-            '@keyframes masterDetailPhoneBack': {
-              from: { opacity: 0.84 },
               to: { opacity: 1 },
             },
             '@media (prefers-reduced-motion: reduce)': { animation: 'none' },

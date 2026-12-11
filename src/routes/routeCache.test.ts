@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Location, NavigationType } from 'react-router-dom';
-import { advanceRouteCache, createRouteCache } from './routeCache';
+import { advanceRouteCache, createRouteCache, getRouteScrollKey } from './routeCache';
 
 function location(path: string, key: string): Location {
   const url = new URL(path, 'https://example.test');
@@ -16,6 +16,21 @@ function visit(paths: Array<[string, string, NavigationType]>) {
 }
 
 describe('route cache', () => {
+  it('reuses the chat list and its scroll position from both navigation paths', () => {
+    const cache = visit([
+      ['/chats?tab=1', 'chat-list', 'POP'],
+      ['/settings', 'settings', 'PUSH'],
+      ['/chats', 'bottom-navigation', 'PUSH'],
+      ['/chats?tab=2', 'list-filter', 'REPLACE'],
+      ['/characters', 'characters', 'PUSH'],
+      ['/chats', 'bottom-navigation-again', 'PUSH'],
+    ]);
+    expect(cache.activeId).toBe('chat-list');
+    expect(cache.entries).toHaveLength(3);
+    expect(getRouteScrollKey(location('/chats?tab=2', 'list-filter'))).toBe(getRouteScrollKey(cache.location));
+    expect(getRouteScrollKey(location('/settings', 'settings'))).not.toBe(getRouteScrollKey(cache.location));
+  });
+
   it('reuses a list after detail returns through a push navigation', () => {
     const cache = visit([
       ['/chats?tab=1', 'list', 'POP'],

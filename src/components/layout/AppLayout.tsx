@@ -8,27 +8,28 @@ import {
 } from '@mui/material';
 import MenuIcon from '@mui/icons-material/Menu';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
-import { Outlet, useLocation } from 'react-router-dom';
+import { useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { useResponsive } from '../../hooks/useResponsive';
 import { useUIStore } from '../../stores/useUIStore';
 import Sidebar from './Sidebar';
 import BottomNav from './BottomNav';
-import { LayoutHeaderActionsContext } from './AppLayoutContext';
+import { AppContentScrollContext, LayoutHeaderActionsContext } from './AppLayoutContext';
 import GlassHeader, { GLASS_HEADER_HEIGHT } from './GlassHeader';
 import { useAutoHideHeader } from '../../hooks/useAutoHideHeader';
 import { useDetailCollapsedState } from './masterDetailState';
 import { getMasterDetailSection } from '../../routes/masterDetailRoutes';
+import { getRouteScrollKey } from '../../routes/routeCache';
 import { motion } from '../../styles/motion';
 import AppSnackbar from '../common/AppSnackbar';
 import { APP_DIAGNOSTIC_TOAST_EVENT, type DiagnosticToastDetail } from '../../services/diagnostics';
-import { CONTENT_SCROLL_TO_TOP_EVENT, type ContentScrollToTopDetail } from '../../services/contentScrollRegion';
 import { useApplicationSocialFlow } from '../../hooks/useApplicationSocialFlow';
 import { usePrivateSocialIntentFlow } from '../../hooks/usePrivateSocialIntentFlow';
 import { useChatStore } from '../../stores/useChatStore';
 import { useCharacterStore } from '../../stores/useCharacterStore';
 import { useSettingsStore } from '../../stores/useSettingsStore';
+import { useAuthStore } from '../../stores/useAuthStore';
 import { getLocalDataUserId } from '../../services/authStorageScope';
 
 const routeMeta = [
@@ -56,7 +57,7 @@ function getRouteMeta(pathname: string) {
 const SIDEBAR_WIDTH = 280;
 const SIDEBAR_COLLAPSED_WIDTH = 72;
 
-export default function AppLayout({ children }: { children?: ReactNode }) {
+export default function AppLayout({ children }: { children: ReactNode }) {
   useApplicationSocialFlow();
   usePrivateSocialIntentFlow();
   const artifactChats = useChatStore((state) => state.chats);
@@ -85,6 +86,8 @@ export default function AppLayout({ children }: { children?: ReactNode }) {
   }, [artifactChats, artifactCharacters, artifactProfiles, artifactCalendarDay]);
   const { t } = useTranslation();
   const location = useLocation();
+  const accountScope = useAuthStore((state) => `${state.authMode}:${state.user?.id || 'anonymous'}`);
+  const scrollKey = `${accountScope}:${getRouteScrollKey(location)}`;
   const { isMobile, isTablet, isDesktop } = useResponsive();
   const isThreeColumn = useMediaQuery('(min-width:1280px)');
   const detailCollapsed = useDetailCollapsedState();
@@ -105,20 +108,13 @@ export default function AppLayout({ children }: { children?: ReactNode }) {
     message: '',
     severity: 'error',
   });
-  const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
-  const savedScrollTopRef = React.useRef(0);
-  const scrollPositionsRef = React.useRef(new Map<string, number>());
-  const restoringScrollRef = React.useRef(false);
-  const suppressHeaderScrollRef = React.useRef(false);
-  const releaseHeaderScrollFrameRef = React.useRef<number | null>(null);
+  const [scrollPositions] = React.useState(() => new Map<string, number>());
   const effectiveHeaderTitle = headerTitle ?? currentTitle;
-  const scrollKey = `${location.pathname}${location.search}`;
   const mainPaddingBottom = 0;
   const isChatDetailRoute = /^\/chats\/[^/]+$/.test(location.pathname) && location.pathname !== '/chats/create';
   const isIntroRoute = location.pathname.startsWith('/intro');
   const supportsMasterDetail = getMasterDetailSection(location.pathname) !== null;
   const isMasterDetailRoute = supportsMasterDetail && isThreeColumn && !detailCollapsed;
-  const hasInternalScroll = isChatDetailRoute || isMasterDetailRoute || location.pathname === '/account/sync-status';
   const showMobileTopBar = shouldShowMenuButton && !isMasterDetailRoute && !isChatDetailRoute;
   const showDesktopTopBar = !shouldShowMenuButton && !isMasterDetailRoute && !isChatDetailRoute;
   const headerOffset = isChatDetailRoute && !isMasterDetailRoute
@@ -131,7 +127,7 @@ export default function AppLayout({ children }: { children?: ReactNode }) {
     reset: resetHeaderHidden,
     syncScrollTop: syncHeaderScrollTop,
     handleScrollTop: handleHeaderScrollTop,
-  } = useAutoHideHeader(isChatDetailRoute || isMasterDetailRoute || sidebarOpen);
+  } = useAutoHideHeader(isChatDetailRoute || isMasterDetailRoute || sidebarOpen, scrollKey);
   const effectiveHeaderHidden = headerHidden;
   const floatingTabTopOffset = effectiveHeaderHidden
     ? 10
@@ -158,96 +154,9 @@ export default function AppLayout({ children }: { children?: ReactNode }) {
     return () => window.removeEventListener(APP_DIAGNOSTIC_TOAST_EVENT, handleDiagnosticToast);
   }, []);
 
-  React.useEffect(() => {
-    resetHeaderHidden();
-  }, [location.pathname, resetHeaderHidden]);
-
-  React.useLayoutEffect(() => {
-    const container = scrollContainerRef.current;
-    if (!container) return undefined;
-    const scrollPositions = scrollPositionsRef.current;
-    const savedTop = scrollPositions.get(scrollKey) || 0;
-    savedScrollTopRef.current = savedTop;
-    restoringScrollRef.current = savedTop > 0;
-    let observer: ResizeObserver | null = null;
-    const restore = () => {
-      if (!restoringScrollRef.current) return;
-      const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
-      container.scrollTop = Math.min(savedTop, maxTop);
-      syncHeaderScrollTop(container.scrollTop);
-      if (maxTop >= savedTop) {
-        restoringScrollRef.current = false;
-        observer?.disconnect();
-      }
-    };
-    if (savedTop > 0 && typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(restore);
-      observer.observe(container);
-      const content = container.lastElementChild;
-      if (content) observer.observe(content);
-    }
-    restore();
-    const frame = savedTop > 0 ? window.requestAnimationFrame(restore) : null;
-    return () => {
-      scrollPositions.set(scrollKey, savedScrollTopRef.current);
-      restoringScrollRef.current = false;
-      observer?.disconnect();
-      if (frame !== null) window.cancelAnimationFrame(frame);
-    };
-  }, [scrollKey, syncHeaderScrollTop]);
-
-  React.useEffect(() => {
-    const container = scrollContainerRef.current;
-    if (!container) return undefined;
-
-    const handleScrollToTop = (event: Event) => {
-      const detail = (event as CustomEvent<ContentScrollToTopDetail>).detail;
-      const preserveHeader = detail?.preserveHeader === true;
-      if (!preserveHeader) {
-        container.scrollTop = 0;
-        resetHeaderHidden();
-        return;
-      }
-
-      if (releaseHeaderScrollFrameRef.current !== null) {
-        window.cancelAnimationFrame(releaseHeaderScrollFrameRef.current);
-      }
-      suppressHeaderScrollRef.current = true;
-      syncHeaderScrollTop(0);
-      container.scrollTop = 0;
-      releaseHeaderScrollFrameRef.current = window.requestAnimationFrame(() => {
-        suppressHeaderScrollRef.current = false;
-        releaseHeaderScrollFrameRef.current = null;
-      });
-    };
-
-    container.addEventListener(CONTENT_SCROLL_TO_TOP_EVENT, handleScrollToTop);
-    return () => {
-      container.removeEventListener(CONTENT_SCROLL_TO_TOP_EVENT, handleScrollToTop);
-      if (releaseHeaderScrollFrameRef.current !== null) {
-        window.cancelAnimationFrame(releaseHeaderScrollFrameRef.current);
-        releaseHeaderScrollFrameRef.current = null;
-      }
-    };
-  }, [resetHeaderHidden, syncHeaderScrollTop]);
-
-  const handleMainScroll = (event: React.UIEvent<HTMLDivElement>) => {
-    const { currentTarget } = event;
-    if (!restoringScrollRef.current && currentTarget.getClientRects().length > 0) {
-      savedScrollTopRef.current = currentTarget.scrollTop;
-    }
-    if (suppressHeaderScrollRef.current) {
-      syncHeaderScrollTop(currentTarget.scrollTop);
-      return;
-    }
-    handleHeaderScrollTop(currentTarget.scrollTop, {
-      scrollHeight: currentTarget.scrollHeight,
-      clientHeight: currentTarget.clientHeight,
-    });
-  };
-
   const mobileHeader = (
     <GlassHeader
+      key={scrollKey}
       title={effectiveHeaderTitle}
       hidden={effectiveHeaderHidden}
       safeAreaTop
@@ -271,6 +180,7 @@ export default function AppLayout({ children }: { children?: ReactNode }) {
 
   const desktopHeader = (
     <GlassHeader
+      key={scrollKey}
       title={effectiveHeaderTitle}
       hidden={effectiveHeaderHidden}
       tone={isIntroRoute ? 'intro' : 'default'}
@@ -350,34 +260,21 @@ export default function AppLayout({ children }: { children?: ReactNode }) {
             overflow: 'hidden',
             bgcolor: isIntroRoute ? '#0A0A0F' : 'background.default',
             backgroundImage: 'none',
+            '--app-floating-tab-top': `${floatingTabTopOffset}px`,
           }}
         >
           {showMobileTopBar ? mobileHeader : null}
           {showDesktopTopBar ? desktopHeader : null}
 
-          <Box
-            ref={scrollContainerRef}
-            data-pneumata-scroll-region="main"
-            onScroll={handleMainScroll}
-            sx={{
-              flex: 1,
-              minHeight: 0,
-              display: 'flex',
-              flexDirection: 'column',
-              overflow: hasInternalScroll ? 'hidden' : 'auto',
-              scrollbarGutter: hasInternalScroll ? 'auto' : 'stable',
-              '--app-floating-tab-top': `${floatingTabTopOffset}px`,
-            }}
-          >
-            {headerOffset ? <Box aria-hidden sx={{ height: headerOffset, flexShrink: 0, pointerEvents: 'none' }} /> : null}
-            <Box
-              sx={hasInternalScroll
-                ? { flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }
-                : { flex: '0 0 auto' }}
-            >
-              {children ?? <Outlet />}
-            </Box>
-          </Box>
+          <AppContentScrollContext.Provider value={{
+            positions: scrollPositions,
+            headerOffset,
+            resetHeader: resetHeaderHidden,
+            syncHeaderScrollTop,
+            handleHeaderScrollTop,
+          }}>
+            {children}
+          </AppContentScrollContext.Provider>
 
           {isMobile && !hideMobileBottomNav ? (
             <BottomNav compact={effectiveHeaderHidden} />

@@ -4,6 +4,12 @@ export interface ContentScrollToTopDetail {
   preserveHeader?: boolean;
 }
 
+export function restoreContentScrollTop(region: Pick<HTMLElement, 'scrollTop' | 'scrollHeight' | 'clientHeight'>, savedTop = 0) {
+  const maxTop = Math.max(0, region.scrollHeight - region.clientHeight);
+  region.scrollTop = Math.min(savedTop, maxTop);
+  return maxTop >= savedTop;
+}
+
 export function requestNearestContentScrollToTop(source: Element | null, detail: ContentScrollToTopDetail = {}) {
   const region = source?.closest<HTMLElement>('[data-pneumata-scroll-region]');
   if (!region) return;

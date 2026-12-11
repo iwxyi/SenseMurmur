@@ -2,6 +2,14 @@ import { createContext, useContext, type ReactNode } from 'react';
 
 export const FLOATING_HEADER_OFFSET = { xs: 0, sm: 0, md: 0 };
 
+export const AppContentScrollContext = createContext<{
+  positions: Map<string, number>;
+  headerOffset: string | number;
+  resetHeader: (routeKey: string) => void;
+  syncHeaderScrollTop: (top: number, routeKey: string) => void;
+  handleHeaderScrollTop: (top: number, metrics: { scrollHeight: number; clientHeight: number }, routeKey: string) => void;
+} | null>(null);
+
 export const LayoutHeaderActionsContext = createContext<{
   setHeaderActions: (actions: ReactNode) => void;
   setHeaderTitle: (title: ReactNode | null) => void;

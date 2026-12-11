@@ -327,6 +327,7 @@ export default function CharacterLibraryPage() {
   const { setHeaderActions, setHeaderTitle, setHeaderBackAction, setHideMobileBottomNav } = useLayoutHeaderActions();
   const isLoggedIn = useAuthStore((state) => state.isLoggedIn);
   const authMode = useAuthStore((state) => state.authMode);
+  const isCloudLibrary = authMode === 'cloud' && isLoggedIn;
   const { aiProfiles, avatarGeneration } = useSettingsStore(useShallow((state) => ({
     aiProfiles: state.aiProfiles,
     avatarGeneration: state.avatarGeneration,
@@ -373,6 +374,10 @@ export default function CharacterLibraryPage() {
   const [libraryLoading, setLibraryLoading] = useState(false);
   const [libraryRefreshToken, setLibraryRefreshToken] = useState(0);
   const libraryRequestIdRef = useRef(0);
+  const libraryViewKey = JSON.stringify([selectedGroup, sortField, sortDirection, sortGroupFirst, view]);
+  const previousLibraryViewKey = useRef(libraryViewKey);
+  const requestedLibraryPage = useRef<string | null>(null);
+  const hasPrefetchedCharacters = useRef(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const groupPressTimerRef = useRef<number | null>(null);
   const [snackbar, setSnackbar] = useState<{ open: boolean; message: string; severity: 'success' | 'error' }>({
@@ -397,6 +402,8 @@ export default function CharacterLibraryPage() {
   };
 
   useEffect(() => {
+    if (hasPrefetchedCharacters.current) return;
+    hasPrefetchedCharacters.current = true;
     markCharactersWarm();
     setLoadError(null);
     void prefetchCharacters();
@@ -426,16 +433,20 @@ export default function CharacterLibraryPage() {
   useEffect(() => { writePersistentUiValue(CHARACTER_COMPLETION_MODE_KEY, completionMode); }, [completionMode]);
 
   useEffect(() => {
+    // Activity reconnects effects when a cached route becomes visible again.
+    if (previousLibraryViewKey.current === libraryViewKey) return;
+    previousLibraryViewKey.current = libraryViewKey;
+    requestedLibraryPage.current = null;
+    libraryRequestIdRef.current += 1;
     libraryLoadQueuedRef.current = false;
     setVisibleCharacterCount(CHARACTER_LIBRARY_INITIAL_RENDER_COUNT);
     setLibraryPage(1);
     setLibraryItems([]);
     setLibraryTotal(0);
-  }, [selectedGroup, sortDirection, sortField, sortGroupFirst, view]);
+  }, [libraryViewKey]);
 
   useEffect(() => {
     let active = true;
-    setFreeEntitlementLoaded(false);
     api.getBillingMembershipConfig()
       .then((result) => {
         if (active) {
@@ -445,7 +456,6 @@ export default function CharacterLibraryPage() {
       })
       .catch(() => {
         if (active) {
-          setFreeEntitlement(null);
           setFreeEntitlementLoaded(true);
         }
       });
@@ -463,7 +473,6 @@ export default function CharacterLibraryPage() {
         active = false;
       };
     }
-    setMembershipLoaded(false);
     api.getBillingMembership()
       .then((result) => {
         if (active) {
@@ -473,7 +482,6 @@ export default function CharacterLibraryPage() {
       })
       .catch(() => {
         if (active) {
-          setMembership(null);
           setMembershipLoaded(true);
         }
       });
@@ -500,15 +508,15 @@ export default function CharacterLibraryPage() {
   const filteredCustom = useMemo(() => (
     selectedGroup === 'all' ? custom : getCharactersInGroup(custom, selectedGroup)
   ), [custom, selectedGroup]);
-  const displayChars = useMemo(() => view === 'card'
-    ? libraryItems
-    : sortCharactersForLibrary(filteredCustom, sortField, sortDirection, sortGroupFirst),
-  [filteredCustom, libraryItems, sortDirection, sortField, sortGroupFirst, view]);
+  const sortedCustom = useMemo(() => sortCharactersForLibrary(filteredCustom, sortField, sortDirection, sortGroupFirst),
+    [filteredCustom, sortDirection, sortField, sortGroupFirst]);
+  const displayChars = view === 'card' && isCloudLibrary ? libraryItems : sortedCustom;
   const visibleDisplayChars = useMemo(
-    () => view === 'card' ? displayChars : displayChars.slice(0, visibleCharacterCount),
-    [displayChars, view, visibleCharacterCount],
+    () => view === 'list' ? displayChars.slice(0, visibleCharacterCount)
+      : isCloudLibrary ? displayChars : displayChars.slice(0, libraryPage * CHARACTER_LIBRARY_PAGE_SIZE),
+    [displayChars, isCloudLibrary, libraryPage, view, visibleCharacterCount],
   );
-  const hasMoreCharacters = view === 'card' ? libraryItems.length < libraryTotal : visibleDisplayChars.length < displayChars.length;
+  const hasMoreCharacters = view === 'card' && isCloudLibrary ? libraryItems.length < libraryTotal : visibleDisplayChars.length < displayChars.length;
   const characterLoadMoreRef = useRef<HTMLDivElement | null>(null);
   const libraryLoadQueuedRef = useRef(false);
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
@@ -518,23 +526,24 @@ export default function CharacterLibraryPage() {
       .map((character) => libraryItems.find((item) => item.id === character.id) || character),
     [custom, libraryItems, selectedIdSet],
   );
+  const characterRevision = useMemo(() => isCloudLibrary && view === 'card'
+    ? JSON.stringify(filteredCustom.map(({ id, updatedAt }) => [id, updatedAt])) : '', [filteredCustom, isCloudLibrary, view]);
 
   useEffect(() => {
-    if (view !== 'card') {
+    if (view !== 'card' || !isCloudLibrary) {
+      if (requestedLibraryPage.current !== null) {
+        requestedLibraryPage.current = null;
+        libraryRequestIdRef.current += 1;
+      }
       libraryLoadQueuedRef.current = false;
       setLibraryLoading(false);
       return;
     }
-    if (authMode !== 'cloud' || !isLoggedIn) {
-      const localItems = sortCharactersForLibrary(filteredCustom, sortField, sortDirection, sortGroupFirst);
-      const start = (libraryPage - 1) * CHARACTER_LIBRARY_PAGE_SIZE;
-      const pageItems = localItems.slice(start, start + CHARACTER_LIBRARY_PAGE_SIZE);
-      setLibraryItems((current) => mergeCharacterLibraryPage(current, pageItems, libraryPage === 1));
-      setLibraryTotal(localItems.length);
-      libraryLoadQueuedRef.current = false;
-      setLibraryLoading(false);
-      return;
-    }
+    const pageKey = JSON.stringify([libraryViewKey, libraryPage, libraryRefreshToken, characterRevision]);
+    // The cached page also owns pending requests, so hiding it doesn't
+    // discard a response or repeat a request when the page becomes visible.
+    if (requestedLibraryPage.current === pageKey) return;
+    requestedLibraryPage.current = pageKey;
     const requestId = libraryRequestIdRef.current + 1;
     libraryRequestIdRef.current = requestId;
     setLibraryLoading(true);
@@ -551,14 +560,14 @@ export default function CharacterLibraryPage() {
       setLibraryItems((current) => mergeCharacterLibraryPage(current, nextItems, libraryPage === 1));
       setLibraryTotal(result.total);
     }).catch(() => {
-      if (libraryRequestIdRef.current === requestId) setLibraryItems((current) => libraryPage === 1 ? [] : current);
+      if (libraryRequestIdRef.current === requestId) requestedLibraryPage.current = null;
     }).finally(() => {
       if (libraryRequestIdRef.current === requestId) {
         libraryLoadQueuedRef.current = false;
         setLibraryLoading(false);
       }
     });
-  }, [authMode, filteredCustom, isLoggedIn, libraryPage, libraryRefreshToken, selectedGroup, sortDirection, sortField, sortGroupFirst, view]);
+  }, [characterRevision, isCloudLibrary, libraryPage, libraryRefreshToken, libraryViewKey, selectedGroup, sortDirection, sortField, sortGroupFirst, view]);
 
   useEffect(() => {
     if (selectedGroup === 'all') return;
@@ -587,7 +596,7 @@ export default function CharacterLibraryPage() {
     }, { root: scrollRoot, rootMargin: '640px 0px' });
     observer.observe(characterLoadMoreRef.current);
     return () => observer.disconnect();
-  }, [displayChars.length, hasMoreCharacters, libraryLoading, view]);
+  }, [displayChars.length, hasMoreCharacters, libraryLoading, libraryPage, view]);
 
   const resetSelection = () => {
     setSelectionMode(false);

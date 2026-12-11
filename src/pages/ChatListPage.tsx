@@ -109,13 +109,12 @@ export default function ChatListPage() {
   const [searchOpen, setSearchOpen] = useState(false);
   const detailCollapsed = useDetailCollapsedState();
   const [creatingAssistant, setCreatingAssistant] = useState(false);
-  const initialTab = useMemo(() => {
+  const tab = useMemo(() => {
     const params = new URLSearchParams(location.search);
     const tabParam = params.get('tab');
     const parsed = Number(tabParam);
     return tabParam != null && isChatListTab(parsed) ? parsed : readPersistentUiValue(CHAT_LIST_TAB_KEY, 0, isChatListTab);
   }, [location.search]);
-  const [tab, setTab] = useState(initialTab);
   const [tabTransitionDirection, setTabTransitionDirection] = useState<-1 | 1>(1);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [deletedAssistantNotice, setDeletedAssistantNotice] = useState<{ id: string; name: string } | null>(null);
@@ -290,10 +289,6 @@ export default function ChatListPage() {
   }, [authMode, isLoggedIn, loadDeletedCharacters, markCharactersWarm, markChatsWarm, prefetchCharacters, prefetchChats, restoreLocalChats]);
 
   useEffect(() => {
-    setTab(initialTab);
-  }, [initialTab]);
-
-  useEffect(() => {
     const state = location.state as ChatListLocationState;
     const deleted = state?.deletedAssistantChat;
     if (!deleted?.id) return;
@@ -305,12 +300,8 @@ export default function ChatListPage() {
   }, [location.pathname, location.search, location.state, navigate]);
 
   useEffect(() => {
-    const params = new URLSearchParams(location.search);
     writePersistentUiValue(CHAT_LIST_TAB_KEY, tab);
-    if (String(tab) === params.get('tab')) return;
-    params.set('tab', String(tab));
-    navigate({ pathname: location.pathname, search: params.toString() }, { replace: true });
-  }, [location.pathname, location.search, navigate, tab]);
+  }, [tab]);
   const filteredChats = useMemo(() => chats.filter((c) => {
     const summary = (c.layeredMemories || []).slice(-3).map((item) => item.text).join(' ').toLowerCase();
     const recentEvent = (c.worldState?.recentEvent || '').toLowerCase();
@@ -508,7 +499,10 @@ export default function ChatListPage() {
           scrollContentToTopOnChange
           onChange={(nextTab) => {
             setTabTransitionDirection(resolveTabTransitionDirection(CHAT_LIST_TAB_ORDER, tab, nextTab));
-            setTab(nextTab);
+            const params = new URLSearchParams(location.search);
+            params.set('tab', String(nextTab));
+            writePersistentUiValue(CHAT_LIST_TAB_KEY, nextTab);
+            navigate({ pathname: location.pathname, search: params.toString() }, { replace: true });
           }}
           items={[
             { value: ASSISTANT_TAB, label: `助手 ${assistantChats.length}` },

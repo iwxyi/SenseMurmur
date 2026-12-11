@@ -3,6 +3,11 @@ import { storageKey } from '../../constants/brand';
 
 export const DETAIL_COLLAPSED_STORAGE_KEY = storageKey('master-detail-detail-collapsed');
 export const DETAIL_COLLAPSED_CHANGE_EVENT = 'pneumata-master-detail-detail-collapsed-change';
+export const paneScrollPositions = new Map<string, number>();
+
+export function clearPaneScrollPositions() {
+  paneScrollPositions.clear();
+}
 
 export function readDetailCollapsedState() {
   return typeof localStorage !== 'undefined' && localStorage.getItem(DETAIL_COLLAPSED_STORAGE_KEY) === '1';
