@@ -28,6 +28,8 @@ interface CharacterShowcaseCardProps {
   onEdit?: () => void;
   onDelete?: () => void;
   onStartDirectChat?: () => void;
+  onStartCall?: () => void;
+  callDisabled?: boolean;
   onClick?: () => void;
   onLongPress?: () => void;
   selected?: boolean;
@@ -146,7 +148,7 @@ function VisualPlaceholder({ name }: { name: string }) {
   );
 }
 
-export default function CharacterShowcaseCard({ character, onEdit, onDelete, onStartDirectChat, onClick, onLongPress, selected, selectable, selectionMode }: CharacterShowcaseCardProps) {
+export default function CharacterShowcaseCard({ character, onEdit, onDelete, onStartDirectChat, onStartCall, callDisabled, onClick, onLongPress, selected, selectable, selectionMode }: CharacterShowcaseCardProps) {
   const { t, i18n } = useTranslation();
   const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
   const [visualGenerationStatus, setVisualGenerationStatus] = useState<AvatarGenerationStatus | null>(null);
@@ -438,6 +440,9 @@ export default function CharacterShowcaseCard({ character, onEdit, onDelete, onS
         </CardActionArea>
       </Box>
       <Menu anchorEl={anchorEl} open={Boolean(anchorEl)} onClose={() => setAnchorEl(null)}>
+        {onStartCall && !selectionMode ? (
+          <MenuItem disabled={callDisabled} onClick={() => handleMenuAction(onStartCall)}>{i18n.language.startsWith('zh') ? '通话' : 'Call'}</MenuItem>
+        ) : null}
         {onStartDirectChat && !selectionMode ? <MenuItem onClick={() => handleMenuAction(onStartDirectChat)}>{i18n.language.startsWith('zh') ? '发起单聊' : 'Start direct chat'}</MenuItem> : null}
         {onEdit ? <MenuItem onClick={() => handleMenuAction(onEdit)}>{t('common.edit')}</MenuItem> : null}
         {onDelete ? <MenuItem sx={{ color: 'error.main' }} onClick={() => handleMenuAction(onDelete)}>{t('common.delete')}</MenuItem> : null}

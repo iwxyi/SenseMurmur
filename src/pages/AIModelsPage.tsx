@@ -524,7 +524,7 @@ function filterModelsForType(models: AvailableModelInfo[], type: AIModelType) {
       return false;
     }
     if (type === 'image') return isImageModelInfo(model);
-    if (type === 'video') return /video|seedance|veo/i.test(model.id);
+    if (type === 'video') return metadata.family === 'video' || /video|seedance|veo/i.test(model.id);
     if (type === 'text' || type === 'document') return !isImageModelInfo(model) && !isEmbeddingModelInfo(model);
     if (type === 'audio') {
       const normalized = model.id.trim().toLowerCase();
@@ -671,7 +671,7 @@ function buildRemoteModelOption(model: AvailableModelInfo, type: AIModelType, pr
     inputPriceLabel: inputPriceLabel || undefined,
     outputPriceLabel: outputPriceLabel || undefined,
     group: aceGroup || (usesOfficialProxy ? getOfficialModelGroupLabel(model.id, isZh) : (isZh ? '远程可用模型' : 'Available from provider')),
-    videoOptions: type === 'video' ? readVideoModelOptions(raw.aceVideoOptions) : undefined,
+    videoOptions: type === 'video' ? readVideoModelOptions(raw.videoOptions ?? raw.aceVideoOptions) : undefined,
   };
 }
 
@@ -745,6 +745,21 @@ function resolveOfficialBackendProvider(provider: string) {
 function buildOnlineOfficialProviderOption(provider: OfficialAiProviderInfo): (AIProviderOption & { sortOrder: number }) | null {
   if (!provider.officialProvider?.trim()) return null;
   const providerKey = provider.officialProvider.trim() as AIProvider;
+  if (provider.capabilities?.supportsCalls === true) {
+    const model = provider.defaultModels?.call;
+    if (!model) return null;
+    const video = provider.defaultModels?.video;
+    return {
+      key: providerKey,
+      label: provider.label,
+      family: provider.family,
+      hidden: Boolean(provider.hidden),
+      defaults: { call: { baseUrl: '/api/ai', model }, ...(video ? { video: { baseUrl: '/api/ai', model: video } } : {}) },
+      popularModels: { call: [model], ...(video ? { video: [video] } : {}) },
+      unavailableReason: provider.accessAllowed === false ? '当前账号不可用' : undefined,
+      sortOrder: provider.sortOrder ?? 999,
+    };
+  }
   const fallbackDefault = { baseUrl: '/api/ai', model: provider.defaultModel || '' };
   const catalogEntry = AI_PROVIDER_CATALOG.find((item) => item.key === providerKey)
     || (providerKey === 'official-1' ? AI_PROVIDER_CATALOG.find((item) => item.key === 'official-deepseek') : null)
@@ -875,6 +890,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
     text: i18n.language.startsWith('zh') ? '文本' : 'Text',
     image: i18n.language.startsWith('zh') ? '图片' : 'Image',
     video: i18n.language.startsWith('zh') ? '视频' : 'Video',
+    call: i18n.language.startsWith('zh') ? '通话' : 'Call',
     tts: i18n.language.startsWith('zh') ? '语音（TTS）' : 'Speech (TTS)',
     stt: i18n.language.startsWith('zh') ? '语音（STT）' : 'Speech (STT)',
     audio: i18n.language.startsWith('zh') ? '语音' : 'Audio',
@@ -922,6 +938,14 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
     isOfficialProviderKey(provider) || isOnlineOfficialProviderKey(provider)
   ), [isOnlineOfficialProviderKey]);
   const getProviderOptionsForType = useCallback((type: AIModelType, selectedProvider?: string): AIProviderOption[] => {
+    if (type === 'call') {
+      const options = onlineOfficialProviderOptions.filter((item) => item.defaults.call && !item.hidden);
+      if (options.length) return options;
+      return [{
+        ...getProviderCatalogEntry('official-vidu'),
+        unavailableReason: i18n.language.startsWith('zh') ? '后台通话平台尚未启用或当前账号不可用' : 'Call provider is disabled or unavailable to this account',
+      }];
+    }
     const speechPlatform = (type === 'tts' || type === 'stt')
       ? speechPlatforms.items.find((item) => item.capability === type)
       : null;
@@ -1106,10 +1130,12 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
 
   useEffect(() => {
     const providers = Array.from(new Set(aiProfiles
-      .filter((profile) => isOfficialProxyProviderKey(profile.provider) || profile.baseUrl.replace(/\/+$/, '') === '/api/ai')
+      .filter((profile) => profile.type !== 'call' && profile.provider !== 'official-vidu'
+        && !onlineOfficialProviderOptions.some((option) => option.key === profile.provider && option.defaults.call)
+        && (isOfficialProxyProviderKey(profile.provider) || profile.baseUrl.replace(/\/+$/, '') === '/api/ai'))
       .map((profile) => profile.provider)));
     providers.forEach((provider) => void refreshAiBalance(provider));
-  }, [aiProfiles, isOfficialProxyProviderKey, refreshAiBalance]);
+  }, [aiProfiles, isOfficialProxyProviderKey, onlineOfficialProviderOptions, refreshAiBalance]);
 
   const handleTestConnection = async (profileId: string) => {
     const profile = aiProfiles.find((item) => item.id === profileId);
@@ -1126,7 +1152,9 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
     }
     setTestingId(profileId);
     try {
-      const result: AIConnectionTestResult = await (profile.type === 'tts'
+      const result: AIConnectionTestResult = await (profile.type === 'call'
+        ? api.testCallProvider(profile.provider, profile.model)
+        : profile.type === 'tts'
         ? (profileUsesManagedSpeech
           ? api.synthesizeSpeech({
             text: i18n.language.startsWith('zh') ? '这是一条语音模型连接测试。' : 'This is a speech model connection test.',
@@ -1158,7 +1186,9 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
         : 'Browser-direct request was blocked by the target CORS policy. Config saved; production use should go through your server proxy.';
       const successMessage = result.embeddingDimensions
         ? (i18n.language.startsWith('zh') ? `向量测试成功，维度 ${result.embeddingDimensions}，配置已保存` : `Embedding test succeeded (${result.embeddingDimensions} dimensions). Config saved.`)
-        : i18n.language.startsWith('zh')
+        : profile.type === 'call'
+          ? (i18n.language.startsWith('zh') ? 'Vidu API 鉴权通过，配置已保存' : 'Vidu API authentication succeeded. Config saved.')
+          : i18n.language.startsWith('zh')
         ? (profile.type === 'video' ? '视频模型列表校验通过，配置已保存；实际生成可用性以提交任务结果为准' : '连接测试成功，配置已保存')
         : (profile.type === 'video' ? 'Video model verified in catalog. Config saved; generation availability is checked on submission.' : 'Connection test succeeded. Config saved.');
       const errorMessage = extractConnectionErrorMessage(result.error);
@@ -1290,6 +1320,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
       baseUrl: providerDefaults.baseUrl || profile.baseUrl,
       model: profile.model || providerDefaults.model,
     };
+    if (activeType === 'call') return true;
     if (activeType === 'tts' || activeType === 'stt') {
       const fetchKey = `${effectiveProfile.provider}__${activeType}__speech`;
       setRemoteModelOptions((prev) => ({ ...prev, [profileId]: [] }));
@@ -1460,7 +1491,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                     const popularModelSet = new Set(popularModels);
                     const remoteModels = fetchedModels.filter((item) => !popularModelSet.has(item.value));
                     const fetchingModels = Boolean(fetchingModelIds[profile.id]);
-                    const balanceView = usesOfficialProxy
+                    const balanceView = usesOfficialProxy && !selectedProvider.defaults.call
                       ? (aiBalanceStatuses[selectedProvider.key] === 'guest' || aiBalanceStatuses[selectedProvider.key] === 'error'
                         ? { status: aiBalanceStatuses[selectedProvider.key] } as AiBalanceView
                         : resolveAiBalanceView(aiBalances[selectedProvider.key] || null, Boolean(aiBalanceLoadingIds[selectedProvider.key])))
@@ -1513,7 +1544,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                             const nextProviderOptions = getProviderOptionsForType(type, profile.provider);
                             const nextProvider = resolveSelectableProviderKey(profile.provider, type, nextProviderOptions);
                             const selectableProvider = nextProviderOptions.find((item) => item.key === nextProvider);
-                            if (!selectableProvider || !providerSupportsType(selectableProvider, type) || selectableProvider.unavailableReason) {
+                            if (!selectableProvider || !providerSupportsType(selectableProvider, type) || (type !== 'call' && selectableProvider.unavailableReason)) {
                               setSnackbar({ open: true, severity: 'error', message: i18n.language.startsWith('zh')
                                 ? '当前类型没有可用服务商，请检查后台配置或账号权限'
                                 : 'No available provider for this type. Check backend setup or account access.' });
@@ -1551,6 +1582,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                           <MenuItem value="text">{modelTypeLabels.text}</MenuItem>
                           <MenuItem value="image">{modelTypeLabels.image}</MenuItem>
                           <MenuItem value="video">{modelTypeLabels.video}</MenuItem>
+                          <MenuItem value="call">{modelTypeLabels.call}</MenuItem>
                           <MenuItem value="tts">{modelTypeLabels.tts}</MenuItem>
                           <MenuItem value="stt">{modelTypeLabels.stt}</MenuItem>
                           <MenuItem value="document">{modelTypeLabels.document}</MenuItem>
@@ -1697,7 +1729,18 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                     sx={fieldSx()}
                   />
 
-                  {(activeType === 'tts' || activeType === 'stt') && usesManagedSpeech ? (
+                  {activeType === 'call' ? (
+                    <TextField
+                      label={i18n.language.startsWith('zh') ? '通话模型' : 'Call model'}
+                      value={profile.model === 'vidu-s3' ? 'Vidu S3 Avatar' : profile.model}
+                      size="small"
+                      fullWidth
+                      disabled
+                      helperText={(selectedProvider as AIProviderOption).unavailableReason
+                        || (i18n.language.startsWith('zh') ? '连接测试验证 Vidu API 鉴权，无需发起付费通话。' : 'The connection test checks Vidu API authentication without starting a billable call.')}
+                      sx={fieldSx()}
+                    />
+                  ) : (activeType === 'tts' || activeType === 'stt') && usesManagedSpeech ? (
                     <TextField
                       label={i18n.language.startsWith('zh') ? '语音模型' : 'Speech model'}
                       value={speechModelOptions.find((item) => item.value === profile.model)?.label || profile.model}
@@ -1717,6 +1760,9 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                         open={Boolean(openModelDropdownIds[profile.id])}
                         onOpen={() => {
                           setOpenModelDropdownIds((prev) => ({ ...prev, [profile.id]: true }));
+                          if (activeType === 'video' && selectedProvider.defaults.call && !selectedProviderUnavailable) {
+                            void fetchAvailableModels(profile.id);
+                          }
                         }}
                         onClose={() => setOpenModelDropdownIds((prev) => {
                           const next = { ...prev };

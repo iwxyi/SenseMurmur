@@ -158,6 +158,13 @@ export const AI_PROVIDER_CATALOG: AIProviderCatalogEntry[] = [
     },
   },
   {
+    key: 'official-vidu',
+    label: 'Vidu',
+    family: '官方模型',
+    defaults: { call: { baseUrl: '/api/ai', model: 'vidu-s3' }, video: { baseUrl: '/api/ai', model: 'viduq3-turbo' } },
+    popularModels: { call: ['vidu-s3'], video: ['viduq3-turbo', 'viduq3-pro'] },
+  },
+  {
     key: 'official-gpt',
     label: '官方4（API2D）',
     family: '官方模型',

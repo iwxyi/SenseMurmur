@@ -18,6 +18,18 @@ describe('model provider selection', () => {
     expect(resolveSelectableProviderKey('official-custom', 'video', [textOnly, ace])).toBe('official-acedata');
   });
 
+  it('keeps Vidu calls separate from text and video generation', () => {
+    const vidu = getProviderCatalogEntry('official-vidu');
+    const options = [deepseek, ace, vidu];
+    expect(providerSupportsType(vidu, 'call')).toBe(true);
+    expect(providerSupportsType(vidu, 'video')).toBe(true);
+    expect(providerSupportsType(vidu, 'text')).toBe(false);
+    expect(resolveSelectableProviderKey('official-acedata', 'call', options)).toBe('official-vidu');
+    expect(resolveSelectableProviderKey('official-vidu', 'video', options)).toBe('official-vidu');
+    expect(vidu.defaults.call?.model).toBe('vidu-s3');
+    expect(vidu.defaults.video?.model).toBe('viduq3-turbo');
+  });
+
   it('selects a compatible provider for each model type', () => {
     const image = getProviderCatalogEntry('official-nanobanana');
     const speech = { ...getProviderCatalogEntry('openai'), key: 'official' as const,

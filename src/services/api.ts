@@ -77,7 +77,7 @@ export interface OfficialAiProviderInfo {
   defaultModel: string;
   imageDefaultModel?: string;
   videoDefaultModel?: string;
-  defaultModels?: Partial<Record<'chat' | 'image' | 'audio' | 'video' | 'embedding', string>>;
+  defaultModels?: Partial<Record<'chat' | 'image' | 'audio' | 'video' | 'call' | 'embedding', string>>;
   hidden?: boolean;
   sortOrder?: number;
   defaultForAssignment?: boolean;
@@ -777,12 +777,13 @@ class ApiClient {
     return response;
   }
 
-  async request<T>(method: string, path: string, body?: unknown, options: { signal?: AbortSignal } = {}): Promise<T> {
+  async request<T>(method: string, path: string, body?: unknown, options: { signal?: AbortSignal; keepalive?: boolean } = {}): Promise<T> {
     const response = await this.fetchWithAuth(backendUrl(`${API_BASE}${path}`), {
       method,
       headers: { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
       ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.keepalive ? { keepalive: true } : {}),
     });
     if (!response.ok) {
       const error: { error?: string; detail?: string; code?: string } = await this.parseJsonResponse<{ error?: string; detail?: string; code?: string }>(response).catch(() => ({ error: '请求失败', code: 'REQUEST_FAILED' }));
@@ -1057,6 +1058,39 @@ class ApiClient {
     return this.request<{ items: OfficialAiProviderInfo[] }>('GET', '/ai/providers');
   }
 
+  async testCallProvider(provider: string, model: string) {
+    return this.request<{ success: true }>('POST', '/ai/call/test', { provider, model });
+  }
+
+  async quoteAvatarCall(chatId: string, provider: string, model: string, signal?: AbortSignal) {
+    const params = new URLSearchParams({ chatId, provider, model });
+    return this.request<{ maxSeconds: number; reservedPoints: number; availablePoints: number }>('GET', `/calls/quote?${params}`, undefined, { signal });
+  }
+
+  async startAvatarCall(chatId: string, provider: string, model: string) {
+    return this.request<{
+      id: string;
+      rtc: { provider: string; appId: string; channelId: string; token: string; userId: string };
+      expiresAt: number;
+    }>('POST', '/calls/sessions', { chatId, provider, model });
+  }
+
+  async keepAvatarCallAlive(id: string) {
+    return this.request<{ expiresAt: number }>('POST', `/calls/sessions/${encodeURIComponent(id)}/heartbeat`);
+  }
+
+  async sendAvatarCallReply(id: string, text: string, pcm: string, signal: AbortSignal) {
+    return this.request<{ success: true }>('POST', `/calls/sessions/${encodeURIComponent(id)}/reply`, { text, pcm }, { signal });
+  }
+
+  async getAvatarCallSettlement(id: string, signal?: AbortSignal) {
+    return this.request<{ chargedPoints: number | null }>('GET', `/calls/sessions/${encodeURIComponent(id)}/settlement`, undefined, { signal });
+  }
+
+  async endAvatarCall(id: string) {
+    return this.request<{ confirmed: boolean; chargedPoints: number | null }>('DELETE', `/calls/sessions/${encodeURIComponent(id)}`, undefined, { keepalive: true });
+  }
+
   async getPublicOfficialAiProviders() {
     return this.request<{ items: OfficialAiProviderInfo[] }>('GET', '/ai/providers/public');
   }
@@ -1124,7 +1158,7 @@ class ApiClient {
       visualReferenceImages?: CharacterVisualReferenceImage[];
       personalityDrift?: object; emotionalState?: object; soulState?: object; coreProfile?: object;
       speechProfile?: object; voiceConfig?: object; relationships?: object[]; memory?: object; layeredMemories?: object[]; intervention?: object; runtimeTimeline?: Array<{ type: string; text: string; createdAt: number }>;
-      modelProfileId?: string | null; modelProfileIds?: Partial<Record<'text' | 'image' | 'video' | 'audio' | 'document', string | null>>; bubbleStyle?: BubbleStyleDefinition | null; bubbleStyleId?: string | null;
+      modelProfileId?: string | null; modelProfileIds?: Partial<Record<'text' | 'image' | 'video' | 'call' | 'audio' | 'document', string | null>>; bubbleStyle?: BubbleStyleDefinition | null; bubbleStyleId?: string | null;
       generationPreferences?: { moments?: 'follow_global' | 'on' | 'off'; diaries?: 'follow_global' | 'on' | 'off'; companionship?: 'follow_global' | 'on' | 'off' };
       isPreset: boolean; deletedAt?: number | null; fieldVersions?: Record<string, number>; createdAt: number; updatedAt: number;
     }>>('GET', '/characters');
@@ -1154,7 +1188,7 @@ class ApiClient {
     visualIdentity?: CharacterVisualIdentity | null;
     visualReferenceImages?: CharacterVisualReferenceImage[];
     speechProfile?: object; voiceConfig?: object; relationships?: object[]; memory?: object; layeredMemories?: object[]; intervention?: object; runtimeTimeline?: Array<{ type: string; text: string; createdAt: number }>;
-    modelProfileId?: string | null; modelProfileIds?: Partial<Record<'text' | 'image' | 'video' | 'audio' | 'document', string | null>>; bubbleStyle?: BubbleStyleDefinition | null; bubbleStyleId?: string | null;
+    modelProfileId?: string | null; modelProfileIds?: Partial<Record<'text' | 'image' | 'video' | 'call' | 'audio' | 'document', string | null>>; bubbleStyle?: BubbleStyleDefinition | null; bubbleStyleId?: string | null;
     generationPreferences?: { moments?: 'follow_global' | 'on' | 'off'; diaries?: 'follow_global' | 'on' | 'off'; companionship?: 'follow_global' | 'on' | 'off' };
   }) {
     return this.request<Record<string, unknown>>('POST', '/characters', data);
@@ -1166,7 +1200,7 @@ class ApiClient {
     visualIdentity?: CharacterVisualIdentity | null;
     visualReferenceImages?: CharacterVisualReferenceImage[];
     speechProfile?: object; voiceConfig?: object; relationships?: object[]; memory?: object; layeredMemories?: object[]; intervention?: object; runtimeTimeline?: Array<{ type: string; text: string; createdAt: number }>;
-    modelProfileId?: string | null; modelProfileIds?: Partial<Record<'text' | 'image' | 'video' | 'audio' | 'document', string | null>>; bubbleStyleId?: string | null;
+    modelProfileId?: string | null; modelProfileIds?: Partial<Record<'text' | 'image' | 'video' | 'call' | 'audio' | 'document', string | null>>; bubbleStyleId?: string | null;
     generationPreferences?: { moments?: 'follow_global' | 'on' | 'off'; diaries?: 'follow_global' | 'on' | 'off'; companionship?: 'follow_global' | 'on' | 'off' };
   }>) {
     return this.request<{ characters: Record<string, unknown>[] }>('POST', '/characters/batch', { items });

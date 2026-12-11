@@ -33,6 +33,8 @@ import { isImageAvatar } from '../utils/avatar';
 import { createCharacterBubbleStyleId } from '../utils/bubbleStyle';
 import { getPreferredAIProfile, isAIProfileUsable } from '../types/settings';
 import { useChatStore } from '../stores/useChatStore';
+import { ensureCharacterDirectChat } from '../services/directChatCreation';
+import { avatarCallProfile } from '../services/avatarCall';
 import { buildDirectChatDraft } from '../services/chatDraftBuilder';
 import { api, type BillingMembershipResponse, type VipEntitlementInfo } from '../services/api';
 import { notifyDiagnosticToast } from '../services/diagnostics';
@@ -809,6 +811,15 @@ export default function CharacterLibraryPage() {
     navigate(`/chats/${chat.id}?fromTab=1`);
   };
 
+  const handleStartCall = async (characterId: string) => {
+    try {
+      const chatId = await ensureCharacterDirectChat(characterId);
+      navigate(`/chats/${chatId}?fromTab=1&call=1`);
+    } catch (error) {
+      setSnackbar({ open: true, message: error instanceof Error ? error.message : '无法打开通话', severity: 'error' });
+    }
+  };
+
   const clearGroupPressTimer = () => {
     if (groupPressTimerRef.current !== null) {
       window.clearTimeout(groupPressTimerRef.current);
@@ -1041,6 +1052,8 @@ export default function CharacterLibraryPage() {
               onLongPress: () => enterSelectionMode(char.id),
               onEdit: () => navigate(`/characters/${char.id}/edit`),
               onDelete: () => setDeleteId(char.id),
+              onStartCall: !selectionMode ? () => void handleStartCall(char.id) : undefined,
+              callDisabled: authMode !== 'cloud' || !isLoggedIn || !avatarCallProfile(char, aiProfiles),
               onStartDirectChat: !selectionMode ? () => void handleStartDirectChat(char.id, char.name) : undefined,
               onClick: () => {
                 if (selectionMode) {

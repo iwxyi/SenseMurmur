@@ -16,6 +16,8 @@ interface CharacterCardProps {
   onEdit?: () => void;
   onDelete?: () => void;
   onStartDirectChat?: () => void;
+  onStartCall?: () => void;
+  callDisabled?: boolean;
   onClick?: () => void;
   onLongPress?: () => void;
   selected?: boolean;
@@ -23,7 +25,7 @@ interface CharacterCardProps {
   selectionMode?: boolean;
 }
 
-export default function CharacterCard({ character, onEdit, onDelete, onStartDirectChat, onClick, onLongPress, selected, selectable, selectionMode }: CharacterCardProps) {
+export default function CharacterCard({ character, onEdit, onDelete, onStartDirectChat, onStartCall, callDisabled, onClick, onLongPress, selected, selectable, selectionMode }: CharacterCardProps) {
   const pressTimerRef = useRef<number | null>(null);
   const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
   const { t, i18n } = useTranslation();
@@ -221,6 +223,9 @@ export default function CharacterCard({ character, onEdit, onDelete, onStartDire
       </Box>
 
       <Menu anchorEl={anchorEl} open={Boolean(anchorEl)} onClose={handleMenuClose}>
+        {onStartCall && !selectionMode ? (
+          <MenuItem disabled={callDisabled} onClick={() => handleMenuAction(onStartCall)}>{i18n.language.startsWith('zh') ? '通话' : 'Call'}</MenuItem>
+        ) : null}
         {onStartDirectChat && !selectionMode ? (
           <MenuItem onClick={() => handleMenuAction(onStartDirectChat)}>
             {i18n.language.startsWith('zh') ? '发起单聊' : 'Start direct chat'}

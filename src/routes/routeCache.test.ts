@@ -16,6 +16,35 @@ function visit(paths: Array<[string, string, NavigationType]>) {
 }
 
 describe('route cache', () => {
+  it('opens and closes a call in the existing chat page', () => {
+    const cache = visit([
+      ['/chats/chat-a?fromTab=1', 'chat', 'POP'],
+      ['/chats/chat-a?fromTab=1&call=1', 'call', 'PUSH'],
+    ]);
+    expect(cache.activeId).toBe('chat');
+    expect(cache.entries).toHaveLength(1);
+    expect(cache.entries[0].location.search).toContain('call=1');
+    expect(getRouteScrollKey(cache.location)).toBe('/chats/chat-a?fromTab=1');
+
+    const returned = advanceRouteCache(cache, location('/chats/chat-a?fromTab=1', 'chat'), 'POP', 'guest');
+    expect(returned.activeId).toBe('chat');
+    expect(returned.entries).toHaveLength(1);
+    expect(returned.entries[0].location.search).toBe('?fromTab=1');
+  });
+
+  it('removes the call overlay from the cached chat when leaving for a different page', () => {
+    const cache = visit([
+      ['/characters', 'characters', 'POP'],
+      ['/chats/chat-a?fromTab=1&call=1', 'call', 'PUSH'],
+      ['/characters', 'characters', 'POP'],
+    ]);
+    const cachedChat = cache.entries.find(({ id }) => id === 'call');
+    expect(cachedChat?.location.search).toBe('?fromTab=1');
+    const forward = advanceRouteCache(cache, location('/chats/chat-a?fromTab=1&call=1', 'call'), 'POP', 'guest');
+    expect(forward.activeId).toBe('call');
+    expect(forward.entries.at(-1)?.location.search).toContain('call=1');
+  });
+
   it('reuses the chat list and its scroll position from both navigation paths', () => {
     const cache = visit([
       ['/chats?tab=1', 'chat-list', 'POP'],

@@ -17,6 +17,8 @@ import PlayIcon from '@mui/icons-material/PlayArrow';
 import PauseIcon from '@mui/icons-material/Pause';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import SettingsIcon from '@mui/icons-material/Settings';
+import VideocamOutlinedIcon from '@mui/icons-material/VideocamOutlined';
+import { avatarCallProfile } from '../services/avatarCall';
 import DeleteOutlineOutlinedIcon from '@mui/icons-material/DeleteOutlineOutlined';
 import HelpOutlineIcon from '@mui/icons-material/HelpOutlineOutlined';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
@@ -120,6 +122,7 @@ import {
   shouldRouteTextAsStoryCustomDirection,
 } from './chatDetailStoryHelpers';
 
+const AvatarCallPage = lazy(() => import('../components/chat/AvatarCallPage'));
 const ChatSidebarPanel = lazy(() => import('../components/chat/ChatSidebarPanel'));
 const AssistantAgentPanel = lazy(() => import('../components/chat/AssistantAgentPanel'));
 const AssistantHtmlFullscreenDialog = lazy(() => import('../features/assistantHtml/AssistantHtmlFullscreenDialog'));
@@ -1595,6 +1598,25 @@ export default function ChatDetailPage() {
           : '正在初始化'
       : '';
   const chatInteractionDisabled = Boolean(chatReadOnlyReason);
+  const callCharacter = chat?.type === 'direct' && chat.memberIds.length === 1 ? members[0] : undefined;
+  const callDisabledReason = !callCharacter || !avatarCallProfile(callCharacter, aiProfiles) ? '请先配置通话模型'
+    : authMode !== 'cloud' || !isLoggedIn ? '请先登录生息' : chatReadOnlyReason;
+  const callRequested = new URLSearchParams(location.search).get('call') === '1';
+  const setCallView = (open: boolean) => {
+    const params = new URLSearchParams(location.search);
+    if (open) {
+      if (!isDesktop) setRightPanelOpen(false);
+      params.set('call', '1');
+      navigate({ pathname: location.pathname, search: params.toString(), hash: location.hash }, { state: { ...location.state, openedCallFromChat: true } });
+      return;
+    }
+    if (location.state?.openedCallFromChat === true) {
+      navigate(-1);
+      return;
+    }
+    params.delete('call');
+    navigate({ pathname: location.pathname, search: params.toString(), hash: location.hash }, { replace: true, state: location.state });
+  };
   const handleRefreshGroupRelationships = useCallback(() => {
     if (!chat || chat.type !== 'group') return;
     const requirement = getConversationInitializationRequirement(chat, characters);
@@ -3286,13 +3308,14 @@ export default function ChatDetailPage() {
     }
   }, []);
 
-  const handleMemberSpeakSend = useCallback(async (content: string, attachments: MessageAttachment[] = [], mentions: CharacterMention[] = [], onLocalMessage?: (message: Message) => void) => {
+  const handleMemberSpeakSend = useCallback(async (content: string, attachments: MessageAttachment[] = [], mentions: CharacterMention[] = [], onLocalMessage?: (message: Message) => void, callReply?: { signal: AbortSignal; onReply: (text: string) => void }) => {
     if (!chat || !id) return;
     if (chatInteractionDisabled) {
       setSnackbar({ open: true, message: chatReadOnlyReason || '当前会话不可继续', severity: 'info' });
       return;
     }
     await enqueueManualInput(async () => {
+      callReply?.signal.throwIfAborted();
       const userMessage = await addMessageStable({
         chatId: id,
         type: 'user',
@@ -3312,7 +3335,7 @@ export default function ChatDetailPage() {
       const recentMessages = useMessageStore.getState().messages.filter((message) => message.chatId === id);
       const recentMessagesWithUser = [...recentMessages.filter((message) => message.id !== userMessage.id), userMessage];
       if (chat.type === 'direct') {
-        if (canContinueConversationsInBackground()) {
+        if (!callReply && canContinueConversationsInBackground()) {
           void startDirectBackgroundReply(id, userMessage.id).then((result) => {
             if (result.summary.blocked.length) showErrorToast(result.summary.blocked[0].reason);
           }).catch((error) => {
@@ -3321,12 +3344,13 @@ export default function ChatDetailPage() {
           });
           return;
         }
-        showForegroundReplyNotice();
+        if (!callReply) showForegroundReplyNotice();
         const { controller: directReplyAbortController, epoch: directReplyEpoch } = beginReplyOperation();
-        void (async () => {
+        const signal = callReply ? AbortSignal.any([directReplyAbortController.signal, callReply.signal]) : directReplyAbortController.signal;
+        const runReply = async () => {
           try {
             const { runDirectUserReplyFlow } = await import('../services/directUserReplyFlow');
-            await runDirectUserReplyFlow({
+            const replyId = await runDirectUserReplyFlow({
               api,
               aiProfiles,
               chatId: id,
@@ -3343,10 +3367,16 @@ export default function ChatDetailPage() {
               applyChatRuntimeDelta,
               recordSpeak,
               onLocalInterception: appendLocalInterceptionHint,
-              signal: directReplyAbortController.signal,
-              shouldContinue: () => !directReplyAbortController.signal.aborted && directReplyEpochRef.current === directReplyEpoch,
+              signal,
+              voiceCall: Boolean(callReply),
+              shouldContinue: () => !signal.aborted && directReplyEpochRef.current === directReplyEpoch,
             });
+            if (callReply && replyId) {
+              const reply = useMessageStore.getState().messages.find((message) => message.id === replyId);
+              if (reply?.content) callReply.onReply(reply.content);
+            }
           } catch (error) {
+            if (callReply) throw error;
             if (!isGenerationCancelledError(error)) {
               console.error('[direct-reply:send-error]', error);
               showErrorToast(error instanceof Error ? error.message : String(error));
@@ -3354,7 +3384,9 @@ export default function ChatDetailPage() {
           } finally {
             finishReplyOperation(directReplyAbortController);
           }
-        })();
+        };
+        if (callReply) await runReply();
+        else void runReply();
         return;
       }
       if (chat.type === 'assistant') {
@@ -5329,6 +5361,27 @@ export default function ChatDetailPage() {
         </Box>}
       </Box>
 
+      {callCharacter && callRequested ? (
+        callDisabledReason ? (
+          <Dialog open onClose={() => setCallView(false)}>
+            <DialogTitle>视频通话</DialogTitle>
+            <DialogContent>{callDisabledReason}</DialogContent>
+            <DialogActions><Button onClick={() => setCallView(false)}>返回单聊</Button></DialogActions>
+          </Dialog>
+        ) : (
+          <Suspense fallback={<Dialog open fullScreen><LoadingState title="正在打开通话" /></Dialog>}>
+            <AvatarCallPage chatId={chat.id} character={callCharacter} profiles={aiProfiles} language={i18n.language}
+              onClose={() => setCallView(false)}
+              onSend={async (text, signal) => {
+                let reply = '';
+                await handleMemberSpeakSend(text, [], [], undefined, { signal, onReply: (content) => { reply = content; } });
+                return reply;
+              }}
+            />
+          </Suspense>
+        )
+      ) : null}
+
       <Dialog open={slashResult?.chatId === chat.id} onClose={() => setSlashResult(null)} fullWidth maxWidth="md">
         <DialogTitle>{slashResult?.title}</DialogTitle>
         <DialogContent dividers sx={{ overflowWrap: 'anywhere' }}>
@@ -5369,6 +5422,13 @@ export default function ChatDetailPage() {
         desktopViewportRatio={isSplitDetailPane ? 0.28 : 0.34}
         titleActions={(
           <>
+            {callCharacter ? (
+              <Tooltip title={callDisabledReason || '视频通话'}>
+                <span><IconButton size="small" aria-label="视频通话" disabled={Boolean(callDisabledReason)} onClick={() => setCallView(true)}>
+                  <VideocamOutlinedIcon fontSize="small" />
+                </IconButton></span>
+              </Tooltip>
+            ) : null}
             <IconButton size="small" aria-label="聊天页设置" onClick={() => setChatPageSettingsOpen(true)}>
               <SettingsIcon fontSize="small" />
             </IconButton>

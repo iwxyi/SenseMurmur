@@ -19,8 +19,17 @@ export interface RouteCacheState {
   entries: CachedRoute[];
 }
 
-function routeUrl(location: Pick<Location, 'pathname' | 'search' | 'hash'>) {
+function chatCallSearch(location: Pick<Location, 'pathname' | 'search'>) {
+  if (!matchPath('/chats/:id', location.pathname)) return location.search;
   const params = new URLSearchParams(location.search);
+  if (params.get('call') !== '1') return location.search;
+  params.delete('call');
+  const search = params.toString();
+  return search ? `?${search}` : '';
+}
+
+function routeUrl(location: Pick<Location, 'pathname' | 'search' | 'hash'>) {
+  const params = new URLSearchParams(chatCallSearch(location));
   params.delete('restoreDraft');
   if (location.pathname === '/chats') params.delete('tab');
   const search = params.toString();
@@ -44,7 +53,11 @@ export function advanceRouteCache(
   if (current.accountScope !== accountScope) return createRouteCache(location, navigationType, accountScope);
   if (current.location === location) return current;
 
-  const retained = isRedirect(current.location) ? current.entries.slice(0, -1) : current.entries;
+  const retained = isRedirect(current.location) ? current.entries.slice(0, -1) : current.entries.map((entry) => {
+    if (entry.id !== current.activeId) return entry;
+    const search = chatCallSearch(entry.location);
+    return search === entry.location.search ? entry : { ...entry, location: { ...entry.location, search } };
+  });
   if (isRedirect(location)) {
     return { accountScope, location, activeId: location.key, entries: [...retained, { id: location.key, location, navigationType }] };
   }

@@ -391,6 +391,10 @@ class AdminApiClient {
     return this.request<Record<string, unknown>>('GET', `/ai/providers/${encodeURIComponent(providerCode)}/config`);
   }
 
+  testViduConnection() {
+    return this.request<{ success: true }>('POST', '/ai/providers/vidu/test-connection');
+  }
+
   getAiProviderAccountBalance(providerCode: string, options?: { baseUrl?: string; adminBaseUrl?: string; forwardKey?: string; accountToken?: string; applicationId?: string }) {
     return this.request<Record<string, unknown>>('POST', `/ai/providers/${encodeURIComponent(providerCode)}/account-balance`, options);
   }

@@ -680,6 +680,7 @@ export default function AdminAIProviderPage() {
   const { providerCode: routeProviderCode } = useParams();
   const providerCode = routeProviderCode || 'api2d';
   const isApi2d = providerCode === 'api2d';
+  const isVidu = providerCode === 'vidu';
   const isDeepSeek = providerCode === 'deepseek';
   const isMoacodeTeam = providerCode === 'moacode-team';
   const isMoacode = providerCode === 'moacode' || providerCode === 'moacode-team';
@@ -711,6 +712,7 @@ export default function AdminAIProviderPage() {
     quotaTransferMethod: 'POST',
     quotaTransferBodyTemplate: '',
     deepseekPricing: DEFAULT_DEEPSEEK_PRICING_FORM,
+    viduBillingMultiplier: '1',
     nanobananaAspectRatio: '',
     nanobananaImageSize: '1K',
     nanobananaAccountUserId: '',
@@ -777,6 +779,8 @@ export default function AdminAIProviderPage() {
   const [aceConnectionSaved, setAceConnectionSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saveWarning, setSaveWarning] = useState<string | null>(null);
+  const [viduTesting, setViduTesting] = useState(false);
+  const [viduTestResult, setViduTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [keyError, setKeyError] = useState<string | null>(null);
   const [usageStatsError, setUsageStatsError] = useState<string | null>(null);
   const usesInternalLedger = isDeepSeek || isMoacode || String(providerConfig?.billingMode || '') === 'internal_ledger';
@@ -793,7 +797,7 @@ export default function AdminAIProviderPage() {
   const visibleAceModels = aceModelCategory === 'all' ? filteredAceModels : filteredAceModels.filter((row) => row.modality === aceModelCategory);
   const selectableAceModels = visibleAceModels.filter((row) => row.callable === true);
   const enabledAceModelCount = selectableAceModels.filter((row) => row.enabled === true).length;
-  const hasPublicModelPricing = isMoacode || isNanoBanana || isAce || isAceNanoBanana;
+  const hasPublicModelPricing = isMoacode || isNanoBanana || isAce || isAceNanoBanana || isVidu;
   const publicModelTabIndex = hasPublicModelPricing ? 1 : -1;
   const userManagementTabIndex = hasPublicModelPricing ? 2 : 1;
   const usageStatsTabIndex = hasPublicModelPricing ? 3 : 2;
@@ -953,6 +957,7 @@ export default function AdminAIProviderPage() {
           ? ''
           : JSON.stringify(config.quotaTransferBodyTemplate, null, 2),
         deepseekPricing: toDeepSeekPricingForm(config.tokenPricing),
+        viduBillingMultiplier: numberText(getRecord(config.tokenPricing).billingMultiplier, '1'),
         nanobananaAspectRatio: nanobananaDefaults.aspectRatio,
         nanobananaImageSize: nanobananaDefaults.imageSize,
         nanobananaAccountUserId: nanobananaDefaults.accountUserId,
@@ -1029,6 +1034,7 @@ export default function AdminAIProviderPage() {
     setSaving(true);
     setError(null);
     setSaveWarning(null);
+    setViduTestResult(null);
     setAceConnectionSaved(false);
     let aceConnectionPersisted = false;
     let savingAceConnection = false;
@@ -1055,7 +1061,11 @@ export default function AdminAIProviderPage() {
           ? JSON.parse(form.quotaTransferBodyTemplate)
           : null,
       };
-      if (isImageProvider) {
+      if (isVidu) {
+        const billingMultiplier = Number(form.viduBillingMultiplier);
+        if (!Number.isFinite(billingMultiplier) || billingMultiplier <= 0) throw new Error('Vidu 计费倍率必须为正数');
+        payload.tokenPricing = { billingMultiplier };
+      } else if (isImageProvider) {
         payload.tokenPricing = buildNanoBananaPricing(form.nanobananaPricing);
         if (isAceNanoBanana) payload.tokenPricing = { billingMultiplier: Number(form.nanobananaPricing.billingMultiplier), pointValueCny: 100 };
       }
@@ -1114,7 +1124,7 @@ export default function AdminAIProviderPage() {
       if (pricingRefresh?.status === 'failed') {
         setSaveWarning(String(pricingRefresh.message || 'Cookie 已保存，但模型价格刷新失败，已保留旧数据，请稍后重试。'));
       }
-      const updatedAdminToken = typeof updated.adminToken === 'string' ? updated.adminToken : nextAdminToken;
+      const updatedAdminToken = isVidu ? '' : typeof updated.adminToken === 'string' ? updated.adminToken : nextAdminToken;
       const updatedForwardKey = typeof updated.forwardKey === 'string' ? updated.forwardKey : nextForwardKey;
       setProviderConfig(updated);
       setPublicModels([]);
@@ -1127,6 +1137,7 @@ export default function AdminAIProviderPage() {
         adminToken: updatedAdminToken,
         forwardKey: updatedForwardKey,
         deepseekPricing: toDeepSeekPricingForm(updated.tokenPricing),
+        viduBillingMultiplier: numberText(getRecord(updated.tokenPricing).billingMultiplier, '1'),
         nanobananaAspectRatio: updatedNanoBananaDefaults.aspectRatio,
         nanobananaImageSize: updatedNanoBananaDefaults.imageSize,
         nanobananaAccountUserId: updatedNanoBananaDefaults.accountUserId,
@@ -1407,7 +1418,7 @@ export default function AdminAIProviderPage() {
     <Stack spacing={2} sx={{ pb: 10 }}>
       <Tabs value={tab} onChange={(_event, value) => setTab(value)} variant="scrollable" allowScrollButtonsMobile>
         <Tab label={isAce ? '通用配置' : '配置'} />
-        {hasPublicModelPricing ? <Tab label={isAce ? '模型列表与价格' : '模型价格'} /> : null}
+        {hasPublicModelPricing ? <Tab label={isAce || isVidu ? '模型列表与价格' : '模型价格'} /> : null}
         <Tab label={usesInternalLedger ? '通用点数' : 'Key 查询'} />
         <Tab label="用量统计" />
       </Tabs>
@@ -1480,6 +1491,7 @@ export default function AdminAIProviderPage() {
                   sx={compactTextFieldSx}
                 />
                 {!isAce ? <Autocomplete
+                  disabled={isVidu}
                   freeSolo
                   options={publicModelOptions}
                   value={form.publicDefaultModel}
@@ -1558,7 +1570,10 @@ export default function AdminAIProviderPage() {
                 />
               ) : null}
               {!isAceNanoBanana && !isAce ? <Box sx={endpointGridSx}>
-                <TextField label="AI 调用 Base URL" value={form.baseUrl} onChange={(e) => setForm((prev) => ({ ...prev, baseUrl: e.target.value }))} fullWidth sx={compactTextFieldSx} />
+                {isVidu ? <TextField select label="Vidu 接入环境" value={form.baseUrl} onChange={(e) => setForm((prev) => ({ ...prev, baseUrl: e.target.value }))} fullWidth sx={compactTextFieldSx}>
+                  <MenuItem value="https://api.vidu.cn">国内版</MenuItem>
+                  <MenuItem value="https://api.vidu.com">国际版</MenuItem>
+                </TextField> : <TextField label="AI 调用 Base URL" value={form.baseUrl} onChange={(e) => setForm((prev) => ({ ...prev, baseUrl: e.target.value }))} fullWidth sx={compactTextFieldSx} />}
                 {isApi2d || isMoacode ? (
                   <TextField
                     label={isMoacode ? '余额/用量 Base URL' : '管理 API Base URL'}
@@ -1606,12 +1621,32 @@ export default function AdminAIProviderPage() {
                 </Box>
               ) : null}
               {!isAceNanoBanana && !isAce ? <TextField
-                label={isApi2d ? 'API2D 主账号管理 Token（不是模型调用 Key）' : `${providerDisplayName} 主账号 API Key`}
+                label={isVidu ? 'Vidu API Key' : isApi2d ? 'API2D 主账号管理 Token（不是模型调用 Key）' : `${providerDisplayName} 主账号 API Key`}
                 value={form.adminToken}
                 onChange={(e) => setForm((prev) => ({ ...prev, adminToken: e.target.value }))}
+                type={isVidu ? 'password' : 'text'}
+                helperText={isVidu ? (providerConfig?.adminTokenConfigured ? '已配置，留空保留现有 Key。' : '填写与接入环境对应的 Vidu API Key。') : undefined}
                 fullWidth
                 sx={compactTextFieldSx}
               /> : isAceNanoBanana ? <Button href="/admin/platform/ai/providers/acedata" variant="outlined" sx={{ alignSelf: 'flex-start' }}>ACE 共享连接配置</Button> : null}
+              {isVidu ? <>
+                <Button variant="outlined" sx={{ alignSelf: 'flex-start' }}
+                  disabled={!providerConfig?.adminTokenConfigured || saving || viduTesting || Boolean(form.adminToken) || form.baseUrl !== providerConfig?.baseUrl}
+                  onClick={async () => {
+                    setViduTesting(true);
+                    setViduTestResult(null);
+                    try {
+                      await adminApi.testViduConnection();
+                      setViduTestResult({ ok: true, message: 'Vidu API 鉴权通过。未创建收费通话。' });
+                    } catch (error) {
+                      setViduTestResult({ ok: false, message: getAdminErrorMessage(error) });
+                    } finally {
+                      setViduTesting(false);
+                    }
+                  }}
+                >{viduTesting ? '正在测试' : '测试已保存的连接'}</Button>
+                {viduTestResult ? <Alert severity={viduTestResult.ok ? 'success' : 'error'}>{viduTestResult.message}</Alert> : null}
+              </> : null}
               {isApi2d || isMoacode || isNanoBanana ? (
                 <TextField
                   label={isMoacode
@@ -1890,7 +1925,18 @@ export default function AdminAIProviderPage() {
 
           {usesInternalLedger ? (
             <AdminSection title={`${providerDisplayName} 扣费配置`}>
-              {isAce ? (
+              {isVidu ? (
+                <TextField
+                  label="计费倍率"
+                  type="number"
+                  slotProps={{ htmlInput: { min: 0, step: 'any' } }}
+                  value={form.viduBillingMultiplier}
+                  onChange={(event) => setForm((prev) => ({ ...prev, viduBillingMultiplier: event.target.value }))}
+                  helperText="Vidu 账单金额乘以此倍率后换算为生息点数。默认 1 倍。"
+                  disabled={saving}
+                  sx={{ ...compactTextFieldSx, maxWidth: 440 }}
+                />
+              ) : isAce ? (
                 <TextField label="计费倍率" type="number" slotProps={{ htmlInput: { min: 0.01, step: 0.1 } }} value={form.deepseekPricing.billingMultiplier} onChange={(event) => updateDeepSeekPricing('billingMultiplier', event.target.value)} sx={compactTextFieldSx} />
               ) : isImageProvider ? (
                 <Stack spacing={1.25}>
@@ -2033,7 +2079,7 @@ export default function AdminAIProviderPage() {
         </Stack>
       ) : hasPublicModelPricing && tab === publicModelTabIndex ? (
         <Stack spacing={1.5}>
-          <AdminSection title={isAce ? '模型列表与价格' : '模型价格'}>
+          <AdminSection title={isAce || isVidu ? '模型列表与价格' : '模型价格'}>
             <Stack spacing={1.25}>
               <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
                 <TextField
@@ -2097,6 +2143,23 @@ export default function AdminAIProviderPage() {
                         <TableCell><Chip size="small" variant="outlined" color={!row.callable ? 'error' : !row.enabled ? 'warning' : 'success'} label={!row.callable ? '不可用' : !row.enabled ? '已禁用' : '可用'} title={!row.callable ? '目录已下架或缺少受支持的接口、价格' : undefined} /></TableCell><TableCell>{row.pricingUpdatedAt ? new Date(Number(row.pricingUpdatedAt)).toLocaleString() : '-'}</TableCell>
                       </TableRow>;
                     })}</TableBody>
+                  </Table>
+                </AdminTableFrame>
+              ) : publicModels.length && isVidu ? (
+                <AdminTableFrame minWidth={480}>
+                  <Table size="small">
+                    <TableHead><TableRow>
+                      <TableCell>视频模型</TableCell><TableCell>分辨率</TableCell>
+                      <TableCell>Vidu 积分/秒</TableCell><TableCell>标准价格/秒</TableCell>
+                    </TableRow></TableHead>
+                    <TableBody>{publicModels.map((row) => (
+                      <TableRow key={String(row.id)}>
+                        <TableCell>{getPublicModelRowModelName(row)}</TableCell>
+                        <TableCell>{String(row.resolution)}</TableCell>
+                        <TableCell>{String(row.creditsPerSecond)}</TableCell>
+                        <TableCell>{row.currency === 'USD' ? '$' : '¥'}{formatOptionalPlainNumber(row.pricePerSecond, 6)}</TableCell>
+                      </TableRow>
+                    ))}</TableBody>
                   </Table>
                 </AdminTableFrame>
               ) : publicModels.length && isNanoBanana ? (

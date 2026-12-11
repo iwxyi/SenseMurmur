@@ -778,7 +778,7 @@ export default function HomePage() {
     api.getOfficialAiProviders()
       .then((result) => {
         if (cancelled) return;
-        setOfficialProviderAccess(Object.fromEntries((result.items || []).map((provider: OfficialAiProviderInfo) => {
+        setOfficialProviderAccess(Object.fromEntries((result.items || []).filter((provider) => !provider.capabilities?.supportsCalls).map((provider: OfficialAiProviderInfo) => {
           const publicProvider = String(provider.officialProvider || provider.code || '').toLowerCase();
           return [publicProvider, {
             key: publicProvider,
@@ -799,6 +799,7 @@ export default function HomePage() {
     if (!officialProviderAccess) return [];
     const providerKeys = new Set<OfficialBalanceProvider>();
     aiProfiles.forEach((profile) => {
+      if (profile.type === 'call') return;
       const normalized = normalizeOfficialBalanceProvider(profile.provider);
       if (!normalized) return;
       if (officialProviderAccess[normalized]?.accessAllowed === false) return;

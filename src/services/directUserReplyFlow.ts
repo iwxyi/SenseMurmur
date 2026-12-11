@@ -47,6 +47,7 @@ export async function runDirectUserReplyFlow(params: {
   shouldContinue?: () => boolean;
   deferRuntimePersistenceUntilCommit?: boolean;
   historyCutoffTimestamp?: number;
+  voiceCall?: boolean;
 }) {
   const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const elapsed = () => Number(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt).toFixed(2));
@@ -196,12 +197,22 @@ export async function runDirectUserReplyFlow(params: {
     shouldContinue: params.shouldContinue,
     generationContext: {
       knownConversations: useChatStore.getState().chats,
-      buildPromptContext: (speaker) => sessionEngine.buildGenerationPromptContext?.({
-        conversation: chatForGeneration,
-        characters: generationCharactersForTurn,
-        messages: projectedMessagesForGeneration,
-        speaker,
-      }) || null,
+      buildPromptContext: (speaker) => {
+        const context = sessionEngine.buildGenerationPromptContext?.({
+          conversation: chatForGeneration,
+          characters: generationCharactersForTurn,
+          messages: projectedMessagesForGeneration,
+          speaker,
+        });
+        if (!params.voiceCall) return context || null;
+        return {
+          ...context,
+          additionalConstraints: [
+            ...(context?.additionalConstraints || []),
+            '这轮回复会在视频通话中朗读。使用适合说出口的自然句子，通常一到两句。需要细节时再展开。',
+          ],
+        };
+      },
     },
     onCommit: async (args) => await (sessionEngine.onMessageCommitted as (commitArgs: {
       conversation: GroupChat;
