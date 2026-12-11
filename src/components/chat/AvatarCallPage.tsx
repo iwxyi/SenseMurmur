@@ -22,6 +22,8 @@ import type { AIModelProfile } from '../../types/settings';
 
 type Session = Awaited<ReturnType<typeof api.startAvatarCall>>;
 type Phase = 'preview' | 'connecting' | 'connected' | 'ending' | 'ended';
+type AudioSource = 'mic' | 'avatar';
+const emptyAudioLevels = Array<number>(21).fill(0);
 
 interface Props {
   chatId: string;
@@ -96,6 +98,7 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
   const [micEnabled, setMicEnabled] = useState(true);
   const [micPermissionPending, setMicPermissionPending] = useState(false);
   const [liveTranscript, setLiveTranscript] = useState('');
+  const [audioLevels, setAudioLevels] = useState<{ source: AudioSource; samples: number[] }>();
   const [videoReady, setVideoReady] = useState(false);
   const [loadedPreview, setLoadedPreview] = useState<string>();
   const [replyStage, setReplyStage] = useState<'thinking' | 'synthesizing' | 'sending' | 'playing' | null>(null);
@@ -123,6 +126,14 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
   const model = callProfile?.model;
   const stt = avatarCallProfile(character, profiles, 'stt');
   const tts = avatarCallProfile(character, profiles, 'tts');
+  const recordAudioLevel = useCallback((source: AudioSource, level: number) => {
+    const strength = Math.max(0, Math.min(1, (20 * Math.log10(Math.max(level, 0.001)) + 52) / 38));
+    setAudioLevels((current) => {
+      const samples = current?.source === source ? current.samples : emptyAudioLevels;
+      if (!strength && current?.source === source && samples.every((sample) => sample === 0)) return current;
+      return { source, samples: [...samples.slice(1), strength] };
+    });
+  }, []);
 
   let browserIssue = '';
   if (!window.isSecureContext) {
@@ -230,6 +241,7 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
     setReplyStage(existingReply ? 'synthesizing' : 'thinking');
     setError('');
     setRetryReply('');
+    setAudioLevels(undefined);
     if (!existingReply) { setInput(''); retryPcm.current = null; }
     try {
       const startedAt = performance.now();
@@ -249,7 +261,9 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
       let lastAudibleAt: number | undefined;
       window.clearInterval(replyAudioProbe.current);
       replyAudioProbe.current = window.setInterval(() => {
-        if ((audio.current?.getVolumeLevel() || 0) <= 0.012) return;
+        const level = audio.current?.getVolumeLevel() || 0;
+        recordAudioLevel('avatar', level);
+        if (level <= 0.012) return;
         const now = performance.now();
         if (lastAudibleAt === undefined) {
           logDeveloperDiagnostic('avatar-call:reply-audio', { textReadyMs: Math.round(textReadyMs), pcmReadyMs: Math.round(pcmReadyMs), audibleMs: Math.round(now - startedAt) });
@@ -264,6 +278,7 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
         await new Promise<void>((resolve) => window.setTimeout(resolve, 100));
       }
       abort.signal.throwIfAborted();
+      if (audioEnabled.current && !audio.current) throw new Error('角色回复已生成，但浏览器没有收到角色音轨。可以重试播放上一轮回复。');
       retryPcm.current = null;
       setRetryReply('');
     } catch (failure) {
@@ -279,6 +294,7 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
     profile: stt ?? undefined, disabled: phase !== 'connected' || !videoReady || busy || !micEnabled, autoStop: true, language,
     getBaseText: () => '',
     onTranscript: setLiveTranscript,
+    onLevel: (level) => recordAudioLevel('mic', level),
     onFinalized: (text) => {
       setLiveTranscript('');
       if (text.trim()) void speak(text);
@@ -459,6 +475,9 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
   const showTextInput = textInputOpen || !stt;
   const micStatus = !videoReady ? '等待画面' : busy ? replyStatus : speech.isTranscribing ? '正在转写'
     : !stt ? '未配置语音识别' : !micEnabled ? '麦克风已关' : speech.isRecording ? '正在聆听' : '正在开启麦克风';
+  const meterActive = busy ? replyStage === 'sending' || replyStage === 'playing' : micEnabled && isRecording;
+  const meterLabel = busy ? '角色声音' : '麦克风输入';
+  const meterSamples = meterActive && audioLevels?.source === (busy ? 'avatar' : 'mic') ? audioLevels.samples : emptyAudioLevels;
 
   return (
     <Dialog open fullScreen onClose={close} aria-labelledby="avatar-call-name"
@@ -560,6 +579,19 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
           <Stack component="footer" sx={{ position: 'relative', zIndex: 1, gap: 1.25, px: 2,
             pt: { xs: 1.25, sm: 2 }, pb: 'max(15px, env(safe-area-inset-bottom))', alignItems: 'center' }}>
             {notice ? <Alert severity="warning" variant="filled" sx={{ width: '100%', maxWidth: 540 }}>{notice}</Alert> : null}
+            <Stack direction="row" spacing={1.5} sx={{ color: callColors.muted, alignItems: 'center' }}>
+              <Typography variant="caption">{meterLabel}</Typography>
+              <Box role="meter" aria-label={meterLabel} aria-valuemin={0} aria-valuemax={100}
+                aria-valuenow={Math.round((meterSamples.at(-1) || 0) * 100)}
+                sx={{ display: 'flex', alignItems: 'center', gap: '3px', height: 24, color: callColors.accent }}>
+                {meterSamples.map((level, index) => (
+                  <Box component="span" key={index} aria-hidden="true" sx={{ width: 3, borderRadius: 1, bgcolor: 'currentColor',
+                    height: 3 + Math.round(level * 6) * 3, opacity: level > 0 ? 0.5 + level * 0.5 : 0.28,
+                    transition: 'height 90ms ease-out, opacity 120ms ease-out',
+                    '@media (prefers-reduced-motion: reduce)': { transition: 'none' } }} />
+                ))}
+              </Box>
+            </Stack>
             {showTextInput ? (
               <Box component="form" sx={{ display: 'flex', width: '100%', maxWidth: 465, gap: 1, alignItems: 'center' }}
                 onSubmit={(event) => {
@@ -596,6 +628,7 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
                       cancelRecording();
                       setLiveTranscript('');
                     }
+                    if (!busy) setAudioLevels(undefined);
                     setMicEnabled(!micEnabled);
                   }}
                   sx={micEnabled ? { ...iconButtonSx, color: callColors.accentInk, bgcolor: callColors.accent, '&:hover': { bgcolor: '#f4eaff' } } : iconButtonSx}>

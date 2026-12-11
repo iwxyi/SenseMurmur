@@ -14,6 +14,7 @@ type SpeechInputOptions = {
   onFinalized?: (text: string) => void;
   onError: (message: string) => void;
   onStartError?: () => void;
+  onLevel?: (level: number) => void;
 };
 
 function microphoneError() {
@@ -63,7 +64,7 @@ interface RealtimeSession {
   onUpdate?: () => void;
 }
 
-export function useSpeechInput({ profile, disabled, autoStop = false, language = 'zh', getBaseText, onTranscript, onFinalized, onError, onStartError }: SpeechInputOptions) {
+export function useSpeechInput({ profile, disabled, autoStop = false, language = 'zh', getBaseText, onTranscript, onFinalized, onError, onStartError, onLevel }: SpeechInputOptions) {
   const [isRecording, setIsRecording] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const recordingEpoch = useRef(0);
@@ -72,8 +73,8 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
   const realtimeRef = useRef<RealtimeSession | null>(null);
   const stopRecordingRef = useRef<() => void>(() => undefined);
   const baseTextRef = useRef('');
-  const optionsRef = useRef({ getBaseText, onTranscript, onFinalized, onError, onStartError });
-  optionsRef.current = { getBaseText, onTranscript, onFinalized, onError, onStartError };
+  const optionsRef = useRef({ getBaseText, onTranscript, onFinalized, onError, onStartError, onLevel });
+  optionsRef.current = { getBaseText, onTranscript, onFinalized, onError, onStartError, onLevel };
   const present = useCallback((speech: string) => {
     const text = speech.trim();
     const base = baseTextRef.current.trim();
@@ -186,9 +187,11 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
         const chunk = new Float32Array(event.inputBuffer.getChannelData(0));
         chunks.push(chunk);
         if (session) sendPcm(session, chunk);
+        if (!autoStop && !optionsRef.current.onLevel) return;
+        const rms = Math.sqrt(chunk.reduce((sum, sample) => sum + sample * sample, 0) / chunk.length);
+        optionsRef.current.onLevel?.(rms);
         if (!autoStop) return;
         const durationMs = chunk.length / context.sampleRate * 1_000;
-        const rms = Math.sqrt(chunk.reduce((sum, sample) => sum + sample * sample, 0) / chunk.length);
         if (rms >= 0.012) {
           voicedMs += durationMs;
           silenceMs = 0;
