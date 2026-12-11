@@ -27,7 +27,7 @@ import { useChatStore } from '../stores/useChatStore';
 import { useCharacterStore } from '../stores/useCharacterStore';
 import { useMessageStore } from '../stores/useMessageStore';
 import { useSchedulerStore } from '../stores/useSchedulerStore';
-import { useSettingsStore } from '../stores/useSettingsStore';
+import { getChatSendAnimation, useSettingsStore } from '../stores/useSettingsStore';
 import { useUIStore } from '../stores/useUIStore';
 import { useLocalWorkspaceStore } from '../stores/useLocalWorkspaceStore';
 import { type DriverMessageCommitResult, type GroupChat, type MessageBranchState, type RoomRelationshipSharedFact, type StoryChapterState } from '../types/chat';
@@ -4720,6 +4720,8 @@ export default function ChatDetailPage() {
       }}
     >
       <Box data-chat-flight-surface sx={{
+        '--chat-send-primary': (theme) => theme.palette.primary.main,
+        '--chat-send-paper': (theme) => theme.palette.background.paper,
         flex: 1,
         minWidth: 0,
         minHeight: 0,
@@ -5068,6 +5070,7 @@ export default function ChatDetailPage() {
           </Box>
         ) : <Box
           ref={composerDockRef}
+          data-chat-composer-dock
           sx={{
             position: 'absolute',
             left: 0,
@@ -5157,7 +5160,11 @@ export default function ChatDetailPage() {
             onSubmitText={async (submission, surface, origin) => {
               const onLocalMessage = origin ? (message: Message) => {
                 if (activeChatIdRef.current === message.chatId) {
-                  setOutgoingMessageMotion(createOutgoingMessageMotion(getMessageRenderIdentity(message), origin));
+                  setOutgoingMessageMotion(createOutgoingMessageMotion(
+                    getMessageRenderIdentity(message),
+                    origin,
+                    () => getChatSendAnimation() === origin.animation,
+                  ));
                 }
               } : undefined;
               const [, commandName, argument = ''] = /^\/([a-z-]+)(?:\s+([\s\S]*))?$/i.exec(submission.content.trim()) || [];

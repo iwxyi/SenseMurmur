@@ -1,13 +1,14 @@
+import { useSyncExternalStore } from 'react';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
-import { createSettingsStorage, getSettingsStorageKey, SETTINGS_STORAGE_NAME } from './settingsStorage';
-import { onWorkspaceShutdown } from '../services/workspaceLifecycle';
+import { createSettingsStorage, getSettingsStorageKey, readSendAnimationPreference, reconcileSendAnimation, saveSendAnimationPreference, SETTINGS_STORAGE_NAME, subscribeSendAnimationPreference } from './settingsStorage';
+import { assertWorkspaceActive, getWorkspaceSignal, onWorkspaceShutdown } from '../services/workspaceLifecycle';
 import type { AppSettingsWithMemory, ThemeMode, ThemePresetId, Language, APIConfig, AIModelProfile, ChatDraftDefaults, DeveloperUIPrefs, AvatarGenerationSettings, AIGenerationSettings, CompanionshipSettings, ChatMemorySettings, UsageStats, ChatAppearanceSettings } from '../types/settings';
 import type { ArtifactAppearanceSettings } from '../types/artifactAppearance';
 
 type AppSettings = AppSettingsWithMemory;
 import type { BubbleStyleDefinition } from '../types/bubbleStyle';
-import { DEFAULT_SETTINGS, DEFAULT_AI_PROFILE, DEFAULT_AVATAR_GENERATION_SETTINGS, DEFAULT_AI_GENERATION_SETTINGS, DEFAULT_COMPANIONSHIP_SETTINGS, DEFAULT_CHAT_MEMORY_SETTINGS, DEFAULT_CHAT_DRAFT_DEFAULTS, DEFAULT_DEVELOPER_UI_PREFS, DEFAULT_USAGE_STATS, DEFAULT_CHAT_APPEARANCE_SETTINGS, getPreferredAIProfile, normalizeAIProfiles, normalizeChatMemorySettings } from '../types/settings';
+import { DEFAULT_SETTINGS, DEFAULT_AI_PROFILE, DEFAULT_AVATAR_GENERATION_SETTINGS, DEFAULT_AI_GENERATION_SETTINGS, DEFAULT_COMPANIONSHIP_SETTINGS, DEFAULT_CHAT_MEMORY_SETTINGS, DEFAULT_CHAT_DRAFT_DEFAULTS, DEFAULT_DEVELOPER_UI_PREFS, DEFAULT_USAGE_STATS, DEFAULT_CHAT_APPEARANCE_SETTINGS, isShortSendAnimation, getPreferredAIProfile, normalizeAIProfiles, normalizeChatMemorySettings } from '../types/settings';
 import { DEFAULT_ARTIFACT_APPEARANCE_SETTINGS, PAPER_SURFACE_VARIANTS } from '../types/artifactAppearance';
 import { api, type SyncChangeScope } from '../services/api';
 import { buildApiErrorUserMessage } from '../services/apiErrorMessage';
@@ -86,6 +87,8 @@ let syncTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingSettingsSyncData: Record<string, unknown> | null = null;
 let savedStateTimer: ReturnType<typeof setTimeout> | null = null;
 let usageStatsSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let settingsWriteRevision = 0;
+let settingsWriteQueue = Promise.resolve();
 const SETTINGS_ACCOUNT_SCOPE: SyncChangeScope = 'settings.account';
 const settingsSyncScopes = createSyncScopeMetadata(30_000, {
   getStorageKey: () => scopedStorageKey(`settings-sync-scopes-${getLocalDataUserId()}`),
@@ -97,6 +100,8 @@ onWorkspaceShutdown(() => {
   if (usageStatsSyncTimer) clearTimeout(usageStatsSyncTimer);
   syncTimer = savedStateTimer = usageStatsSyncTimer = null;
   pendingSettingsSyncData = null;
+  settingsWriteRevision += 1;
+  settingsWriteQueue = Promise.resolve();
 });
 let settingsScopeRequested = false;
 let settingsScopeLifecycleRegistered = false;
@@ -137,7 +142,22 @@ function clearSavedStateTimer() {
   }
 }
 
+function writeSettingsInOrder(data: Record<string, unknown>) {
+  const signal = getWorkspaceSignal();
+  const write = settingsWriteQueue.then(() => {
+    assertWorkspaceActive(signal);
+    const sendAnimation = readSendAnimationPreference();
+    return api.updateSettings(sendAnimation && isRecord(data.chatAppearance)
+      ? { ...data, chatAppearance: { ...data.chatAppearance, ...sendAnimation } }
+      : data);
+  });
+  // Each caller handles its own error. A failed write must not block the next edit.
+  settingsWriteQueue = write.then(() => undefined, () => undefined);
+  return write;
+}
+
 function syncToServer(data: Record<string, unknown>, set: SettingsSet) {
+  const writeRevision = ++settingsWriteRevision;
   if (syncTimer) clearTimeout(syncTimer);
   pendingSettingsSyncData = data;
   clearSavedStateTimer();
@@ -149,10 +169,12 @@ function syncToServer(data: Record<string, unknown>, set: SettingsSet) {
   }
   set((state) => ({ ...state, syncStatus: 'saving', syncError: null }));
   syncTimer = setTimeout(() => {
+    syncTimer = null;
     const payload = pendingSettingsSyncData || data;
     pendingSettingsSyncData = null;
-    api.updateSettings(payload)
+    writeSettingsInOrder(payload)
       .then(() => {
+        if (writeRevision !== settingsWriteRevision) return;
         set((state) => ({ ...state, settingsDirty: false, syncStatus: 'saved', syncError: null, lastSyncedAt: Date.now() }));
         savedStateTimer = setTimeout(() => {
           set((state) => state.syncStatus === 'saved' ? { ...state, syncStatus: 'idle' } : state);
@@ -160,6 +182,7 @@ function syncToServer(data: Record<string, unknown>, set: SettingsSet) {
         }, 1800);
       })
       .catch((err) => {
+        if (writeRevision !== settingsWriteRevision) return;
         reportRecoverableError({
           location: 'cloud-sync:settings-save',
           error: err,
@@ -171,6 +194,7 @@ function syncToServer(data: Record<string, unknown>, set: SettingsSet) {
 }
 
 function syncToServerNow(data: Record<string, unknown>, set: SettingsSet) {
+  const writeRevision = ++settingsWriteRevision;
   const pendingData = pendingSettingsSyncData ? { ...pendingSettingsSyncData } : null;
   if ('developerMode' in data || 'developerUI' in data || 'memoryUI' in data) {
     delete pendingData?.developerMode;
@@ -189,8 +213,9 @@ function syncToServerNow(data: Record<string, unknown>, set: SettingsSet) {
     return;
   }
   set((state) => ({ ...state, syncStatus: 'saving', syncError: null }));
-  api.updateSettings(payload)
+  writeSettingsInOrder(payload)
     .then(() => {
+      if (writeRevision !== settingsWriteRevision) return;
       set((state) => ({ ...state, settingsDirty: false, syncStatus: 'saved', syncError: null, lastSyncedAt: Date.now() }));
       savedStateTimer = setTimeout(() => {
         set((state) => state.syncStatus === 'saved' ? { ...state, syncStatus: 'idle' } : state);
@@ -198,6 +223,7 @@ function syncToServerNow(data: Record<string, unknown>, set: SettingsSet) {
       }, 1800);
     })
     .catch((err) => {
+      if (writeRevision !== settingsWriteRevision) return;
       reportRecoverableError({
         location: 'cloud-sync:settings-save-now',
         error: err,
@@ -227,6 +253,7 @@ function syncUsageStatsToServer(usageStats: UsageStats, set: SettingsSet) {
 }
 
 function markSettingsLoadedIdle(state: SettingsStore) {
+  if (state.settingsDirty) return state._loaded ? state : { _loaded: true };
   if (state._loaded && state.syncStatus === 'idle' && state.syncError == null) return state;
   return { ...state, _loaded: true, syncStatus: 'idle' as const, syncError: null };
 }
@@ -247,7 +274,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function settingsFromChanges(changes: Array<Record<string, unknown>> | undefined) {
   if (!changes?.length) return null;
-  const change = changes.find((item) => item.entity === 'settings_account' && item.op === 'upsert');
+  const change = changes.findLast((item) => item.entity === 'settings_account' && item.op === 'upsert' && isRecord(item.patch));
   if (!change || !isRecord(change.patch)) return null;
   return change.patch;
 }
@@ -376,7 +403,7 @@ function syncState(state: Partial<AppSettings> & { api?: APIConfig; aiProfiles?:
       ...(state.chatAppearance || {}),
       maxContentWidth: Math.max(560, Math.min(1080, Math.round(Number(state.chatAppearance?.maxContentWidth || DEFAULT_CHAT_APPEARANCE_SETTINGS.maxContentWidth)))),
       maxContentWidthUnlimited: Boolean(state.chatAppearance?.maxContentWidthUnlimited),
-      sendAnimation: state.chatAppearance?.sendAnimation === 'jelly' || state.chatAppearance?.sendAnimation === 'off'
+      sendAnimation: state.chatAppearance?.sendAnimation === 'jelly' || state.chatAppearance?.sendAnimation === 'off' || isShortSendAnimation(state.chatAppearance?.sendAnimation)
         ? state.chatAppearance.sendAnimation
         : DEFAULT_CHAT_APPEARANCE_SETTINGS.sendAnimation,
       voiceWaveformStyle: ['wave', 'blocks', 'neon', 'spectrum', 'pulse', 'orbit', 'ribbon', 'echo', 'constellation', 'helix', 'comet'].includes(state.chatAppearance?.voiceWaveformStyle || '')
@@ -451,11 +478,14 @@ export const useSettingsStore = create<SettingsStore>()(
         if (useAuthStore.getState().authMode === 'local' || !isCloudSyncEnabled()) {
           return;
         }
+        let readRevision = settingsWriteRevision;
         try {
           // A local edit may have survived a reload before the debounced cloud write ran.
           // Save it before accepting a cached scope or an older cloud snapshot.
           if (get().settingsDirty) {
-            await get().syncCurrentSettingsToServer();
+            const saving = get().syncCurrentSettingsToServer();
+            readRevision = settingsWriteRevision;
+            await saving;
             return;
           }
           const hasLocalSettings = get()._loaded || get().lastSyncedAt > 0;
@@ -464,6 +494,7 @@ export const useSettingsStore = create<SettingsStore>()(
             return;
           }
           const changeProbe = hasLocalSettings ? await probeSettingsChanges() : null;
+          if (readRevision !== settingsWriteRevision || get().settingsDirty) return;
           if (changeProbe?.status === 'not_modified') {
             settingsSyncScopes.markChecked(SETTINGS_ACCOUNT_SCOPE, {
               cursor: changeProbe.cursor,
@@ -475,16 +506,13 @@ export const useSettingsStore = create<SettingsStore>()(
             return;
           }
           const settings = (settingsFromChanges(changeProbe?.changes) || await api.getSettings()) as RemoteSettingsPayload;
+          if (readRevision !== settingsWriteRevision || get().settingsDirty) return;
           settingsSyncScopes.markChecked(SETTINGS_ACCOUNT_SCOPE, {
             cursor: changeProbe?.cursor,
                   revision: changeProbe?.revision,
                   fresh: !changeProbe?.hasMore,
             applied: true,
           });
-          if (get().settingsDirty) {
-            void get().syncCurrentSettingsToServer();
-            return;
-          }
           set({
             ...syncState({
               api: settings.api as APIConfig,
@@ -531,7 +559,7 @@ export const useSettingsStore = create<SettingsStore>()(
               userBubbleStyleId: typeof settings.userBubbleStyleId === 'string' ? settings.userBubbleStyleId : null,
               userBubbleStyle: (settings.userBubbleStyle as BubbleStyleDefinition | null | undefined) || null,
               artifactAppearance: (settings as { artifactAppearance?: ArtifactAppearanceSettings }).artifactAppearance,
-              chatAppearance: (settings as { chatAppearance?: ChatAppearanceSettings }).chatAppearance,
+              chatAppearance: reconcileSendAnimation(settings.chatAppearance),
               usageStats: (settings as { usageStats?: UsageStats }).usageStats,
             }),
             settingsDirty: false,
@@ -541,6 +569,7 @@ export const useSettingsStore = create<SettingsStore>()(
             syncError: null,
           });
         } catch (error) {
+          if (readRevision !== settingsWriteRevision) return;
           settingsSyncScopes.markError(SETTINGS_ACCOUNT_SCOPE, error);
           reportRecoverableError({
             location: 'cloud-sync:settings-load',
@@ -770,22 +799,20 @@ export const useSettingsStore = create<SettingsStore>()(
       },
 
       setChatAppearance: (prefs) => {
-        set((state) => {
-          const next = {
-            ...state,
-            chatAppearance: {
-              ...state.chatAppearance,
-              ...prefs,
-              storyReader: {
-                ...state.chatAppearance.storyReader,
-                ...(prefs.storyReader || {}),
-              },
+        const sendAnimation = prefs.sendAnimation === undefined ? undefined : saveSendAnimationPreference(prefs.sendAnimation);
+        set((state) => ({
+          chatAppearance: {
+            ...state.chatAppearance,
+            ...prefs,
+            ...sendAnimation,
+            storyReader: {
+              ...state.chatAppearance.storyReader,
+              ...prefs.storyReader,
             },
-            lastSyncedAt: Date.now(),
-          };
-          syncToServer(buildSettingsPayload(next), set);
-          return next;
-        });
+          },
+          lastSyncedAt: Date.now(),
+        }));
+        syncToServer(buildSettingsPayload(get()), set);
       },
 
       setAutoGenerateCharacterAvatar: (autoGenerateCharacterAvatar) => {
@@ -1013,8 +1040,10 @@ export const useSettingsStore = create<SettingsStore>()(
         if (syncTimer) clearTimeout(syncTimer);
         syncTimer = null;
         pendingSettingsSyncData = null;
+        const writeRevision = ++settingsWriteRevision;
         const current = useSettingsStore.getState();
-        await api.updateSettings(buildSettingsPayload(current));
+        await writeSettingsInOrder(buildSettingsPayload(current));
+        if (writeRevision !== settingsWriteRevision) return;
         set((state) => ({ ...state, settingsDirty: false, syncStatus: 'saved', syncError: null, lastSyncedAt: Date.now() }));
       },
       refreshSettingsFromCloud: async () => {
@@ -1024,7 +1053,13 @@ export const useSettingsStore = create<SettingsStore>()(
       getSyncScopeStates: () => settingsSyncScopes.listStates(),
 
       resetSettings: () => {
-        const next = { ...(syncState(DEFAULT_SETTINGS) as SettingsStore), lastSyncedAt: Date.now() };
+        const next = { ...(syncState({
+          ...DEFAULT_SETTINGS,
+          chatAppearance: {
+            ...DEFAULT_CHAT_APPEARANCE_SETTINGS,
+            ...saveSendAnimationPreference(DEFAULT_CHAT_APPEARANCE_SETTINGS.sendAnimation),
+          },
+        }) as SettingsStore), lastSyncedAt: Date.now() };
         set(next);
         syncToServer(buildSettingsPayload(next), set);
       },
@@ -1073,7 +1108,11 @@ export const useSettingsStore = create<SettingsStore>()(
         delete persistedSettings.developerModeEntitled;
         return {
           ...currentState,
-          ...syncState({ ...(currentSettings as AppSettings), ...(persistedSettings as Partial<AppSettings>) }),
+          ...syncState({
+            ...(currentSettings as AppSettings),
+            ...(persistedSettings as Partial<AppSettings>),
+            chatAppearance: reconcileSendAnimation(persistedSettings.chatAppearance ?? currentSettings.chatAppearance),
+          }),
         };
       },
     }
@@ -1081,6 +1120,17 @@ export const useSettingsStore = create<SettingsStore>()(
 );
 
 ensureSettingsScopeLifecycle();
+
+const readStoredSendAnimation = () => readSendAnimationPreference()?.sendAnimation;
+
+export function getChatSendAnimation() {
+  return readStoredSendAnimation() ?? useSettingsStore.getState().chatAppearance.sendAnimation;
+}
+
+export function useChatSendAnimation() {
+  const fallback = useSettingsStore((state) => state.chatAppearance.sendAnimation);
+  return useSyncExternalStore(subscribeSendAnimationPreference, readStoredSendAnimation) ?? fallback;
+}
 
 export async function resetSettingsStoreForAccountBoundary() {
   const key = getSettingsStorageKey();

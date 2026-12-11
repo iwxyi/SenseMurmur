@@ -1,6 +1,9 @@
 import { prefersReducedMotion } from '../../styles/motion';
-import type { SendAnimationStyle } from '../../types/settings';
+import { isShortSendAnimation, type SendAnimationStyle } from '../../types/settings';
 import { animateJellyArrival, animateJellyFlight, JELLY_LATEST_TAKEOFF_MS, type JellyComposerLaunch } from './jellySendMotion';
+import { animateShortSendArrival, needsLocalSendLanding, SHORT_SEND_LATEST_TAKEOFF_MS } from './shortSendMotion';
+
+export const SEND_TAIL_THRESHOLD = 24;
 
 type TextStyle = Pick<CSSStyleDeclaration, 'fontFamily' | 'fontSize' | 'fontWeight' | 'lineHeight' | 'letterSpacing' | 'color'>;
 
@@ -8,6 +11,7 @@ export interface ComposerSendOrigin {
   top: number;
   time: number;
   animation?: SendAnimationStyle;
+  wasAtTail?: boolean;
   jelly?: JellyComposerLaunch;
   draft?: {
     text: string;
@@ -23,6 +27,7 @@ export interface ComposerSendOrigin {
 
 export interface OutgoingMessageMotion {
   messageKey: string;
+  notifyWhileReading?: boolean;
   play: (bubble: HTMLElement) => (() => void) | undefined;
 }
 
@@ -31,12 +36,25 @@ function readTextStyle(element: Element): TextStyle {
   return { fontFamily, fontSize, fontWeight, lineHeight, letterSpacing, color };
 }
 
+export function isMessageTailVisible(list: HTMLElement): boolean {
+  if (list.hasAttribute('data-chat-has-newer')) return false;
+  if (list.scrollHeight - list.clientHeight - list.scrollTop <= SEND_TAIL_THRESHOLD) return true;
+  const tail = list.querySelector('[data-chat-message-tail]');
+  if (!tail) return false;
+  const listBottom = list.getBoundingClientRect().bottom;
+  const dock = list.closest('[data-chat-flight-surface]')?.querySelector('[data-chat-composer-dock]');
+  const visibleBottom = dock ? Math.min(listBottom, dock.getBoundingClientRect().top) : listBottom;
+  return tail.getBoundingClientRect().top <= visibleBottom + SEND_TAIL_THRESHOLD;
+}
+
 export function captureComposerSendOrigin(composer: HTMLElement, editor: HTMLElement, text: string): ComposerSendOrigin | undefined {
   const editorBounds = editor.getBoundingClientRect();
   if (!editorBounds.width) return;
+  const list = composer.closest('[data-chat-flight-surface]')?.querySelector<HTMLElement>('[data-chat-message-list]');
   const origin: ComposerSendOrigin = {
     top: composer.getBoundingClientRect().top,
     time: performance.now(),
+    wasAtTail: !list || isMessageTailVisible(list),
   };
   const preview = text && text.length <= 120 && !/[\r\n]/.test(text) && !editor.scrollTop
     ? composer.querySelector('[data-composer-draft-text]')
@@ -61,17 +79,25 @@ export function captureComposerSendOrigin(composer: HTMLElement, editor: HTMLEle
   return origin;
 }
 
-export function createOutgoingMessageMotion(messageKey: string, origin: ComposerSendOrigin): OutgoingMessageMotion {
-  const isJelly = origin.animation === 'jelly';
-  const playFlight = (bubble: HTMLElement, source?: DOMRect) => {
+export function createOutgoingMessageMotion(messageKey: string, origin: ComposerSendOrigin, isStillSelected?: () => boolean): OutgoingMessageMotion {
+  const variant = isShortSendAnimation(origin.animation) ? origin.animation : undefined;
+  const hasComposerFlight = origin.animation === 'jelly' || Boolean(variant);
+  const latestTakeOff = variant ? SHORT_SEND_LATEST_TAKEOFF_MS : JELLY_LATEST_TAKEOFF_MS;
+  const arrival = (bubble: HTMLElement) => {
+    origin.jelly?.cancel();
+    return variant && !prefersReducedMotion()
+      ? animateShortSendArrival(bubble, variant)
+      : animateJellyArrival(bubble, variant);
+  };
+  const playFlight = (bubble: HTMLElement) => {
     const list = bubble.closest<HTMLElement>('[data-chat-message-list]');
     const surface = bubble.closest('[data-chat-flight-surface]');
     const layer = surface?.querySelector<HTMLElement>(':scope > [data-chat-flight-layer]');
-    if (!list || !surface || !layer) return isJelly ? animateJellyArrival(bubble) : undefined;
+    if (!list || !surface || !layer) return hasComposerFlight ? arrival(bubble) : undefined;
 
     const bounds = bubble.getBoundingClientRect();
     if (!bounds.height || bounds.bottom <= list.getBoundingClientRect().top || bounds.top >= origin.top + 72) {
-      return isJelly ? animateJellyArrival(bubble) : undefined;
+      return hasComposerFlight ? arrival(bubble) : undefined;
     }
     const draft = bounds.height <= 52 && bubble.textContent?.trim() === origin.draft?.text
       && !bubble.querySelector('a, code, pre, blockquote, table, li, strong, em')
@@ -80,7 +106,7 @@ export function createOutgoingMessageMotion(messageKey: string, origin: Composer
     const textNode = paragraph?.firstChild;
     if (!draft || !paragraph || !textNode || textNode.nodeType !== Node.TEXT_NODE
       || paragraph.childNodes.length !== 1 || bubble.querySelector('[id], img, svg, iframe, video, audio, canvas, object, embed')) {
-      if (isJelly) return animateJellyArrival(bubble);
+      if (hasComposerFlight) return arrival(bubble);
       // Keep taller rows inside the scrollport instead of flying them over the editor.
       const fade = bubble.animate([{ opacity: 0.65 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' });
       return () => fade.cancel();
@@ -93,14 +119,21 @@ export function createOutgoingMessageMotion(messageKey: string, origin: Composer
     const range = bubble.ownerDocument.createRange();
     range.selectNodeContents(textNode);
     const ink = range.getBoundingClientRect();
-    if (isJelly && (!source?.width || !ink.width || !origin.jelly)) return animateJellyArrival(bubble);
     const textBounds = paragraph.getBoundingClientRect();
     // Typography itself transitions inherited color as the row mounts.
     // The bubble already has the final color the plain paragraph inherits.
     const textStyle = { ...readTextStyle(paragraph), color: style.color };
     const x = draft.left - ink.left;
     const y = (draft.inkTop ?? draft.top) - ink.top;
-    const split = !isJelly && (Math.abs(y) > 240 || Math.abs(x) > Math.min(820, layerBounds.width * 0.88));
+    const split = !hasComposerFlight && (Math.abs(y) > 240 || Math.abs(x) > Math.min(820, layerBounds.width * 0.88));
+    let local = false;
+    const composerLaunch = origin.jelly;
+    const source = composerLaunch?.liftOff(variant && composerLaunch ? () => {
+      const button = composerLaunch.button;
+      local = needsLocalSendLanding(button.x - bounds.left - bounds.width / 2, button.y - bounds.top - bounds.height / 2, layerBounds.width);
+      return local;
+    } : undefined);
+    if (hasComposerFlight && (!source?.width || !ink.width)) return arrival(bubble);
     const duration = split ? 370 : 420;
     const approach = 'cubic-bezier(.24,.72,.26,1)';
     const rebound = split ? 3 : Math.min(7, Math.max(3, Math.round(Math.abs(y) * 0.055)));
@@ -156,7 +189,7 @@ export function createOutgoingMessageMotion(messageKey: string, origin: Composer
     ];
     const jellyMotion = source && origin.jelly ? animateJellyFlight({
       bubble, layer, flight, shell, glyphs, ink, source,
-      sourceColor: draft.typography.color, targetColor: textStyle.color, launch: origin.jelly,
+      sourceColor: draft.typography.color, targetColor: textStyle.color, launch: origin.jelly, local,
     }) : undefined;
     const animation = jellyMotion?.path ?? flight.animate(keyframes, { id: 'outgoing-message-flight', duration });
     const detailAnimations: Animation[] = [];
@@ -277,21 +310,29 @@ export function createOutgoingMessageMotion(messageKey: string, origin: Composer
   let played = false;
   return {
     messageKey,
+    notifyWhileReading: Boolean(variant) && origin.wasAtTail === false,
     play(bubble) {
       if (played) return;
       played = true;
       if (origin.animation === 'off' || typeof bubble.animate !== 'function') return;
-      const reduced = prefersReducedMotion();
-      if (isJelly && (reduced || !origin.jelly || performance.now() - origin.time > JELLY_LATEST_TAKEOFF_MS)) {
+      if (isStillSelected?.() === false) {
         origin.jelly?.cancel();
-        return animateJellyArrival(bubble);
+        return;
+      }
+      if (variant && origin.wasAtTail === false) {
+        origin.jelly?.cancel();
+        return;
+      }
+      const reduced = prefersReducedMotion();
+      if (hasComposerFlight && (reduced || !origin.jelly || performance.now() - origin.time > latestTakeOff)) {
+        return arrival(bubble);
       }
       if (reduced || performance.now() - origin.time > 750) return;
       const launch = origin.jelly;
       if (!launch) return playFlight(bubble);
 
       const remaining = launch.takeOffAt - performance.now();
-      if (remaining <= 0) return playFlight(bubble, launch.liftOff());
+      if (remaining <= 0) return playFlight(bubble);
       const opacity = bubble.style.opacity;
       bubble.style.opacity = '0';
       let endFlight: (() => void) | undefined;
@@ -299,11 +340,14 @@ export function createOutgoingMessageMotion(messageKey: string, origin: Composer
       const timer = window.setTimeout(() => {
         started = true;
         bubble.style.opacity = opacity;
-        if (prefersReducedMotion() || performance.now() - origin.time > JELLY_LATEST_TAKEOFF_MS) {
+        if (isStillSelected?.() === false) {
           launch.cancel();
-          endFlight = animateJellyArrival(bubble);
+          return;
+        }
+        if (prefersReducedMotion() || performance.now() - origin.time > latestTakeOff) {
+          endFlight = arrival(bubble);
         } else {
-          endFlight = playFlight(bubble, launch.liftOff());
+          endFlight = playFlight(bubble);
         }
       }, remaining);
       return () => {

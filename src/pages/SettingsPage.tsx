@@ -35,7 +35,7 @@ import StarIcon from '@mui/icons-material/Star';
 import StarBorderIcon from '@mui/icons-material/StarBorder';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { useSettingsStore } from '../stores/useSettingsStore';
+import { useChatSendAnimation, useSettingsStore } from '../stores/useSettingsStore';
 import { ApiError, api } from '../services/api';
 import { useAuthStore } from '../stores/useAuthStore';
 import { useCharacterStore } from '../stores/useCharacterStore';
@@ -262,6 +262,9 @@ type VoiceWaveformStyle = ChatAppearanceSettings['voiceWaveformStyle'];
 const SEND_ANIMATION_OPTIONS: ReadonlyArray<{ value: SendAnimationStyle; zh: string; en: string }> = [
   { value: 'lift', zh: '轻盈上浮', en: 'Gentle lift' },
   { value: 'jelly', zh: '文字吹泡泡 + 果冻落位', en: 'Bubble & jelly' },
+  { value: 'ink', zh: '墨滴入水', en: 'Ink drop' },
+  { value: 'paper', zh: '折纸展开', en: 'Paper fold' },
+  { value: 'glow', zh: '光点收集', en: 'Light gathering' },
   { value: 'off', zh: '关闭', en: 'Off' },
 ];
 
@@ -1546,6 +1549,7 @@ export default function SettingsPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const settings = useSettingsStore();
+  const sendAnimation = useChatSendAnimation();
   const compactBubbleMode = settings.compactBubbleMode;
   const compactPrivateBubbleMode = settings.compactPrivateBubbleMode;
   const localWorkspaceDirectories = useLocalWorkspaceStore((state) => state.directories);
@@ -2400,11 +2404,16 @@ export default function SettingsPage() {
               </Typography>
               <ToggleButtonGroup
                 aria-labelledby="chat-send-animation-label"
-                value={settings.chatAppearance.sendAnimation}
+                value={sendAnimation}
                 exclusive
                 size="small"
                 onChange={(_, value: SendAnimationStyle | null) => value && settings.setChatAppearance({ sendAnimation: value })}
-                sx={{ display: 'flex', width: '100%', '& .MuiToggleButton-root': { flex: '1 1 auto', px: 1, minWidth: 0, textTransform: 'none', whiteSpace: 'normal' } }}
+                sx={{
+                  display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', sm: 'repeat(3, minmax(0, 1fr))' },
+                  width: '100%', gap: 0.65,
+                  '& .MuiToggleButtonGroup-grouped': { m: 0, border: '1px solid', borderColor: 'divider', borderRadius: 1.5 },
+                  '& .MuiToggleButton-root': { px: 0.75, minHeight: 42, textTransform: 'none', whiteSpace: 'normal' },
+                }}
               >
                 {SEND_ANIMATION_OPTIONS.map((option) => (
                   <ToggleButton key={option.value} value={option.value}>

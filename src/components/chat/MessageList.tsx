@@ -5,7 +5,8 @@ import { memo, type CSSProperties, type ReactNode, useCallback, useEffect, useLa
 import type { Message, MessageAttachment, NarrativeBlock, NarrativeTurnMetadata } from '../../types/message';
 import type { AICharacter } from '../../types/character';
 import MessageBubble from './MessageBubble';
-import type { OutgoingMessageMotion } from './outgoingMessageMotion';
+import { isMessageTailVisible, SEND_TAIL_THRESHOLD, type OutgoingMessageMotion } from './outgoingMessageMotion';
+import { isShortSendAnimation } from '../../types/settings';
 import { getMessageRenderIdentity } from '../../services/messageIdentity';
 import ConversationChoiceList from './ConversationChoiceList';
 import EventMessageItem from './EventMessageItem';
@@ -19,7 +20,7 @@ import type { ChatRenderItem } from './chatRenderModel';
 import { getContinuousAiMessageKeys, isNarrativeRevealAllowed } from './messageListPresentation';
 import type { ExpressionFeedbackKind } from '../../services/characterExpressionFeedback';
 import ImageLightbox, { type LightboxImageItem } from '../common/ImageLightbox';
-import { useSettingsStore } from '../../stores/useSettingsStore';
+import { getChatSendAnimation, useChatSendAnimation, useSettingsStore } from '../../stores/useSettingsStore';
 import { logDeveloperDiagnostic } from '../../services/developerDiagnostics';
 import { buildStoryNodeProgress, type StoryNodeProgressChip } from '../../services/storyNodeProgress';
 import type { MessageBranchVersionInfo } from '../../services/messageBranching';
@@ -624,6 +625,7 @@ export default function MessageList({
     }, 'debug', 'message-window');
   }, [hasMore, hasMoreNewer, isLoadingNewer, isLoadingOlder, messages, renderItems]);
   const chatAppearance = useSettingsStore((state) => state.chatAppearance);
+  const usesShortSendMotion = isShortSendAnimation(useChatSendAnimation());
   const customBubbleStyles = useSettingsStore((state) => state.customBubbleStyles);
   const storyRevealMode = chatAppearance.storyReader.revealMode;
   const storyReaderFontFamily = useMemo(() => getStoryReaderFontFamily(chatAppearance.storyReader.fontFamily), [chatAppearance.storyReader.fontFamily]);
@@ -632,6 +634,7 @@ export default function MessageList({
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [viewerKey, setViewerKey] = useState<string | null>(null);
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
+  const [showNewMessage, setShowNewMessage] = useState(false);
   const showJumpToBottomRef = useRef(false);
   const topLoadTriggeredRef = useRef(false);
   const bottomLoadTriggeredRef = useRef(false);
@@ -677,6 +680,7 @@ export default function MessageList({
   const [selectedMessageKeys, setSelectedMessageKeys] = useState<ReadonlySet<string>>(() => new Set());
   const textSelectionActive = selectedMessageKeys.size > 0;
   const renderItemKeys = useMemo(() => renderItems.map((item) => item.key), [renderItems]);
+  const latestMessage = useMemo(() => renderItems.findLast((item) => !item.pending && item.message.type !== 'system')?.message, [renderItems]);
   const selectionRangeExtractor = useCallback((range: Range) => (
     extractMessageSelectionRange(range, renderItemKeys, selectedMessageKeys)
   ), [renderItemKeys, selectedMessageKeys]);
@@ -685,6 +689,7 @@ export default function MessageList({
     lastItemKey: renderItems.at(-1)?.key ?? null,
     lastItemContentLength: renderItems.at(-1)?.message.content.length ?? 0,
     lastItemIsStreaming: Boolean(renderItems.at(-1)?.message.isStreaming),
+    latestMessage,
     hasTailContent: Boolean(tailContent),
     storyChoiceKey: `${storyChoiceMessageId || ''}:${storyChoiceSubmittingValue || ''}:${storyChoiceOptions.map((option) => option.value).join('|')}`,
   });
@@ -1356,15 +1361,16 @@ export default function MessageList({
     const container = containerRef.current;
     if (!container) return false;
     const distance = getDistanceFromBottom(container);
-    const pinned = distance <= BOTTOM_STICKY_THRESHOLD && !hasMoreNewer;
+    const pinned = distance <= (usesShortSendMotion ? SEND_TAIL_THRESHOLD : BOTTOM_STICKY_THRESHOLD) && !hasMoreNewer;
     updateJumpToBottomVisibility(shouldShowJumpToBottomButton(container));
     shouldStickToBottomRef.current = pinned;
+    if (pinned && usesShortSendMotion) setShowNewMessage(false);
     if (lastReportedBottomPinnedRef.current !== pinned) {
       lastReportedBottomPinnedRef.current = pinned;
       onBottomPinnedChange?.(pinned);
     }
     return pinned;
-  }, [getDistanceFromBottom, hasMoreNewer, onBottomPinnedChange, shouldShowJumpToBottomButton, updateJumpToBottomVisibility]);
+  }, [getDistanceFromBottom, hasMoreNewer, onBottomPinnedChange, shouldShowJumpToBottomButton, updateJumpToBottomVisibility, usesShortSendMotion]);
 
   const isProgrammaticTailScrollActive = useCallback(() => {
     const current = programmaticScrollRef.current;
@@ -1400,7 +1406,8 @@ export default function MessageList({
     const container = containerRef.current;
     if (!container) return;
     cancelProgrammaticScroll();
-    const capturedStartTop = options?.startTop;
+    const animate = options?.animate !== false && (options?.mode === 'jump' || getChatSendAnimation() !== 'off');
+    const capturedStartTop = animate ? options?.startTop : undefined;
     if (capturedStartTop != null && Math.abs(container.scrollTop - capturedStartTop) >= 1) {
       const restored = runScrollWrite(options?.intent || 'tailFollow', (scrollContainer) => {
         scrollContainer.scrollTop = capturedStartTop;
@@ -1411,7 +1418,7 @@ export default function MessageList({
     const initialTargetTop = Math.max(0, container.scrollHeight - container.clientHeight);
     const distance = initialTargetTop - startTop;
     const intent = options?.intent || (options?.mode === 'jump' ? 'explicitJump' : 'tailFollow');
-    if (options?.animate === false || prefersReducedMotion() || Math.abs(distance) > SMOOTH_SCROLL_DISTANCE_LIMIT) {
+    if (!animate || prefersReducedMotion() || Math.abs(distance) > SMOOTH_SCROLL_DISTANCE_LIMIT) {
       const didWrite = runScrollWrite(intent, (scrollContainer) => {
         scrollContainer.scrollTop = initialTargetTop;
       }, { allowDuringUserScroll: intent === 'explicitJump' });
@@ -1875,11 +1882,22 @@ export default function MessageList({
   }, [cancelProgrammaticScroll, isLoadingNewer, isUserScrollMomentumActive, renderItems, runScrollWrite, scrollToBottom, updatePinnedState]);
 
   useLayoutEffect(() => {
+    if (!usesShortSendMotion || !outgoingMessageMotion?.notifyWhileReading) return;
+    const container = containerRef.current;
+    if (!container || isMessageTailVisible(container)) return;
+    cancelProgrammaticScroll();
+    shouldStickToBottomRef.current = false;
+    tailFollowStartSnapshotRef.current = null;
+    setShowNewMessage(true);
+  }, [cancelProgrammaticScroll, outgoingMessageMotion, usesShortSendMotion]);
+
+  useLayoutEffect(() => {
     const currentMetrics = {
       itemCount: renderItems.length,
       lastItemKey: renderItems.at(-1)?.key ?? null,
       lastItemContentLength: renderItems.at(-1)?.message.content.length ?? 0,
       lastItemIsStreaming: Boolean(renderItems.at(-1)?.message.isStreaming),
+      latestMessage,
       hasTailContent: Boolean(tailContent),
       storyChoiceKey: `${storyChoiceMessageId || ''}:${storyChoiceSubmittingValue || ''}:${storyChoiceOptions.map((option) => option.value).join('|')}`,
     };
@@ -1906,6 +1924,13 @@ export default function MessageList({
     if (!hasJumpedToBottomRef.current) {
       tailFollowStartSnapshotRef.current = null;
       return;
+    }
+    const previousMessage = previousMetrics.latestMessage;
+    if (usesShortSendMotion && !shouldStickToBottomRef.current && latestMessage && previousMessage
+      && !isLoadingNewer && !hasMoreNewer && latestMessage.id !== previousMessage.id
+      && latestMessage.timestamp > previousMessage.timestamp) {
+      const container = containerRef.current;
+      setShowNewMessage(Boolean(container && !isMessageTailVisible(container)));
     }
     if (!autoStickToBottom) {
       tailFollowStartSnapshotRef.current = null;
@@ -1966,7 +1991,7 @@ export default function MessageList({
       intent: 'tailFollow',
       startTop: startSnapshot?.scrollTop,
     });
-  }, [autoStickToBottom, followScrollToBottom, hasMoreNewer, onBottomPinnedChange, renderItems, restoreScrollAnchor, scrollRequest, scrollToBottom, storyChoiceMessageId, storyChoiceOptions, storyChoiceSubmittingValue, tailContent]);
+  }, [autoStickToBottom, followScrollToBottom, hasMoreNewer, isLoadingNewer, latestMessage, onBottomPinnedChange, renderItems, restoreScrollAnchor, scrollRequest, scrollToBottom, storyChoiceMessageId, storyChoiceOptions, storyChoiceSubmittingValue, tailContent, usesShortSendMotion]);
 
   useLayoutEffect(() => {
     const previousValue = previousStoryChoiceSubmittingValueRef.current;
@@ -2009,11 +2034,13 @@ export default function MessageList({
   }, [autoStickToBottom, hasMoreNewer, isLoadingNewer, renderItems.length, triggerReachBottom]);
 
   const hideUntilInitialViewportPositioned = renderItems.length > 0 && !initialViewportReady;
+  const showNewMessageBadge = usesShortSendMotion && showNewMessage;
 
-  return (
+  const scrollport = (
     <Box
       ref={containerRef}
       data-chat-message-list
+      data-chat-has-newer={hasMoreNewer || undefined}
       onWheel={markUserScrollIntent}
       onTouchStart={beginUserScrollGesture}
       onTouchEnd={endUserScrollGesture}
@@ -2029,6 +2056,7 @@ export default function MessageList({
       onScroll={() => {
         const container = containerRef.current;
         if (!container) return;
+        if (showNewMessageBadge && isMessageTailVisible(container)) setShowNewMessage(false);
 
         // When the composer shrinks after sending, the browser clamps
         // scrollTop to the new bottom. Keep the existing tail ownership.
@@ -2118,8 +2146,6 @@ export default function MessageList({
         position: 'relative',
         flex: 1,
         width: '100%',
-        maxWidth: contentMaxWidth,
-        mx: 'auto',
         height: '100%',
         minHeight: 0,
         boxSizing: 'border-box',
@@ -2196,14 +2222,22 @@ export default function MessageList({
           </Box>
         ) : null}
         {tailContent}
-        <Box aria-hidden sx={{ height: bottomInset ?? 16, flexShrink: 0 }} />
+        <Box aria-hidden data-chat-message-tail sx={{ height: bottomInset ?? 16, flexShrink: 0 }} />
       </Box>
-      {showJumpToBottom ? (
+    </Box>
+  );
+
+  return (
+    <Box sx={{ position: 'relative', display: 'flex', flex: 1, width: '100%', maxWidth: contentMaxWidth, height: '100%', minHeight: 0, mx: 'auto' }}>
+      {scrollport}
+      {!hideUntilInitialViewportPositioned && (showJumpToBottom || showNewMessageBadge) ? (
         <Fab
           size="small"
+          variant={showNewMessageBadge ? 'extended' : 'circular'}
           color="primary"
-          aria-label="滚动到底部"
+          aria-label={showNewMessageBadge ? '新消息，滚动到底部' : '滚动到底部'}
           onClick={() => {
+            setShowNewMessage(false);
             markUserScrollIntent();
             if (onJumpToConversationBottom) {
               void Promise.resolve(onJumpToConversationBottom()).finally(() => {
@@ -2218,14 +2252,16 @@ export default function MessageList({
             followScrollToBottom({ animate: true, mode: 'jump', intent: 'explicitJump' });
           }}
           sx={{
-            position: 'fixed',
+            position: 'absolute',
             right: { xs: 16, sm: 24 },
-            bottom: { xs: 'calc(126px + env(safe-area-inset-bottom, 0px))', sm: 122 },
+            bottom: bottomInset ?? '16px',
             zIndex: 6,
             boxShadow: 4,
+            ...(showNewMessageBadge && { width: 'max-content', minWidth: 'max-content', height: 36, px: 1.25, gap: 0.5, whiteSpace: 'nowrap' }),
           }}
         >
           <KeyboardArrowDownIcon />
+          {showNewMessageBadge ? '新消息' : null}
         </Fab>
       ) : null}
       <ImageLightbox

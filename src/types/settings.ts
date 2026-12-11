@@ -934,12 +934,18 @@ export interface UsageStats {
   updatedAt: number;
 }
 
-export type SendAnimationStyle = 'lift' | 'jelly' | 'off';
+export type ShortSendAnimationStyle = 'ink' | 'paper' | 'glow';
+export type SendAnimationStyle = 'lift' | 'jelly' | ShortSendAnimationStyle | 'off';
+
+export function isShortSendAnimation(value: unknown): value is ShortSendAnimationStyle {
+  return value === 'ink' || value === 'paper' || value === 'glow';
+}
 
 export interface ChatAppearanceSettings {
   maxContentWidth: number;
   maxContentWidthUnlimited: boolean;
   sendAnimation: SendAnimationStyle;
+  sendAnimationUpdatedAt?: number;
   voiceWaveformStyle: 'wave' | 'blocks' | 'neon' | 'spectrum' | 'pulse' | 'orbit' | 'ribbon' | 'echo' | 'constellation' | 'helix' | 'comet';
   storyReader: {
     fontFamily: 'default' | 'serif' | 'sans';

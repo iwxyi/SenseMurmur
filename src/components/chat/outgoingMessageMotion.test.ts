@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createOutgoingMessageMotion, type ComposerSendOrigin } from './outgoingMessageMotion';
+import { createOutgoingMessageMotion, isMessageTailVisible, type ComposerSendOrigin } from './outgoingMessageMotion';
 import { jellyFlightFrames } from './jellySendMotion';
+import { buildShortSendCarrier, needsLocalSendLanding, shortSendCarrierPath, shortSendComposerFrames, SHORT_SEND_MOTIONS } from './shortSendMotion';
 
 const origin = { top: 600, time: 100 };
 const draft: NonNullable<ComposerSendOrigin['draft']> = {
@@ -79,6 +80,102 @@ afterEach(() => {
 });
 
 describe('outgoing message motion', () => {
+  it.each(['ink', 'paper', 'glow'] as const)('uses a short reduced-motion arrival for %s', (variant) => {
+    vi.spyOn(performance, 'now').mockReturnValue(150);
+    mockBrowser(true);
+    const { bubble, fade, layer } = mockBubble();
+    createOutgoingMessageMotion(variant, { ...origin, animation: variant, wasAtTail: true }).play(bubble);
+    expect(fade).toHaveBeenCalledExactlyOnceWith(expect.any(Array), expect.objectContaining({
+      id: `${variant}-send-reduced`, duration: SHORT_SEND_MOTIONS[variant].reduced,
+    }));
+    expect(layer.append).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['ink', { borderRadius: '48%' }],
+    ['paper', { clipPath: expect.stringContaining('polygon(') }],
+    ['glow', { outline: expect.stringContaining('solid') }],
+  ] as const)('preserves the %s visual on an arrival without a full flight', (animation, signature) => {
+    const { bubble, fade, layer } = mockBubble(548, 100, true);
+    createOutgoingMessageMotion('rich-message', {
+      ...origin, time: performance.now(), animation, wasAtTail: true,
+    }).play(bubble);
+    expect(fade).toHaveBeenCalledExactlyOnceWith(
+      expect.arrayContaining([expect.objectContaining(signature)]),
+      expect.objectContaining({ id: `${animation}-send-arrival` }),
+    );
+    expect(layer.append).not.toHaveBeenCalled();
+  });
+
+  it('uses separate carriers and paths for ink, paper, and glow before the bubble forms', () => {
+    const styles = ['ink', 'paper', 'glow'] as const;
+    const paths = styles.map((variant) => shortSendCarrierPath(variant, { x: -40, y: 70 }, { min: -144, max: 144 }, true));
+    expect(paths.map((path) => path[0].transform)).toEqual(['translate(0px, -30px)', 'translate(-38px, 20px)', 'translate(24px, 8px)']);
+    expect(paths.map((path) => path[1].offset)).toEqual([.35, .23, .36]);
+    expect(paths.every((path) => path.at(-1)?.transform === 'translate(0px, 0px)')).toBe(true);
+    const draftFrames = styles.map((variant) => shortSendComposerFrames(variant, 50));
+    expect(draftFrames.map((frames) => frames[1].transform)).toEqual([
+      'translateY(-3px) scaleX(.8)', 'translateX(27px) rotate(-8deg) scale(.68,.9)', 'scaleX(.96)',
+    ]);
+
+    const nodes = styles.map((variant) => {
+      const node = { dataset: {}, style: {}, animate: vi.fn() };
+      const flight = { ownerDocument: { createElement: () => node }, append: vi.fn() } as unknown as HTMLElement;
+      buildShortSendCarrier(variant, flight, 460);
+      return node;
+    });
+    expect(nodes.map((node) => node.dataset)).toEqual([
+      { sendMotionAccent: 'ink-carrier' }, { sendMotionAccent: 'paper-carrier' }, { sendMotionAccent: 'glow-carrier' },
+    ]);
+    expect(nodes[0].style).toMatchObject({ width: '22px', height: '22px' });
+    expect(nodes[1].style).toMatchObject({ width: '34px', clipPath: expect.stringContaining('polygon') });
+    expect(nodes[2].style).toMatchObject({ border: expect.stringContaining('solid'), boxShadow: expect.stringContaining('0 0 7px') });
+  });
+
+  it('leaves the viewport to the reader and uses a local landing for distant bubbles', () => {
+    vi.spyOn(performance, 'now').mockReturnValue(150);
+    const { bubble, fade, layer } = mockBubble();
+    const action = createOutgoingMessageMotion('reading', { ...origin, animation: 'ink', wasAtTail: false });
+    expect(action.notifyWhileReading).toBe(true);
+    action.play(bubble);
+    expect(fade).not.toHaveBeenCalled();
+    expect(layer.append).not.toHaveBeenCalled();
+    expect(needsLocalSendLanding(80, 60, 390)).toBe(false);
+    expect(needsLocalSendLanding(40, 260, 390)).toBe(true);
+    expect(needsLocalSendLanding(230, 40, 700)).toBe(true);
+  });
+
+  it('checks the actual tail above the composer when scroll height includes empty space', () => {
+    const tail = { getBoundingClientRect: vi.fn(() => ({ top: 460 })) };
+    const list = {
+      hasAttribute: vi.fn(() => false),
+      scrollHeight: 655, clientHeight: 570, scrollTop: 0,
+      querySelector: () => tail,
+      getBoundingClientRect: () => ({ bottom: 570 }),
+      closest: () => ({ querySelector: () => ({ getBoundingClientRect: () => ({ top: 500 }) }) }),
+    };
+    const scrollport = list as unknown as HTMLElement;
+    expect(isMessageTailVisible(scrollport)).toBe(true);
+    tail.getBoundingClientRect.mockReturnValue({ top: 550 });
+    expect(isMessageTailVisible(scrollport)).toBe(false);
+    list.hasAttribute.mockReturnValue(true);
+    tail.getBoundingClientRect.mockReturnValue({ top: 460 });
+    expect(isMessageTailVisible(scrollport)).toBe(false);
+  });
+
+  it('allows a late handoff for short presets while the composer overlay is still moving', () => {
+    const now = vi.spyOn(performance, 'now').mockReturnValue(548);
+    const { bubble } = mockBubble();
+    const launch = { takeOffAt: 300, cancel: vi.fn(), accents: false, compact: false, button: { x: 0, y: 0 }, liftOff: vi.fn() };
+    const shortOrigin = { ...origin, animation: 'ink' as const, draft, jelly: launch, wasAtTail: true };
+    createOutgoingMessageMotion('late', shortOrigin).play(bubble);
+    expect(launch.liftOff).toHaveBeenCalledTimes(1);
+
+    now.mockReturnValue(626);
+    createOutgoingMessageMotion('expired', shortOrigin).play(bubble);
+    expect(launch.liftOff).toHaveBeenCalledTimes(1);
+  });
+
   it('uses a curved jelly flight with one overshoot after contact', () => {
     const frames = jellyFlightFrames({ x: -150, y: 150 }, { x: 40, y: -40 }, { min: -160, max: 20 });
     expect(frames[0].transform).toBe('translate(-150px, 150px)');
@@ -106,6 +203,16 @@ describe('outgoing message motion', () => {
       { opacity: 0.7, transform: 'scale(.985)' },
       { opacity: 1, transform: 'scale(1)' },
     ], expect.objectContaining({ duration: 150 }));
+    expect(layer.append).not.toHaveBeenCalled();
+  });
+
+  it('does not play a queued animation after its preset is switched off', () => {
+    const { bubble, fade, layer } = mockBubble();
+    const launch = { takeOffAt: 300, cancel: vi.fn(), accents: false, compact: false, button: { x: 0, y: 0 }, liftOff: vi.fn() };
+    const motion = createOutgoingMessageMotion('queued', { ...origin, animation: 'jelly', draft, jelly: launch }, () => false);
+    motion.play(bubble);
+    expect(launch.cancel).toHaveBeenCalledTimes(1);
+    expect(fade).not.toHaveBeenCalled();
     expect(layer.append).not.toHaveBeenCalled();
   });
 

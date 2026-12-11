@@ -111,6 +111,134 @@ describe('useSettingsStore', () => {
     expect(useSettingsStore.getState().chatReplyPreferences).toEqual({ mode: 'custom', text: '语气克制，保留细节。' });
   });
 
+  it('saves the selected send animation before loading the cloud settings again', async () => {
+    const { useSettingsStore } = await import('./useSettingsStore');
+    apiMocks.getSyncChanges.mockResolvedValue({ status: 'modified', changes: [] });
+    apiMocks.getSettings.mockResolvedValue({ chatAppearance: { sendAnimation: 'jelly' } });
+
+    useSettingsStore.getState().setChatAppearance({ sendAnimation: 'glow' });
+    expect(useSettingsStore.getState().settingsDirty).toBe(true);
+    await useSettingsStore.getState().loadSettings();
+
+    expect(useSettingsStore.getState().chatAppearance.sendAnimation).toBe('glow');
+    expect(apiMocks.getSettings).not.toHaveBeenCalled();
+    expect(apiMocks.updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      chatAppearance: expect.objectContaining({ sendAnimation: 'glow' }),
+    }));
+  });
+
+  it('ignores a cloud read started before a send animation edit even after that edit is saved', async () => {
+    const { useSettingsStore } = await import('./useSettingsStore');
+    const remote = Promise.withResolvers<{ chatAppearance: { sendAnimation: 'jelly' } }>();
+    apiMocks.getSyncChanges.mockResolvedValue({ status: 'modified', changes: [] });
+    apiMocks.getSettings.mockReturnValue(remote.promise);
+
+    const loading = useSettingsStore.getState().loadSettings();
+    await vi.waitFor(() => expect(apiMocks.getSettings).toHaveBeenCalled());
+    useSettingsStore.getState().setChatAppearance({ sendAnimation: 'paper' });
+    await useSettingsStore.getState().syncCurrentSettingsToServer();
+    remote.resolve({ chatAppearance: { sendAnimation: 'jelly' } });
+    await loading;
+
+    expect(useSettingsStore.getState().chatAppearance.sendAnimation).toBe('paper');
+  });
+
+  it('uses the latest animation from a batch of cloud settings changes', async () => {
+    const { useSettingsStore } = await import('./useSettingsStore');
+    apiMocks.getSyncChanges.mockResolvedValue({
+      status: 'modified',
+      changes: ['jelly', 'ink'].map((sendAnimation) => ({
+        entity: 'settings_account', op: 'upsert', patch: { chatAppearance: { sendAnimation } },
+      })),
+    });
+    await useSettingsStore.getState().loadSettings();
+    expect(useSettingsStore.getState().chatAppearance.sendAnimation).toBe('ink');
+  });
+
+  it('writes rapid animation changes in order and keeps the latest choice dirty until its own save finishes', async () => {
+    const { useSettingsStore } = await import('./useSettingsStore');
+    const first = Promise.withResolvers<Record<string, unknown>>();
+    const second = Promise.withResolvers<Record<string, unknown>>();
+    apiMocks.updateSettings.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+
+    useSettingsStore.getState().setChatAppearance({ sendAnimation: 'ink' });
+    const firstSave = useSettingsStore.getState().syncCurrentSettingsToServer();
+    await vi.waitFor(() => expect(apiMocks.updateSettings).toHaveBeenCalledTimes(1));
+    useSettingsStore.getState().setChatAppearance({ sendAnimation: 'glow' });
+    const secondSave = useSettingsStore.getState().syncCurrentSettingsToServer();
+    await Promise.resolve();
+    expect(apiMocks.updateSettings).toHaveBeenCalledTimes(1);
+
+    first.resolve({});
+    await firstSave;
+    await vi.waitFor(() => expect(apiMocks.updateSettings).toHaveBeenCalledTimes(2));
+    expect(useSettingsStore.getState().settingsDirty).toBe(true);
+    expect(apiMocks.updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+      chatAppearance: expect.objectContaining({ sendAnimation: 'glow' }),
+    }));
+    second.resolve({});
+    await secondSave;
+    expect(useSettingsStore.getState().settingsDirty).toBe(false);
+  });
+
+  it('dispatches the newly saved preset on the next send', async () => {
+    const { useSettingsStore } = await import('./useSettingsStore');
+    const { createOutgoingMessageMotion } = await import('../components/chat/outgoingMessageMotion');
+    const animate = vi.fn(() => ({ cancel: vi.fn() }));
+    const bubble = { animate } as unknown as HTMLElement;
+
+    for (const animation of ['jelly', 'ink', 'paper', 'glow', 'off'] as const) {
+      useSettingsStore.getState().setChatAppearance({ sendAnimation: animation });
+      await useSettingsStore.getState().loadSettings();
+      animate.mockClear();
+      createOutgoingMessageMotion('same-chat-message', {
+        top: 580,
+        time: performance.now(),
+        animation: useSettingsStore.getState().chatAppearance.sendAnimation,
+        wasAtTail: true,
+      }).play(bubble);
+      if (animation === 'off') {
+        expect(animate).not.toHaveBeenCalled();
+      } else {
+        const expectedId = animation === 'jelly' ? 'jelly-send-reduced' : `${animation}-send-arrival`;
+        expect(animate).toHaveBeenCalledWith(expect.any(Array), expect.objectContaining({ id: expectedId }));
+      }
+    }
+  });
+
+  it('keeps Off when another tab writes an old settings snapshot and the page rehydrates', async () => {
+    const { useSettingsStore, getChatSendAnimation } = await import('./useSettingsStore');
+    const storageName = useSettingsStore.persist.getOptions().name!;
+    const storage = useSettingsStore.persist.getOptions().storage!;
+    useSettingsStore.getState().setChatAppearance({ sendAnimation: 'jelly' });
+    const staleTab = (await storage.getItem(storageName))!;
+    useSettingsStore.getState().setChatAppearance({ sendAnimation: 'off' });
+
+    await storage.setItem(storageName, staleTab);
+    await useSettingsStore.persist.rehydrate();
+    expect(useSettingsStore.getState().chatAppearance.sendAnimation).toBe('off');
+    expect(getChatSendAnimation()).toBe('off');
+    await useSettingsStore.getState().syncCurrentSettingsToServer();
+    expect(apiMocks.updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+      chatAppearance: expect.objectContaining({ sendAnimation: 'off' }),
+    }));
+  });
+
+  it('keeps the local choice against old cloud data and accepts a newer explicit choice', async () => {
+    const { useSettingsStore, getChatSendAnimation } = await import('./useSettingsStore');
+    useSettingsStore.getState().setChatAppearance({ sendAnimation: 'off' });
+    const { sendAnimationUpdatedAt } = useSettingsStore.getState().chatAppearance;
+    await useSettingsStore.getState().syncCurrentSettingsToServer();
+    apiMocks.getSyncChanges.mockResolvedValue({ status: 'modified', changes: [] });
+    apiMocks.getSettings
+      .mockResolvedValueOnce({ chatAppearance: { sendAnimation: 'jelly' } })
+      .mockResolvedValueOnce({ chatAppearance: { sendAnimation: 'lift', sendAnimationUpdatedAt: sendAnimationUpdatedAt! + 1 } });
+    await useSettingsStore.getState().refreshSettingsFromCloud();
+    expect(getChatSendAnimation()).toBe('off');
+    await useSettingsStore.getState().refreshSettingsFromCloud();
+    expect(getChatSendAnimation()).toBe('lift');
+  });
+
   it('keeps a newly configured video profile when a stale cloud read arrives before saving', async () => {
     const { useSettingsStore } = await import('./useSettingsStore');
     const oldProfiles = useSettingsStore.getState().aiProfiles;

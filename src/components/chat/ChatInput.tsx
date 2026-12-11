@@ -17,9 +17,9 @@ import { bindCompletedMentions, reconcileMentionEdit, replaceMentionText, trimMe
 import { readComposerDraft, saveComposerDraft } from '../../services/composerDrafts';
 import type { AIModelInputCapabilities } from '../../types/settings';
 import { buildImageAttachmentHoverInfo } from '../../services/messageAttachmentHoverInfo';
-import { normalizeInputCapabilities } from '../../types/settings';
+import { isShortSendAnimation, normalizeInputCapabilities } from '../../types/settings';
 import { resolveComposerControls, type ComposerState } from '../../types/composerState';
-import { useSettingsStore } from '../../stores/useSettingsStore';
+import { getChatSendAnimation, useSettingsStore } from '../../stores/useSettingsStore';
 import { readUploadedChatFiles } from '../../services/chatFileTransfer';
 import VoiceInputButton from '../common/VoiceInputButton';
 import { useSpeechInput } from '../../hooks/useSpeechInput';
@@ -255,31 +255,36 @@ export default function ChatInput({ slashCommands, inputHandleRef, mentionCharac
     const outgoingAttachments = attachments;
     if (effectiveDisabled || (!content && outgoingAttachments.length === 0) || isSending || effectivePending) return;
     let origin: ComposerSendOrigin | undefined;
-    const animation = useSettingsStore.getState().chatAppearance.sendAnimation;
+    const animation = getChatSendAnimation();
+    const shortSend = isShortSendAnimation(animation);
+    const composerFlight = animation === 'jelly' || shortSend;
     const reduce = prefersReducedMotion();
     const button = sendButtonRef.current;
     const composer = composerRef.current;
     const editor = textInputRef.current;
-    if (animation !== 'off' && (!reduce || animation === 'jelly')) {
-      jellyLaunchRef.current?.cancel();
+    jellyLaunchRef.current?.cancel();
+    if (animation !== 'off' && (!reduce || composerFlight)) {
       if (commandText === undefined && mode !== 'speakAs' && composer && editor) {
         const plainText = !reduce && !outgoingAttachments.length && !outgoingMentions.length
-          && (animation !== 'jelly' || !shouldUseRichMarkdown(content)) ? content : '';
+          && (!composerFlight || !shouldUseRichMarkdown(content)) ? content : '';
         origin = captureComposerSendOrigin(composer, editor, plainText);
         if (origin) {
           origin.animation = animation;
-          if (animation === 'jelly' && !reduce && button) {
+          if (composerFlight && !reduce && button) {
             origin.jelly = prepareJellyComposer(composer, editor, button, origin);
             jellyLaunchRef.current = origin.jelly;
           }
         }
       }
-      if (!reduce && !origin?.jelly && typeof button?.animate === 'function') {
+      if (!reduce && !origin?.jelly && !(shortSend && origin?.wasAtTail === false) && typeof button?.animate === 'function') {
         sendPressAnimation.current?.cancel();
         sendPressAnimation.current = button.animate([
           { transform: 'scale(.96)' },
           { transform: 'scale(1)' },
         ], { duration: 130, easing: 'cubic-bezier(.2,.63,.28,1)' });
+      } else if (reduce && animation === 'glow' && origin?.wasAtTail && typeof button?.animate === 'function') {
+        sendPressAnimation.current?.cancel();
+        sendPressAnimation.current = button.animate([{ opacity: .8 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
       }
     }
     setIsSending(true);
