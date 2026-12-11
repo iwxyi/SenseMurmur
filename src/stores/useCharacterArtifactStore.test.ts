@@ -298,6 +298,32 @@ describe('useCharacterArtifactStore', () => {
     expect(artifactStore.getState().jobs.some((job) => job.status === 'failed')).toBe(false);
   });
 
+  it('pauses the remaining artifact queue on a provider balance error until an explicit retry', async () => {
+    const generate = vi.mocked((await import('../services/characterExperienceArtifacts')).generateCharacterExperienceArtifact);
+    generate.mockClear();
+    generate.mockRejectedValueOnce(Object.assign(new Error('AI 上游账户额度不足'), {
+      diagnostic: { status: 502, upstreamCode: 'insufficient_balance_error' },
+    }));
+    artifactStore.setState({
+      jobs: ['one', 'two'].map((id) => ({
+        id, key: `birth:${id}`, kind: 'birth_letter' as const, characterId: id,
+        snapshot: buildCharacter(), relatedCharacters: [], status: 'pending' as const,
+        error: null, attempts: 0, createdAt: 1, updatedAt: 1,
+      })),
+    });
+
+    await artifactStore.getState().resumeProcessing();
+    await artifactStore.getState().resumeProcessing();
+    expect(generate).toHaveBeenCalledOnce();
+    expect(artifactStore.getState().jobs).toMatchObject([
+      { status: 'failed', requiresManualRetry: true, attempts: 1 },
+      { status: 'failed', requiresManualRetry: true, attempts: 0 },
+    ]);
+    await artifactStore.getState().resumeProcessing({ retryFailed: true });
+    expect(generate).toHaveBeenCalledTimes(3);
+    expect(artifactStore.getState().getLetterEntries()).toHaveLength(2);
+  });
+
   it('keeps the automatic retry limit when an explicit retry still fails', async () => {
     const generate = vi.mocked((await import('../services/characterExperienceArtifacts')).generateCharacterExperienceArtifact);
     generate.mockClear();

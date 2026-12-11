@@ -73,7 +73,12 @@ let indexedDbOpenPromise: Promise<IDBDatabase | null> | null = null;
 let indexedDbLastOpenFailure: Error | null = null;
 let indexedDbConnection: IDBDatabase | null = null;
 const protectedIndexedDbKeys = new Set<string>();
+const readIndexedDbKeys = new Set<string>();
 const scopedIndexedDbReads = new Map<string, Promise<string | null>>();
+
+export function isScopedIndexedDbWriteBlocked(key: string) {
+  return protectedIndexedDbKeys.has(key);
+}
 
 function assertIndexedDbWritable(key: string) {
   if (!protectedIndexedDbKeys.has(key)) return;
@@ -85,14 +90,17 @@ function assertIndexedDbWritable(key: string) {
 function readScopedIndexedDbItem(key: string) {
   const pending = scopedIndexedDbReads.get(key);
   if (pending) return pending;
-  protectedIndexedDbKeys.add(key);
+  if (!readIndexedDbKeys.has(key)) protectedIndexedDbKeys.add(key);
   const read = (async () => {
     try {
       const localValue = typeof localStorage === 'undefined' ? null : localStorage.getItem(key);
       const value = localValue ?? await readIndexedDbItem(key);
+      readIndexedDbKeys.add(key);
       protectedIndexedDbKeys.delete(key);
       return value;
     } catch (error) {
+      readIndexedDbKeys.delete(key);
+      protectedIndexedDbKeys.add(key);
       recordPersistenceFailure({ name: key, reason: 'read_failed', error });
       console.warn('[storage] indexeddb read failed; writes blocked', { name: key, error });
       throw error;

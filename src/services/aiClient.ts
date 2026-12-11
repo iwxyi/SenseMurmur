@@ -786,11 +786,21 @@ function parseAiErrorDiagnostic(rawBody: string, response: Response): AiRequestD
       if (typeof fields.upstreamCode === 'string') diagnostic.upstreamCode = fields.upstreamCode;
       if (typeof fields.upstreamMessage === 'string') diagnostic.upstreamMessage = fields.upstreamMessage;
       if (typeof fields.upstreamRequestId === 'string') diagnostic.upstreamRequestId = fields.upstreamRequestId;
+      const providerError = fields.error;
+      if (!diagnostic.upstreamCode && providerError && typeof providerError === 'object' && 'code' in providerError
+        && providerError.code === 'insufficient_balance_error') diagnostic.upstreamCode = providerError.code;
     }
   } catch {
     diagnostic.detail = body;
   }
   return diagnostic;
+}
+
+export function isAiBalanceError(error: unknown) {
+  if (!(error instanceof Error)) return false;
+  const diagnostic = (error as PublicAiRequestError).diagnostic;
+  return diagnostic?.code === 'AI_POINTS_INSUFFICIENT' || diagnostic?.upstreamStatus === 402
+    || diagnostic?.upstreamCode === 'insufficient_balance_error' || diagnostic?.status === 402;
 }
 
 async function createPublicAiRequestError(response: Response, fallbackPrefix: string): Promise<PublicAiRequestError> {
@@ -856,6 +866,7 @@ async function createPublicAiRequestError(response: Response, fallbackPrefix: st
   }
   else if (response.status === 401) message = 'AI 服务认证已失效，请重新登录后重试。';
   else if (diagnostic.code && knownBusinessErrorMessages[diagnostic.code]) message = diagnostic.error || knownBusinessErrorMessages[diagnostic.code];
+  else if (diagnostic.upstreamCode === 'insufficient_balance_error') message = upstreamMessages[402];
   else if (response.status === 402) message = diagnostic.error || 'AI 点数不足，暂时无法继续生成。';
   else if (response.status === 403) message = diagnostic.error || '当前账号无权使用该 AI 服务或模型。';
   else if (response.status === 429) message = 'AI 服务请求过于频繁，请稍后重试。';

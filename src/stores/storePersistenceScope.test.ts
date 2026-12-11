@@ -255,6 +255,16 @@ describe('storePersistenceScope', () => {
     const result = storage.getItem('slow-read');
     await vi.advanceTimersByTimeAsync(2500);
     await expect(result).resolves.toBe('original');
+    const { createScopedIndexedDbBufferedJsonStorage } = await import('./storePersistenceScope');
+    const buffered = createScopedIndexedDbBufferedJsonStorage<{ value: number }>({
+      getScopedKey: () => 'slow-read',
+      storageName: 'slow-read',
+      flushDelayMs: 10_000,
+    });
+    const refresh = storage.getItem('slow-read');
+    expect(() => buffered.setItem('slow-read', { state: { value: 7 } })).not.toThrow();
+    await vi.advanceTimersByTimeAsync(2500);
+    await expect(refresh).resolves.toBe('original');
     database.close();
   });
 

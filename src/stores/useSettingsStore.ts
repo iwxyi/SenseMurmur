@@ -91,7 +91,7 @@ let settingsWriteRevision = 0;
 let settingsWriteQueue = Promise.resolve();
 const SETTINGS_ACCOUNT_SCOPE: SyncChangeScope = 'settings.account';
 const settingsSyncScopes = createSyncScopeMetadata(30_000, {
-  getStorageKey: () => scopedStorageKey(`settings-sync-scopes-${getLocalDataUserId()}`),
+  getStorageKey: () => scopedStorageKey(`settings-sync-scopes-v2-${getLocalDataUserId()}`),
 });
 const settingsScopeSyncScheduler = createSyncScheduler('settings.scope-refresh', { priority: 10 });
 onWorkspaceShutdown(() => {

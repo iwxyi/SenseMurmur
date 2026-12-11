@@ -1,9 +1,25 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { generateResponse, type PublicAiRequestError } from './aiClient';
+import { generateResponse, isAiBalanceError, type PublicAiRequestError } from './aiClient';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('official AI error diagnostics', () => {
+  it('recognizes DeepSeek balance failures wrapped in a gateway 502', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
+      code: 'SENSEMURMURAI_UPSTREAM_ERROR',
+      error: 'SenseMurmurAI request failed: 402 Insufficient Balance',
+      detail: JSON.stringify({ error: { message: 'Insufficient Balance', code: 'insufficient_balance_error' } }),
+    }, { status: 502 })));
+    const error = await generateResponse({ provider: 'official-deepseek', apiKey: '', model: 'deepseek-v4-flash', baseUrl: '/api/ai' }, '', [])
+      .catch((failure: PublicAiRequestError) => failure);
+    expect(error).toMatchObject({
+      message: 'AI 上游账户额度不足，请管理员检查供应商余额。',
+      diagnostic: { status: 502, upstreamCode: 'insufficient_balance_error' },
+    });
+    expect(isAiBalanceError(error)).toBe(true);
+  });
+
   it.each([
     [400, '请求参数'], [401, '上游认证失败'], [402, '账户额度不足'],
     [403, '拒绝访问'], [404, '未找到模型或接口'], [429, '限流'], [504, '超时'],

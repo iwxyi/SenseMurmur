@@ -3,7 +3,7 @@ import { persist } from 'zustand/middleware';
 import type { AICharacter } from '../types/character';
 import type { AIModelProfile } from '../types/settings';
 import { getUsableDefaultTextAIProfile, hasUsableDefaultTextAI, isAIProfileUsable } from '../types/settings';
-import { createScopedIndexedDbBufferedJsonStorage, createScopedIndexedDbStorage, flushBufferedPersistenceWrites } from './storePersistenceScope';
+import { createScopedIndexedDbBufferedJsonStorage, createScopedIndexedDbStorage, flushBufferedPersistenceWrites, isScopedIndexedDbWriteBlocked } from './storePersistenceScope';
 import { bindSyncTaskCancellation, cancelSyncTasks, filterCancelledSyncTasks } from '../services/syncTaskCancellation';
 import { createSyncScopeMetadata, type SyncScopeSnapshot } from './syncScopeMetadata';
 import { CLIENT_STORE_SCHEMA_VERSION } from './storeMigrations';
@@ -22,6 +22,7 @@ import { createSyncScheduler } from './storeSyncScheduler';
 import { completeLocalOutboxWorkerOperation, markLocalOutboxWorkerOperation, mirrorLocalOutboxWorkerQueue, removeLocalOutboxWorkerOperation } from '../services/localOutboxWorkerBridge';
 import { characterPublicationOffset, DIARY_SPREAD_WINDOW_MS } from '../services/characterPublicationSchedule';
 import { isWorkspaceActive } from '../services/workspaceLifecycle';
+import { isAiBalanceError } from '../services/aiClient';
 
 export type CharacterArtifactKind = 'birth_letter' | 'diary' | 'final_letter';
 export type CharacterArtifactJobStatus = 'pending' | 'running' | 'succeeded' | 'failed';
@@ -63,6 +64,7 @@ interface CharacterArtifactJob {
   status: CharacterArtifactJobStatus;
   error: string | null;
   attempts: number;
+  requiresManualRetry?: boolean;
   createdAt: number;
   updatedAt: number;
   readyAt?: number;
@@ -122,7 +124,7 @@ function isCloudMode() {
     && session.mode !== 'local';
 }
 
-async function readPersistedItemsFromKey(key: string) {
+async function readPersistedItemsFromKey(key: string, optional = false) {
   try {
     const storage = createScopedIndexedDbStorage({
       getScopedKey: () => key,
@@ -132,7 +134,8 @@ async function readPersistedItemsFromKey(key: string) {
     if (!raw) return [];
     const parsed = JSON.parse(raw) as { state?: { items?: CharacterArtifactEntry[] } };
     return Array.isArray(parsed.state?.items) ? parsed.state.items : [];
-  } catch {
+  } catch (error) {
+    if (!optional) throw error;
     return [];
   }
 }
@@ -197,12 +200,13 @@ export async function resetCharacterArtifactStoreForAccountBoundary() {
 }
 
 export async function ensureCharacterArtifactStoreHydrated() {
-  if (useCharacterArtifactStore.persist.hasHydrated()) return;
+  const key = getArtifactStorageKey();
+  if (useCharacterArtifactStore.persist.hasHydrated() && !isScopedIndexedDbWriteBlocked(key)) return;
   artifactHydrationPromise ??= Promise.resolve(useCharacterArtifactStore.persist.rehydrate()).finally(() => {
     artifactHydrationPromise = null;
   });
   await artifactHydrationPromise;
-  if (!useCharacterArtifactStore.persist.hasHydrated()) {
+  if (!useCharacterArtifactStore.persist.hasHydrated() || isScopedIndexedDbWriteBlocked(key)) {
     throw new Error('角色记录尚未成功读取，已停止后台处理以保护本地数据。');
   }
 }
@@ -1016,12 +1020,21 @@ export const useCharacterArtifactStore = create<CharacterArtifactStore>()(
               void completeLocalOutboxWorkerOperation('artifact', { ...nextJob, targetLabel: nextJob.snapshot.name }, entry.id);
               scheduleCloudSync();
             } catch (error) {
-              console.error('[character-artifact] generation failed', { kind: nextJob.kind, error });
+              if (isScopedIndexedDbWriteBlocked(storageScope)) return;
+              console.error('[character-artifact] generation failed', { kind: nextJob.kind });
               await ensureCharacterArtifactStoreHydrated();
               if (!isCurrentScope()) return;
               const message = error instanceof Error ? error.message : String(error);
+              const balanceBlocked = isAiBalanceError(error);
+              const blockedJobs = balanceBlocked ? get().jobs.filter((job) => job.status === 'pending') : [];
+              const blockedIds = new Set(blockedJobs.map((job) => job.id));
               set((state) => ({
-                jobs: state.jobs.map((job) => job.id === nextJob.id ? { ...job, status: 'failed' as const, error: message, attempts: job.attempts + 1, updatedAt: now() } : job),
+                jobs: state.jobs.map((job) => {
+                  if (job.id === nextJob.id) {
+                    return { ...job, status: 'failed' as const, error: message, requiresManualRetry: balanceBlocked, attempts: job.attempts + 1, updatedAt: now() };
+                  }
+                  return blockedIds.has(job.id) ? { ...job, status: 'failed' as const, error: message, requiresManualRetry: true, updatedAt: now() } : job;
+                }),
               }));
               markLocalOutboxWorkerOperation({
                 id: nextJob.id,
@@ -1029,16 +1042,20 @@ export const useCharacterArtifactStore = create<CharacterArtifactStore>()(
                 attemptCount: nextJob.attempts + 1,
                 lastError: message,
               });
+              for (const job of blockedJobs) {
+                markLocalOutboxWorkerOperation({ id: job.id, status: 'failed', attemptCount: job.attempts, lastError: message });
+              }
             } finally {
-              if (isCurrentScope() && useCharacterArtifactStore.persist.hasHydrated() && get().isProcessing) {
+              if (isCurrentScope() && useCharacterArtifactStore.persist.hasHydrated() && !isScopedIndexedDbWriteBlocked(storageScope) && get().isProcessing) {
                 set({ isProcessing: false });
               }
             }
           }
-        })().finally(async () => {
-          if (!isCurrentScope()) return;
-          await ensureCharacterArtifactStoreHydrated();
-          if (!isCurrentScope()) return;
+        })().catch((error: unknown) => {
+          if (!isScopedIndexedDbWriteBlocked(storageScope)) throw error;
+        }).finally(() => {
+          if (!isCurrentScope() || isScopedIndexedDbWriteBlocked(storageScope)) return;
+          if (!useCharacterArtifactStore.persist.hasHydrated()) return;
           if (get().isProcessing) set({ isProcessing: false });
           if (publicationTimer) clearTimeout(publicationTimer);
           const pendingTimes = get().jobs.filter((job) => job.status === 'pending').map((job) => job.readyAt || now());
@@ -1276,7 +1293,7 @@ export const useCharacterArtifactStore = create<CharacterArtifactStore>()(
             const currentKey = getArtifactStorageKey();
             const guestKey = getGuestArtifactStorageKey();
             const persistedCurrentItems = await readPersistedItemsFromKey(currentKey);
-            const guestItems = currentKey === guestKey ? [] : await readPersistedItemsFromKey(guestKey);
+            const guestItems = currentKey === guestKey ? [] : await readPersistedItemsFromKey(guestKey, true);
             const localItems = mergeArtifactItems(persistedCurrentItems, guestItems, get().items);
             const localById = new Map(localItems.map((item) => [item.id, item]));
             const remoteSummaryById = new Map((remote.items || []).map((item) => [item.id, item]));
@@ -1396,14 +1413,19 @@ export const useCharacterArtifactStore = create<CharacterArtifactStore>()(
         getSyncScopeStates: () => artifactSyncScopes.listStates(),
         resumeProcessing: async (options) => {
           const storageScope = getArtifactStorageKey();
-          await ensureCharacterArtifactStoreHydrated();
+          try {
+            await ensureCharacterArtifactStoreHydrated();
+          } catch (error) {
+            if (!isScopedIndexedDbWriteBlocked(storageScope)) throw error;
+            return;
+          }
           if (!isWorkspaceActive() || getArtifactStorageKey() !== storageScope) return;
           if (processingPromise) return processingPromise;
           const hasTextModel = hasUsableDefaultTextAI(useSettingsStore.getState().aiProfiles);
           set((state) => ({
             jobs: state.jobs.map((job) => {
               if (job.status === 'running') return { ...job, status: 'pending' as const, updatedAt: now() };
-              if (job.status === 'failed' && (job.attempts < 3 || options?.retryFailed) && hasTextModel) {
+              if (job.status === 'failed' && (options?.retryFailed || !job.requiresManualRetry && job.attempts < 3) && hasTextModel) {
                 return { ...job, status: 'pending' as const, error: null, updatedAt: now() };
               }
               return job;

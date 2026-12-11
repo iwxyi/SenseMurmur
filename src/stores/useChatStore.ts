@@ -1029,7 +1029,7 @@ const chatSyncScheduler = createSyncScheduler('chat.pending-operations', {
 });
 const chatScopeSyncScheduler = createSyncScheduler('chat.scope-refresh', { priority: 30 });
 const chatSyncScopes = createSyncScopeMetadata(CHAT_REFRESH_TTL_MS, {
-  getStorageKey: () => scopedStorageKey(`chat-sync-scopes-${getLocalDataUserId()}`),
+  getStorageKey: () => scopedStorageKey(`chat-sync-scopes-v2-${getLocalDataUserId()}`),
 });
 const requestedChatScopeChecks = new Set<SyncChangeScope>();
 

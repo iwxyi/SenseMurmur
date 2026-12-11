@@ -480,7 +480,7 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
           </Box>
 
           {!connected ? (
-            <Stack sx={{ alignItems: { xs: 'center', md: 'flex-start' }, textAlign: { xs: 'center', md: 'left' },
+            <Stack sx={{ alignItems: 'center', textAlign: 'center',
               maxWidth: { xs: 450, md: '100%' }, width: '100%', justifySelf: 'center', gap: { xs: 1.5, md: 2.5 } }}>
               <Box>
                 <Typography id="avatar-call-name" component="h1" sx={{ fontFamily: '"Noto Serif SC", "Songti SC", Georgia, serif',
@@ -496,7 +496,7 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
                     还差 {Number((quote.reservedPoints - quote.availablePoints).toFixed(6))} P，暂时无法开始通话。
                   </Alert> : null}
                   {!tts && !browserIssue ? <Typography variant="body2" sx={{ color: callColors.muted }}>请先配置语音合成模型</Typography> : null}
-                  <Stack direction={{ xs: 'column', sm: 'row' }} sx={{ width: { xs: '100%', md: 'auto' }, gap: 1 }}>
+                  <Stack sx={{ width: { xs: '100%', sm: 'auto' }, gap: 1, mt: { xs: 2, md: 2.5 } }}>
                     <Button variant="contained" startIcon={<VideocamRounded />} onClick={() => void start()} sx={primaryButtonSx}
                       disabled={Boolean(browserIssue) || insufficientPoints || !quote || !tts}>开始视频通话</Button>
                     {preflightError || insufficientPoints ? <Button sx={{ color: callColors.accent }}
@@ -504,7 +504,7 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
                   </Stack>
                 </>
               ) : phase === 'ended' ? (
-                <Stack sx={{ gap: 2, alignItems: { xs: 'center', md: 'flex-start' } }}>
+                <Stack sx={{ gap: 2, alignItems: 'center' }}>
                   <Typography sx={{ color: callColors.muted }}>{settlement}</Typography>
                   <Button variant="contained" sx={primaryButtonSx} onClick={onClose}>返回单聊</Button>
                 </Stack>

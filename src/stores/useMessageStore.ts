@@ -694,13 +694,13 @@ function trimCache(cache: Record<string, CachedMessageWindow>, pendingOperations
 
 const messageStorage = createMessageStorage();
 const MESSAGE_SYNC_DELAYS = [1000, 3000, 10000, 30000];
-const MESSAGE_WINDOW_REFRESH_TTL_MS = 5 * 60_000;
+const MESSAGE_WINDOW_REFRESH_TTL_MS = 15_000;
 const messageSyncScheduler = createSyncScheduler('message.pending-operations', {
   priority: () => getPendingQueueWorkerPriority(useMessageStore.getState().pendingOperations, 100, pendingMessageOperationPriority),
 });
 const messageWindowScopeSyncScheduler = createSyncScheduler('message.window-scope-refresh', { priority: 20 });
 const messageSyncScopes = createSyncScopeMetadata(MESSAGE_WINDOW_REFRESH_TTL_MS, {
-  getStorageKey: () => scopedStorageKey(`message-sync-scopes-${getLocalDataUserId()}`),
+  getStorageKey: () => scopedStorageKey(`message-sync-scopes-v2-${getLocalDataUserId()}`),
 });
 let messageSyncLifecycleRegistered = false;
 let messageHydrationPromise: Promise<void> | null = null;
@@ -1043,19 +1043,19 @@ export const useMessageStore = create<MessageStore>()(
       const refreshCachedMessageWindows = async () => {
         await ensureMessageStoreHydrated();
         if (shouldSkipCloudSync()) return;
+        const activeChatId = get().activeChatId;
         const cachedWindows = Object.entries(get().messageWindowsByChatId)
-          .filter(([, window]) => window.messages?.length)
-          .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
+          .filter(([chatId, window]) => chatId === activeChatId || window.messages?.length)
+          .sort((a, b) => Number(b[0] === activeChatId) - Number(a[0] === activeChatId) || b[1].updatedAt - a[1].updatedAt)
           .slice(0, 5);
         for (const [chatId, cachedWindow] of cachedWindows) {
           const scope = messageWindowScope(chatId);
           const shouldRefreshCompactedNarrative = hasCompactedNarrativeWindow(cachedWindow);
           if (!shouldRefreshCompactedNarrative && messageSyncScopes.isFresh(scope)) continue;
           try {
-            const scopeState = messageSyncScopes.getState(scope);
             const changeProbe = shouldRefreshCompactedNarrative
               ? null
-              : await api.getSyncChanges({ scope, since: scopeState.cursor ?? scopeState.revision ?? null });
+              : await probeMessageWindowChanges(chatId, { forceSnapshot: !cachedWindow.messages?.length });
             if (changeProbe?.status === 'not_modified') {
               messageSyncScopes.markChecked(scope, {
                 cursor: changeProbe.cursor,
