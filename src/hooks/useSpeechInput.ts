@@ -15,6 +15,7 @@ type SpeechInputOptions = {
   onError: (message: string) => void;
   onStartError?: () => void;
   onLevel?: (level: number) => void;
+  takePreparedStream?: () => MediaStream | null;
 };
 
 function microphoneError() {
@@ -64,7 +65,7 @@ interface RealtimeSession {
   onUpdate?: () => void;
 }
 
-export function useSpeechInput({ profile, disabled, autoStop = false, language = 'zh', getBaseText, onTranscript, onFinalized, onError, onStartError, onLevel }: SpeechInputOptions) {
+export function useSpeechInput({ profile, disabled, autoStop = false, language = 'zh', getBaseText, onTranscript, onFinalized, onError, onStartError, onLevel, takePreparedStream }: SpeechInputOptions) {
   const [isRecording, setIsRecording] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const recordingEpoch = useRef(0);
@@ -73,8 +74,8 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
   const realtimeRef = useRef<RealtimeSession | null>(null);
   const stopRecordingRef = useRef<() => void>(() => undefined);
   const baseTextRef = useRef('');
-  const optionsRef = useRef({ getBaseText, onTranscript, onFinalized, onError, onStartError, onLevel });
-  optionsRef.current = { getBaseText, onTranscript, onFinalized, onError, onStartError, onLevel };
+  const optionsRef = useRef({ getBaseText, onTranscript, onFinalized, onError, onStartError, onLevel, takePreparedStream });
+  optionsRef.current = { getBaseText, onTranscript, onFinalized, onError, onStartError, onLevel, takePreparedStream };
   const present = useCallback((speech: string) => {
     const text = speech.trim();
     const base = baseTextRef.current.trim();
@@ -101,12 +102,13 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
       // realtime handshake never degrades into a misleading post-recording error.
       await api.getMe();
       if (epoch !== recordingEpoch.current) return;
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = optionsRef.current.takePreparedStream?.() || await navigator.mediaDevices.getUserMedia({ audio: true });
       acquiredStream = stream;
       if (epoch !== recordingEpoch.current) {
         stream.getTracks().forEach((track) => track.stop());
         return;
       }
+      stream.getAudioTracks().forEach((track) => { track.enabled = true; });
       if (!window.AudioContext) throw new Error('当前浏览器不支持 WAV 语音输入，请使用新版 Chrome、Edge 或 Safari');
       baseTextRef.current = optionsRef.current.getBaseText();
       const context = new AudioContext(); const source = context.createMediaStreamSource(stream); const processor = context.createScriptProcessor(4096, 1, 1); const muted = context.createGain(); muted.gain.value = 0;

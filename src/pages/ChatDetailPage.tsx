@@ -975,6 +975,7 @@ export default function ChatDetailPage() {
   const [sidebarMessagesReady, setSidebarMessagesReady] = useState(false);
   const [profilePreview, setProfilePreview] = useState<ProfilePreviewState | null>(null);
   const composerInputRef = useRef<ChatInputHandle | null>(null);
+  const focusComposerAfterCall = useRef(false);
   const handleMentionCharacter = useCallback((character: AICharacter) => {
     if (composerInputRef.current?.insertMention(character)) navigator.vibrate?.(15);
     else setSnackbar({ open: true, message: '当前输入框不可用，暂时无法艾特', severity: 'info' });
@@ -1599,9 +1600,18 @@ export default function ChatDetailPage() {
       : '';
   const chatInteractionDisabled = Boolean(chatReadOnlyReason);
   const callCharacter = chat?.type === 'direct' && chat.memberIds.length === 1 ? members[0] : undefined;
-  const callDisabledReason = !callCharacter || !avatarCallProfile(callCharacter, aiProfiles) ? '请先配置通话模型'
+  const callConfigured = Boolean(callCharacter && avatarCallProfile(callCharacter, aiProfiles));
+  const callDisabledReason = !callConfigured ? '请先设置通话模型'
     : authMode !== 'cloud' || !isLoggedIn ? '请先登录生息' : chatReadOnlyReason;
   const callRequested = new URLSearchParams(location.search).get('call') === '1';
+  useEffect(() => {
+    if (callRequested || !focusComposerAfterCall.current) return undefined;
+    const frame = window.requestAnimationFrame(() => {
+      focusComposerAfterCall.current = false;
+      composerInputRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [callRequested]);
   const setCallView = (open: boolean) => {
     const params = new URLSearchParams(location.search);
     if (open) {
@@ -5372,6 +5382,10 @@ export default function ChatDetailPage() {
           <Suspense fallback={<Dialog open fullScreen><LoadingState title="正在打开通话" /></Dialog>}>
             <AvatarCallPage chatId={chat.id} character={callCharacter} profiles={aiProfiles} language={i18n.language}
               onClose={() => setCallView(false)}
+              onContinueChat={() => {
+                focusComposerAfterCall.current = true;
+                setCallView(false);
+              }}
               onSend={async (text, signal) => {
                 let reply = '';
                 await handleMemberSpeakSend(text, [], [], undefined, { signal, onReply: (content) => { reply = content; } });
@@ -5424,9 +5438,17 @@ export default function ChatDetailPage() {
           <>
             {callCharacter ? (
               <Tooltip title={callDisabledReason || '视频通话'}>
-                <span><IconButton size="small" aria-label="视频通话" disabled={Boolean(callDisabledReason)} onClick={() => setCallView(true)}>
+                <IconButton size="small" aria-label="视频通话" aria-disabled={Boolean(callDisabledReason)}
+                  sx={{ '&[aria-disabled="true"]': { color: 'action.disabled', cursor: 'default' } }}
+                  onClick={() => {
+                    if (callDisabledReason) {
+                      setSnackbar({ open: true, message: callDisabledReason, severity: 'info' });
+                      return;
+                    }
+                    setCallView(true);
+                  }}>
                   <VideocamOutlinedIcon fontSize="small" />
-                </IconButton></span>
+                </IconButton>
               </Tooltip>
             ) : null}
             <IconButton size="small" aria-label="聊天页设置" onClick={() => setChatPageSettingsOpen(true)}>

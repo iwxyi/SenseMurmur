@@ -14,7 +14,7 @@ import { useSpeechInput } from '../../hooks/useSpeechInput';
 import { speechTextFromMessage } from '../../services/speech';
 import { logDeveloperDiagnostic } from '../../services/developerDiagnostics';
 import { api } from '../../services/api';
-import { avatarCallPreview, avatarCallProfile, synthesizeAvatarPcm } from '../../services/avatarCall';
+import { avatarCallPreview, avatarCallProfile } from '../../services/avatarCall';
 import type { AICharacter } from '../../types/character';
 import { useCharacterStore } from '../../stores/useCharacterStore';
 import { useChatStore } from '../../stores/useChatStore';
@@ -32,6 +32,7 @@ interface Props {
   language: string;
   onSend: (text: string, signal: AbortSignal) => Promise<string>;
   onClose: () => void;
+  onContinueChat: () => void;
 }
 
 const callColors = {
@@ -86,7 +87,7 @@ function agoraJoinMessage(error: unknown) {
   }
 }
 
-export default function AvatarCallPage({ chatId, character, profiles, language, onSend, onClose }: Props) {
+export default function AvatarCallPage({ chatId, character, profiles, language, onSend, onClose, onContinueChat }: Props) {
   const [phase, setPhase] = useState<Phase>('preview');
   const [quote, setQuote] = useState<Awaited<ReturnType<typeof api.quoteAvatarCall>>>();
   const [error, setError] = useState('');
@@ -117,6 +118,7 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
   const rtc = useRef<IAgoraRTCClient | null>(null);
   const audioEnabled = useRef(true);
   const audio = useRef<IRemoteAudioTrack | null>(null);
+  const preparedMicrophone = useRef<MediaStream | null>(null);
   const session = useRef<Session | null>(null);
   const controller = useRef<AbortController | null>(null);
   const phaseRef = useRef<Phase>('preview');
@@ -147,6 +149,16 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
   const changePhase = useCallback((next: Phase) => {
     phaseRef.current = next;
     if (mounted.current) setPhase(next);
+  }, []);
+
+  const takePreparedStream = () => {
+    const stream = preparedMicrophone.current;
+    preparedMicrophone.current = null;
+    return stream;
+  };
+  const releasePreparedMicrophone = useCallback(() => {
+    preparedMicrophone.current?.getTracks().forEach((track) => track.stop());
+    preparedMicrophone.current = null;
   }, []);
 
   useEffect(() => {
@@ -184,6 +196,7 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
 
   const closeTransport = useCallback(async () => {
     controller.current?.abort();
+    releasePreparedMicrophone();
     window.clearTimeout(firstFrameTimer.current);
     window.clearInterval(replyAudioProbe.current);
     removeVideoListener.current?.();
@@ -203,7 +216,7 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
       client?.leave(),
     ]);
     return result;
-  }, []);
+  }, [releasePreparedMicrophone]);
 
   useEffect(() => {
     mounted.current = true;
@@ -235,14 +248,14 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
 
   const speak = async (prompt: string, existingReply?: string) => {
     const active = session.current;
-    if (!active || !videoReady || phaseRef.current !== 'connected' || controller.current || !tts || !prompt.trim()) return;
+    if (!active || phaseRef.current !== 'connected' || controller.current || !tts || !prompt.trim()) return;
     const abort = new AbortController();
     controller.current = abort;
     setReplyStage(existingReply ? 'synthesizing' : 'thinking');
     setError('');
     setRetryReply('');
     setAudioLevels(undefined);
-    if (!existingReply) { setInput(''); retryPcm.current = null; }
+    if (!existingReply) retryPcm.current = null;
     try {
       const startedAt = performance.now();
       const response = speechTextFromMessage(existingReply || await onSend(prompt.trim(), abort.signal)).slice(0, 1600);
@@ -253,7 +266,8 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
       const textReadyMs = performance.now() - startedAt;
       setReplyStage('synthesizing');
       const cached = retryPcm.current;
-      const pcm = cached?.text === response ? cached.pcm : await synthesizeAvatarPcm(tts, character, response, language, abort.signal);
+      const pcm = cached?.text === response ? cached.pcm : await (await import('../../services/avatarCallAudio'))
+        .synthesizeAvatarPcm(tts, character, response, language, abort.signal);
       abort.signal.throwIfAborted();
       retryPcm.current = { text: response, pcm };
       setReplyStage('sending');
@@ -291,7 +305,8 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
   };
 
   const speech = useSpeechInput({
-    profile: stt ?? undefined, disabled: phase !== 'connected' || !videoReady || busy || !micEnabled, autoStop: true, language,
+    profile: stt ?? undefined, disabled: phase !== 'connected' || !videoReady || busy || !micEnabled || textInputOpen, autoStop: true, language,
+    takePreparedStream,
     getBaseText: () => '',
     onTranscript: setLiveTranscript,
     onLevel: (level) => recordAudioLevel('mic', level),
@@ -304,10 +319,10 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
   });
   const { cancelRecording, startRecording, isRecording, isTranscribing } = speech;
   useEffect(() => {
-    if (phase === 'connected' && videoReady && micEnabled && stt && !busy && !isRecording && !isTranscribing) {
+    if (phase === 'connected' && videoReady && micEnabled && stt && !textInputOpen && !busy && !isRecording && !isTranscribing) {
       void startRecording();
     }
-  }, [phase, videoReady, micEnabled, stt, busy, isRecording, isTranscribing, startRecording]);
+  }, [phase, videoReady, micEnabled, stt, textInputOpen, busy, isRecording, isTranscribing, startRecording]);
   useEffect(() => {
     if (phase !== 'connected' || !videoReady) cancelRecording();
   }, [phase, videoReady, cancelRecording]);
@@ -348,8 +363,13 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
         setMicPermissionPending(true);
         try {
           const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-          stream.getTracks().forEach((track) => track.stop());
-          if (mounted.current) setMicEnabled(true);
+          if (!mounted.current || phaseRef.current !== 'connecting') {
+            stream.getTracks().forEach((track) => track.stop());
+            return;
+          }
+          stream.getAudioTracks().forEach((track) => { track.enabled = false; });
+          preparedMicrophone.current = stream;
+          setMicEnabled(true);
         } catch {
           if (mounted.current) {
             setMicEnabled(false);
@@ -468,13 +488,15 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
   const connected = phase === 'connected';
   const preview = avatarCallPreview(character);
   const phaseLabel = phase === 'preview' ? '' : phase === 'connecting' ? micPermissionPending ? '等待麦克风授权' : '正在接通' : phase === 'ending' ? '正在挂断'
-    : phase === 'ended' ? '通话结束' : videoReady ? '已接通' : '等待角色画面';
+    : phase === 'ended' ? '' : videoReady ? '已接通' : '等待角色画面';
   const replyStatus = replyStage === 'thinking' ? '角色正在回应' : replyStage === 'synthesizing' ? '正在合成语音' : replyStage === 'playing' ? '角色正在说话' : '正在发送语音';
   const clock = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
   const notice = browserIssue || error || preflightError;
   const showTextInput = textInputOpen || !stt;
   const micStatus = !videoReady ? '等待画面' : busy ? replyStatus : speech.isTranscribing ? '正在转写'
-    : !stt ? '未配置语音识别' : !micEnabled ? '麦克风已关' : speech.isRecording ? '正在聆听' : '正在开启麦克风';
+    : !stt ? '未配置语音识别' : !micEnabled ? '麦克风已关' : textInputOpen ? '语音已暂停'
+      : speech.isRecording ? '正在聆听' : '正在开启麦克风';
+  const canSendText = !busy && Boolean(input.trim()) && Boolean(tts);
   const meterActive = busy ? replyStage === 'sending' || replyStage === 'playing' : micEnabled && isRecording;
   const meterLabel = busy ? '角色声音' : '麦克风输入';
   const meterSamples = meterActive && audioLevels?.source === (busy ? 'avatar' : 'mic') ? audioLevels.samples : emptyAudioLevels;
@@ -493,9 +515,9 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
 
         <Stack component="header" direction="row" sx={{ position: 'relative', zIndex: 1, alignItems: 'center', gap: 1.5,
           px: { xs: 2, sm: 3, lg: 5 }, pt: 'max(16px, env(safe-area-inset-top))', pb: { xs: 1, sm: 2 } }}>
-          <Tooltip title="返回单聊">
+          {phase !== 'ended' ? <Tooltip title="返回单聊">
             <span><IconButton aria-label="返回单聊" onClick={close} disabled={phase === 'ending'} sx={iconButtonSx}><ArrowBackIcon /></IconButton></span>
-          </Tooltip>
+          </Tooltip> : null}
           {connected ? (
             <Stack sx={{ flex: 1, minWidth: 0, gap: 0.125 }}>
               <Typography id="avatar-call-name" variant="body1" noWrap sx={{ fontWeight: 800 }}>{character.name}</Typography>
@@ -563,7 +585,10 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
               ) : phase === 'ended' ? (
                 <Stack sx={{ gap: 2, alignItems: 'center' }}>
                   <Typography sx={{ color: callColors.muted }}>{settlement}</Typography>
-                  <Button variant="contained" sx={primaryButtonSx} onClick={onClose}>返回单聊</Button>
+                  <Stack direction="row" spacing={1}>
+                    <Button variant="contained" sx={primaryButtonSx} onClick={onContinueChat}>继续聊天</Button>
+                    <Button onClick={onClose} sx={{ color: callColors.muted }}>返回单聊</Button>
+                  </Stack>
                 </Stack>
               ) : (
                 <Stack direction="row" sx={{ alignItems: 'center', gap: 1.5 }}>
@@ -596,19 +621,20 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
               <Box component="form" sx={{ display: 'flex', width: '100%', maxWidth: 465, gap: 1, alignItems: 'center' }}
                 onSubmit={(event) => {
                   event.preventDefault();
-                  if (!input.trim() || busy || isTranscribing) return;
+                  if (!canSendText || controller.current) return;
                   cancelRecording();
                   setLiveTranscript('');
+                  setInput('');
                   void speak(input);
                 }}>
-                <TextField disabled={!videoReady} size="small" fullWidth autoFocus={textInputOpen} aria-label="通话文字输入"
+                <TextField size="small" fullWidth autoFocus={textInputOpen} aria-label="通话文字输入"
                   placeholder="也可以输入文字" value={input} onChange={(event) => setInput(event.target.value)}
                   sx={{ '& .MuiOutlinedInput-root': { bgcolor: callColors.control, color: callColors.text, borderRadius: '12px',
                     minHeight: 44, '& fieldset': { borderColor: callColors.line }, '&:hover fieldset': { borderColor: callColors.muted },
                     '&.Mui-focused fieldset': { borderColor: callColors.accent },
                   }, '& input::placeholder': { color: callColors.muted, opacity: 1 } }} />
                 <IconButton type="submit" aria-label="发送" sx={{ ...iconButtonSx, width: 44, height: 44 }}
-                  disabled={!videoReady || busy || isTranscribing || !input.trim()}><SendRounded fontSize="small" /></IconButton>
+                  disabled={!canSendText}><SendRounded fontSize="small" /></IconButton>
               </Box>
             ) : null}
             {retryReply && !busy && videoReady ? <Button sx={{ color: callColors.accent }}
@@ -622,23 +648,37 @@ export default function AvatarCallPage({ chatId, character, profiles, language, 
                 <Typography variant="caption" sx={{ color: callColors.muted }}>{muted ? '已静音' : '声音'}</Typography>
               </Stack>
               <Stack sx={{ alignItems: 'center', gap: 0.625 }}>
-                <IconButton aria-label={micEnabled ? '关闭麦克风' : '开启麦克风'} aria-pressed={micEnabled} disabled={!videoReady || !stt}
+                <IconButton aria-label={micEnabled && !textInputOpen ? '关闭麦克风' : '开启麦克风'}
+                  aria-pressed={micEnabled && !textInputOpen} disabled={!videoReady || !stt}
                   onClick={() => {
+                    if (textInputOpen) {
+                      setTextInputOpen(false);
+                      setMicEnabled(true);
+                      return;
+                    }
                     if (micEnabled && !isTranscribing) {
+                      releasePreparedMicrophone();
                       cancelRecording();
                       setLiveTranscript('');
                     }
                     if (!busy) setAudioLevels(undefined);
                     setMicEnabled(!micEnabled);
                   }}
-                  sx={micEnabled ? { ...iconButtonSx, color: callColors.accentInk, bgcolor: callColors.accent, '&:hover': { bgcolor: '#f4eaff' } } : iconButtonSx}>
-                  {micEnabled ? <MicRounded /> : <MicOffRounded />}
+                  sx={micEnabled && !textInputOpen ? { ...iconButtonSx, color: callColors.accentInk, bgcolor: callColors.accent, '&:hover': { bgcolor: '#f4eaff' } } : iconButtonSx}>
+                  {micEnabled && !textInputOpen ? <MicRounded /> : <MicOffRounded />}
                 </IconButton>
                 <Typography variant="caption" aria-live="polite" sx={{ color: callColors.text, lineHeight: 1.25 }}>{micStatus}</Typography>
               </Stack>
               <Stack sx={{ alignItems: 'center', gap: 0.625 }}>
                 <IconButton aria-label={showTextInput ? '收起文字输入' : '展开文字输入'} aria-expanded={showTextInput}
-                  disabled={!stt} onClick={() => setTextInputOpen((open) => !open)} sx={iconButtonSx}><KeyboardRounded /></IconButton>
+                  disabled={!stt} onClick={() => {
+                    if (!textInputOpen) {
+                      releasePreparedMicrophone();
+                      cancelRecording();
+                      setLiveTranscript('');
+                    }
+                    setTextInputOpen(!textInputOpen);
+                  }} sx={iconButtonSx}><KeyboardRounded /></IconButton>
                 <Typography variant="caption" sx={{ color: callColors.muted }}>键盘</Typography>
               </Stack>
               <Stack sx={{ alignItems: 'center', gap: 0.625 }}>

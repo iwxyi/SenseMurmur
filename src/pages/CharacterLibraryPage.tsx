@@ -382,7 +382,7 @@ export default function CharacterLibraryPage() {
   const hasPrefetchedCharacters = useRef(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const groupPressTimerRef = useRef<number | null>(null);
-  const [snackbar, setSnackbar] = useState<{ open: boolean; message: string; severity: 'success' | 'error' }>({
+  const [snackbar, setSnackbar] = useState<{ open: boolean; message: string; severity: 'success' | 'error' | 'info' }>({
     open: false,
     message: '',
     severity: 'success',
@@ -811,9 +811,15 @@ export default function CharacterLibraryPage() {
     navigate(`/chats/${chat.id}?fromTab=1`);
   };
 
-  const handleStartCall = async (characterId: string) => {
+  const handleStartCall = async (character: AICharacter) => {
+    const disabledReason = !avatarCallProfile(character, aiProfiles) ? '请先设置通话模型'
+      : authMode !== 'cloud' || !isLoggedIn ? '请先登录生息' : '';
+    if (disabledReason) {
+      setSnackbar({ open: true, message: disabledReason, severity: 'info' });
+      return;
+    }
     try {
-      const chatId = await ensureCharacterDirectChat(characterId);
+      const chatId = await ensureCharacterDirectChat(character.id);
       navigate(`/chats/${chatId}?fromTab=1&call=1`);
     } catch (error) {
       setSnackbar({ open: true, message: error instanceof Error ? error.message : '无法打开通话', severity: 'error' });
@@ -1052,7 +1058,7 @@ export default function CharacterLibraryPage() {
               onLongPress: () => enterSelectionMode(char.id),
               onEdit: () => navigate(`/characters/${char.id}/edit`),
               onDelete: () => setDeleteId(char.id),
-              onStartCall: !selectionMode ? () => void handleStartCall(char.id) : undefined,
+              onStartCall: !selectionMode ? () => void handleStartCall(char) : undefined,
               callDisabled: authMode !== 'cloud' || !isLoggedIn || !avatarCallProfile(char, aiProfiles),
               onStartDirectChat: !selectionMode ? () => void handleStartDirectChat(char.id, char.name) : undefined,
               onClick: () => {

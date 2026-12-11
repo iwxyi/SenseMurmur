@@ -282,7 +282,7 @@ export default defineConfig(({ mode }) => {
           clientsClaim: false,
           skipWaiting: false,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
-          globIgnores: ['**/ffmpeg-core*', '**/typescript-*.js'],
+          globIgnores: ['**/ffmpeg-core*', '**/typescript-*.js', '**/AvatarCallPage-*.js', '**/AgoraRTC_N-production-*.js', '**/avatarCallAudio-*.js'],
           runtimeCaching: [
             {
               urlPattern: /\/assets\/ffmpeg-core-[^/]+\.(?:js|wasm)$/,

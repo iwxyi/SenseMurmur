@@ -29,6 +29,7 @@ import { prepareJellyComposer, type JellyComposerLaunch } from './jellySendMotio
 import { shouldUseRichMarkdown } from '../common/MarkdownText';
 
 export interface ChatInputHandle {
+  focus: () => void;
   insertText: (value: string) => void;
   insertMention: (character: AICharacter) => boolean;
 }
@@ -199,6 +200,7 @@ export default function ChatInput({ slashCommands, inputHandleRef, mentionCharac
   }, [inputFocused, onDraftActivity]);
 
   useImperativeHandle(inputHandleRef, () => ({
+    focus: () => textInputRef.current?.focus({ preventScroll: true }),
     insertText: (value) => {
       if (disabled || (effectiveDisabled && !composerState?.canDraft) || isSending) return;
       const input = textInputRef.current;

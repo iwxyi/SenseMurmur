@@ -224,7 +224,8 @@ export default function CharacterCard({ character, onEdit, onDelete, onStartDire
 
       <Menu anchorEl={anchorEl} open={Boolean(anchorEl)} onClose={handleMenuClose}>
         {onStartCall && !selectionMode ? (
-          <MenuItem disabled={callDisabled} onClick={() => handleMenuAction(onStartCall)}>{i18n.language.startsWith('zh') ? '通话' : 'Call'}</MenuItem>
+          <MenuItem aria-disabled={callDisabled} sx={{ '&[aria-disabled="true"]': { color: 'text.disabled', cursor: 'default' } }}
+            onClick={() => handleMenuAction(onStartCall)}>{i18n.language.startsWith('zh') ? '通话' : 'Call'}</MenuItem>
         ) : null}
         {onStartDirectChat && !selectionMode ? (
           <MenuItem onClick={() => handleMenuAction(onStartDirectChat)}>
