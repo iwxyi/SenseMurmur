@@ -126,13 +126,13 @@ export function resolveMessageBranchNodes(messages: Message[], options?: { inclu
     if (node.message.clientKey) aliases.set(node.message.clientKey, node.nodeId);
     if (node.message.serverId) aliases.set(node.message.serverId, node.nodeId);
   }
-  return nodes.map((node) => ({
-    ...node,
-    parentNodeId: node.parentNodeId ? aliases.get(node.parentNodeId) || node.parentNodeId : null,
-    rootNodeId: aliases.get(node.rootNodeId) || node.rootNodeId,
-    revisionRootId: aliases.get(node.revisionRootId) || node.revisionRootId,
-    revisionOfMessageId: node.revisionOfMessageId ? aliases.get(node.revisionOfMessageId) || node.revisionOfMessageId : null,
-  }));
+  for (const node of nodes) {
+    if (node.parentNodeId) node.parentNodeId = aliases.get(node.parentNodeId) || node.parentNodeId;
+    node.rootNodeId = aliases.get(node.rootNodeId) || node.rootNodeId;
+    node.revisionRootId = aliases.get(node.revisionRootId) || node.revisionRootId;
+    if (node.revisionOfMessageId) node.revisionOfMessageId = aliases.get(node.revisionOfMessageId) || node.revisionOfMessageId;
+  }
+  return nodes;
 }
 
 function nodeLookup(nodes: ResolvedBranchingNode[]) {
@@ -284,15 +284,18 @@ export function projectActiveBranchMessageViews(
       for (const nodeId of visited) excluded.add(nodeId);
     }
   }
-  let expanded = true;
-  while (expanded) {
-    expanded = false;
+  if (excluded.size) {
+    const childrenByParent = new Map<string, string[]>();
     for (const node of nodes) {
-      if (!pathIds.has(node.nodeId) && !excluded.has(node.nodeId)
-        && node.parentNodeId && excluded.has(node.parentNodeId)) {
-        excluded.add(node.nodeId);
-        expanded = true;
-      }
+      if (!node.parentNodeId || pathIds.has(node.nodeId) || excluded.has(node.nodeId)) continue;
+      const children = childrenByParent.get(node.parentNodeId) || [];
+      children.push(node.nodeId);
+      childrenByParent.set(node.parentNodeId, children);
+    }
+    // A Set iterator also visits newly inserted nodes. This reaches every
+    // descendant once, independent of message order, and terminates on cycles.
+    for (const parentId of excluded) {
+      for (const childId of childrenByParent.get(parentId) || []) excluded.add(childId);
     }
   }
   const oldestPathNode = path.at(-1);

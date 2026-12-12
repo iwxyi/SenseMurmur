@@ -1338,22 +1338,28 @@ export default function ChatDetailPage() {
     [sessionInfoCards]
   );
   const stableBranchProjectionRef = useRef<{ key: string; messages: Message[] } | null>(null);
+  const branchChatId = chat?.id;
+  const branchMode = chat?.mode;
+  const branchSessionKind = chat?.sessionKind;
+  const branchState = chat?.messageBranchState;
   const { mergedMessages: currentChatAllMessages, loadedBranchMessages, currentMessages: currentChatMessages } = useMemo(() => {
     if (!id) return { mergedMessages: EMPTY_MESSAGES, loadedBranchMessages: EMPTY_MESSAGES, currentMessages: EMPTY_MESSAGES };
-    const branchName = chat?.messageBranchState?.activeBranchName || 'main';
-    const head = chat?.messageBranchState?.refs?.[branchName]?.headNodeId
-      || chat?.messageBranchState?.activeLeafNodeId || '';
+    const branchChat = branchChatId
+      ? { id: branchChatId, mode: branchMode, sessionKind: branchSessionKind, messageBranchState: branchState }
+      : null;
+    const branchName = branchState?.activeBranchName || 'main';
+    const head = branchState?.refs?.[branchName]?.headNodeId || branchState?.activeLeafNodeId || '';
     const branchKey = `${id}:${branchName}:${head}`;
     const result = projectChatMessageViews({
-      chatId: id, chat, activeMessages: messages, cachedWindow: rawCurrentMessageWindow,
+      chatId: id, chat: branchChat, activeMessages: messages, cachedWindow: rawCurrentMessageWindow,
       fallbackMessages: stableBranchProjectionRef.current?.key === branchKey
         ? stableBranchProjectionRef.current.messages : undefined,
     });
-    if (isMessageBranchingEnabled(chat) && result.currentMessages.length > 0) {
+    if (isMessageBranchingEnabled(branchChat) && result.currentMessages.length > 0) {
       stableBranchProjectionRef.current = { key: branchKey, messages: result.currentMessages };
     }
     return result;
-  }, [chat, rawCurrentMessageWindow, id, messages]);
+  }, [branchChatId, branchMode, branchSessionKind, branchState, rawCurrentMessageWindow, id, messages]);
   const teamMedia = useMemo(() => {
     if (!id) return EMPTY_MESSAGES;
     const candidates = pendingAgentTeamMediaMessages(id, [

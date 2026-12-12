@@ -27,6 +27,7 @@ vi.mock('../services/api', () => ({
     getMessages: getMessagesMock,
     createMessage: vi.fn(),
     deleteMessage: vi.fn(),
+    updateSettings: vi.fn().mockResolvedValue({}),
   },
 }));
 

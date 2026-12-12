@@ -190,16 +190,11 @@ function messageSpeakerText(message: Pick<Message, 'senderName' | 'metadata'>) {
   return [message.senderName, storyMetadataSpeakerText(message.metadata)].filter(Boolean).join('\n');
 }
 
-function scoreText(text: string, query: string, keywords: string[]) {
-  const source = normalizeText(text);
-  const target = normalizeText(query);
+function scoreText(source: string, target: string, keywords: string[]) {
   let score = 0;
   if (target && source.includes(target)) score += 80 + Math.min(target.length, 40);
   keywords.forEach((keyword) => {
-    if (!keyword) return;
-    const normalizedKeyword = normalizeText(keyword);
-    if (!normalizedKeyword) return;
-    if (source.includes(normalizedKeyword)) score += Math.min(28, 6 + normalizedKeyword.length * 2);
+    if (source.includes(keyword)) score += Math.min(28, 6 + keyword.length * 2);
   });
   return score;
 }
@@ -221,11 +216,14 @@ export function searchLocalChatRecords(params: {
   const offset = Math.max(Math.floor(params.offset || 0), 0);
   const sortBy = params.sortBy || 'relevance';
   const keywords = tokenizeChatRecordQuery(query);
+  const normalizedQuery = normalizeText(query);
+  const normalizedKeywords = keywords.map(normalizeText).filter(Boolean);
   const speakerAliases = buildSpeakerAliases({
     speakerQuery: params.speakerQuery,
     speakerCandidates: params.speakerCandidates,
   });
   const dateRange = inferChatRecordDateRange(query, params.now);
+  const speakerTarget = normalizeText(params.speakerQuery || query);
   const matches: ChatRecordSearchMatch[] = [];
   params.chats.forEach((chat) => {
     if (chat.deletedAt) return;
@@ -233,22 +231,41 @@ export function searchLocalChatRecords(params: {
     const messages = (params.messagesByChatId[chat.id] || [])
       .filter((message) => !message.isDeleted)
       .sort((left, right) => (left.timestamp || 0) - (right.timestamp || 0));
-    const chatScore = scoreText(`${chat.name}\n${chat.topic || ''}\n${chat.worldState?.recentEvent || ''}`, query, keywords);
+    const chatScore = scoreText(normalizeText(`${chat.name}\n${chat.topic || ''}\n${chat.worldState?.recentEvent || ''}`), normalizedQuery, normalizedKeywords);
+    const windowTexts = new Map<number, { text: string; normalized: string }>();
+    const getSearchText = (index: number) => {
+      const cached = windowTexts.get(index);
+      if (cached) return cached;
+      const text = messageSearchText(messages[index]);
+      const entry = { text, normalized: normalizeText(text) };
+      windowTexts.set(index, entry);
+      return entry;
+    };
     messages.forEach((message, index) => {
       if (dateRange && message.timestamp && (message.timestamp < dateRange.from! || message.timestamp > dateRange.to!)) return;
+      let speakerScore = 0;
       if (speakerAliases.length) {
         const speakerText = normalizeActorAlias(messageSpeakerText(message));
         if (!speakerAliases.some((alias) => speakerText.includes(alias))) return;
+        speakerScore = scoreText(speakerText, speakerTarget, speakerAliases);
       }
-      const searchableMessageText = messageSearchText(message);
-      const sameMessageScore = scoreText(searchableMessageText, query, keywords);
-      const contextMessages = messages.slice(Math.max(0, index - 2), Math.min(messages.length, index + 3));
-      const contextText = contextMessages.map((item) => messageSearchText(item)).join('\n');
-      const contextScore = scoreText(contextText, query, keywords);
-      const speakerScore = speakerAliases.length ? scoreText(messageSpeakerText(message), params.speakerQuery || query, speakerAliases) : 0;
+      const contextStart = Math.max(0, index - 2);
+      const contextEnd = Math.min(messages.length, index + 3);
+      for (const neighbor of windowTexts.keys()) {
+        if (neighbor >= contextStart) break;
+        windowTexts.delete(neighbor);
+      }
+      // The old context joins messages with a newline and strips whitespace
+      // when scoring. A match may still span two neighboring messages.
+      let normalizedContext = '';
+      for (let neighbor = contextStart; neighbor < contextEnd; neighbor++) normalizedContext += getSearchText(neighbor).normalized;
+      const current = getSearchText(index);
+      const sameMessageScore = scoreText(current.normalized, normalizedQuery, normalizedKeywords);
+      const contextScore = scoreText(normalizedContext, normalizedQuery, normalizedKeywords);
       const adjustedScore = sameMessageScore * 2 + Math.max(0, contextScore - sameMessageScore) + chatScore * 0.35 + speakerScore * 3;
       if (adjustedScore <= 0) return;
-      const matchedKeywords = keywords.filter((keyword) => normalizeText(contextText).includes(normalizeText(keyword))).slice(0, 8);
+      const matchedKeywords = keywords.filter((keyword) => normalizedContext.includes(normalizeText(keyword))).slice(0, 8);
+      const contextText = Array.from(windowTexts.values(), ({ text }) => text).join('\n');
       matches.push({
         chatId: chat.id,
         chatName: chat.name,
@@ -258,7 +275,7 @@ export function searchLocalChatRecords(params: {
         messageId: message.id,
         timestamp: message.timestamp,
         senderName: message.senderName,
-        snippet: snippetAround(contextText, matchedKeywords.length ? matchedKeywords : keywords) || snippetAround(searchableMessageText, keywords),
+        snippet: snippetAround(contextText, matchedKeywords.length ? matchedKeywords : keywords) || snippetAround(current.text, keywords),
         matchedKeywords,
         score: adjustedScore,
         source: 'local',

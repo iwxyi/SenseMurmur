@@ -89,29 +89,45 @@ function hasMatchingNeighbor(params: {
   );
 }
 
-function removeHydratedCacheDuplicates(cachedMessages: Message[], activeMessages: Message[]) {
+function removeHydratedCacheDuplicates(cachedMessages: Message[], activeMessages: Message[], activeIdentityKeys: Set<string>) {
   if (!activeMessages.length || !cachedMessages.length) return cachedMessages;
 
-  const activeBySignature = new Map<string, number[]>();
+  const activeBySignature = new Map<string, {
+    identityKeys: Set<string>;
+    branchIdentityKeys: Set<string>;
+    legacyIndexes: number[];
+  }>();
   activeMessages.forEach((message, index) => {
     if (message.isStreaming) return;
     const signature = buildSemanticMessageSignature(message);
     if (!signature) return;
-    const indexes = activeBySignature.get(signature) || [];
-    indexes.push(index);
-    activeBySignature.set(signature, indexes);
+    const matches = activeBySignature.get(signature) || {
+      identityKeys: new Set<string>(), branchIdentityKeys: new Set<string>(), legacyIndexes: [],
+    };
+    for (const key of buildMessageIdentityKeys(message)) {
+      matches.identityKeys.add(key);
+      if (message.metadata?.branching) matches.branchIdentityKeys.add(key);
+    }
+    if (!message.metadata?.branching) matches.legacyIndexes.push(index);
+    activeBySignature.set(signature, matches);
   });
 
   return cachedMessages.filter((message, cachedIndex) => {
     if (message.isStreaming) return true;
+    // Most retained branch nodes are outside the active window. Skip content
+    // normalization for those nodes since identity cannot match anyway.
+    if (message.metadata?.branching && !sharesIdentityWithAnyActiveMessage(message, activeIdentityKeys)) return true;
     const signature = buildSemanticMessageSignature(message);
     if (!signature) return true;
-    const activeIndexes = activeBySignature.get(signature) || [];
-    return !activeIndexes.some((activeIndex) => {
+    const matches = activeBySignature.get(signature);
+    if (!matches) return true;
+    // Text similarity is a legacy hydration aid. Branch nodes also require
+    // a shared identity, even when many active messages have the same text.
+    const identities = message.metadata?.branching ? matches.identityKeys : matches.branchIdentityKeys;
+    if (identities.size && sharesIdentityWithAnyActiveMessage(message, identities)) return false;
+    if (message.metadata?.branching) return true;
+    return !matches.legacyIndexes.some((activeIndex) => {
       const activeMessage = activeMessages[activeIndex];
-      // Text similarity is a legacy hydration aid, not branch identity.
-      // Distinct graph nodes must survive even if their reply text is equal.
-      if (message.metadata?.branching || activeMessage.metadata?.branching) return messagesShareIdentity(message, activeMessage);
       return activeMessage.timestamp === message.timestamp || hasMatchingNeighbor({
         cachedMessages,
         activeMessages,
@@ -161,8 +177,8 @@ export function projectMergedChatMessages(params: {
 }) {
   const byId = new Map<string, Message>();
   const identityIndex = new Map<string, string>();
-  const indexMessage = (identity: string, message: Message) => {
-    for (const key of buildMessageIdentityKeys(message)) identityIndex.set(key, identity);
+  const indexMessage = (identity: string, keys: string[]) => {
+    for (const key of keys) identityIndex.set(key, identity);
   };
   const activeMessages = params.activeMessages.filter((message) => message.chatId === params.chatId);
   const cachedWindowLimit = params.cachedWindow?.activeLimit && params.cachedWindow.activeLimit > 0
@@ -179,6 +195,7 @@ export function projectMergedChatMessages(params: {
       ? cachedWindowMessages
       : cachedWindowMessages.filter((message) => sharesIdentityWithAnyActiveMessage(message, activeIdentityKeys)),
     activeMessages,
+    activeIdentityKeys,
   );
   const candidates = [
     ...cachedMessages,
@@ -186,15 +203,18 @@ export function projectMergedChatMessages(params: {
   ];
 
   for (const message of candidates) {
-    const identity = buildMessageIdentityKeys(message)
-      .map((key) => identityIndex.get(key))
-      .find((candidate): candidate is string => Boolean(candidate)) || null;
+    const keys = buildMessageIdentityKeys(message);
+    let identity: string | undefined;
+    for (const key of keys) {
+      identity = identityIndex.get(key);
+      if (identity) break;
+    }
     const existing = identity ? byId.get(identity) || null : null;
 
     if (!existing || !identity) {
       const nextIdentity = getMessageRenderIdentity(message);
       byId.set(nextIdentity, message);
-      indexMessage(nextIdentity, message);
+      indexMessage(nextIdentity, keys);
       continue;
     }
 
@@ -202,7 +222,7 @@ export function projectMergedChatMessages(params: {
     const nextIdentity = getMessageRenderIdentity(merged);
     if (nextIdentity !== identity) byId.delete(identity);
     byId.set(nextIdentity, merged);
-    indexMessage(nextIdentity, merged);
+    indexMessage(nextIdentity, buildMessageIdentityKeys(merged));
   }
 
   return Array.from(byId.values()).sort(compareByTimeline);

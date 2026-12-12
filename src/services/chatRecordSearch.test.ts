@@ -61,6 +61,22 @@ function message(id: string, text: string, timestamp: number): Message {
 }
 
 describe('chatRecordSearch', () => {
+  it('matches a phrase split across adjacent messages and keeps both originals in the snippet', () => {
+    const result = searchLocalChatRecords({
+      chats: [storyChat()],
+      query: '独特关键词',
+      messagesByChatId: {
+        'story-chat-1': [
+          message('left', '前文 独特', 1),
+          message('right', '关键词 后文', 2),
+        ],
+      },
+    });
+    expect(result.totalCount).toBe(2);
+    expect(result.matches[0]?.matchedKeywords).toContain('独特关键词');
+    expect(result.matches[0]?.snippet).toContain('独特 关键词');
+  });
+
   it('matches story room narrative blocks across nearby messages', () => {
     const now = new Date();
     now.setHours(12, 0, 0, 0);

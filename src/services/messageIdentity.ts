@@ -7,21 +7,25 @@ export function isLocalOnlyMessageId(id: string | undefined | null) {
 }
 
 export function buildMessageIdentityKeys(message: MessageIdentityLike) {
-  const keys = new Set<string>();
+  const keys: string[] = [];
   const storyChoiceSelection = message.metadata?.storyChoiceSelection;
   if (storyChoiceSelection) {
     const sourceMessageId = storyChoiceSelection.sourceMessageId || 'unknown-source';
     const choiceEpoch = storyChoiceSelection.choiceEpoch || 'unknown-epoch';
     const choiceKey = storyChoiceSelection.branchId || storyChoiceSelection.label || storyChoiceSelection.prompt || '';
-    if (choiceKey) keys.add(`story-choice:${sourceMessageId}:${choiceEpoch}:${choiceKey}`);
+    if (choiceKey) keys.push(`story-choice:${sourceMessageId}:${choiceEpoch}:${choiceKey}`);
   }
-  if (message.clientKey) keys.add(`client:${message.clientKey}`);
+  if (message.clientKey) keys.push(`client:${message.clientKey}`);
+  const serverIdFromMessageId = message.id && !isLocalOnlyMessageId(message.id) ? message.id : undefined;
   if (message.id) {
-    keys.add(`id:${message.id}`);
-    if (!isLocalOnlyMessageId(message.id)) keys.add(`server:${message.id}`);
+    keys.push(`id:${message.id}`);
+    if (serverIdFromMessageId) keys.push(`server:${serverIdFromMessageId}`);
   }
-  if (message.serverId) keys.add(`server:${message.serverId}`);
-  return Array.from(keys);
+  if (message.serverId) {
+    const serverKey = `server:${message.serverId}`;
+    if (keys.at(-1) !== serverKey) keys.push(serverKey);
+  }
+  return keys;
 }
 
 export function messagesShareIdentity(left: MessageIdentityLike, right: MessageIdentityLike) {

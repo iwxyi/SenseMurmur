@@ -23,13 +23,7 @@ import { clearPaneScrollPositions, useDetailCollapsedState } from './components/
 import DevUpdatePrompt from './components/common/DevUpdatePrompt';
 import PwaUpdatePrompt from './components/common/PwaUpdatePrompt';
 import MultimediaPermissionDialog from './components/common/MultimediaPermissionDialog';
-import {
-  hasPendingGuestImportForUser,
-  importGuestDataToCurrentAccount,
-  markGuestImportSnapshotDismissed,
-  readGuestImportSnapshot,
-  type GuestImportSnapshot,
-} from './services/guestDataImport';
+import type { GuestImportSnapshot } from './services/guestDataImport';
 import { isCloudSyncEnabled } from './services/cloudSyncPreference';
 import { useChatStore } from './stores/useChatStore';
 import { useCharacterStore } from './stores/useCharacterStore';
@@ -445,22 +439,32 @@ function GuestImportPrompt() {
   const authMode = useAuthStore((s) => s.authMode);
   const isLoggedIn = useAuthStore((s) => s.isLoggedIn);
   const userId = useAuthStore((s) => s.user?.id || null);
-  const [snapshot, setSnapshot] = useState<GuestImportSnapshot | null>(null);
+  const [pendingImport, setPendingImport] = useState<{
+    userId: string;
+    snapshot: GuestImportSnapshot;
+    service: typeof import('./services/guestDataImport');
+  } | null>(null);
   const [busy, setBusy] = useState(false);
+  const currentImport = isLoggedIn && authMode === 'cloud' && pendingImport?.userId === userId ? pendingImport : null;
 
   useEffect(() => {
     let cancelled = false;
     if (!isLoggedIn || authMode !== 'cloud' || !userId) {
       void Promise.resolve().then(() => {
-        if (!cancelled) setSnapshot(null);
+        if (!cancelled) setPendingImport(null);
       });
       return () => {
         cancelled = true;
       };
     }
-    void readGuestImportSnapshot().then((nextSnapshot) => {
+    void import('./services/guestDataImport').then(async (service) => {
       if (cancelled) return;
-      setSnapshot(hasPendingGuestImportForUser(userId, nextSnapshot) ? nextSnapshot : null);
+      const snapshot = await service.readGuestImportSnapshot();
+      if (!cancelled) {
+        setPendingImport(service.hasPendingGuestImportForUser(userId, snapshot) ? { userId, snapshot, service } : null);
+      }
+    }).catch((error: unknown) => {
+      if (!cancelled) console.error('Failed to check guest data for import', error instanceof Error ? error.name : 'UnknownError');
     });
     return () => {
       cancelled = true;
@@ -468,16 +472,16 @@ function GuestImportPrompt() {
   }, [authMode, isLoggedIn, userId]);
 
   const closeAndRefresh = () => {
-    if (userId && snapshot) markGuestImportSnapshotDismissed(userId, snapshot);
-    setSnapshot(null);
+    if (currentImport) currentImport.service.markGuestImportSnapshotDismissed(currentImport.userId, currentImport.snapshot);
+    setPendingImport(null);
     startPostImportCloudRefresh();
   };
 
   const handleImport = async () => {
-    if (!snapshot) return;
+    if (!currentImport) return;
     setBusy(true);
     try {
-      await importGuestDataToCurrentAccount(snapshot);
+      await currentImport.service.importGuestDataToCurrentAccount(currentImport.snapshot);
       closeAndRefresh();
     } finally {
       setBusy(false);
@@ -485,7 +489,7 @@ function GuestImportPrompt() {
   };
 
   return (
-    <Dialog open={Boolean(snapshot)} maxWidth="xs" fullWidth>
+    <Dialog open={Boolean(currentImport)} maxWidth="xs" fullWidth>
       <DialogTitle>导入未登录数据</DialogTitle>
       <DialogContent>
         <Typography variant="body2" color="text.secondary">
