@@ -40,14 +40,16 @@ export async function commitGeneratedMessageTurn(params: {
   shouldContinue?: () => boolean;
 }) {
   const directReplyToUserMessageId = params.streamingMessage?.metadata?.directReplyToUserMessageId;
+  const avatarCall = params.streamingMessage?.metadata?.avatarCall;
   const segments = splitGeneratedRoundMessage(params.message).map((segment) => directReplyToUserMessageId
-    ? { ...segment, metadata: { ...segment.metadata, directReplyToUserMessageId } }
+    ? { ...segment, metadata: { ...segment.metadata, directReplyToUserMessageId, ...(avatarCall ? { avatarCall } : {}) } }
     : segment);
   let workingChat = params.chat;
   let workingCharacters = params.characters;
   let workingMessages = [...params.currentMessages];
   const results: SessionCommitPipelineResult[] = [];
-  const animateLocalReveal = useSettingsStore.getState().enableStreamingDisplayAnimation;
+  // Call subtitles are revealed by the player. Waiting for the chat bubble here delays speech.
+  const animateLocalReveal = !avatarCall && useSettingsStore.getState().enableStreamingDisplayAnimation;
   const turnIdentitySalt = `turn:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 10)}`;
 
   for (let index = 0; index < segments.length; index += 1) {

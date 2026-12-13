@@ -67,9 +67,9 @@ export function canAttemptOnlineSync() {
   return !shouldSkipCloudSync() && (typeof navigator === 'undefined' || navigator.onLine);
 }
 
-export type SyncErrorKind = 'auth' | 'network' | 'server_unavailable' | 'conflict_ignored' | 'ownership_conflict' | 'validation' | 'unknown';
+export type SyncErrorKind = 'auth' | 'network' | 'server_unavailable' | 'conflict_ignored' | 'ownership_wait' | 'ownership_conflict' | 'validation' | 'unknown';
 
-const SYNC_ERROR_KINDS: SyncErrorKind[] = ['auth', 'network', 'server_unavailable', 'conflict_ignored', 'ownership_conflict', 'validation'];
+const SYNC_ERROR_KINDS: SyncErrorKind[] = ['auth', 'network', 'server_unavailable', 'conflict_ignored', 'ownership_wait', 'ownership_conflict', 'validation'];
 
 export interface SyncErrorClassification {
   kind: SyncErrorKind;
@@ -80,7 +80,7 @@ export interface SyncErrorClassification {
 
 function syncErrorFlags(kind: SyncErrorKind) {
   return {
-    retryable: kind === 'network' || kind === 'server_unavailable',
+    retryable: kind === 'network' || kind === 'server_unavailable' || kind === 'ownership_wait',
     terminal: kind === 'validation' || kind === 'conflict_ignored' || kind === 'ownership_conflict',
   };
 }
@@ -102,7 +102,10 @@ export function classifySyncError(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
   const code = typeof (error as { code?: unknown })?.code === 'string' ? String((error as { code: string }).code) : '';
   const status = typeof (error as { status?: unknown })?.status === 'number' ? (error as { status: number }).status : null;
-  if (/^CHAT_EXECUTION_(?:LEASE_LOST|OWNED)$/.test(code)) {
+  if (code === 'CHAT_EXECUTION_OWNED') {
+    return `ownership_wait: ${message}`;
+  }
+  if (code === 'CHAT_EXECUTION_LEASE_LOST') {
     return `ownership_conflict: ${message}`;
   }
   if (/BRANCH_PARENT_NOT_FOUND|CHAT_CREATE_PENDING|SYNC_OPERATION_IN_PROGRESS/i.test(code) || /分支父节点尚未同步|同步操作正在处理|对应会话尚未完成云端创建/i.test(message)) {
@@ -339,15 +342,21 @@ export async function runPendingOperationQueue<T extends { id: string; status: '
   } satisfies PendingOperationQueueResult<T, TResult>;
 }
 
-export function recoverInterruptedOperations<T extends { status: 'pending' | 'syncing' | 'failed'; lastError?: string; lockedAt?: number }>(queue: T[] = []) {
-  return queue.map((item) => item.status === 'syncing'
-    ? {
+export function recoverInterruptedOperations<T extends { status: 'pending' | 'syncing' | 'failed'; lastError?: string; lockedAt?: number; executionFence?: unknown }>(queue: T[] = []) {
+  return queue.map((item) => {
+    // Older clients stored both lease errors under ownership_conflict. The
+    // server uses these messages only when a write has no lease of its own.
+    const previousWait = item.lastError?.match(/^ownership_conflict: (当前会话由另一设备运行，(?:消息|状态)未提交)$/);
+    if (item.status === 'failed' && !item.executionFence && previousWait) {
+      return { ...item, status: 'pending' as const, lastError: `ownership_wait: ${previousWait[1]}`, retryAt: 0, lockedAt: 0 };
+    }
+    return item.status === 'syncing' ? {
       ...item,
       status: 'pending' as const,
       lastError: item.lastError || 'network: 上次同步中断，已重新排队',
       lockedAt: 0,
-    }
-    : item);
+    } : item;
+  });
 }
 
 export function retryFailedOperations<T extends { status: 'pending' | 'syncing' | 'failed'; lastError?: string; retryAt?: number; lockedAt?: number }>(queue: T[] = [], options: { includeTerminal?: boolean; includeTerminalWhen?: (lastError: string) => boolean } = {}) {

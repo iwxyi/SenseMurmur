@@ -252,7 +252,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
     setVoiceUrl(null);
     setVoicePlaybackToggle(null);
   };
-  const voiceBar = voiceUrl ? <VoicePlaybackBar src={voiceUrl} estimatedDurationMs={1500} autoPlay={autoPlayVoiceRef.current} onAutoPlayStarted={() => { autoPlayVoiceRef.current = false; }} onToggleReady={handleVoicePlaybackToggleReady} onPlaybackError={handleVoicePlaybackError} /> : null;
+  const voiceBar = voiceUrl ? <VoicePlaybackBar src={voiceUrl} characterId={message.type === 'ai' ? message.senderId : undefined} estimatedDurationMs={1500} autoPlay={autoPlayVoiceRef.current} onAutoPlayStarted={() => { autoPlayVoiceRef.current = false; }} onToggleReady={handleVoicePlaybackToggleReady} onPlaybackError={handleVoicePlaybackError} /> : null;
   const voiceGeneratingIndicator = voiceGenerationStage ? (
     <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', width: 'fit-content', px: 1, py: 0.55, borderRadius: 2, bgcolor: 'action.hover' }}>
       <CircularProgress size={14} />

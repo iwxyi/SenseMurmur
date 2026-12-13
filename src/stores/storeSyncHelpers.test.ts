@@ -24,6 +24,33 @@ describe('storeSyncHelpers', () => {
     const failed = [{ id: 'stale-write', status: 'failed' as const, lastError: classified }];
     expect(helpers.retryFailedOperations(failed, { includeTerminal: false })).toBe(failed);
   });
+  it('automatically retries a write rejected while another task owns the conversation', async () => {
+    const rejected = Object.assign(new Error('当前会话由另一设备运行，消息未提交'), { status: 409, code: 'CHAT_EXECUTION_OWNED' });
+    const operation = { id: 'call-record', status: 'pending' as const, attemptCount: 0 };
+    const onFailure = vi.fn();
+    await helpers.runDueOperation({
+      getOperations: () => [operation], canRun: () => true, now: () => 100,
+      retryDelays: [1000, 3000], isTerminalError: helpers.isTerminalSyncError,
+      markSyncing: vi.fn(), execute: vi.fn().mockRejectedValue(rejected), onSuccess: vi.fn(), onFailure,
+    });
+    expect(onFailure).toHaveBeenCalledWith(operation, rejected, expect.objectContaining({
+      status: 'pending', retryAt: 3100,
+      retryOperation: expect.objectContaining({ id: 'call-record', attemptCount: 1 }),
+    }));
+    expect(helpers.parseSyncErrorClassification(helpers.classifySyncError(rejected)))
+      .toMatchObject({ kind: 'ownership_wait', terminal: false, retryable: true });
+  });
+
+  it('recovers older unfenced writes without reopening writes from an expired lease', () => {
+    const previous = { status: 'failed' as const, retryAt: 1200, lastError: 'ownership_conflict: 当前会话由另一设备运行，消息未提交' };
+    const fenced = { ...previous, executionFence: { ownerId: 'old', generation: 1 } };
+    const lost = { ...previous, lastError: 'ownership_conflict: 会话运行权已变化，旧设备的结果未提交' };
+    expect(helpers.recoverInterruptedOperations([previous, fenced, lost])).toEqual([
+      { status: 'pending', retryAt: 0, lockedAt: 0, lastError: 'ownership_wait: 当前会话由另一设备运行，消息未提交' },
+      fenced,
+      lost,
+    ]);
+  });
   it('allows an explicit recovery retry for released chat ownership conflicts', () => {
     const failed = [{ id: 'ownership', status: 'failed' as const, attemptCount: 1,
       lastError: 'ownership_conflict: 当前会话由另一设备运行，消息未提交' }];

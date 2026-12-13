@@ -93,7 +93,10 @@ export function shouldUploadSettingsDuringBootstrap(settings: ReturnType<typeof 
   return stableJson(buildSettingsPayload(settings)) !== stableJson(buildSettingsPayload(DEFAULT_SETTINGS));
 }
 
-export async function captureLocalCloudBootstrapSnapshot(signal = getWorkspaceSignal()): Promise<LocalCloudBootstrapSnapshot> {
+export async function captureLocalCloudBootstrapSnapshot(
+  signal = getWorkspaceSignal(),
+  options?: { pendingAccountSettingsOnly?: boolean },
+): Promise<LocalCloudBootstrapSnapshot> {
   assertWorkspaceActive(signal);
   await ensureLocalStoresHydrated();
   assertWorkspaceActive(signal);
@@ -105,7 +108,11 @@ export async function captureLocalCloudBootstrapSnapshot(signal = getWorkspaceSi
     characters: cloneJson(characterState.characters || []),
     chats: cloneJson(chatState.chats || []),
     messageWindowsByChatId: cloneJson(messageState.messageWindowsByChatId || {}),
-    settingsShouldUpload: shouldUploadSettingsDuringBootstrap(settingsState),
+    // After login, the account cache can contain defaults or an old cloud snapshot.
+    // Only unsent edits are authoritative when preparing that account for sync.
+    settingsShouldUpload: options?.pendingAccountSettingsOnly
+      ? settingsState.settingsDirty
+      : shouldUploadSettingsDuringBootstrap(settingsState),
     pendingCharacterOperations: cloneJson(characterState.getPendingOperations?.() || characterState.pendingOperations || []),
     pendingChatOperations: cloneJson(chatState.getPendingOperations?.() || chatState.pendingOperations || []),
     pendingMessageOperations: cloneJson(messageState.pendingOperations || []),

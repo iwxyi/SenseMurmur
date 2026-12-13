@@ -78,7 +78,7 @@ function createLocalMessage(msgData: Omit<Message, 'id' | 'timestamp' | 'isDelet
     ...msgData,
     metadata: compactMessageMetadata(msgData.metadata, { dropContextText: true }),
     id,
-    clientKey: id,
+    clientKey: msgData.clientKey || id,
     timestamp,
     isDeleted: false,
     isOptimistic: true,
@@ -427,7 +427,8 @@ interface PendingMessageOperation {
   lockedAt?: number;
 }
 
-type MessageLoadOptions = { append?: boolean; before?: number; after?: number; aroundTimestamp?: number; limit?: number; resetWindow?: boolean };
+type MessageLoadOptions = { append?: boolean; before?: number; after?: number; aroundTimestamp?: number; limit?: number; resetWindow?: boolean; forceRevalidate?: boolean };
+type MessageWindowOpenOptions = { limit?: number; revalidate?: boolean | 'always'; aroundTimestamp?: number; resetWindow?: boolean };
 
 type CloudMessageFetchStrategy =
   | { kind: 'window-snapshot'; reason: 'initial_or_revalidate' }
@@ -909,7 +910,7 @@ interface MessageStore {
   hasMoreNewer: boolean;
 
   hydrateMessagesFromCache: (chatId: string, options?: { limit?: number }) => Promise<void>;
-  openChatWindow: (chatId: string, options?: { limit?: number; revalidate?: boolean; aroundTimestamp?: number; resetWindow?: boolean }) => Promise<void>;
+  openChatWindow: (chatId: string, options?: MessageWindowOpenOptions) => Promise<void>;
   closeChatWindow: (chatId: string, options?: { clearActiveOnly?: boolean }) => void;
   prefetchMessages: (chatId: string, options?: { limit?: number }) => Promise<void>;
   hasMessageWindow: (chatId: string) => boolean;
@@ -1148,7 +1149,7 @@ export const useMessageStore = create<MessageStore>()(
         return ensureMessageStoreHydrated().then(applyCachedWindow);
       },
 
-      openChatWindow: async (chatId: string, options?: { limit?: number; revalidate?: boolean; aroundTimestamp?: number; resetWindow?: boolean }) => {
+      openChatWindow: async (chatId, options) => {
         await ensureMessageStoreHydrated();
         if (!shouldSkipCloudSync()) messageSyncScheduler.schedule(flushPendingOperations, 100);
         if (options?.aroundTimestamp !== undefined) {
@@ -1196,7 +1197,8 @@ export const useMessageStore = create<MessageStore>()(
           return;
         }
         const hydratedWindow = get().messageWindowsByChatId[chatId];
-        const shouldRevalidate = shouldRevalidateMessageWindow(currentWindow?.lastSyncedAt, options?.revalidate ?? true);
+        const forceRevalidate = options?.revalidate === 'always';
+        const shouldRevalidate = forceRevalidate || shouldRevalidateMessageWindow(currentWindow?.lastSyncedAt, options?.revalidate !== false);
         const shouldRefreshCompactedNarrative = hasCompactedNarrativeWindow(hydratedWindow);
         logMessageWindowDebug('hydrated', {
           chatId,
@@ -1212,7 +1214,7 @@ export const useMessageStore = create<MessageStore>()(
           return;
         }
         if (shouldRevalidate || shouldPrimePartialCloudWindow || shouldRefreshCompactedNarrative) {
-          void get().loadMessages(chatId, { limit, resetWindow: shouldRefreshCompactedNarrative });
+          void get().loadMessages(chatId, { limit, resetWindow: shouldRefreshCompactedNarrative, forceRevalidate });
         }
       },
 
@@ -1281,10 +1283,9 @@ export const useMessageStore = create<MessageStore>()(
           const fetchStrategy = selectCloudMessageFetchStrategy(options, currentWindowBeforeFetch);
           const canUseWindowSnapshot = fetchStrategy.kind === 'window-snapshot';
           const canProbeWindow = canUseWindowSnapshot && Boolean(currentWindowBeforeFetch?.messages?.length);
-          if (canProbeWindow && messageSyncScopes.isFresh(messageWindowScope(chatId))) {
+          if (canProbeWindow && !options?.forceRevalidate && messageSyncScopes.isFresh(messageWindowScope(chatId))) {
             const activeMessages = activeMessageWindow(currentWindowBeforeFetch?.messages || [], limit);
-            set(() => ({
-              activeChatId: chatId,
+            set((state) => state.activeChatId !== chatId ? state : ({
               messages: activeMessages,
               isLoading: false,
               isLoadingOlder: false,
@@ -1305,8 +1306,7 @@ export const useMessageStore = create<MessageStore>()(
                   fresh: !changeProbe?.hasMore,
               applied: false,
             });
-            set(() => ({
-              activeChatId: chatId,
+            set((state) => state.activeChatId !== chatId ? state : ({
               messages: activeMessages,
               isLoading: false,
               isLoadingOlder: false,
@@ -1455,14 +1455,15 @@ export const useMessageStore = create<MessageStore>()(
               });
             }
             return {
-              messages: state.activeChatId === chatId ? nextActiveMessages : state.messages,
-              activeChatId: chatId,
               messageWindowsByChatId: nextCache,
-              isLoading: false,
-              isLoadingOlder: false,
-              isLoadingNewer: false,
-              hasMore: nextHasMore,
-              hasMoreNewer: nextHasMoreNewer,
+              ...(state.activeChatId === chatId ? {
+                messages: nextActiveMessages,
+                isLoading: false,
+                isLoadingOlder: false,
+                isLoadingNewer: false,
+                hasMore: nextHasMore,
+                hasMoreNewer: nextHasMoreNewer,
+              } : {}),
             };
           });
         } catch (error) {
@@ -1483,7 +1484,7 @@ export const useMessageStore = create<MessageStore>()(
               extra: { chatId },
             });
           }
-          set((state) => ({
+          set((state) => state.activeChatId !== chatId ? state : ({
             ...(isAppend ? {} : localFetchedMessages(state, chatId)),
             isLoading: false,
             isLoadingOlder: false,

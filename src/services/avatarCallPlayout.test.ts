@@ -1,0 +1,149 @@
+import { describe, expect, it } from 'vitest';
+import { avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout } from './avatarCallPlayout';
+
+describe('reply playback completion', () => {
+  it('derives the sample duration without decoding the base64 upload again', () => {
+    expect(avatarCallPcmDurationMs('AAAA')).toBe(3 / 48);
+    expect(avatarCallPcmDurationMs('AA==')).toBe(1 / 48);
+    expect(avatarCallPcmDurationMs('AAA=')).toBe(2 / 48);
+    expect(avatarCallPcmDurationMs('A'.repeat(64_000))).toBe(1_000);
+  });
+
+  it('keeps the microphone gated across a mid-reply pause and beyond five seconds after upload', () => {
+    expect(avatarCallReplyPlayout(3_500, 1_000, 8_000, 1_400, 2_600)).toBe('pending');
+    expect(avatarCallReplyPlayout(6_100, 1_000, 8_000, 1_400, 6_000)).toBe('pending');
+    expect(avatarCallReplyPlayout(9_400, 1_000, 8_000, 1_400, 9_300)).toBe('pending');
+    expect(avatarCallReplyPlayout(10_050, 1_000, 8_000, 1_400, 9_300)).toBe('finished');
+  });
+
+  it('allows a short, already-drained reply to complete immediately after upload', () => {
+    expect(avatarCallReplyPlayout(4_700, 4_700, 1_800, 700, 2_500)).toBe('finished');
+  });
+
+  it('keeps first-audio timeout and an abnormally long audible tail distinct', () => {
+    expect(avatarCallReplyPlayout(5_999, 1_000, 8_000)).toBe('pending');
+    expect(avatarCallReplyPlayout(6_000, 1_000, 8_000)).toBe('no-sound');
+    expect(avatarCallReplyPlayout(3_600, 1_000, 2_000, 3_500, 3_550)).toBe('pending');
+    expect(avatarCallReplyPlayout(10_499, 1_000, 2_000, 3_500, 10_450)).toBe('pending');
+    expect(avatarCallReplyPlayout(10_500, 1_000, 2_000, 3_500, 10_450)).toBe('overrun');
+  });
+
+  it('waits out a brief player stop and reports a sustained stop even when speech had already started', () => {
+    expect(avatarCallReplyPlayout(2_249, 1_000, 2_000, 1_100, 1_500, 1_500)).toBe('pending');
+    expect(avatarCallReplyPlayout(2_250, 1_000, 2_000, 1_100, 1_500, 1_500)).toBe('output-stopped');
+    expect(avatarCallReplyPlayout(3_300, 1_000, 2_000, 1_100, 3_000)).toBe('pending');
+    expect(avatarCallReplyPlayout(3_300, 1_000, 2_000, 1_100, 2_500, 3_200)).toBe('pending');
+    expect(avatarCallReplyPlayout(3_500, 1_000, 2_000, 1_100, 2_600, 2_600)).toBe('output-stopped');
+    expect(avatarCallReplyPlayout(1_800, 1_000, 2_000, undefined, undefined, 1_050)).toBe('output-stopped');
+  });
+});
+
+describe('avatarCallPlayoutMetrics', () => {
+  const before = {
+    audio: { id: 'audio', jitterBufferDelay: 10, jitterBufferEmittedCount: 1_000 },
+    video: { id: 'video', jitterBufferDelay: 20, jitterBufferEmittedCount: 1_000, framesDecoded: 1_000, framesDropped: 20 },
+  };
+
+  it('reports buffers and decoded frames accumulated during this reply', () => {
+    expect(avatarCallPlayoutMetrics(before, {
+      audio: { id: 'audio', jitterBufferDelay: 19, jitterBufferEmittedCount: 1_100, estimatedPlayoutTimestamp: 1_021 },
+      video: { id: 'video', jitterBufferDelay: 28, jitterBufferEmittedCount: 1_050, estimatedPlayoutTimestamp: 1_000, framesDecoded: 1_049, framesDropped: 21 },
+    })).toEqual({
+      audioAheadMs: 21,
+      audioBufferMs: 90,
+      videoBufferMs: 160,
+      videoFramesDecoded: 49,
+      videoFramesDropped: 1,
+    });
+  });
+
+  it('omits window metrics when a receiver changes or its counters reset', () => {
+    expect(avatarCallPlayoutMetrics(before, {
+      audio: { id: 'audio', jitterBufferDelay: 2, jitterBufferEmittedCount: 20 },
+      video: { id: 'new-video', jitterBufferDelay: 200, jitterBufferEmittedCount: 1_800, framesDecoded: 1_800, framesDropped: 30 },
+    })).toEqual({
+      audioAheadMs: undefined,
+      audioBufferMs: undefined,
+      videoBufferMs: undefined,
+      videoFramesDecoded: undefined,
+      videoFramesDropped: undefined,
+    });
+  });
+
+  it('keeps clock estimates available before any new samples have entered the buffers', () => {
+    expect(avatarCallPlayoutMetrics(before, {
+      audio: { ...before.audio, estimatedPlayoutTimestamp: 1_000 },
+      video: { ...before.video, estimatedPlayoutTimestamp: 1_020 },
+    })).toEqual({
+      audioAheadMs: -20,
+      audioBufferMs: undefined,
+      videoBufferMs: undefined,
+      videoFramesDecoded: 0,
+      videoFramesDropped: 0,
+    });
+  });
+
+  it('summarizes the current receiver pair and reports target and minimum buffer delays separately', () => {
+    const baseline = {
+      audio: { ...before.audio, jitterBufferTargetDelay: 10, jitterBufferMinimumDelay: 7 },
+      video: { ...before.video, jitterBufferTargetDelay: 5, jitterBufferMinimumDelay: 3 },
+    };
+    const after = {
+      audio: { ...baseline.audio, jitterBufferDelay: 29, jitterBufferTargetDelay: 30, jitterBufferMinimumDelay: 15,
+        jitterBufferEmittedCount: 1_100, estimatedPlayoutTimestamp: 1_066 },
+      video: { ...baseline.video, jitterBufferDelay: 28, jitterBufferTargetDelay: 13, jitterBufferMinimumDelay: 4,
+        jitterBufferEmittedCount: 1_050, estimatedPlayoutTimestamp: 1_010 },
+    };
+    const atOffset = (offset: number) => ({
+      audio: { id: 'audio', estimatedPlayoutTimestamp: 900 + offset },
+      video: { id: 'video', estimatedPlayoutTimestamp: 900 },
+    });
+    expect(avatarCallPlayoutMetrics(baseline, after, [
+      atOffset(12), atOffset(-40), atOffset(20), atOffset(28),
+      { ...atOffset(999), video: { id: 'other-video', estimatedPlayoutTimestamp: 900 } },
+      atOffset(NaN),
+    ])).toMatchObject({
+      audioAheadMs: 56, playoutClockSamples: 4, audioAheadMedianMs: 16, audioAheadRangeMs: [-40, 28],
+      audioBufferMs: 190, audioBufferTargetMs: 200, audioBufferMinimumMs: 80,
+      videoBufferMs: 160, videoBufferTargetMs: 160, videoBufferMinimumMs: 20,
+    });
+  });
+
+  it('distinguishes renderer drops from receiver drops and freezes', () => {
+    const baseline = {
+      video: { ...before.video, framesReceived: 1_050, freezeCount: 2, totalFreezesDuration: 0.5 },
+      player: { totalVideoFrames: 990, droppedVideoFrames: 11 },
+    };
+    expect(avatarCallPlayoutMetrics(baseline, {
+      video: { ...baseline.video, framesReceived: 1_144, framesDecoded: 1_073, freezeCount: 3, totalFreezesDuration: 1.15 },
+      player: { totalVideoFrames: 1_063, droppedVideoFrames: 21 },
+    })).toMatchObject({
+      videoFramesReceived: 94, videoFramesDecoded: 73, videoFramesDropped: 0,
+      videoFreezeCount: 1, videoFreezeMs: 650, playerTotalFrames: 73, playerDroppedFrames: 10,
+    });
+    expect(avatarCallPlayoutMetrics(baseline, {
+      player: { totalVideoFrames: 20, droppedVideoFrames: 1 },
+    }).playerDroppedFrames).toBeUndefined();
+  });
+
+  it('reports audio concealment and changes in playout rate for the same receiver', () => {
+    const audio = {
+      ...before.audio, concealedSamples: 120, silentConcealedSamples: 20,
+      insertedSamplesForDeceleration: 80, removedSamplesForAcceleration: 40,
+    };
+    const after = {
+      ...audio, concealedSamples: 216, silentConcealedSamples: 56,
+      insertedSamplesForDeceleration: 128, removedSamplesForAcceleration: 40,
+    };
+    expect(avatarCallPlayoutMetrics({ audio }, { audio: after })).toMatchObject({
+      audioConcealedSamples: 96, audioSilentConcealedSamples: 36,
+      audioInsertedSamples: 48, audioRemovedSamples: 0,
+    });
+    expect(avatarCallPlayoutMetrics({ audio }, { audio: { ...after, id: 'other-audio' } })).toMatchObject({
+      audioConcealedSamples: undefined, audioSilentConcealedSamples: undefined,
+      audioInsertedSamples: undefined, audioRemovedSamples: undefined,
+    });
+    expect(avatarCallPlayoutMetrics({ audio }, { audio: { ...audio, concealedSamples: 0 } }).audioConcealedSamples)
+      .toBeUndefined();
+  });
+});

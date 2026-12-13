@@ -5,6 +5,7 @@ import { memo, type CSSProperties, type ReactNode, useCallback, useEffect, useLa
 import type { Message, MessageAttachment, NarrativeBlock, NarrativeTurnMetadata } from '../../types/message';
 import type { AICharacter } from '../../types/character';
 import MessageBubble from './MessageBubble';
+import AvatarCallRecord from './AvatarCallRecord';
 import { isMessageTailVisible, SEND_TAIL_THRESHOLD, type OutgoingMessageMotion } from './outgoingMessageMotion';
 import { isShortSendAnimation } from '../../types/settings';
 import { getMessageRenderIdentity } from '../../services/messageIdentity';
@@ -27,7 +28,9 @@ import type { MessageBranchVersionInfo } from '../../services/messageBranching';
 import type { AssistantHtmlInteractionPayload, AssistantHtmlRuntimeError } from '../../features/assistantHtml/AssistantHtmlFrame';
 import { buildBubblePreview, resolveCharacterBubbleStyle } from '../../utils/bubbleStyle';
 import { prefersReducedMotion } from '../../styles/motion';
-import { buildMessageListRenderItems, type MessageListRenderItem } from './messageListRenderItems';
+import { buildMessageListRenderItems, getUnfinishedAvatarCallIds, type CompletedAvatarCall, type MessageListRenderItem } from './messageListRenderItems';
+import { api } from '../../services/api';
+import { useAuthStore } from '../../stores/useAuthStore';
 import { extractMessageSelectionRange } from './messageListSelection';
 import { shouldMaintainTailAfterMutation } from './messageListTailOwnership';
 import { SCROLL_INTENT_PRIORITY, shouldBlockScrollWrite, type ScrollIntentKind, type ScrollTransaction } from '../../services/scrollCoordinator';
@@ -89,6 +92,7 @@ export interface MessageListScrollRequest extends ScrollAnchorSnapshot {
  */
 interface MessageListProps {
   messages: Message[];
+  loadCallRecords?: boolean;
   outgoingMessageMotion?: OutgoingMessageMotion | null;
   characters: AICharacter[];
   currentUser?: { nickname?: string; avatar?: string };
@@ -522,6 +526,7 @@ const LightweightNarrativeBlock = memo(function LightweightNarrativeBlock({
 
 export default function MessageList({
   messages,
+  loadCallRecords = true,
   outgoingMessageMotion,
   characters,
   currentUser,
@@ -578,6 +583,54 @@ export default function MessageList({
 }: MessageListProps) {
   const developerMode = useSettingsStore((state) => state.developerMode);
   const developerUI = useSettingsStore((state) => state.developerUI);
+  const cloudAccountId = useAuthStore((state) => state.authMode === 'cloud' ? state.user?.id : undefined);
+  const chatId = messages[0]?.chatId;
+  const unfinishedCallIds = useMemo(() => getUnfinishedAvatarCallIds(messages).sort().join(','), [messages]);
+  const [recoveredCalls, setRecoveredCalls] = useState<{ chatId: string; accountId: string; records: CompletedAvatarCall[] }>();
+  useEffect(() => {
+    if (!loadCallRecords || !cloudAccountId || !chatId || !unfinishedCallIds) return;
+    const ids = unfinishedCallIds.split(',');
+    const batches = Array.from({ length: Math.ceil(ids.length / 50) }, (_, index) => ids.slice(index * 50, index * 50 + 50));
+    const controller = new AbortController();
+    let retry: number | undefined;
+    let hadError = false;
+    let loading = false;
+    let settled = false;
+    let deadline = Date.now() + 3 * 60_000;
+    const load = async () => {
+      if (controller.signal.aborted || loading || settled || !navigator.onLine) return;
+      loading = true;
+      try {
+        const results = await Promise.all(batches.map((batch) => api.getAvatarCallRecords(chatId, batch, controller.signal)));
+        if (controller.signal.aborted) return;
+        hadError = false;
+        setRecoveredCalls({ chatId, accountId: cloudAccountId, records: results.flatMap((result) => result.records) });
+        settled = !results.some((result) => result.pending);
+        if (!settled && Date.now() < deadline) retry = window.setTimeout(() => void load(), 8000);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        logDeveloperDiagnostic('avatar-call:records-load-failed', { errorType: error instanceof Error ? error.name : 'unknown' });
+        if (!hadError && navigator.onLine && Date.now() < deadline) retry = window.setTimeout(() => void load(), 8000);
+        hadError = true;
+      } finally {
+        loading = false;
+      }
+    };
+    const resume = () => {
+      if (settled) return;
+      window.clearTimeout(retry);
+      hadError = false;
+      deadline = Date.now() + 3 * 60_000;
+      void load();
+    };
+    window.addEventListener('online', resume);
+    void load();
+    return () => {
+      controller.abort();
+      window.clearTimeout(retry);
+      window.removeEventListener('online', resume);
+    };
+  }, [chatId, cloudAccountId, loadCallRecords, unfinishedCallIds]);
   const eventRenderFlags = useMemo<EventRenderFlags>(() => ({
     developerMode,
     showRelationshipEvents: developerUI.showRelationshipEvents,
@@ -607,7 +660,8 @@ export default function MessageList({
     showDeveloperDetails: developerMode,
     storyChoiceMessageId,
     storyChoiceOptions,
-  }), [developerMode, eventRenderFlags, messages, storyChoiceMessageId, storyChoiceOptions]);
+    recoveredCalls: recoveredCalls?.chatId === chatId && recoveredCalls?.accountId === cloudAccountId ? recoveredCalls?.records : undefined,
+  }), [chatId, cloudAccountId, developerMode, eventRenderFlags, messages, recoveredCalls, storyChoiceMessageId, storyChoiceOptions]);
   const continuousAiMessageKeys = useMemo(() => getContinuousAiMessageKeys(renderItems), [renderItems]);
   useEffect(() => {
     if (!messages.length && !renderItems.length) return;
@@ -823,6 +877,18 @@ export default function MessageList({
       'data-message-server-id': item.message.serverId || undefined,
       'data-scroll-timestamp': String(item.message.timestamp),
     };
+    if (item.renderKind === 'avatar-call') {
+      const call = item.callRecord;
+      return (
+        <Box key={item.key} {...anchorProps}>
+          <AvatarCallRecord elapsedMs={call ? call.endedAt - call.startedAt : 0} estimated={call?.estimated}>
+            {item.callMessages?.length ? item.callMessages.map((entry) => (
+              <Box key={entry.key} data-message-id={entry.message.id} data-scroll-timestamp={entry.message.timestamp}>{renderBubble(entry)}</Box>
+            )) : undefined}
+          </AvatarCallRecord>
+        </Box>
+      );
+    }
     if (item.renderKind === 'system') {
       return <Box key={item.key} {...anchorProps}><SystemMessageItem message={item.message} /></Box>;
     }
@@ -1144,6 +1210,8 @@ export default function MessageList({
     const sourceMessageId = getSourceMessageIdFromScrollAnchor(snapshot.messageId);
     const sourceTarget = target ? null : nodes
       .find((node) => node.dataset.messageId === sourceMessageId);
+    const details = (target || sourceTarget)?.closest<HTMLDetailsElement>('details');
+    if (details && options?.intent === 'explicitJump') details.open = true;
     const fallbackTarget = target || sourceTarget || (snapshot.sourceTimestamp !== undefined
       ? nodes
         .map((node) => ({ node, timestamp: getElementScrollTimestamp(node) }))
@@ -1206,7 +1274,8 @@ export default function MessageList({
     }
 
     const sourceMessageId = getSourceMessageIdFromScrollAnchor(snapshot.messageId);
-    const sourceIndex = renderItems.findIndex((item) => item.message.id === sourceMessageId);
+    const sourceIndex = renderItems.findIndex((item) => item.message.id === sourceMessageId
+      || item.callMessages?.some(({ message }) => message.id === sourceMessageId));
     if (sourceIndex >= 0) {
       return { index: sourceIndex, reason: 'source-message' };
     }

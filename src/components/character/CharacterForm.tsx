@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Box,
   TextField,
@@ -39,7 +39,7 @@ import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import type { Theme } from '@mui/material/styles';
 import type { AICharacter, PersonalityParams, CharacterBehaviorParams, CharacterMemoryConfig, CharacterInterventionConfig, CharacterSpeechProfile, CharacterVoiceConfig, CharacterCoreProfile, CharacterGenerationPreferences, CharacterGenerationOverride } from '../../types/character';
-import { getCharacterGroupList, normalizeCharacterGroup, normalizeCharacterModelProfileIds, getDuplicateCharacterNameKeys, getDuplicateCharacterWarningText, hasDuplicateCharacterName } from '../../types/character';
+import { getCharacterGroupList, normalizeCharacterGroup, normalizeCharacterModelProfileIds, getDuplicateCharacterNameKeys, getDuplicateCharacterWarningText, hasDuplicateCharacterName, normalizeLive2DModelUrl } from '../../types/character';
 import type { BubbleStyleDefinition } from '../../types/bubbleStyle';
 import { DEFAULT_PERSONALITY, DEFAULT_CHARACTER_BEHAVIOR, DEFAULT_CHARACTER_MEMORY, DEFAULT_CHARACTER_INTERVENTION, DEFAULT_CORE_PROFILE } from '../../types/character';
 import { buildFallbackCharacterVisualGenerationPlan, generateCharacterProfile, generateCharacterVisualGenerationPlan, generateCharacterVisualIdentityDraft, generateCharacterVoiceProfileDraft } from '../../services/characterGenerator';
@@ -312,6 +312,7 @@ function InlineTagEditor({ value, onChange, placeholder, addLabel }: InlineTagEd
 }
 
 export default function CharacterForm({ initial, existingNames = [], saveError = null, onDraftNameChange, onDelete, deleteLabel, calendarContext, onDiaryTabOpen, onVisualAssetsChange, onSave }: CharacterFormProps) {
+  const modelLabelPrefix = useId();
   const { t, i18n } = useTranslation();
   const settings = useSettingsStore(useShallow((state) => ({
     aiProfiles: state.aiProfiles,
@@ -339,6 +340,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     referenceImages: initial?.visualIdentity?.referenceImages || [],
     primaryReferenceImageId: initial?.visualIdentity?.primaryReferenceImageId ?? null,
     defaults: initial?.visualIdentity?.defaults || { useReferenceImages: false },
+    live2dModelUrl: initial?.visualIdentity?.live2dModelUrl,
   }));
   const [speechProfile, setSpeechProfile] = useState<CharacterSpeechProfile | undefined>(initial?.speechProfile);
   const [voiceConfig, setVoiceConfig] = useState<CharacterVoiceConfig>(initial?.voiceConfig || { enabled: false });
@@ -543,6 +545,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       referenceImages: initial.visualIdentity?.referenceImages || initial.visualReferenceImages || [],
       primaryReferenceImageId: initial.visualIdentity?.primaryReferenceImageId ?? null,
       defaults: initial.visualIdentity?.defaults || { useReferenceImages: false },
+      live2dModelUrl: initial.visualIdentity?.live2dModelUrl,
     });
     setVisualAssets(dedupeVisualAssets(initial.visualIdentity?.referenceImages || initial.visualReferenceImages || []));
     setCoreProfile({
@@ -1019,10 +1022,12 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
 
   const isImageAvatar = isImageAvatarValue(avatar);
   const inlineError = saveError || generateError;
+  const normalizedLive2DModelUrl = normalizeLive2DModelUrl(visualIdentity.live2dModelUrl);
+  const invalidLive2DModelUrl = Boolean(visualIdentity.live2dModelUrl?.trim() && !normalizedLive2DModelUrl);
 
   const handleSubmit = async () => {
     const normalizedName = name.trim();
-    if (!normalizedName || generating || isSaving) return;
+    if (!normalizedName || generating || isSaving || invalidLive2DModelUrl) return;
     const isSameAsInitial = initial?.name?.trim().toLowerCase() === normalizedName.toLowerCase();
     const duplicated = !isSameAsInitial && existingNames.some((item) => item.trim().toLowerCase() === normalizedName.toLowerCase());
     if (duplicated) {
@@ -1036,6 +1041,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     }));
     const normalizedVisualIdentity = {
       ...visualIdentity,
+      live2dModelUrl: normalizedLive2DModelUrl,
       referenceImages: normalizedVisualAssets,
       primaryReferenceImageId: visualIdentity.primaryReferenceImageId || normalizedVisualAssets.find((asset) => asset.isPrimary)?.id || null,
     };
@@ -1472,6 +1478,17 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
             <Box sx={{ display: 'grid', gap: 1.25, pt: 0.5 }}>
               <TextField
                 size="small"
+                label={i18n.language.startsWith('zh') ? '普通聊天 Live2D 模型' : 'Live2D model for chat'}
+                value={visualIdentity.live2dModelUrl || ''}
+                onChange={(event) => setVisualIdentity((prev) => ({ ...prev, live2dModelUrl: event.target.value }))}
+                error={invalidLive2DModelUrl}
+                helperText={i18n.language.startsWith('zh')
+                  ? '填写已部署的 .model3.json 入口。支持站内路径和 HTTPS 地址，留空使用头像。'
+                  : 'Use a deployed .model3.json entry with a site path or HTTPS URL. Leave empty to use the avatar.'}
+                fullWidth
+              />
+              <TextField
+                size="small"
                 label={i18n.language.startsWith('zh') ? '形象描述' : 'Visual description'}
                 placeholder={visualIdentityExamples.description[0]}
                 value={visualIdentity.description || ''}
@@ -1676,8 +1693,10 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
               <Box sx={{ display: 'grid', gap: 1, pt: 0.5 }}>
                 {MODEL_TYPE_ORDER.map((type) => (
                   <FormControl key={type} size="small" fullWidth>
-                    <InputLabel>{modelTypeLabels[type]}</InputLabel>
+                    <InputLabel id={`${modelLabelPrefix}-${type}`} shrink={type === 'call' ? true : undefined}>{modelTypeLabels[type]}</InputLabel>
                     <Select
+                      labelId={`${modelLabelPrefix}-${type}`}
+                      displayEmpty={type === 'call'}
                       value={modelProfileIds[type] || ''}
                       label={modelTypeLabels[type]}
                       onChange={(e) => {
@@ -1688,7 +1707,9 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                         }));
                       }}
                     >
-                      <MenuItem value="">{i18n.language.startsWith('zh') ? '无' : 'None'}</MenuItem>
+                      <MenuItem value="">{type === 'call'
+                        ? (i18n.language.startsWith('zh') ? '跟随全局' : 'Follow global')
+                        : (i18n.language.startsWith('zh') ? '无' : 'None')}</MenuItem>
                       {profilesByType[type].map((profile) => (
                         <MenuItem key={profile.id} value={profile.id}>{profile.name}</MenuItem>
                       ))}
@@ -2029,7 +2050,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         label={t('character.save')}
         ariaLabel={t('character.save')}
         onClick={handleSubmit}
-        disabled={!name.trim() || generating || isSaving}
+        disabled={!name.trim() || generating || isSaving || invalidLive2DModelUrl}
         sx={{ position: 'fixed', right: { xs: 24, sm: 32, md: 36 }, bottom: { xs: 24, sm: 32, md: 36 } }}
         expandedWidth={132}
       />

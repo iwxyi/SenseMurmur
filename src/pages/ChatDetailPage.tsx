@@ -18,7 +18,7 @@ import PauseIcon from '@mui/icons-material/Pause';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import SettingsIcon from '@mui/icons-material/Settings';
 import VideocamOutlinedIcon from '@mui/icons-material/VideocamOutlined';
-import { avatarCallProfile } from '../services/avatarCall';
+import { avatarCallProfile, readAvatarCallPerformance, type AvatarCallReplyDelivery } from '../services/avatarCall';
 import DeleteOutlineOutlinedIcon from '@mui/icons-material/DeleteOutlineOutlined';
 import HelpOutlineIcon from '@mui/icons-material/HelpOutlineOutlined';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
@@ -122,7 +122,10 @@ import {
   shouldRouteTextAsStoryCustomDirection,
 } from './chatDetailStoryHelpers';
 
+import { createLive2DVoice, Live2DVoiceContext } from '../components/chat/live2dVoice';
+
 const AvatarCallPage = lazy(() => import('../components/chat/AvatarCallPage'));
+const Live2DCharacterPortrait = lazy(() => import('../components/chat/Live2DCharacterPortrait'));
 const ChatSidebarPanel = lazy(() => import('../components/chat/ChatSidebarPanel'));
 const AssistantAgentPanel = lazy(() => import('../components/chat/AssistantAgentPanel'));
 const AssistantHtmlFullscreenDialog = lazy(() => import('../features/assistantHtml/AssistantHtmlFullscreenDialog'));
@@ -1268,7 +1271,7 @@ export default function ChatDetailPage() {
         memberCount: localChat?.memberIds?.length,
       }, localChat ? 'debug' : 'info', 'chat-page');
       if (localChat && !cancelled) setDetailBootstrapComplete(true);
-      const loadedChat = id ? await loadChat(id) : null;
+      const loadedChat = id ? await loadChat(id, { revalidate: true }) : null;
       logDeveloperDiagnostic('chat-detail:bootstrap:loaded-chat', {
         chatId: id,
         found: Boolean(loadedChat),
@@ -1610,6 +1613,11 @@ export default function ChatDetailPage() {
   const callDisabledReason = !callConfigured ? '请先设置通话模型'
     : authMode !== 'cloud' || !isLoggedIn ? '请先登录生息' : chatReadOnlyReason;
   const callRequested = new URLSearchParams(location.search).get('call') === '1';
+  const live2dModelUrl = callCharacter?.visualIdentity?.live2dModelUrl;
+  const live2dCharacterId = live2dModelUrl ? callCharacter?.id : undefined;
+  const live2dPlayback = useMemo(() => live2dCharacterId
+    ? { characterId: live2dCharacterId, voice: createLive2DVoice() }
+    : null, [live2dCharacterId]);
   useEffect(() => {
     if (callRequested || !focusComposerAfterCall.current) return undefined;
     const frame = window.requestAnimationFrame(() => {
@@ -3031,7 +3039,7 @@ export default function ChatDetailPage() {
       }, 'info');
       void openChatWindow(id, {
         limit: CHAT_MESSAGE_WINDOW_SIZE,
-        revalidate: true,
+        revalidate: 'always',
         aroundTimestamp,
       });
     }
@@ -3324,7 +3332,10 @@ export default function ChatDetailPage() {
     }
   }, []);
 
-  const handleMemberSpeakSend = useCallback(async (content: string, attachments: MessageAttachment[] = [], mentions: CharacterMention[] = [], onLocalMessage?: (message: Message) => void, callReply?: { signal: AbortSignal; onReply: (text: string) => void }) => {
+  const handleMemberSpeakSend = useCallback(async (content: string, attachments: MessageAttachment[] = [], mentions: CharacterMention[] = [], onLocalMessage?: (message: Message) => void, callReply?: {
+    signal: AbortSignal; onReply: (text: string, delivery?: AvatarCallReplyDelivery) => void; call: NonNullable<Message['metadata']>['avatarCall'];
+    onAvatarPerformance: (value: unknown, sceneStillCurrent?: () => boolean) => void; sceneContext: string;
+  }) => {
     if (!chat || !id) return;
     if (chatInteractionDisabled) {
       setSnackbar({ open: true, message: chatReadOnlyReason || '当前会话不可继续', severity: 'info' });
@@ -3340,7 +3351,8 @@ export default function ChatDetailPage() {
         content,
         emotion: 0,
         timestamp: getNextMessageTimestamp(),
-        metadata: attachments.length || mentions.length ? { attachments, mentions } : undefined,
+        metadata: callReply?.call ? { avatarCall: callReply.call }
+          : attachments.length || mentions.length ? { attachments, mentions } : undefined,
       });
       onLocalMessage?.(userMessage);
       void updateChat(id, { lastMessageAt: userMessage.timestamp, latestMessage: userMessage });
@@ -3363,33 +3375,40 @@ export default function ChatDetailPage() {
         if (!callReply) showForegroundReplyNotice();
         const { controller: directReplyAbortController, epoch: directReplyEpoch } = beginReplyOperation();
         const signal = callReply ? AbortSignal.any([directReplyAbortController.signal, callReply.signal]) : directReplyAbortController.signal;
-        const runReply = async () => {
+        const runReply = async (replySignal: AbortSignal) => {
+          const { runDirectUserReplyFlow } = await import('../services/directUserReplyFlow');
+          await runDirectUserReplyFlow({
+            api,
+            aiProfiles,
+            chatId: id,
+            chat: latestChat,
+            userMessage,
+            content,
+            characters,
+            updateCharacter,
+            updateCharacters,
+            upsertMessage: upsertMessageStable,
+            appendEventMessage: appendEventMessageStable,
+            appendEventMessages: appendEventMessagesStable,
+            updateChat,
+            applyChatRuntimeDelta,
+            recordSpeak,
+            onLocalInterception: appendLocalInterceptionHint,
+            signal: replySignal,
+            voiceCall: Boolean(callReply),
+            onVoiceReply: callReply?.onReply,
+            onAvatarPerformance: callReply?.onAvatarPerformance,
+            avatarSceneContext: callReply?.sceneContext,
+            shouldContinue: () => !replySignal.aborted && directReplyEpochRef.current === directReplyEpoch,
+          });
+        };
+        const respond = async () => {
           try {
-            const { runDirectUserReplyFlow } = await import('../services/directUserReplyFlow');
-            const replyId = await runDirectUserReplyFlow({
-              api,
-              aiProfiles,
-              chatId: id,
-              chat: latestChat,
-              userMessage,
-              content,
-              characters,
-              updateCharacter,
-              updateCharacters,
-              upsertMessage: upsertMessageStable,
-              appendEventMessage: appendEventMessageStable,
-              appendEventMessages: appendEventMessagesStable,
-              updateChat,
-              applyChatRuntimeDelta,
-              recordSpeak,
-              onLocalInterception: appendLocalInterceptionHint,
-              signal,
-              voiceCall: Boolean(callReply),
-              shouldContinue: () => !signal.aborted && directReplyEpochRef.current === directReplyEpoch,
-            });
-            if (callReply && replyId) {
-              const reply = useMessageStore.getState().messages.find((message) => message.id === replyId);
-              if (reply?.content) callReply.onReply(reply.content);
+            if (callReply) {
+              const { runWithChatExecutionLeaseWhenAvailable } = await import('../services/chatExecutionLease');
+              await runWithChatExecutionLeaseWhenAvailable(id, runReply, signal);
+            } else {
+              await runReply(signal);
             }
           } catch (error) {
             if (callReply) throw error;
@@ -3401,8 +3420,8 @@ export default function ChatDetailPage() {
             finishReplyOperation(directReplyAbortController);
           }
         };
-        if (callReply) await runReply();
-        else void runReply();
+        if (callReply) await respond();
+        else void respond();
         return;
       }
       if (chat.type === 'assistant') {
@@ -4950,9 +4969,23 @@ export default function ChatDetailPage() {
               </Box>
             </Box>
           ) : null}
+          <Live2DVoiceContext.Provider value={live2dPlayback}>
+          {live2dModelUrl && live2dPlayback && callCharacter && !relationshipInitializationBlocked ? (
+            <Box sx={{
+              position: 'absolute', zIndex: 2, top: isSplitDetailPane ? 68 : { xs: 'calc(80px + env(safe-area-inset-top, 0px))', sm: 72 },
+              height: { xs: 112, sm: 144 }, left: '50%', width: { xs: 'min(240px, 65%)', sm: 'min(300px, 60%)' },
+              transform: 'translateX(-50%)', display: callRequested ? 'none' : undefined,
+            }}>
+              <Suspense fallback={<CircularProgress size={18} aria-label={t('common.loading')} />}>
+                <Live2DCharacterPortrait key={callCharacter.id} modelUrl={live2dModelUrl} name={callCharacter.name}
+                  avatar={callCharacter.avatar} active={!callRequested} level={live2dPlayback.voice.level} language={i18n.language} />
+              </Suspense>
+            </Box>
+          ) : null}
           {shouldDelayStoryMessageListForRestore ? null : <MessageList
             key={id}
             messages={visibleChatMessages}
+            loadCallRecords={!callRequested}
             outgoingMessageMotion={outgoingMessageMotion}
             characters={characters}
             currentUser={currentUser ? { nickname: currentUser.nickname, avatar: currentUser.avatar } : undefined}
@@ -5022,7 +5055,9 @@ export default function ChatDetailPage() {
             hasMoreNewer={hasMoreNewer}
             loadingText={t('common.loading')}
             topHint="没有更早的消息"
-            topInset={isAssistantChat && assistantBackgroundNotice
+            topInset={live2dModelUrl && !callRequested && !relationshipInitializationBlocked
+              ? (isSplitDetailPane ? { xs: '188px', sm: '220px' } : { xs: 'calc(200px + env(safe-area-inset-top, 0px))', sm: '224px' })
+              : isAssistantChat && assistantBackgroundNotice
               ? (isSplitDetailPane ? { xs: '120px', sm: '120px' } : { xs: 'calc(132px + env(safe-area-inset-top, 0px))', sm: '124px' })
               : isSplitDetailPane ? { xs: '68px', sm: '68px' } : { xs: 'calc(80px + env(safe-area-inset-top, 0px))', sm: '72px' }}
             bottomInset={messageListBottomInset}
@@ -5054,6 +5089,7 @@ export default function ChatDetailPage() {
             autoStickToBottom={sessionScrollCapabilities.autoStickToBottom}
             readOnly={chatInteractionDisabled}
           />}
+          </Live2DVoiceContext.Provider>
         </Box>
         <Box data-chat-flight-layer aria-hidden sx={{ position: 'absolute', inset: 0, zIndex: 3, overflow: 'clip', pointerEvents: 'none' }} />
         {chatInteractionDisabled ? (
@@ -5386,16 +5422,39 @@ export default function ChatDetailPage() {
           </Dialog>
         ) : (
           <Suspense fallback={<Dialog open fullScreen><LoadingState title="正在打开通话" /></Dialog>}>
-            <AvatarCallPage chatId={chat.id} character={callCharacter} profiles={aiProfiles} language={i18n.language}
+            <AvatarCallPage chat={chat} character={callCharacter} profiles={aiProfiles} language={i18n.language} messages={currentChatMessages}
               onClose={() => setCallView(false)}
               onContinueChat={() => {
                 focusComposerAfterCall.current = true;
                 setCallView(false);
               }}
-              onSend={async (text, signal) => {
+              onRecordStarted={async (call) => {
+                await enqueueManualInput(async () => {
+                  await addMessageStable({ chatId: chat.id, type: 'system', senderId: 'system', senderName: 'System',
+                    clientKey: `call-start-${call.id}`, content: '', emotion: 0,
+                    metadata: { avatarCall: call }, timestamp: getNextMessageTimestamp() });
+                });
+              }}
+              onCharacterSpeech={async (text, signal, call, clientKey) => {
+                await enqueueManualInput(async () => {
+                  signal.throwIfAborted();
+                  const message = await addMessageStable({ chatId: chat.id, type: 'ai', senderId: callCharacter.id,
+                    senderName: callCharacter.name, clientKey,
+                    content: text, emotion: 0, metadata: { avatarCall: call }, timestamp: getNextMessageTimestamp() });
+                  void updateChat(chat.id, { lastMessageAt: message.timestamp, latestMessage: message });
+                });
+              }}
+              onSend={async (text, signal, call, sceneContext) => {
                 let reply = '';
-                await handleMemberSpeakSend(text, [], [], undefined, { signal, onReply: (content) => { reply = content; } });
-                return reply;
+                let delivery: AvatarCallReplyDelivery | undefined;
+                let performance: unknown;
+                let sceneStillCurrent: (() => boolean) | undefined;
+                await handleMemberSpeakSend(text, [], [], undefined, { signal, call, sceneContext,
+                  onReply: (content, guard) => { reply = content; delivery = guard; }, onAvatarPerformance: (value, isCurrent) => {
+                    performance = value;
+                    sceneStillCurrent = isCurrent;
+                  } });
+                return { text: reply, ...readAvatarCallPerformance(performance), sceneStillCurrent, delivery };
               }}
             />
           </Suspense>

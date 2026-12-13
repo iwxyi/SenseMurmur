@@ -272,6 +272,7 @@ export interface CharacterMention {
 }
 
 export interface MessageMetadata {
+  avatarCall?: { id: string; startedAt: number; endedAt?: number };
   directReplyToUserMessageId?: string;
   assistantReplyToUserMessageId?: string;
   assistantReplyRunId?: string;

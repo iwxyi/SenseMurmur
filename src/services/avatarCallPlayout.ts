@@ -1,0 +1,95 @@
+type PlayoutStats = Pick<RTCInboundRtpStreamStats, 'id' | 'estimatedPlayoutTimestamp' |
+  'jitterBufferDelay' | 'jitterBufferTargetDelay' | 'jitterBufferMinimumDelay' |
+  'jitterBufferEmittedCount' | 'concealedSamples' | 'silentConcealedSamples' |
+  'insertedSamplesForDeceleration' | 'removedSamplesForAcceleration' |
+  'framesReceived' | 'framesDecoded' | 'framesDropped' | 'freezeCount' | 'totalFreezesDuration'>;
+
+export interface AvatarCallPlayoutSample {
+  audio?: PlayoutStats;
+  video?: PlayoutStats;
+  player?: Pick<VideoPlaybackQuality, 'totalVideoFrames' | 'droppedVideoFrames'>;
+}
+
+const quietTailMs = 750;
+export const AVATAR_CALL_PLAYBACK_GRACE_MS = 5_000;
+export const AVATAR_CALL_OUTPUT_STOP_GRACE_MS = 750;
+
+export function avatarCallPcmDurationMs(pcm: string) {
+  const padding = pcm.endsWith('==') ? 2 : pcm.endsWith('=') ? 1 : 0;
+  const bytes = pcm.length * 3 / 4 - padding;
+  return bytes / 48; // 24 kHz, signed 16-bit mono PCM.
+}
+
+export function avatarCallReplyPlayout(now: number, acknowledgedAt: number, durationMs: number,
+  firstAudibleAt?: number, lastAudibleAt?: number, outputStoppedAt?: number) {
+  if (outputStoppedAt !== undefined) {
+    return now - outputStoppedAt >= AVATAR_CALL_OUTPUT_STOP_GRACE_MS ? 'output-stopped' : 'pending';
+  }
+  if (firstAudibleAt === undefined || lastAudibleAt === undefined) {
+    return now >= acknowledgedAt + AVATAR_CALL_PLAYBACK_GRACE_MS ? 'no-sound' : 'pending';
+  }
+  // The upload acknowledgement is not a playback event. A pause inside the
+  // expected speech window must not hand the microphone back to the caller.
+  const expectedEnd = firstAudibleAt + durationMs;
+  if (now >= expectedEnd && now - lastAudibleAt >= quietTailMs) return 'finished';
+  return now >= Math.max(acknowledgedAt, expectedEnd) + AVATAR_CALL_PLAYBACK_GRACE_MS ? 'overrun' : 'pending';
+}
+
+function counterDelta(before: number | undefined, after: number | undefined) {
+  if (before === undefined || after === undefined || !Number.isFinite(before) || !Number.isFinite(after) || after < before) return;
+  return after - before;
+}
+
+function bufferMs(before: PlayoutStats | undefined, after: PlayoutStats | undefined,
+  field: 'jitterBufferDelay' | 'jitterBufferTargetDelay' | 'jitterBufferMinimumDelay') {
+  if (!before || !after || before.id !== after.id) return;
+  const emitted = counterDelta(before.jitterBufferEmittedCount, after.jitterBufferEmittedCount);
+  const delay = counterDelta(before[field], after[field]);
+  if (emitted && delay !== undefined) return Math.round(delay * 1000 / emitted);
+}
+
+function audioAhead(sample: AvatarCallPlayoutSample) {
+  const audio = sample.audio?.estimatedPlayoutTimestamp;
+  const video = sample.video?.estimatedPlayoutTimestamp;
+  if (audio !== undefined && video !== undefined && Number.isFinite(audio) && Number.isFinite(video)) return audio - video;
+}
+
+export function avatarCallPlayoutMetrics(before: AvatarCallPlayoutSample | undefined, after: AvatarCallPlayoutSample,
+  during: AvatarCallPlayoutSample[] = []) {
+  const audioAheadMs = audioAhead(after);
+  const audioBefore = before?.audio?.id === after.audio?.id ? before?.audio : undefined;
+  const sameVideo = before?.video && before.video.id === after.video?.id;
+  const pairSamples = after.audio && after.video ? during.flatMap((sample) => {
+    if (sample.audio?.id !== after.audio?.id || sample.video?.id !== after.video?.id) return [];
+    const offset = audioAhead(sample);
+    return offset === undefined ? [] : [offset];
+  }).sort((left, right) => left - right) : [];
+  const lowerMiddle = Math.floor((pairSamples.length - 1) / 2);
+  const upperMiddle = Math.floor(pairSamples.length / 2);
+  const freezeSeconds = sameVideo ? counterDelta(before.video?.totalFreezesDuration, after.video?.totalFreezesDuration) : undefined;
+  return {
+    audioAheadMs: audioAheadMs === undefined ? undefined : Math.round(audioAheadMs),
+    ...(pairSamples.length >= 2 ? {
+      playoutClockSamples: pairSamples.length,
+      audioAheadMedianMs: Math.round((pairSamples[lowerMiddle] + pairSamples[upperMiddle]) / 2),
+      audioAheadRangeMs: [Math.round(pairSamples[0]), Math.round(pairSamples[pairSamples.length - 1])],
+    } : {}),
+    audioBufferMs: bufferMs(before?.audio, after.audio, 'jitterBufferDelay'),
+    videoBufferMs: bufferMs(before?.video, after.video, 'jitterBufferDelay'),
+    audioBufferTargetMs: bufferMs(before?.audio, after.audio, 'jitterBufferTargetDelay'),
+    videoBufferTargetMs: bufferMs(before?.video, after.video, 'jitterBufferTargetDelay'),
+    audioBufferMinimumMs: bufferMs(before?.audio, after.audio, 'jitterBufferMinimumDelay'),
+    audioConcealedSamples: counterDelta(audioBefore?.concealedSamples, after.audio?.concealedSamples),
+    audioSilentConcealedSamples: counterDelta(audioBefore?.silentConcealedSamples, after.audio?.silentConcealedSamples),
+    audioInsertedSamples: counterDelta(audioBefore?.insertedSamplesForDeceleration, after.audio?.insertedSamplesForDeceleration),
+    audioRemovedSamples: counterDelta(audioBefore?.removedSamplesForAcceleration, after.audio?.removedSamplesForAcceleration),
+    videoBufferMinimumMs: bufferMs(before?.video, after.video, 'jitterBufferMinimumDelay'),
+    videoFramesReceived: sameVideo ? counterDelta(before.video?.framesReceived, after.video?.framesReceived) : undefined,
+    videoFramesDecoded: sameVideo ? counterDelta(before.video?.framesDecoded, after.video?.framesDecoded) : undefined,
+    videoFramesDropped: sameVideo ? counterDelta(before.video?.framesDropped, after.video?.framesDropped) : undefined,
+    videoFreezeCount: sameVideo ? counterDelta(before.video?.freezeCount, after.video?.freezeCount) : undefined,
+    videoFreezeMs: freezeSeconds === undefined ? undefined : Math.round(freezeSeconds * 1000),
+    playerTotalFrames: counterDelta(before?.player?.totalVideoFrames, after.player?.totalVideoFrames),
+    playerDroppedFrames: counterDelta(before?.player?.droppedVideoFrames, after.player?.droppedVideoFrames),
+  };
+}

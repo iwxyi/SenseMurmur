@@ -153,6 +153,21 @@ describe('localToCloudBootstrap', () => {
     } as ReturnType<typeof import('../stores/useSettingsStore').useSettingsStore.getState>)).toBe(true);
   });
 
+  it('does not overwrite cloud settings with the normalized defaults of a newly opened account', async () => {
+    const { resetSettingsStoreForAccountBoundary, useSettingsStore } = await import('../stores/useSettingsStore');
+    localStore.clear();
+    await resetSettingsStoreForAccountBoundary();
+    const accountSettings = { pendingAccountSettingsOnly: true };
+    expect((await bootstrap.captureLocalCloudBootstrapSnapshot(undefined, accountSettings)).settingsShouldUpload).toBe(false);
+    useSettingsStore.setState({ settingsDirty: true });
+    try {
+      expect((await bootstrap.captureLocalCloudBootstrapSnapshot(undefined, accountSettings)).settingsShouldUpload).toBe(true);
+    } finally {
+      await resetSettingsStoreForAccountBoundary();
+      useSettingsStore.setState({ settingsDirty: false });
+    }
+  });
+
   it('uploads settings-only bootstrap without fetching remote entity summaries', async () => {
     localStore.clear();
     const originalApi = await import('./api');

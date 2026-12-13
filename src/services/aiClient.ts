@@ -135,6 +135,7 @@ export interface SpeechSynthesisOptions {
   style?: string;
   speed?: number;
   pitch?: number;
+  signal?: AbortSignal;
 }
 
 export interface SpeechSynthesisResult {
@@ -830,6 +831,8 @@ async function createPublicAiRequestError(response: Response, fallbackPrefix: st
     WORKFLOW_BUDGET_QUOTE_REQUIRED: '当前调用尚无可靠报价，未提交生成请求。',
     WORKFLOW_BUDGET_UNIT_MISMATCH: '调用计费单位与任务预算不一致。',
     WORKFLOW_BUDGET_REVISION_CONFLICT: '任务预算已更改，请刷新并确认预算后继续。',
+    CHAT_EXECUTION_OWNED: '当前会话正在处理上一项任务，请稍后重试。',
+    CHAT_EXECUTION_LEASE_LOST: '会话运行权已变化，请重新发起操作。',
     VIP_LIMIT_EXCEEDED: '已达到当前会员权益上限。',
     AI_POINTS_INSUFFICIENT: 'AI 点数不足，暂时无法继续生成。',
     AI_ACCESS_DISABLED: '当前账号的 AI 服务已被停用。',
@@ -1601,6 +1604,7 @@ export async function generateImage(config: APIConfig, options: ImageGenerationO
 async function synthesizeOpenAICompatibleSpeech(config: APIConfig, options: SpeechSynthesisOptions): Promise<SpeechSynthesisResult> {
   const response = await fetch(buildOpenAICompatibleSpeechUrl(config.baseUrl), {
     method: 'POST',
+    signal: options.signal,
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${config.apiKey}`,
@@ -1645,6 +1649,7 @@ async function synthesizeMicrosoftSpeech(config: APIConfig, options: SpeechSynth
   const ssml = `<speak version="1.0" xml:lang="${escapeXml(language)}"><voice name="${escapeXml(voice)}">${prosody}</voice></speak>`;
   const response = await fetch(buildMicrosoftSpeechUrl(config), {
     method: 'POST',
+    signal: options.signal,
     headers: {
       'Content-Type': 'application/ssml+xml',
       'Ocp-Apim-Subscription-Key': config.apiKey,
@@ -1670,6 +1675,7 @@ async function synthesizeMicrosoftSpeech(config: APIConfig, options: SpeechSynth
 async function synthesizeGeminiSpeech(config: APIConfig, options: SpeechSynthesisOptions): Promise<SpeechSynthesisResult> {
   const response = await fetch(`${buildGeminiUrl(config.baseUrl, config.model, false)}?key=${encodeURIComponent(config.apiKey)}`, {
     method: 'POST',
+    signal: options.signal,
     headers: {
       'Content-Type': 'application/json',
     },
@@ -1693,7 +1699,7 @@ async function synthesizeGeminiSpeech(config: APIConfig, options: SpeechSynthesi
     throw new Error('Gemini speech request returned no audio data');
   }
 
-  const blob = await fetch(encodeDataUrl(mimeType, base64)).then((res) => res.blob());
+  const blob = await fetch(encodeDataUrl(mimeType, base64), { signal: options.signal }).then((res) => res.blob());
   return {
     mimeType,
     blob,

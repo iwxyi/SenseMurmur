@@ -1,0 +1,232 @@
+import type { AICharacter } from '../types/character';
+import type { GroupChat } from '../types/chat';
+import type { Message } from '../types/message';
+import { isSharedAvatarCallMessage } from './avatarCall';
+import { buildCharacterRelationshipStance } from './characterMindProjection';
+import { buildConversationTimeContext } from './conversationTimeContext';
+import { getEffectiveCharacterPresence } from './characterPresence';
+import { sanitizeUserFacingText } from './displayTextSanitizer';
+import { collectActiveBranchEvidence, isMessageBranchingEnabled } from './messageBranching';
+import type { MemoryItem } from './memoryTypes';
+import { applyDriftToBehavior, formatEmotionStateLabel, formatLocalizedDriftSummary, getEmotionalBaseline } from './personalityDrift';
+import { buildCrossModeMemoryPrompt } from './promptBuilder';
+import { buildWorldEventContext } from './worldEventPrompt';
+
+function evidenceIds(message: Message) {
+  return [message.id, message.clientKey, message.serverId, message.metadata?.branching?.nodeId]
+    .filter((id): id is string => Boolean(id));
+}
+
+function describeCallAffect(emotionalState: AICharacter['emotionalState']) {
+  const axes = Object.keys(getEmotionalBaseline()) as Array<keyof NonNullable<AICharacter['emotionalState']>>;
+  return axes.flatMap((axis) => {
+    const intensity = emotionalState?.[axis] ?? 0;
+    return intensity >= 28 ? [formatEmotionStateLabel(axis, intensity, 'zh')] : [];
+  });
+}
+
+function rejectCachedMessageEvidence(messages: Message[], rejected: Set<string>, activeBranchIds?: Set<string>) {
+  for (const message of messages) {
+    const ids = evidenceIds(message);
+    if (!isSharedAvatarCallMessage(message) || (activeBranchIds && !ids.some((id) => activeBranchIds.has(id)))) {
+      ids.forEach((id) => rejected.add(id));
+    }
+  }
+}
+
+function excludeDerivedMemoryEvidence(memories: MemoryItem[], rejected: Set<string>) {
+  const dependents = new Map<string, Set<string>>();
+  for (const memory of memories) {
+    const evidence = [
+      ...memory.sourceEventIds || [],
+      ...memory.distilledFromIds || [],
+      ...(memory.evidenceTrail || []).flatMap((entry) => entry.sourceEventIds || []),
+    ];
+    for (const source of evidence) {
+      const descendants = dependents.get(source) ?? new Set<string>();
+      descendants.add(memory.id);
+      dependents.set(source, descendants);
+    }
+  }
+  // The iterator also visits newly excluded summaries, so an older source
+  // remains excluded after several rounds of merging or memory distillation.
+  for (const source of rejected) {
+    dependents.get(source)?.forEach((id) => rejected.add(id));
+  }
+}
+
+export function buildAvatarCallSituation(params: {
+  chat: GroupChat;
+  character: AICharacter;
+  characters: AICharacter[];
+  messages: Message[];
+  knownConversations: GroupChat[];
+  knownMessageWindows?: Readonly<Record<string, { messages: Message[] }>>;
+  /** The proactive line already recorded by the reaction being revalidated. */
+  ownSpeechClientKey?: string;
+  now?: number;
+}) {
+  const now = params.now ?? Date.now();
+  const { character } = params;
+  const conversationMessages = params.messages.filter((message) => message.chatId === params.chat.id);
+  const branch = params.chat.messageBranchState;
+  const branched = isMessageBranchingEnabled(params.chat);
+  const hasBranchHead = branched && Boolean(branch?.refs?.[branch.activeBranchName || 'main']?.headNodeId || branch?.activeLeafNodeId);
+  const cached = params.knownMessageWindows?.[params.chat.id]?.messages || [];
+  const visibleMessageIds = branched
+    ? collectActiveBranchEvidence(params.chat, [...cached, ...conversationMessages], isSharedAvatarCallMessage)
+    : new Set<string>();
+  const messages = conversationMessages.filter((message) => isSharedAvatarCallMessage(message)
+    && (!hasBranchHead || !message.metadata?.branching || evidenceIds(message).some((id) => visibleMessageIds.has(id)))
+    && (message.type === 'user' || (message.senderId === character.id &&
+      (!params.ownSpeechClientKey || message.clientKey !== params.ownSpeechClientKey))));
+  messages.forEach((message) => evidenceIds(message).forEach((id) => visibleMessageIds.add(id)));
+  const hiddenMessageIds = new Set<string>();
+  rejectCachedMessageEvidence([...cached, ...conversationMessages], hiddenMessageIds, branched ? visibleMessageIds : undefined);
+  const events = params.chat.runtimeEventsV2 || [];
+  const runtimeEventsV2 = events.filter((event) => {
+    const audience = event.visibleToIds;
+    if (event.visibility === 'moderator_only' || event.visibleToRoles?.length ||
+      (audience?.length && !(audience.includes(character.id) && audience.includes('user')))) return false;
+    if ((event.visibility === 'pair_private' || event.visibility === 'role_private') && !audience?.length) return false;
+    return !event.evidenceMessageIds?.length || event.evidenceMessageIds.every((id) =>
+      !hiddenMessageIds.has(id) && (!branched || visibleMessageIds.has(id)));
+  });
+  const includedEventIds = new Set(runtimeEventsV2.map((event) => event.id));
+  const excludedEventIds = new Set(events.filter((event) => !includedEventIds.has(event.id)).map((event) => event.id));
+  const knownConversations = params.knownConversations
+    .filter((item) => item.id !== params.chat.id && item.deletedAt == null && item.memberIds.includes(character.id))
+    .map((item) => {
+      const cached = params.knownMessageWindows?.[item.id]?.messages || [];
+      const evidence = isMessageBranchingEnabled(item) ? collectActiveBranchEvidence(item, cached, isSharedAvatarCallMessage) : null;
+      const hidden = new Set<string>();
+      rejectCachedMessageEvidence(cached, hidden, evidence ?? undefined);
+      hidden.forEach((id) => hiddenMessageIds.add(id));
+      return { ...item, runtimeEventsV2: (item.runtimeEventsV2 || []).filter((event) => {
+        const include = (!event.visibility || event.visibility === 'public' || event.visibility === 'derived_public')
+          && !event.visibleToIds?.length && !event.visibleToRoles?.length
+          && (!event.evidenceMessageIds?.length || event.evidenceMessageIds.every((id) => !hidden.has(id) && (!evidence || evidence.has(id))));
+        if (!include) excludedEventIds.add(event.id);
+        return include;
+      }) };
+    });
+  const rejectedMemorySources = new Set([...hiddenMessageIds, ...excludedEventIds]);
+  excludeDerivedMemoryEvidence([
+    ...params.chat.layeredMemories || [],
+    ...character.layeredMemories || [],
+  ], rejectedMemorySources);
+  const chat = {
+    ...params.chat,
+    runtimeEventsV2,
+    relationshipLedger: params.chat.relationshipLedger?.filter((entry) =>
+      !entry.recentEvents.some((event) => excludedEventIds.has(event.id))),
+    layeredMemories: params.chat.layeredMemories?.filter((memory) => !rejectedMemorySources.has(memory.id)),
+  };
+  const scopedCharacter: AICharacter = {
+    ...character,
+    presence: character.presence?.sourceMessageId && (hiddenMessageIds.has(character.presence.sourceMessageId)
+      || (branched && !visibleMessageIds.has(character.presence.sourceMessageId)))
+      ? undefined : character.presence,
+    layeredMemories: character.layeredMemories?.filter((memory) => !rejectedMemorySources.has(memory.id)),
+  };
+  const characters = new Map(params.characters.map((item) => [item.id, item]));
+  characters.set(character.id, scopedCharacter);
+  const scopedCharacters = [...characters.values()];
+  const recalledMemories = [
+    ...scopedCharacter.memory?.longTerm?.slice(-6) || [],
+    ...scopedCharacter.memory?.userMemories?.slice(-6) || [],
+    ...[...chat.layeredMemories || [], ...scopedCharacter.layeredMemories || []]
+      .filter((memory) => {
+        const sharedRelationship = memory.scope === 'relationship' && [character.id, 'user'].every((actor) =>
+          memory.ownerId === actor || memory.subjectIds?.includes(actor));
+        const sharedConversation = memory.scope === 'conversation' && memory.relatedConversationId === chat.id;
+        return (memory.ownerId === character.id || memory.ownerId === 'user') && (sharedRelationship || sharedConversation) &&
+          (memory.visibility === 'pair_private' || memory.visibility === 'public_safe') &&
+          (memory.validity === undefined || memory.validity === 'active') &&
+          !memory.archivedAt && memory.sourceType !== 'joke' && memory.sourceType !== 'test' && memory.sourceType !== 'temporary';
+      })
+      .sort((left, right) => right.updatedAt - left.updatedAt)
+      .slice(0, 8)
+      .map((memory) => memory.text),
+  ];
+  const privateSeeds = scopedCharacter.memory?.secrets || [];
+  const memoryEvidence = [...new Set(recalledMemories.filter((text) =>
+    !privateSeeds.some((secret) => secret.trim().length > 0 && text.includes(secret.trim())))
+    .map((text) => sanitizeUserFacingText(text, scopedCharacters).slice(0, 360))
+    .filter(Boolean))];
+  const callerRelationshipNote = sanitizeUserFacingText(
+    character.relationships?.find(({ characterId }) => characterId === 'user')?.note,
+    scopedCharacters,
+  ).slice(0, 480);
+  const callerRelationshipStance = buildCharacterRelationshipStance(scopedCharacter, chat, 'user');
+  const roleBackground = sanitizeUserFacingText(character.background, scopedCharacters).slice(0, 600);
+  const currentAffect = describeCallAffect(character.emotionalState);
+  const describeHabits = (habits: string[] | undefined) => habits?.slice(0, 4)
+    .map((habit) => sanitizeUserFacingText(habit, scopedCharacters).slice(0, 120)).filter(Boolean);
+  const expressionProfile = {
+    behavior: applyDriftToBehavior(character),
+    speakingStyle: sanitizeUserFacingText(character.speakingStyle, scopedCharacters).slice(0, 240),
+    interactionHabits: describeHabits(character.coreProfile?.interactionHabits),
+    expressionHabits: describeHabits(character.coreProfile?.expressionHabits),
+    learnedTendencies: formatLocalizedDriftSummary(character.personalityDrift || {}, 'zh', 2, 6) || undefined,
+  };
+  const reactionKeyForEmotionalState = (emotionalState: AICharacter['emotionalState']) => JSON.stringify([
+    describeCallAffect(emotionalState), callerRelationshipStance, callerRelationshipNote, character.personality, expressionProfile, roleBackground, memoryEvidence,
+  ]);
+  const { prompt: world, latestActivity, recentCompletedActivities, linkedPresenceActivityCurrent } = buildWorldEventContext({ chat, speaker: scopedCharacter, members: scopedCharacters,
+    knownConversations, includeActivitySummaries: true, now });
+  const storedPresence = scopedCharacter.presence;
+  if (linkedPresenceActivityCurrent === false || (storedPresence?.status === 'away'
+    && storedPresence.unavailableUntil != null && storedPresence.unavailableUntil <= now)) {
+    scopedCharacter.presence = undefined;
+  }
+  const presence = scopedCharacter.presence?.status === 'online' ? scopedCharacter.presence : getEffectiveCharacterPresence(scopedCharacter, now);
+  const newestRoleDialogueAt = messages.reduce((mostRecent, message) =>
+    message.type === 'ai' ? Math.max(mostRecent, message.timestamp) : mostRecent, 0);
+  const observedPresenceAt = presence.locationHint || presence.activity ? presence.updatedAt : 0;
+  const groundingMessages = messages.map((message) => {
+    const attachments = message.metadata?.attachments;
+    if (!attachments?.some((attachment) => attachment.kind === 'image' || attachment.kind === 'video')) return message;
+    return { ...message, metadata: { ...message.metadata,
+      attachments: attachments.filter((attachment) => attachment.kind !== 'image' && attachment.kind !== 'video'),
+    } };
+  });
+  const sceneKey = JSON.stringify([presence.locationHint, presence.activity, latestActivity?.title, latestActivity?.location, latestActivity?.summary]);
+  const recentDialogue = messages.slice(-12).map(({ type, content, timestamp }) => ({
+    who: type === 'user' ? '来电者' : '角色', text: content.slice(0, 600), timestamp,
+  }));
+  return {
+    sceneKey,
+    dialogueKey: JSON.stringify(recentDialogue),
+    reactionKey: reactionKeyForEmotionalState(character.emotionalState),
+    reactionKeyForEmotionalState,
+    expressionProfile,
+    callerRelationshipNote,
+    memoryEvidence,
+    sceneMessages: messages,
+    activityKey: JSON.stringify([sceneKey, world, recentCompletedActivities]),
+    generationInputs: { chat, speaker: scopedCharacter, characters: scopedCharacters, messages: groundingMessages },
+    knownConversations,
+    scene: {
+      time: buildConversationTimeContext(messages, now),
+      currentPresence: { location: presence.locationHint, activity: presence.activity, observedAt: presence.updatedAt },
+      currentActivityEvidenceAt: Math.max(observedPresenceAt, latestActivity?.recordedAt ?? 0),
+      latestRecordedActivity: latestActivity ? { ...latestActivity,
+        newerThanPresenceAndRoleDialogue: latestActivity.recordedAt > Math.max(observedPresenceAt, newestRoleDialogueAt),
+      } : undefined,
+      recentCompletedActivities,
+      world,
+    },
+    openingContext: () => ({
+      character: {
+        name: character.name, personality: character.personality,
+        ...expressionProfile,
+        background: roleBackground || undefined,
+        currentAffect: currentAffect.length ? currentAffect : undefined,
+      },
+      callerRelationshipNote: callerRelationshipNote || undefined,
+      continuity: buildCrossModeMemoryPrompt(scopedCharacter, chat, messages, characters),
+      recentDialogue,
+    }),
+  };
+}

@@ -6,6 +6,7 @@ interface ImportMetaEnv {
   readonly VITE_APP_BASE?: string;
   readonly VITE_APP_ROUTER?: 'browser' | 'hash';
   readonly VITE_DISABLE_PWA?: string;
+  readonly VITE_LIVE2D_CORE_URL?: string;
 }
 
 interface ImportMeta {

@@ -3,6 +3,25 @@ import type { APIConfig, AIModelProfile } from '../types/settings';
 import { readAuthSnapshot } from './authSnapshot';
 import { getBackendOrigin } from './backendUrl';
 
+export function describeMicrophoneAccessError(error: unknown) {
+  if (!(error instanceof DOMException)) return;
+  switch (error.name) {
+    case 'NotAllowedError':
+    case 'PermissionDeniedError':
+      return '麦克风权限未开启。请在浏览器中允许访问，或先用键盘输入。';
+    case 'NotFoundError':
+    case 'DevicesNotFoundError':
+      return '浏览器没有找到麦克风。请检查系统输入设备，或先用键盘输入。';
+    case 'NotReadableError':
+    case 'TrackStartError':
+      return '浏览器无法读取麦克风。请检查系统输入设备是否可用，或先用键盘输入。';
+    case 'SecurityError':
+      return '当前页面无法访问麦克风。请在浏览器中直接打开生息的 HTTPS 页面，或先用键盘输入。';
+    case 'AbortError':
+      return '麦克风启动中断。可以重试麦克风，或先用键盘输入。';
+  }
+}
+
 function realtimeEnvironment() {
   const target = new URL(getBackendOrigin() || window.location.origin);
   return {

@@ -87,6 +87,7 @@ describe('login initialization account boundaries', () => {
     const checking = useAuthStore.getState().checkAuth();
     await vi.waitFor(() => expect(mocks.bootstrap).toHaveBeenCalledOnce());
     expect(mocks.capture).toHaveBeenCalledOnce();
+    expect(mocks.capture).toHaveBeenCalledWith(expect.any(AbortSignal), { pendingAccountSettingsOnly: true });
     expect(mocks.refresh).not.toHaveBeenCalled();
     bootstrap.resolve();
     expect(await checking).toBe(true);

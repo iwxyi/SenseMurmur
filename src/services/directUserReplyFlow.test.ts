@@ -3,8 +3,13 @@ import { normalizeConversation } from '../types/chat';
 import { DEFAULT_CHARACTER_BEHAVIOR, DEFAULT_CHARACTER_INTERVENTION, DEFAULT_EMOTIONAL_STATE, type AICharacter } from '../types/character';
 import type { Message } from '../types/message';
 import { DEFAULT_API_CONFIG } from '../types/settings';
+import { useCharacterStore } from '../stores/useCharacterStore';
+import { useChatStore } from '../stores/useChatStore';
+import { useMessageStore } from '../stores/useMessageStore';
 import { generateJsonResponse } from './aiClient';
+import type { generateAndCommitAiMessage } from './aiMessageOrchestrator';
 import { buildCompanionshipPhaseEventFromDirectUserMessage, resolveCompanionshipPhaseEventFromDirectUserMessage } from './directCompanionshipPhase';
+import { buildCompanionshipCareTopicEventsFromDecision } from './directCompanionshipCare';
 import { runDirectUserReplyFlow } from './directUserReplyFlow';
 
 vi.mock('./aiClient', () => ({
@@ -286,6 +291,311 @@ describe('directUserReplyFlow companionship phase events', () => {
 });
 
 describe('runDirectUserReplyFlow', () => {
+  it('uses the committed turn and only its own call history in both companionship requests', async () => {
+    const initialChat = chat();
+    const originalCall = {
+      ...message('我们在青石桥碰头。'), id: 'original-call', timestamp: 900,
+      metadata: { branching: { nodeId: 'original-call', parentNodeId: null } },
+    };
+    const otherCall = {
+      ...originalCall, id: 'other-call', content: '我们在白鹭亭碰头。',
+      metadata: { branching: { nodeId: 'other-call', parentNodeId: null } },
+    };
+    const userMessage = {
+      ...message('还记得刚才电话里约在哪儿碰头吗？'),
+      metadata: { branching: { nodeId: 'msg-1', parentNodeId: originalCall.id } },
+    };
+    const reply: Message = {
+      ...userMessage, id: 'reply', type: 'ai', senderId: 'char-a', senderName: '苏苏', timestamp: 1001,
+      content: '记得，我会在桥边等你。',
+      metadata: { branching: { nodeId: 'reply', parentNodeId: userMessage.id } },
+    };
+    const actor = character();
+    const careEvents = [originalCall, otherCall].flatMap((source) => buildCompanionshipCareTopicEventsFromDecision({
+      chat: initialChat, character: actor, message: source, activeTopics: [],
+      decision: { action: 'opened', topicText: source.content, urgency: 'medium',
+        reason: '约好碰头', evidence: source.content, confidence: 0.9, decisionSource: 'model' },
+    }));
+    const branch = (name: string, headNodeId: string) => ({
+      ...initialChat,
+      runtimeEventsV2: careEvents,
+      messageBranchState: {
+        enabled: true, activeBranchName: name, activeLeafNodeId: headNodeId,
+        refs: { [name]: { name, headNodeId, createdAt: 1, updatedAt: 1, version: 1 } },
+      },
+    });
+    const selected = branch('main', userMessage.id);
+    const previousChats = useChatStore.getState().chats;
+    const previousMessages = useMessageStore.getState().messages;
+    useChatStore.setState({ chats: [selected] });
+    useMessageStore.setState({ messages: [originalCall, userMessage, otherCall] });
+    directFlowMocks.generateAndCommitAiMessage.mockImplementationOnce(async () => {
+      useChatStore.setState({ chats: [branch('main', reply.id)] });
+      useMessageStore.setState({ messages: [originalCall, userMessage, reply, otherCall] });
+      return { results: [{ persistedMessage: reply }] };
+    });
+    try {
+      await expect(runDirectUserReplyFlow({
+        api: DEFAULT_API_CONFIG, aiProfiles: [], chatId: selected.id, chat: selected,
+        userMessage, content: userMessage.content, characters: [actor],
+        historyCutoffTimestamp: userMessage.timestamp,
+        updateCharacter: vi.fn().mockResolvedValue(undefined), updateCharacters: vi.fn().mockResolvedValue(undefined),
+        upsertMessage: vi.fn(), appendEventMessage: vi.fn().mockResolvedValue(undefined),
+        updateChat: vi.fn().mockResolvedValue(undefined), recordSpeak: vi.fn(),
+      })).resolves.toBe(reply.id);
+      expect(directFlowMocks.generateAndCommitAiMessage.mock.calls[0]?.[0].generationInputs.chat.runtimeEventsV2)
+        .toEqual([careEvents[0]]);
+      await vi.waitFor(() => {
+        expect(generateJsonResponseMock.mock.calls.map(([, , messages, options]) => ({
+          label: options?.aiUsage?.label,
+          transcript: JSON.parse(messages[0].content).recentTranscript,
+        }))).toEqual([
+          { label: '陪伴关系评估', transcript: expect.stringContaining(reply.content) },
+          { label: '陪伴仪式分析', transcript: expect.stringContaining(reply.content) },
+        ]);
+      });
+      for (const [, , messages] of generateJsonResponseMock.mock.calls) {
+        const transcript = JSON.parse(messages[0].content).recentTranscript;
+        expect(transcript).toContain(originalCall.content);
+        expect(transcript).not.toContain(otherCall.content);
+      }
+      const assessment = JSON.parse(generateJsonResponseMock.mock.calls[0][2][0].content);
+      expect(assessment.activeCareTopics).toEqual([expect.objectContaining({ text: originalCall.content })]);
+    } finally {
+      useChatStore.setState({ chats: previousChats });
+      useMessageStore.setState({ messages: previousMessages });
+    }
+  });
+
+  it.each(['commit', 'assessment', 'ritual', 'withdrawal', 'unchanged'] as const)(
+    'only writes companionship results while their turn remains visible (%s)',
+    async (changeAt) => {
+      const direct = chat();
+      const caller = {
+        ...message('晚安，约好明天见。'),
+        metadata: { branching: { nodeId: 'msg-1', parentNodeId: null } },
+      };
+      const reply: Message = {
+        ...caller, id: 'reply', type: 'ai', senderId: 'char-a', content: '晚安，明天见。',
+        metadata: { branching: { nodeId: 'reply', parentNodeId: caller.id } },
+      };
+      const sibling: Message = {
+        ...reply, id: 'sibling', content: '另一条分支的留言。',
+        metadata: { branching: { nodeId: 'sibling', parentNodeId: null } },
+      };
+      const select = (name: string, headNodeId: string) => useChatStore.setState({
+        chats: [{
+          ...direct,
+          messageBranchState: {
+            enabled: true, activeBranchName: name, activeLeafNodeId: headNodeId,
+            refs: { [name]: { name, headNodeId, createdAt: 1, updatedAt: 1, version: 1 } },
+          },
+        }],
+      });
+      const previousChats = useChatStore.getState().chats;
+      const previousMessages = useMessageStore.getState().messages;
+      const updateChat = vi.fn().mockResolvedValue(undefined);
+      const switchBranch = () => select('alternate', sibling.id);
+      select('main', caller.id);
+      useMessageStore.setState({ messages: [caller, sibling] });
+      directFlowMocks.generateAndCommitAiMessage.mockImplementationOnce(async () => {
+        select('main', reply.id);
+        useMessageStore.setState({ messages: [caller, reply, sibling] });
+        if (changeAt === 'commit') switchBranch();
+        return { results: [{ persistedMessage: reply }] };
+      });
+      generateJsonResponseMock.mockImplementationOnce(async () => {
+        if (changeAt === 'assessment') switchBranch();
+        return JSON.stringify({ relationship: { shouldCreate: true, confidence: .95, delta: { trust: 4 } } });
+      }).mockImplementationOnce(async () => {
+        if (changeAt === 'ritual') switchBranch();
+        if (changeAt === 'withdrawal') useMessageStore.setState({ messages: [caller, { ...reply, isDeleted: true }, sibling] });
+        return JSON.stringify({ shouldCreate: true, kind: 'daily_greeting', confidence: .95, evidence: '晚安' });
+      });
+      try {
+        await expect(runDirectUserReplyFlow({
+          api: DEFAULT_API_CONFIG, aiProfiles: [], chatId: direct.id, chat: direct,
+          userMessage: caller, content: caller.content, characters: [character()],
+          updateCharacter: vi.fn().mockResolvedValue(undefined), updateCharacters: vi.fn().mockResolvedValue(undefined),
+          upsertMessage: vi.fn(), appendEventMessage: vi.fn().mockResolvedValue(undefined),
+          updateChat, recordSpeak: vi.fn(),
+        })).resolves.toBe(reply.id);
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        const requests = generateJsonResponseMock.mock.calls.map(([, , , options]) => options?.aiUsage?.type);
+        const expected = changeAt === 'commit' ? [] : ['companionship_assessment'];
+        if (changeAt !== 'commit' && changeAt !== 'assessment') expected.push('companionship_ritual');
+        expect(requests).toEqual(expected);
+        if (changeAt === 'unchanged') {
+          expect(updateChat).toHaveBeenCalledExactlyOnceWith(direct.id, expect.objectContaining({
+            runtimeEventsV2: expect.arrayContaining([
+              expect.objectContaining({ kind: 'relationship_delta', evidenceMessageIds: [caller.id] }),
+              expect.objectContaining({ payload: expect.objectContaining({ eventType: 'companionship_ritual' }) }),
+            ]),
+            relationshipLedger: expect.any(Array),
+          }));
+        } else {
+          expect(updateChat).not.toHaveBeenCalled();
+        }
+      } finally {
+        useChatStore.setState({ chats: previousChats });
+        useMessageStore.setState({ messages: previousMessages });
+      }
+    },
+  );
+
+  it.each([false, true])('checks an in-flight call draft against the current relationship (further change: %s)', async (changesAgain) => {
+    const directChat = chat('direct');
+    const actor = { ...character(), emotionalState: { ...DEFAULT_EMOTIONAL_STATE, excitement: 55 },
+      relationships: [{ characterId: 'user', warmth: 68, trust: 80, threat: 0, competence: 55, note: '愿意和对方说排练的细节' }] };
+    const userMessage = message('刚才忙完了吗？');
+    const previousCharacters = useCharacterStore.getState().characters;
+    const previousChats = useChatStore.getState().chats;
+    const previousMessages = useMessageStore.getState().messages;
+    useCharacterStore.setState({ characters: [actor] });
+    useChatStore.setState({ chats: [directChat] });
+    useMessageStore.setState({ messages: [userMessage] });
+    const changeNote = (note: string) => useCharacterStore.setState({
+      characters: [{ ...actor, relationships: [{ ...actor.relationships[0], note }] }],
+    });
+    const onPerformance = vi.fn();
+    generateJsonResponseMock.mockImplementationOnce(async () => {
+      changeNote('今天不想和对方细说排练');
+      return '{"verdict":"keep","history":false,"activityClaims":[]}';
+    }).mockImplementationOnce(async () => {
+      if (changesAgain) changeNote('等两人见面再聊排练');
+      return '{"verdict":"revise","history":false,"line":"晚点再聊吧。","activityClaims":[]}';
+    });
+    directFlowMocks.generateAndCommitAiMessage.mockImplementationOnce(async (generation: Parameters<typeof generateAndCommitAiMessage>[0]) => {
+      generation.onAvatarPerformance?.({ action: '笑起来' });
+      const isCurrent = onPerformance.mock.calls[0]?.[1];
+      expect(isCurrent?.()).toBe(true);
+      const review = generation.reviewAvatarSpeech?.('有段没拉好。', DEFAULT_API_CONFIG);
+      if (changesAgain) await review;
+      else expect(await review).toEqual({ line: '晚点再聊吧。' });
+      expect(isCurrent?.()).toBe(false);
+    });
+    try {
+      const reply = runDirectUserReplyFlow({
+        api: DEFAULT_API_CONFIG, aiProfiles: [], chatId: directChat.id, chat: directChat,
+        userMessage, content: userMessage.content, characters: [actor],
+        voiceCall: true, deferRuntimePersistenceUntilCommit: true, onAvatarPerformance: onPerformance,
+        updateCharacter: vi.fn().mockResolvedValue(undefined), updateCharacters: vi.fn().mockResolvedValue(undefined),
+        upsertMessage: vi.fn(), appendEventMessage: vi.fn().mockResolvedValue(undefined),
+        updateChat: vi.fn().mockResolvedValue(undefined), recordSpeak: vi.fn(),
+      });
+      if (changesAgain) await expect(reply).rejects.toThrow('角色处境在回复前再次发生变化');
+      else await expect(reply).resolves.toBeUndefined();
+      expect(generateJsonResponseMock.mock.calls.slice(0, 2).map(([, , messages]) => JSON.parse(messages[0].content).callerRelationshipNote))
+        .toEqual(['愿意和对方说排练的细节', '今天不想和对方细说排练']);
+    } finally {
+      useCharacterStore.setState({ characters: previousCharacters });
+      useChatStore.setState({ chats: previousChats });
+      useMessageStore.setState({ messages: previousMessages });
+    }
+  });
+
+  it('reviews again when prior dialogue is withdrawn and ignores the newly committed reply as evidence of itself', async () => {
+    const directChat = chat('direct');
+    const actor = character();
+    const userMessage = message('你刚说的碰头地点在哪？');
+    const earlier: Message = {
+      ...userMessage, id: 'previous-call-turn', timestamp: userMessage.timestamp - 100,
+      type: 'ai', senderId: actor.id, content: '我们在松树下碰面。',
+    };
+    const ownReply: Message = {
+      ...earlier, id: 'new-call-reply', timestamp: userMessage.timestamp + 1, content: '地点还没定。',
+    };
+    const { characters: previousCharacters } = useCharacterStore.getState();
+    const { chats: previousChats } = useChatStore.getState();
+    const { messages: previousMessages } = useMessageStore.getState();
+    useCharacterStore.setState({ characters: [actor] });
+    useChatStore.setState({ chats: [directChat] });
+    useMessageStore.setState({ messages: [earlier, userMessage] });
+    const onPerformance = vi.fn();
+    generateJsonResponseMock.mockImplementationOnce(async () => {
+      useMessageStore.setState({
+        messages: [{ ...earlier, metadata: { withdrawal: { withdrawn: true } } }, userMessage],
+      });
+      return '{"verdict":"keep","history":false,"activityClaims":[]}';
+    }).mockResolvedValueOnce('{"verdict":"revise","history":false,"line":"地点还没定。","activityClaims":[]}');
+    directFlowMocks.generateAndCommitAiMessage.mockImplementationOnce(async (generation: Parameters<typeof generateAndCommitAiMessage>[0]) => {
+      generation.onAvatarPerformance?.({ action: '点头' });
+      const isCurrent = onPerformance.mock.calls[0]?.[1];
+      useMessageStore.setState({ messages: [earlier, userMessage, ownReply] });
+      expect(isCurrent?.()).toBe(true);
+      await expect(generation.reviewAvatarSpeech?.('我们在松树下碰面。', DEFAULT_API_CONFIG))
+        .resolves.toEqual({ line: ownReply.content });
+      expect(isCurrent?.()).toBe(false);
+    });
+    try {
+      await runDirectUserReplyFlow({
+        api: DEFAULT_API_CONFIG, aiProfiles: [], chatId: directChat.id, chat: directChat,
+        userMessage, content: userMessage.content, characters: [actor],
+        voiceCall: true, deferRuntimePersistenceUntilCommit: true, onAvatarPerformance: onPerformance,
+        updateCharacter: vi.fn().mockResolvedValue(undefined), updateCharacters: vi.fn().mockResolvedValue(undefined),
+        upsertMessage: vi.fn(), appendEventMessage: vi.fn().mockResolvedValue(undefined),
+        updateChat: vi.fn().mockResolvedValue(undefined), recordSpeak: vi.fn(),
+      });
+      expect(generateJsonResponseMock.mock.calls.slice(0, 2).map(([, , messages]) =>
+        JSON.parse(messages[0].content).recentDialogue.map(({ text }: { text: string }) => text)))
+        .toEqual([[earlier.content, userMessage.content], [userMessage.content]]);
+    } finally {
+      useCharacterStore.setState({ characters: previousCharacters });
+      useChatStore.setState({ chats: previousChats });
+      useMessageStore.setState({ messages: previousMessages });
+    }
+  });
+
+  it.each([false, true])('rechecks only supported ongoing claims before playback (claims an activity: %s)', async (activityClaim) => {
+    const directChat = chat('direct');
+    const userMessage = message('方便说话吗？');
+    const actor = { ...character(), presence: { status: 'online' as const, activity: '收琴包', locationHint: '排练室', updatedAt: 10 } };
+    const line = activityClaim ? '我还在排练室收琴包。' : '你说，我听着。';
+    const previous = {
+      characters: useCharacterStore.getState().characters,
+      chats: useChatStore.getState().chats,
+      messages: useMessageStore.getState().messages,
+    };
+    useCharacterStore.setState({ characters: [actor] });
+    useChatStore.setState({ chats: [directChat] });
+    useMessageStore.setState({ messages: [userMessage] });
+    const onVoiceReply = vi.fn();
+    generateJsonResponseMock.mockResolvedValueOnce(JSON.stringify({
+      verdict: 'keep', history: false,
+      activityClaims: activityClaim ? [{ text: '收琴包', status: 'ongoing', source: 'ongoing', quote: '收琴包' }] : [],
+    }));
+    directFlowMocks.generateAndCommitAiMessage.mockImplementationOnce(async (generation: Parameters<typeof generateAndCommitAiMessage>[0]) => {
+      await generation.reviewAvatarSpeech?.(line, DEFAULT_API_CONFIG);
+      return { results: [{ persistedMessage: { id: 'reply-1', content: line } }] };
+    });
+    try {
+      await runDirectUserReplyFlow({
+        api: DEFAULT_API_CONFIG, aiProfiles: [], chatId: directChat.id, chat: directChat,
+        userMessage, content: userMessage.content, characters: [actor], voiceCall: true, onVoiceReply,
+        deferRuntimePersistenceUntilCommit: true,
+        updateCharacter: vi.fn().mockResolvedValue(undefined), updateCharacters: vi.fn().mockResolvedValue(undefined),
+        upsertMessage: vi.fn(), appendEventMessage: vi.fn().mockResolvedValue(undefined),
+        updateChat: vi.fn().mockResolvedValue(undefined), recordSpeak: vi.fn(),
+      });
+      const [text, delivery] = onVoiceReply.mock.calls[0];
+      expect(text).toBe(line);
+      expect(delivery.stillCurrent()).toBe(true);
+      useCharacterStore.setState({ characters: [{ ...actor, group: '工作' }] });
+      expect(delivery.stillCurrent()).toBe(true);
+      useCharacterStore.setState({ characters: [{ ...actor, presence: { ...actor.presence, locationHint: '门厅', updatedAt: 20 } }] });
+      expect(delivery.stillCurrent()).toBe(!activityClaim);
+      useCharacterStore.setState({ characters: [{ ...actor, presence: {
+        status: 'online', activity: '核对展品', locationHint: '展厅', updatedAt: 25,
+      } }] });
+      expect(delivery.stillCurrent()).toBe(!activityClaim);
+      expect(generateJsonResponseMock).toHaveBeenCalledTimes(1);
+    } finally {
+      useCharacterStore.setState({ characters: previous.characters });
+      useChatStore.setState({ chats: previous.chats });
+      useMessageStore.setState({ messages: previous.messages });
+    }
+  });
+
   it('does not start generation or persist direct runtime when the branch reply is stale', async () => {
     const directChat = chat('direct');
     const directCharacter = character();

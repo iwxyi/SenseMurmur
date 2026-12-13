@@ -282,7 +282,7 @@ export default defineConfig(({ mode }) => {
           clientsClaim: false,
           skipWaiting: false,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
-          globIgnores: ['**/ffmpeg-core*', '**/typescript-*.js', '**/AvatarCallPage-*.js', '**/AgoraRTC_N-production-*.js', '**/avatarCallAudio-*.js'],
+          globIgnores: ['**/ffmpeg-core*', '**/typescript-*.js', '**/AvatarCallPage-*.js', '**/AgoraRTC_N-production-*.js', '**/avatarCallAudio-*.js', '**/avatarCallScene-*.js', '**/avatarCallSituation-*.js', '**/Live2DCharacterPortrait-*.js', '**/vendor-live2d-*.js', '**/cubism4.es-*.js'],
           runtimeCaching: [
             {
               urlPattern: /\/assets\/ffmpeg-core-[^/]+\.(?:js|wasm)$/,
@@ -325,6 +325,7 @@ export default defineConfig(({ mode }) => {
         output: {
           manualChunks(id) {
             if (id.includes('node_modules')) {
+              if (id.includes('/@pixi/') || id.includes('/pixi.js/')) return 'vendor-live2d'
               if (id.includes('@mui/x-charts')) return 'vendor-mui-charts'
               if (id.includes('@mui/icons-material')) return 'vendor-mui-icons'
               if (id.includes('@emotion/')) return 'vendor-emotion'

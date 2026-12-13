@@ -702,6 +702,34 @@ describe('useMessageStore', () => {
     expect(useMessageStore.getState().messageWindowsByChatId[chatId]?.messages).toHaveLength(80);
   });
 
+  it('revalidates a recently opened message window on explicit entry and leaves the new active chat alone', async () => {
+    localStorage.setItem(storageKey('auth-mode'), 'cloud');
+    const { useMessageStore } = await import('./useMessageStore');
+    const chatId = 'chat-entry-revalidation';
+    const otherChatId = 'chat-new-active';
+    const first = buildMessage(1, chatId);
+    const reply = buildMessage(2, chatId);
+    const other = buildMessage(3, otherChatId);
+    getSyncChangesMock.mockResolvedValueOnce({ status: 'modified', changes: [], cursor: 'first' });
+    getMessagesMock.mockResolvedValueOnce([first]);
+    await useMessageStore.getState().loadMessages(chatId);
+
+    let resolveFetch!: (messages: Message[]) => void;
+    getSyncChangesMock.mockResolvedValueOnce({ status: 'modified', changes: [], cursor: 'second' });
+    getMessagesMock.mockImplementationOnce(() => new Promise<Message[]>((resolve) => { resolveFetch = resolve; }));
+    await useMessageStore.getState().openChatWindow(chatId, { revalidate: 'always' });
+    await waitForAssertion(() => expect(resolveFetch).toBeTypeOf('function'));
+    expect(useMessageStore.getState().messages).toEqual(expect.arrayContaining([expect.objectContaining({ id: first.id })]));
+
+    useMessageStore.setState({ activeChatId: otherChatId, messages: [other] });
+    resolveFetch([first, reply]);
+    await waitForAssertion(() => {
+      expect(useMessageStore.getState().messageWindowsByChatId[chatId]?.messages.map(({ id }) => id)).toEqual([first.id, reply.id]);
+    });
+    expect(useMessageStore.getState().activeChatId).toBe(otherChatId);
+    expect(useMessageStore.getState().messages).toEqual([other]);
+  });
+
   it('replaces a stale local window when the complete cloud conversation fits in one response', async () => {
     localStorage.setItem(storageKey('auth-mode'), 'cloud');
     const { useMessageStore } = await import('./useMessageStore');

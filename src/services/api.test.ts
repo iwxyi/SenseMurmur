@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto';
 import { readAuthSnapshot } from './authSnapshot';
 import { ApiError, api } from './api';
 import { AUTH_SESSION_EXPIRED_EVENT } from './authSession';
+import { initializeWorkspaceLifecycle, stopWorkspace } from './workspaceLifecycle';
 
 function jsonResponse(body: unknown) {
   return new Response(JSON.stringify(body), {
@@ -34,6 +35,122 @@ function mockJsonFetch(body: Record<string, unknown>) {
     json: async () => body,
   });
 }
+
+describe('avatar call background errors', () => {
+  beforeEach(() => { installLocalStorage(); });
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  it.each([
+    ['VIDU_BACKGROUND_FAILED', 'render_failed', 'render_failed'],
+    ['VIDU_BACKGROUND_FAILED', 'timeout', undefined],
+    ['OTHER_ERROR', 'render_failed', undefined],
+  ])('only preserves the explicit retryable rendering failure in %s', async (code, reason, expected) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ code, reason }), {
+      status: 502, headers: { 'Content-Type': 'application/json' },
+    })));
+    await expect(api.setAvatarCallBackground('fixture', 'data:image/jpeg;base64,AA==', new AbortController().signal))
+      .rejects.toMatchObject({ name: 'ApiError', code, status: 502, reason: expected });
+  });
+});
+
+describe('avatar call reply interruption', () => {
+  beforeEach(() => { installLocalStorage(); });
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  it('aborts the pending room request when the call screen cancels setup', async () => {
+    const fetchMock = vi.fn((_url: string, options: RequestInit) => new Promise<Response>((_, reject) => {
+      options.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true });
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const controller = new AbortController();
+    const setup = api.startAvatarCall('chat-id', 'official-vidu', 'vidu-s3', controller.signal);
+    const failure = expect(setup).rejects.toMatchObject({ name: 'AbortError' });
+    controller.abort();
+    await failure;
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('posts an interrupt to the existing session without sending audio', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ success: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(api.interruptAvatarCallReply('call:test/one', new AbortController().signal)).resolves.toEqual({ success: true });
+    const [url, options] = fetchMock.mock.calls[0];
+    expect(new URL(String(url), 'http://localhost').pathname).toBe('/api/calls/sessions/call%3Atest%2Fone/interrupt');
+    expect(options).toMatchObject({ method: 'POST', body: undefined });
+  });
+
+  it('uses the same turn identifier for audio and its stop request', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse({ success: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    const signal = new AbortController().signal;
+    await api.sendAvatarCallReply('call-id', '继续聊。', 'AAAA', signal, '点头', false, 'test-turn', 'previous-action');
+    await api.interruptAvatarCallReply('call-id', signal, 'test-turn');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+      turnId: 'test-turn', previousActionId: 'previous-action', pcm: 'AAAA', action: '点头',
+    });
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ turnId: 'test-turn' });
+  });
+
+  it('cancels an action without sending a reply interrupt and reads the reset dispatch result', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({ success: true }))
+      .mockResolvedValueOnce(jsonResponse({ success: true, resetSent: false }));
+    vi.stubGlobal('fetch', fetchMock);
+    const signal = new AbortController().signal;
+    await api.sendAvatarCallAction('call-id', '挥手', signal, 'opening', 'previous-gesture');
+    await expect(api.cancelAvatarCallAction('call-id', 'opening', signal)).resolves.toEqual({ success: true, resetSent: false });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ action: '挥手', actionId: 'opening', previousActionId: 'previous-gesture' });
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ actionId: 'opening' });
+  });
+});
+
+describe('avatar call hangup after losing connectivity', () => {
+  beforeEach(() => { installLocalStorage(); });
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  it('retries the same hangup once when the browser returns online', async () => {
+    const network = { onLine: false };
+    const browser = new EventTarget();
+    const fetchMock = vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockImplementation(async () => jsonResponse({ confirmed: true, chargedPoints: 0 }));
+    vi.stubGlobal('navigator', network);
+    vi.stubGlobal('window', browser);
+    vi.stubGlobal('fetch', fetchMock);
+
+    const hangup = api.endAvatarCall('call-id');
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    network.onLine = true;
+    browser.dispatchEvent(new Event('online'));
+    await expect(hangup).resolves.toEqual({ confirmed: true, chargedPoints: 0 });
+    browser.dispatchEvent(new Event('online'));
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][0]).toBe(fetchMock.mock.calls[1][0]);
+    expect(fetchMock.mock.calls[1][1]).toMatchObject({ method: 'DELETE', keepalive: true });
+  });
+
+  it('discards an offline hangup retry when the account workspace stops', async () => {
+    const browser = new EventTarget();
+    const network = { onLine: false };
+    const fetchMock = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    vi.stubGlobal('navigator', network);
+    vi.stubGlobal('window', browser);
+    vi.stubGlobal('document', new EventTarget());
+    vi.stubGlobal('fetch', fetchMock);
+    const dispose = initializeWorkspaceLifecycle(vi.fn());
+    try {
+      const result = expect(api.endAvatarCall('call-id')).rejects.toMatchObject({ name: 'AbortError' });
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      stopWorkspace();
+      network.onLine = true;
+      browser.dispatchEvent(new Event('online'));
+      await result;
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      dispose();
+    }
+  });
+});
 
 describe('workflow budget API', () => {
   beforeEach(() => { installLocalStorage(); });

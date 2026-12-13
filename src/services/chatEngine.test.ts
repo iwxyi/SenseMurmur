@@ -918,7 +918,9 @@ describe('chatEngine streaming preview', () => {
           participantIds: ['mei'], startAt: now - 120_000, endAt: now - 60_000, locationHint: '南门' } },
     ] });
     const input = { chat, speaker: buildCharacter('mei', '美羊羊'), members: [buildCharacter('mei', '美羊羊')], now };
-    expect(__chatEngineTestUtils.buildWorldEventContextPrompt(input)).toContain('Last recorded ongoing activity: 巡城 at 南门');
+    const elapsed = __chatEngineTestUtils.buildWorldEventContextPrompt(input);
+    expect(elapsed).toContain('Recorded activity, current attendance or timing unconfirmed: 巡城');
+    expect(elapsed).not.toContain('南门');
     expect(__chatEngineTestUtils.buildWorldEventInfluenceRulesPrompt(input)).not.toContain('within 6 hours');
     chat.runtimeEventsV2 = [...(chat.runtimeEventsV2 || []),
       { id: 'patrol-done', conversationId: 'chat-1', kind: 'calendar_item_patch', createdAt: now,
@@ -2370,6 +2372,25 @@ describe('chatEngine streaming preview', () => {
     expect(message.metadata?.runtimeDecision?.turnPlan?.maxBubbleCount).toBe(1);
     expect(message.messageParts?.[1]?.metadata?.attachments?.[0]).toMatchObject({ kind: 'image', status: 'queued' });
     expect(message.messageParts?.[2]?.metadata?.attachments?.[0]).toMatchObject({ kind: 'audio', status: 'queued' });
+  });
+
+  it('uses the call audio path for a spoken turn without queuing another voice message', async () => {
+    const performance = { action: '轻轻点头' };
+    generateResponseMock.mockReset();
+    generateResponseMock.mockResolvedValue(JSON.stringify({
+      messages: [{ content: '我现在能听清。', mediaDecision: { audio: { shouldGenerate: true, text: '我现在能听清。' } } }],
+      avatarPerformance: performance,
+    }));
+    const speaker = buildCharacter('speaker', '潇潇');
+    const onAvatarPerformance = vi.fn();
+    const message = await generateSpeakerMessage({
+      chat: buildChat({ type: 'direct', memberIds: [speaker.id] }), speaker, characters: [speaker],
+      messages: [buildUserMessage('你听得见吗？', 1)], apiConfig: buildProfiles(), onAvatarPerformance,
+    });
+
+    expect(message.content).toBe('我现在能听清。');
+    expect(message.messageParts?.[0]?.metadata?.attachments ?? []).toEqual([]);
+    expect(onAvatarPerformance).toHaveBeenCalledWith(performance);
   });
 
   it.each([1, 3, 6])('preserves %i model-selected sends even with a single-send plan', async (count) => {
@@ -4355,6 +4376,70 @@ describe('chatEngine streaming preview', () => {
     expect(message.metadata?.runtimeDecision?.responseSurface?.kind).toBe('chat');
   });
 
+  it('replaces an ungrounded call draft before releasing its text or applying its proposed action', async () => {
+    generateResponseMock.mockReset();
+    const draft = '工具已经收完了，进来看看吧。';
+    generateResponseMock.mockResolvedValue(JSON.stringify({
+      delivery: 'send', messages: [{ content: draft }],
+      avatarPerformance: { action: '放下刚收好的工具', scene: '约好的礼服机位', referenceKind: 'appearance',
+        asset: 2, visualEffect: { shape: 'glow', tone: 'warm' } },
+      activityUpdate: { title: '收工具', kind: 'activity', status: 'completed', evidenceText: draft },
+    }));
+    const actor = buildCharacter('actor', '余夏');
+    const onChunk = vi.fn();
+    const onAvatarPerformance = vi.fn();
+    const revision = '我正在收工具，你进来看看吧。';
+    const reviewAvatarSpeech = vi.fn().mockResolvedValue({ line: revision });
+    const message = await generateSpeakerMessage({
+      chat: buildChat({ type: 'direct', memberIds: [actor.id] }),
+      speaker: actor,
+      characters: [actor],
+      messages: [buildUserMessage('我到了，你那边怎么样？', 2)],
+      apiConfig: buildProfiles(),
+      onChunk,
+      onAvatarPerformance,
+      reviewAvatarSpeech,
+    });
+    expect(reviewAvatarSpeech.mock.calls[0]?.[0]).toBe(draft);
+    expect(onChunk).not.toHaveBeenCalled();
+    expect(message.content).toBe(revision);
+    expect(message.metadata?.activityUpdate).toBeFalsy();
+    expect(onAvatarPerformance).toHaveBeenCalledWith({ scene: '约好的礼服机位', referenceKind: 'appearance' });
+  });
+
+  it('drops a rejected call action while preserving the approved reply and voice delivery', async () => {
+    generateResponseMock.mockReset();
+    const draft = '行啊，收完琴包就桥边见。';
+    const action = '看向已经装好琴的盒子';
+    generateResponseMock.mockResolvedValue(JSON.stringify({ delivery: 'send', messages: [{ content: draft }],
+      avatarPerformance: { action, voiceDelivery: { loudness: 'soft' } } }));
+    const actor = buildCharacter('actor', '余夏');
+    const onAvatarPerformance = vi.fn();
+    const reviewAvatarSpeech = vi.fn().mockResolvedValue({ actionAllowed: false });
+    const message = await generateSpeakerMessage({ chat: buildChat({ type: 'direct', memberIds: [actor.id] }),
+      speaker: actor, characters: [actor], messages: [buildUserMessage('要不要去桥边？', 2)],
+      apiConfig: buildProfiles(), onAvatarPerformance, reviewAvatarSpeech });
+    expect(reviewAvatarSpeech.mock.calls[0]?.[3]).toBe(action);
+    expect(message.content).toBe(draft);
+    expect(onAvatarPerformance).toHaveBeenCalledWith(expect.objectContaining({ action: undefined, voiceDelivery: { loudness: 'soft' } }));
+  });
+
+  it('forwards the revised call reply with its pending action review and scene requirement', async () => {
+    const action = '向镜头点头';
+    generateResponseMock.mockResolvedValue(JSON.stringify({ delivery: 'send', messages: [{ content: '收完东西了。' }],
+      avatarPerformance: { action, actionRequiresScene: true, scene: '工作间', referenceKind: 'background' } }));
+    const actor = buildCharacter('actor', '余夏');
+    const onAvatarPerformance = vi.fn();
+    const takeReviewedAction = vi.fn().mockReturnValue(true);
+    const reviewAvatarSpeech = vi.fn().mockResolvedValue({ line: '还在收拾。', takeReviewedAction });
+    const message = await generateSpeakerMessage({ chat: buildChat({ type: 'direct', memberIds: [actor.id] }),
+      speaker: actor, characters: [actor], messages: [buildUserMessage('你忙完了吗？', 2)],
+      apiConfig: buildProfiles(), onAvatarPerformance, reviewAvatarSpeech });
+    expect(message.content).toBe('还在收拾。');
+    expect(onAvatarPerformance).toHaveBeenCalledWith(expect.objectContaining({ action, actionRequiresScene: true, takeReviewedAction }));
+    expect(takeReviewedAction).not.toHaveBeenCalled();
+  });
+
   it('does not locally blacklist borrowed emoji markers once style quarantine is in the prompt', async () => {
     generateResponseMock.mockReset();
     generateResponseMock.mockResolvedValue(JSON.stringify({
@@ -5629,5 +5714,11 @@ describe('chatEngine streaming preview', () => {
     expect(__chatEngineTestUtils.shouldApplyInnerLifeTypingDelay({
       sessionKind: { topology: 'group', family: 'conversation', scenarioId: 'open-chat', surfaceProfile: 'text' },
     } as never)).toBe(true);
+  });
+
+  it('starts generation without a chat typing delay during a voice call', () => {
+    const chat = buildChat({ type: 'direct' });
+    expect(__chatEngineTestUtils.shouldApplyInnerLifeTypingDelay(chat, true)).toBe(false);
+    expect(__chatEngineTestUtils.shouldApplyInnerLifeTypingDelay(chat)).toBe(true);
   });
 });

@@ -1,0 +1,844 @@
+import { generateImageWithAdapter, generateJsonWithAdapter } from './aiGenerationAdapter';
+import { api } from './api';
+import { generateJsonResponse, type PublicAiRequestError } from './aiClient';
+import { avatarCallSpeakingBoundaryPrompt, avatarCallVisualEffectPrompt, avatarCallVoiceDeliveryPrompt, isSharedAvatarCallMessage, readAvatarCallPerformance, type AvatarCallPerformance, type AvatarCallReplyReviewer } from './avatarCall';
+import type { buildAvatarCallSituation } from './avatarCallSituation';
+import { assertMultimediaGenerationPermission } from './multimediaPermission';
+import { sanitizeUserFacingText } from './displayTextSanitizer';
+import { speechTextFromMessage } from './speech';
+import { logDeveloperDiagnostic } from './developerDiagnostics';
+import type { Message } from '../types/message';
+import type { AIModelProfile, APIConfig } from '../types/settings';
+import type { CharacterVisualIdentity } from '../types/character';
+
+export interface AvatarSceneAsset {
+  url: string;
+  description: string;
+  appearanceAssetId?: string;
+  transitionAssetId?: string;
+}
+
+export interface AvatarCallReaction extends AvatarCallPerformance {
+  utterance?: string;
+  reviewPerformance?: (signal: AbortSignal, visual?: {
+    background?: string;
+    appearance?: string;
+    camera?: string;
+    transitionCompleted: boolean;
+  }, isCurrent?: () => boolean) => Promise<{ speech: boolean; action: boolean; line?: string }>;
+}
+
+interface ActivityEvidence {
+  ongoing: string[]; completed: string[]; currentDialogue: string[]; dialogue: string[];
+}
+
+interface UnverifiedCallCompletion {
+  line: string;
+  completions: string[];
+}
+
+type CallSituation = ReturnType<typeof buildAvatarCallSituation>;
+type CallDialogue = ReturnType<CallSituation['openingContext']>['recentDialogue'];
+
+function collectActivityEvidence(scene: CallSituation['scene'], dialogue: ReturnType<CallSituation['openingContext']>['recentDialogue']): ActivityEvidence {
+  const activity = scene.latestRecordedActivity;
+  const since = scene.currentActivityEvidenceAt;
+  const presence = scene.currentPresence;
+  return {
+    ongoing: [
+      ...(activity && activity.recordedAt >= since ? [activity.title, activity.summary] : []),
+      presence.observedAt >= since ? presence.activity : undefined,
+    ].filter((text): text is string => Boolean(text)),
+    completed: scene.recentCompletedActivities.flatMap(({ title, summary }) => summary ? [title, summary] : [title]),
+    currentDialogue: dialogue.filter(({ who, timestamp }) => who === '角色' && timestamp >= since).map(({ text }) => text),
+    dialogue: dialogue.map(({ text }) => text),
+  };
+}
+
+const currentCallActivityPrompt = '把当前处境与历史分开。角色本身的地点或活动以最新有效记录和之后角色明确确认的进展为准。来电者的问题、转述、假设和猜测不能更新角色的在场状态，之前的话和记忆可以用来回顾或解释。';
+const activityClaimEvidencePrompt = '列出角色当下正在进行或已经完成的活动断言，包括隐含进度。过去在做什么的回忆、以后要做什么的计划、疑问及邀请都不是正在进行或完成的断言。每项填写 {"text":"台词中原样的片段","status":"ongoing 或 completed","source":"ongoing、completed 或 dialogue","quote":"从 activityEvidence 原样引用的片段"}。断言须包含台词实际说出的接近完成、完成比例或剩余数量，引文也须支持这些限定。已经处理的数量不能证明还剩多少。ongoing 与 completed 只支持对应的状态。进行中的断言若引用 dialogue，只能从 currentDialogue 引用角色在最新处境之后确认的原话；完成的断言可引用 dialogue 中明确确认完成的内容。只说出状态或证据明确的内容。无活动状态断言返回空数组。';
+const groundedRewriteCompletionPrompt = '只回答来电者关心的事，省去无关的刚才做过什么、为什么会这样以及完成进展。一种结果或身体状态不能推出导致它的动作。若回答确实需要依靠某句对话说明发生过一件事，照用原话中明确说过的动作及其完成限定。核对时该完成断言的 text 必须原样出现在对应的 dialogue 引文 quote 中。';
+
+function hasSupportedProgressPrecision(statement: string, quote: string) {
+  const half = /一半|(?:[到过完成]|刚过)半|halfway/iu;
+  const nearlyFinished = /(?:快|即将|差不多|将近|马上)[^。，；！？\n]{0,6}(?:完成|结束|完了|完)|(?:接近|临近)完成|(?:almost|nearly)\s+(?:done|finished)/iu;
+  const remaining = /(?:剩下?|剩余|还差|还要)\s*(?:最后\s*)?([零一二两三四五六七八九十百几\d]+\s*(?:分钟|小时|[个件页项步份]))/gu;
+  const percentages = /\d+(?:\.\d+)?\s*[%％]|百分之[零一二两三四五六七八九十百]+|[一二两三四五六七八九十]\s*成/gu;
+  const remainingAmounts = (text: string) => Array.from(text.matchAll(remaining), (match) => match[1].replace(/\s/gu, ''));
+  const recordedRemaining = remainingAmounts(quote);
+  const normalizedQuote = quote.replace(/\s/gu, '');
+  return (!half.test(statement) || half.test(quote)) &&
+    (!nearlyFinished.test(statement) || nearlyFinished.test(quote)) &&
+    remainingAmounts(statement).every((amount) => recordedRemaining.includes(amount)) &&
+    (statement.match(percentages) || []).every((amount) => normalizedQuote.includes(amount.replace(/\s/gu, '')));
+}
+
+function activityClaimClauses(candidate: string, text: string) {
+  return candidate.split(/[,，。;；!?！？\n]|\.(?!\d)/u).filter((clause) => clause.includes(text));
+}
+
+function hasGroundedActivityClaims(candidate: string, claims: unknown, evidence: ActivityEvidence) {
+  if (!Array.isArray(claims) || claims.length > 8) return false;
+  return claims.every((claim: unknown) => {
+    if (!claim || typeof claim !== 'object' || !('text' in claim) || typeof claim.text !== 'string' ||
+      !claim.text.trim() || !candidate.includes(claim.text) || !('status' in claim) || !('source' in claim) || !('quote' in claim)) return false;
+    const text = claim.text.trim();
+    if (claim.status === null) return claim.source === null && claim.quote === null && hasSupportedProgressPrecision(text, '');
+    if ((claim.status !== 'ongoing' && claim.status !== 'completed') || (claim.source !== 'dialogue' && claim.source !== claim.status) ||
+      typeof claim.quote !== 'string' || claim.quote.trim().length < 2) return false;
+    const quote = claim.quote;
+    const source = claim.source === 'dialogue'
+      ? (claim.status === 'ongoing' ? evidence.currentDialogue : evidence.dialogue)
+      : evidence[claim.status];
+    return hasSupportedProgressPrecision(text, quote) &&
+      activityClaimClauses(candidate, text).every((clause) => hasSupportedProgressPrecision(clause, quote)) &&
+      source.some((line) => line.includes(quote));
+  });
+}
+
+function unsupportedActivityClaimParts(candidate: string, claims: unknown[], evidence: ActivityEvidence) {
+  return claims.slice(0, 8).flatMap((claim) => {
+    if (!claim || typeof claim !== 'object' || !('text' in claim) || typeof claim.text !== 'string' ||
+      !claim.text.trim() || !candidate.includes(claim.text) || hasGroundedActivityClaims(candidate, [claim], evidence)) return [];
+    const quote = 'quote' in claim && typeof claim.quote === 'string' ? claim.quote : '';
+    const unsupportedClauses = activityClaimClauses(candidate, claim.text.trim())
+      .filter((clause) => !hasSupportedProgressPrecision(clause, quote));
+    return unsupportedClauses.length ? unsupportedClauses : [claim.text];
+  });
+}
+
+const avatarActionReviewInstructions = '单独检查 actionCandidate。点头、微笑、看向镜头等能独立成立的动作可以保留。若动作需要未确认的物品、外观、状态或动作完成结果，或会展示角色明确不愿向来电者透露的细节，actionGrounded 为 false。候选台词和动作都不能给彼此作证。动作中关于已发生或正在发生的进度放进 actionActivityClaims，每项填写 {"text":"动作中的原样片段","status":"ongoing 或 completed","source":"ongoing、completed 或 dialogue","quote":"从 activityEvidence 原样引用的片段"}。ongoing 不能证明完成。没有依据的进度仍须列出并把 source 和 quote 填 null，actionGrounded 为 false。动作本身正在开始的新表达不属于已发生的进度，没有进度断言时返回空数组。需要手、腿或全身的动作须有对应取景依据；只看到脸或取景未知时只允许相应的小动作。';
+
+function hasGroundedAvatarAction(action: string | undefined, decision: unknown, evidence: ActivityEvidence) {
+  return Boolean(action && decision && typeof decision === 'object' && 'actionGrounded' in decision &&
+    decision.actionGrounded === true && 'actionActivityClaims' in decision &&
+    hasGroundedActivityClaims(action, decision.actionActivityClaims, evidence));
+}
+
+async function findAvatarCallSpokenRecall(
+  api: APIConfig,
+  dialogue: CallDialogue,
+  situation: CallSituation,
+  language: string,
+  callerTurn: Pick<Message, 'content' | 'timestamp'> | undefined,
+  requestOptions: Parameters<typeof generateJsonResponse>[3],
+) {
+  const callerIndex = dialogue.findLastIndex(({ who, text, timestamp }) => who === '来电者' &&
+    (!callerTurn || (callerTurn.timestamp === timestamp && callerTurn.content.slice(0, 600) === text)));
+  if (callerIndex < 1) return;
+  const question = dialogue[callerIndex].text;
+  // Quoting one old sentence replaces the entire spoken reply.
+  if ((question.match(/[?？]+/gu)?.length ?? 0) > 1) return;
+  const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(language.startsWith('en') ? 'en' : 'zh', { granularity: 'sentence' }) : undefined;
+  const statements = dialogue.slice(0, callerIndex).flatMap(({ who, text, timestamp }) => {
+    if (who !== '角色') return [];
+    const statement = sanitizeUserFacingText(speechTextFromMessage(text), situation.generationInputs.characters);
+    const sentences = segmenter ? Array.from(segmenter.segment(statement), ({ segment }) => segment.trim()) : [statement];
+    return sentences.map((sentence) => ({ timestamp, statement, sentence })).filter(({ sentence }) => sentence.length >= 2 && sentence.length <= 240);
+  });
+  if (!statements.length) return;
+  const raw = await generateJsonResponse(api, [
+    '从当前通话可见的角色原话里选择来电者明确要求回忆或复述的那一句。先确定来电者指的事件或时间，再选择最直接回答其问题的完整句子。statement 用来理解句子前后的时间和语境；sentence 是实际会被朗读的原句。',
+    '只处理来电者在问角色先前说过什么。对现在或未来的询问、一般往事以及并非要求回顾原话的对话，返回 null。更晚提到同一物品或人物并不能回答之前另一段对话的问题。',
+    '只有这一句能完整回答来电者整轮的问题才选择。若对方同时问现在的处境、要求的是物品名称而不是一句原话，或一句话里并列了多个问题，返回 null，交给正常回复同时回应。',
+    '若原句依赖前文、遗漏了未完成或否定等限定、来电者的指代无法确定，或者现在的相处备注有明确的分享限制，返回 null。不要补充或改写。只返回 JSON {"source":null} 或 {"source":序号}。',
+  ].join('\n'), [{ role: 'user', content: JSON.stringify({
+    question,
+    callerRelationshipNote: situation.callerRelationshipNote || undefined,
+    statements: statements.map((item, index) => ({ source: index + 1, ...item })),
+  }) }], {
+    ...requestOptions,
+    maxTokens: 2048,
+    aiUsage: { ...requestOptions?.aiUsage, type: 'direct_chat', label: '通话回忆定位' },
+  });
+  let result: unknown;
+  try {
+    result = JSON.parse(raw);
+  } catch (error) {
+    logDeveloperDiagnostic('avatar-call:recall-source-invalid-json', {
+      errorType: error instanceof Error ? error.name : 'unknown',
+    }, 'debug', 'avatar-call');
+    return;
+  }
+  if (!result || typeof result !== 'object' || !('source' in result) ||
+    typeof result.source !== 'number' || !Number.isInteger(result.source)) return;
+  const sentence = statements[result.source - 1]?.sentence;
+  if (sentence) return language.startsWith('en') ? `At the time, I said, “${sentence}”` : `我当时说的是，“${sentence}”`;
+}
+
+async function verifyAvatarCallHistory(
+  api: APIConfig,
+  line: string,
+  dialogue: CallDialogue,
+  completed: ActivityEvidence['completed'],
+  situation: Pick<CallSituation, 'memoryEvidence' | 'callerRelationshipNote'>,
+  requestOptions: Parameters<typeof generateJsonResponse>[3],
+) {
+  const raw = await generateJsonResponse(api, [
+    '只核对通话回复中对已经说过的话、过去发生的事和已经完成的进度的归因。不要改写台词，也不用为正常的问句、感受和未来意图找证据。',
+    '若来电者问的是某个过去时间或事件，就找能回答那个时间或事件的原话。更晚的一句话即使确实说过，也不能回答另一个时间的问题。角色说过什么只能引用角色自己的原话。若确实没有相关记录，允许自然承认记不清。',
+    '一句话提到先后两件事，不能据此推断前一件已经完成。说正在做或原打算做，不能支持后来做完。原话是否确实支持完成状态，要检查所称完成的是同一件事。回忆过去当时在做什么可以照实保留。',
+    'memoryEvidence 可支持双方共同经历、共同约定或已向该来电者分享过的事实。以回忆延续约定，例如说明仍留着共同约定的东西，可以在 memoryQuotes 引用对应原文。记忆不能替代角色说过的精确措辞，也不能把过去的状态或意图当成现在已完成的进展。来电者提问并未证实其中的假设。',
+    '核对 callerRelationshipNote 是否限制分享。记忆里的私人细节只在记录表明来电者共同经历或已获分享，且当前关系没有明确限制时才能入台词。',
+    '只返回 JSON {"supported":true,"quotes":[],"memoryQuotes":[]} 或 {"supported":false,"quotes":[],"memoryQuotes":[]}。quotes 只引用 dialogue 或 completed，memoryQuotes 只引用 memoryEvidence。若有历史事实，必须引用直接对应的证据。自然承认未知时可返回空数组。',
+  ].join('\n'), [{ role: 'user', content: JSON.stringify({
+    line, dialogue, completed, memoryEvidence: situation.memoryEvidence, callerRelationshipNote: situation.callerRelationshipNote || undefined,
+  }) }], {
+    ...requestOptions,
+    maxTokens: 2048,
+    aiUsage: { ...requestOptions?.aiUsage, type: 'direct_chat', label: '通话历史依据校验' },
+  });
+  let result: unknown;
+  try {
+    result = JSON.parse(raw);
+  } catch (error) {
+    logDeveloperDiagnostic('avatar-call:history-review-invalid-json', {
+      errorType: error instanceof Error ? error.name : 'unknown',
+    }, 'debug', 'avatar-call');
+    return false;
+  }
+  const sources = [...dialogue.map(({ text }) => text), ...completed];
+  const validQuotes = (quotes: unknown, available: string[]) => Array.isArray(quotes) && quotes.length <= 8 &&
+    quotes.every((quote: unknown) => typeof quote === 'string' && quote.trim().length >= 2 && available.some((source) => source.includes(quote)));
+  return Boolean(result && typeof result === 'object' && 'supported' in result && result.supported === true &&
+    'quotes' in result && validQuotes(result.quotes, sources) &&
+    (!('memoryQuotes' in result) || validQuotes(result.memoryQuotes, situation.memoryEvidence)));
+}
+
+async function verifyAvatarCallRevision(
+  api: APIConfig,
+  line: string,
+  evidence: ReturnType<CallSituation['openingContext']> & { scene: CallSituation['scene']; activityEvidence: ActivityEvidence; renderContext?: string },
+  instructions: readonly string[],
+  requestOptions: NonNullable<Parameters<typeof generateJsonResponse>[3]>,
+) {
+  const timeout = AbortSignal.timeout(12000);
+  const signal = requestOptions.signal ? AbortSignal.any([requestOptions.signal, timeout]) : timeout;
+  try {
+    const raw = await generateJsonResponse(api, [
+      ...instructions,
+      '这一轮仅核对 line 中固定的最终台词。只判断能否原样朗读，禁止提供改写。若台词有无依据的事实、错误进展或违背已有分享限制，grounded 填 false。',
+      'activityClaims 只包含 line 中逐字出现的内容。line 没有说出的事实不在此列。判断是否涉及此前的对话或进展，并填写 history。',
+      '只返回 JSON {"grounded":true,"history":false,"activityClaims":[]}，按实际判断填值。',
+    ].join('\n'), [{ role: 'user', content: JSON.stringify({ ...evidence, line }) }], {
+      ...requestOptions, signal, maxTokens: 2048,
+      aiUsage: { ...requestOptions.aiUsage, type: 'direct_chat', label: '通话改稿证据复核' },
+    });
+    const result: unknown = JSON.parse(raw);
+    if (result && typeof result === 'object' && 'grounded' in result && result.grounded === true &&
+      'history' in result && typeof result.history === 'boolean' &&
+      'activityClaims' in result && Array.isArray(result.activityClaims) &&
+      hasGroundedActivityClaims(line, result.activityClaims, evidence.activityEvidence)) {
+      return { history: result.history, activityClaims: result.activityClaims };
+    }
+  } catch (failure) {
+    requestOptions.signal?.throwIfAborted();
+    logDeveloperDiagnostic('avatar-call:revision-evidence-incomplete', {
+      reason: timeout.aborted ? 'timeout' : failure instanceof Error ? failure.name : 'unknown',
+    }, 'debug', 'avatar-call');
+  }
+}
+
+async function rewriteAvatarCallReplyFromEvidence(
+  api: APIConfig,
+  evidence: Parameters<typeof verifyAvatarCallRevision>[2],
+  requestOptions: Parameters<typeof verifyAvatarCallRevision>[4],
+  unverifiedCompletion?: UnverifiedCallCompletion,
+) {
+  const deadline = AbortSignal.timeout(12_000);
+  const signal = requestOptions.signal ? AbortSignal.any([requestOptions.signal, deadline]) : deadline;
+  try {
+    const raw = await generateJsonResponse(api, [
+      '以 character 的身份在视频通话里直接回答最近一条来电者发言。保持角色的语气和已有分享边界。来电者没有开启摄像头。',
+      currentCallActivityPrompt,
+      'activityEvidence.ongoing 中的活动记录为仍在做，尚未确认做完。回答「在忙什么」时直接按进行中表达，例如「我还在处理这件事」。不能改成「把它做完了」「快做完了」或推断「现在不忙」。旧活动、之前说过的计划和当前背景素材无法更新它的进度。',
+      '对方同时问几件事时各自简短回答。共同记忆可以回答已经约好的对象或时间，无法确认的细节省略。只复述来电者真正询问的事，不接续对方没有问起的旧话题。',
+      groundedRewriteCompletionPrompt,
+      ...(unverifiedCompletion ? [
+        'unverifiedCompletion 是上一版台词及未获原话支持的完成断言。保留仍有依据的回应，删去与来电者问题无关的完成说明。确实询问过去的事实时，沿用能直接回答的原话，不加「刚」之类原话没有的时间或进度限定。只返回 JSON {"line":"修改后可朗读的完整台词"}。',
+      ] : [
+        '只返回 JSON {"line":"直接且完整的可朗读台词","alternative":"逐一回答相同问题，只用最明确的记录"}。如果 line 含已经完成的往事，alternative 应省去问题不需要的往事。确实无法回答时自然说明不确定。',
+      ]),
+    ].join('\n'), [{ role: 'user', content: JSON.stringify({ ...evidence, unverifiedCompletion }) }], {
+      ...requestOptions, signal, maxTokens: 2048,
+      aiUsage: { ...requestOptions.aiUsage, type: 'direct_chat', label: unverifiedCompletion ? '通话改稿去除未证实进展' : '通话回复按证据重写' },
+    });
+    const result: unknown = JSON.parse(raw);
+    if (!result || typeof result !== 'object') return [];
+    const candidates = ['line' in result ? result.line : undefined, 'alternative' in result ? result.alternative : undefined];
+    return [...new Set(candidates.flatMap((candidate) => {
+      const text = typeof candidate === 'string' ? candidate.trim() : '';
+      return text && text.length <= 1600 ? [text] : [];
+    }))];
+  } catch (failure) {
+    requestOptions.signal?.throwIfAborted();
+    if (!deadline.aborted && !(failure instanceof SyntaxError)) throw failure;
+    logDeveloperDiagnostic('avatar-call:grounded-rewrite-incomplete', {
+      reason: deadline.aborted ? 'timeout' : 'invalid-json',
+    }, 'debug', 'avatar-call');
+    return [];
+  }
+}
+
+export async function reviewAvatarCallReply(options: {
+  api: APIConfig;
+  situation: ReturnType<typeof buildAvatarCallSituation>;
+  draft: string;
+  action?: string;
+  renderContext?: string;
+  language?: string;
+  callerTurn?: Pick<Message, 'content' | 'timestamp'>;
+  signal?: AbortSignal;
+}): ReturnType<AvatarCallReplyReviewer> {
+  const context = options.situation.openingContext();
+  const activityEvidence = collectActivityEvidence(options.situation.scene, context.recentDialogue);
+  const instructions = [
+    '你在核对一轮视频通话的候选台词。用户已经发言，这一轮应自然回复。核对当前地点、活动进展、当事人实际看到的内容等事实，并核对是否违背角色对这位来电者已有的具体分享意愿。保留角色原有的语气、态度和自然的生活表达。',
+    '以最新的有效活动、明确的角色在场记录、双方已经说出的事实和可知的共同记忆为证据。候选台词不能证明自己，来电者问到某个假设也不代表假设成立。',
+    currentCallActivityPrompt,
+    '来电者问刚才说过什么时，从 recentDialogue 找对应的角色原话，按当时的语境转述。「我说过」需要确有该条发言，日程、背景或共同记忆里另有一件事不能证明之前说过它。',
+    '「正在整理」不能推出已经整理完、快整理完、只剩几件、完成了一半或现在没有在忙。核对隐含的进展，例如「这会儿正好空着」也在断言手头的活动已经告一段落。只有明确提过该进展，或有效活动记录明确记下进展，才保留这类说法。画面候选素材不能作证。不存在来电者摄像头画面。',
+    '如果 callerRelationshipNote 明确说明角色不愿对来电者谈起某件事或细节，先看之后的真实对话有没有建立分享意愿的变化。泛泛的关心只需要自然回应。仍有顾虑时，用角色原有口吻保留愿意说的部分，不新增其他私事。不从性格、情绪或信任数值自行推断禁谈内容。没有具体分享顾虑时，只修正与证据矛盾或缺乏依据的事实。',
+    '保留与当前处境相容的意图、邀请、问题、约定、比喻、主观评价和下一步提议。若最新记录确认角色已到某地并已开始活动，「正准备去那里」仍是和当前事实矛盾的台词。不把已经失效的旧意图当作新的计划。',
+    '修正时优先删掉无依据的从句，或把进度改回记录确认的状态。删掉无依据的物品、摆放位置和数量，连模糊说法也不能保留。用「几件」替换无据的「两件」、把未证实的物品移到桌上，都仍然是新事实。保留原来的话题和邀请，无需为补齐一句话添加新场景细节。',
+    '核对 renderContext 及现实证据。地点和活动不能证明具体姿势，例如在厨房等电话不能证明正站着。取景资料只说明画面范围，未确认执行的动作不能证明姿势变化。记得给对方留着物件不代表已知道它存放在哪里。缺少这些细节的依据，保留能确认的地点、行动和约定，省略未经确认的姿势与摆放。',
+    activityClaimEvidencePrompt,
+    'history 表示来电者在问以前说过或做过的事，或者最终台词转述了过去的原话、经过或完成情况。无论保留还是改写，都要据来电者的问题和最终台词填写。早些时候正在做某事和后来已经完成是两个不同的事实。',
+  ];
+  const evidence = { ...context, scene: options.situation.scene, activityEvidence, renderContext: options.renderContext };
+  const requestOptions = {
+    signal: options.signal,
+    maxTokens: 4096,
+    aiUsage: { type: 'direct_chat' as const, label: '通话回复事实校验', scope: 'chat' as const, resourceId: options.situation.generationInputs.chat.id },
+  };
+  const reviewActionForLine = (action: string, finalLine: string) => {
+    const controller = new AbortController();
+    const timeout = AbortSignal.timeout(9000);
+    const signal = AbortSignal.any([controller.signal, timeout, ...(options.signal ? [options.signal] : [])]);
+    let approved = false;
+    void generateJsonResponse(options.api, [
+      '仅复核视频通话本轮尚未执行的动作。以已经校验的 finalLine 为准，动作应自然配合这句回复。若动作假定了已删去的线索或与最终台词冲突，拒绝该动作。无需改写台词。',
+      avatarActionReviewInstructions,
+      '以当前处境、来电者关系与 renderContext 的取景信息为准。只返回 JSON {"actionGrounded":false,"actionActivityClaims":[]}，允许时将 actionGrounded 改为 true。',
+    ].join('\n'), [{ role: 'user', content: JSON.stringify({
+      finalLine, scene: evidence.scene, recentDialogue: context.recentDialogue, callerRelationshipNote: context.callerRelationshipNote,
+      actionCandidate: action, renderContext: options.renderContext, activityEvidence,
+    }) }], {
+      ...requestOptions, signal, maxTokens: 2048,
+      aiUsage: { ...requestOptions.aiUsage, label: '通话回复动作校验' },
+    }).then((actionReview) => {
+      if (!signal.aborted) approved = hasGroundedAvatarAction(action, JSON.parse(actionReview), activityEvidence);
+    }).catch((failure) => {
+      if (controller.signal.aborted || options.signal?.aborted) return;
+      logDeveloperDiagnostic('avatar-call:reply-action-review-incomplete', {
+        reason: timeout.aborted ? 'timeout' : 'request-or-response',
+        errorType: failure instanceof Error ? failure.name : 'unknown',
+      }, 'debug', 'avatar-call');
+    });
+    return { takeReviewedAction: () => {
+      const ready = !signal.aborted && approved;
+      controller.abort();
+      return ready;
+    } };
+  };
+  let rejectedAction = false;
+  const retainActivityEvidence = (line: string, claims: unknown[]) => {
+    const ongoing = claims.filter((claim) => claim && typeof claim === 'object' && 'status' in claim && claim.status === 'ongoing');
+    if (!ongoing.length) return;
+    const currentLocations = ({ latestRecordedActivity, currentPresence, currentActivityEvidenceAt }: CallSituation['scene']) => [
+      latestRecordedActivity && latestRecordedActivity.recordedAt >= currentActivityEvidenceAt ? latestRecordedActivity.location : undefined,
+      currentPresence.observedAt >= currentActivityEvidenceAt ? currentPresence.location : undefined,
+    ].filter((location): location is string => Boolean(location));
+    const namedLocations = currentLocations(options.situation.scene).filter((location) => line.includes(location));
+    return { currentActivityStillSupported: (current: CallSituation) => {
+      const locations = currentLocations(current.scene);
+      return namedLocations.every((location) => locations.includes(location)) &&
+        hasGroundedActivityClaims(line, ongoing, collectActivityEvidence(current.scene, current.openingContext().recentDialogue));
+    } };
+  };
+  const revisedReply = (line: string, activityClaims: unknown[]) => ({
+    line,
+    ...retainActivityEvidence(line, activityClaims),
+    ...(options.action && !rejectedAction ? reviewActionForLine(options.action, line) : {}),
+  });
+  let rejected: { line: string; unsupportedParts?: string[]; historyUnsupported?: true } | undefined;
+  let lookedUpSpokenRecall = false;
+  let missingRevision = false;
+  let verifiedRevision = false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const actionCandidate = attempt === 0 ? options.action : undefined;
+    const prompt = [
+      ...instructions,
+      '仅返回 JSON。verdict 为 keep 或 revise，改写时用 line 提供完整可朗读台词。按情况填写 history，仅列出最终台词的 activityClaims。不要输出分析、动作指令、旁白或引号包着的台词。',
+      ...(actionCandidate ? [
+        avatarActionReviewInstructions,
+        '用 renderContext 核对当前取景。拒绝动作本身不需要改写正确的台词。',
+        '完整示例 {"verdict":"keep","history":false,"activityClaims":[],"actionGrounded":false,"actionActivityClaims":[]}。允许动作时 actionGrounded 为 true，有进度断言时填写 actionActivityClaims。',
+      ] : ['完整示例 {"verdict":"keep","history":false,"activityClaims":[]}。']),
+      ...(attempt === 0 ? [] : [
+        '上次回答的台词与证据未通过核对。此轮只审核台词。若提供 rejected，保留其中有证据的内容，删掉 unsupportedParts 所列片段，也不要换一种说法重复它们。若来电者追问过去，找问题所指时间或话题在 recentDialogue 中最直接的角色原话，保留当时的进度，得不到后续进展就省略。',
+        '只有可按原样朗读的原稿才返回 keep。选择 keep 时只为 draft 中逐字出现的进展主张填 activityClaims，处境里的其他活动不必列出来。选 revise 时须给出一条不同且完整的台词，并只为修改后的台词填写引文。',
+      ]),
+      ...(missingRevision ? ['上次返回了 revise 但缺少新的台词。先确定 draft 能否原样朗读。确需修改台词时，返回含完整新台词 line 的 revise。'] : []),
+    ].join('\n');
+    const request = [{ role: 'user' as const, content: JSON.stringify({
+      ...evidence, draft: options.draft, rejected, ...(actionCandidate ? { actionCandidate } : {}),
+    }) }];
+    const raw = await generateJsonResponse(options.api, prompt, request, requestOptions);
+    let result: unknown;
+    try {
+      result = JSON.parse(raw);
+    } catch (failure) {
+      logDeveloperDiagnostic('avatar-call:reply-review-invalid-json', {
+        errorType: failure instanceof Error ? failure.name : 'unknown',
+      }, 'debug', 'avatar-call');
+      continue;
+    }
+    if (!result || typeof result !== 'object' || !('verdict' in result) ||
+      !('history' in result) || typeof result.history !== 'boolean' || !('activityClaims' in result)) continue;
+    if (actionCandidate && 'actionGrounded' in result && result.actionGrounded === false) rejectedAction = true;
+    if (result.history && !lookedUpSpokenRecall) {
+      lookedUpSpokenRecall = true;
+      const recall = await findAvatarCallSpokenRecall(
+        options.api, context.recentDialogue, options.situation, options.language || 'zh', options.callerTurn, requestOptions,
+      );
+      if (recall) return { line: recall };
+    }
+    const adjusted = result.verdict === 'revise' && 'line' in result && typeof result.line === 'string' ? result.line.trim() : undefined;
+    if (result.verdict === 'revise' && (!adjusted || adjusted === options.draft.trim())) {
+      rejected ??= { line: options.draft };
+      if (!adjusted && Array.isArray(result.activityClaims) && result.activityClaims.length > 0) break;
+      missingRevision = true;
+      continue;
+    }
+    const line = result.verdict === 'keep' ? options.draft : adjusted;
+    if (!line || line.length > 1600) continue;
+    if (!Array.isArray(result.activityClaims)) continue;
+    let activityClaims = result.activityClaims;
+    let history = result.history;
+    let grounded = hasGroundedActivityClaims(line, activityClaims, activityEvidence);
+    if (!grounded && adjusted && !verifiedRevision && activityClaims.some((claim: unknown) =>
+      claim && typeof claim === 'object' && 'text' in claim && typeof claim.text === 'string' &&
+      claim.text.trim() && options.draft.includes(claim.text) && !line.includes(claim.text))) {
+      verifiedRevision = true;
+      const proof = await verifyAvatarCallRevision(options.api, line, evidence, instructions, requestOptions);
+      if (proof) {
+        grounded = true;
+        history ||= proof.history;
+        activityClaims = proof.activityClaims;
+      }
+    }
+    if (!grounded) {
+      const unsupportedParts = unsupportedActivityClaimParts(line, activityClaims, activityEvidence);
+      rejected = { line, unsupportedParts };
+      continue;
+    }
+    const quotesDialogueCompletion = activityClaims.some((claim) => claim.status === 'completed' && claim.source === 'dialogue');
+    if ((history || quotesDialogueCompletion) &&
+      !await verifyAvatarCallHistory(options.api, line, context.recentDialogue, activityEvidence.completed, options.situation, requestOptions)) {
+      rejected = { line, historyUnsupported: true };
+      continue;
+    }
+    if (adjusted) return revisedReply(adjusted, activityClaims);
+    const activity = retainActivityEvidence(line, activityClaims);
+    if (!options.action) return activity;
+    if (!actionCandidate) return { ...activity, actionAllowed: false };
+    if ('actionGrounded' in result && (result.actionGrounded === false || (result.actionGrounded === true &&
+      'actionActivityClaims' in result && Array.isArray(result.actionActivityClaims)))) {
+      return { ...activity, actionAllowed: hasGroundedAvatarAction(options.action, result, activityEvidence) };
+    }
+    return { ...activity, ...reviewActionForLine(options.action, line) };
+  }
+  if (rejected) {
+    // A second edit can still inherit a false premise from the original draft.
+    // Generate from the scoped evidence alone, then check the exact new line.
+    const checkedLines = new Set([rejected.line.trim(), options.draft.trim()]);
+    let unverifiedCompletion: UnverifiedCallCompletion | undefined;
+    const hasCaller = context.recentDialogue.some(({ who }) => who === '来电者');
+    for (let pass = 0; pass < 2; pass++) {
+      const lines = await rewriteAvatarCallReplyFromEvidence(options.api, evidence, requestOptions, unverifiedCompletion);
+      for (const line of lines) {
+        if (checkedLines.has(line)) continue;
+        checkedLines.add(line);
+        const proof = await verifyAvatarCallRevision(options.api, line, evidence, [...instructions, groundedRewriteCompletionPrompt], requestOptions);
+        if (!proof) continue;
+        const completions = proof.activityClaims.filter((claim) => claim.status === 'completed' && claim.source === 'dialogue');
+        const unsupported = completions.filter(({ text, quote }) => !quote.includes(text)).map(({ text }) => text);
+        if (unsupported.length) {
+          unverifiedCompletion ??= { line, completions: unsupported };
+          continue;
+        }
+        if ((proof.history || completions.length > 0) &&
+          !await verifyAvatarCallHistory(options.api, line, context.recentDialogue, activityEvidence.completed, options.situation, requestOptions)) continue;
+        return revisedReply(line, proof.activityClaims);
+      }
+      if (!hasCaller || !unverifiedCompletion) break;
+    }
+  }
+  throw new Error('这一轮通话回复未能完成事实校验，请再试一次。');
+}
+
+const generatedBackgrounds = new Map<string, string>();
+const backgroundGenerationSessions = new WeakMap<AbortSignal, {
+  pending: Map<string, Promise<string>>;
+  completed: Map<string, string>;
+  exhaustedProfiles: Set<string>;
+}>();
+
+export function collectAvatarSceneAssets(messages: Message[], identity?: CharacterVisualIdentity | null): AvatarSceneAsset[] {
+  const assets = new Map<string, AvatarSceneAsset>();
+  const transitions = new Map<string, AvatarSceneAsset>();
+  for (const message of messages.slice(-30).reverse()) {
+    if (!isSharedAvatarCallMessage(message)) continue;
+    for (const attachment of message.metadata?.attachments || []) {
+      if (attachment.status !== 'ready' || !attachment.url) continue;
+      const description = attachment.semanticSummary || attachment.caption || attachment.promptText || attachment.altText;
+      if (!description?.trim()) continue;
+      const candidate = { url: attachment.url, description: description.trim().slice(0, 180) };
+      if (attachment.kind === 'image' && assets.size < 8 && !assets.has(attachment.url)) assets.set(attachment.url, candidate);
+      const duration = attachment.durationMs ?? (attachment.videoDuration ?? 0) * 1000;
+      if (attachment.kind === 'video' && attachment.mimeType === 'video/mp4' && attachment.assetId &&
+        duration > 0 && duration <= 10_000 && transitions.size < 4 && !transitions.has(attachment.assetId)) {
+        transitions.set(attachment.assetId, { ...candidate, transitionAssetId: attachment.assetId });
+      }
+    }
+  }
+  for (const reference of identity?.referenceImages || []) {
+    const description = reference.label?.trim();
+    if (!description || !reference.url || reference.isPrimary || reference.id === identity?.primaryReferenceImageId) continue;
+    assets.set(reference.url, {
+      url: reference.url,
+      description: description.slice(0, 180),
+      appearanceAssetId: reference.assetId || reference.id,
+    });
+    if (assets.size >= 8) break;
+  }
+  return [...assets.values(), ...transitions.values()];
+}
+
+export function describeAvatarSceneAssets(assets: AvatarSceneAsset[]) {
+  return JSON.stringify(assets.map(({ description, appearanceAssetId, transitionAssetId }, index) => ({
+    number: index + 1, description, ...(appearanceAssetId ? { canSwitchAppearance: true } : {}),
+    ...(transitionAssetId ? { canUseAsTransition: true } : {}),
+  })));
+}
+
+export async function selectAvatarCallReplyReference(options: {
+  profile: AIModelProfile;
+  situation: ReturnType<typeof buildAvatarCallSituation>;
+  intent: AvatarCallPerformance;
+  callerLine: string;
+  assets: AvatarSceneAsset[];
+  allowBackgroundGeneration: boolean;
+  signal: AbortSignal;
+}): Promise<AvatarCallPerformance | undefined> {
+  const { intent, assets, situation } = options;
+  const kind = intent.referenceKind || 'background';
+  const canGenerate = kind === 'background' && options.allowBackgroundGeneration;
+  const images = assets.flatMap(({ description, appearanceAssetId, transitionAssetId }, index) =>
+    !transitionAssetId && (kind !== 'appearance' || appearanceAssetId) ? [{ imageNumber: index + 1, description }] : []);
+  const clips = kind === 'appearance' ? assets.flatMap(({ description, transitionAssetId }, index) =>
+    transitionAssetId ? [{ clipNumber: index + 1, description }] : []) : [];
+  if (!intent.scene || (!images.length && !canGenerate)) return;
+  const { continuity, recentDialogue } = situation.openingContext();
+  const result: unknown = JSON.parse(await generateJsonWithAdapter({
+    profile: options.profile,
+    systemPrompt: [
+      '给一轮已经准备好台词的视频通话选择渲染素材。只处理指定的画面意图和类型，禁止输出台词或编排新的动作。',
+      currentCallActivityPrompt,
+      '先用当前有效活动、共享约定或来电者这轮实际说的话，独立判断这个画面变化现在是否适合。意图和图片描述只是建议，不能证明角色已经在场、穿了某件衣服、拿到了某个道具或已经完成了某项活动。缺少明确的在场依据或当轮约定用 apply:false。若来电者明确希望现在展示已就绪的效果，可以采用合适素材。',
+      '从 images 选吻合的 imageNumber。相近但实际地点、道具或服装不同的图不能代替。appearance 的 images 已经限定为本角色可切换的完整形象图。只有双方明确约定本次还要放片头时，再从 clips 选对应的 clipNumber。两项有不同用途，片头不能作为形象图。没有匹配图片时，只有允许生成且有当前场景依据的 background 可以 apply:true 并留空 imageNumber。',
+      '只返回 JSON {"apply":false,"imageNumber":null,"clipNumber":null}。',
+    ].join('\n'),
+    messages: [{ role: 'user', content: JSON.stringify({
+      scene: situation.scene, continuity, recentDialogue, callerLine: options.callerLine,
+      reference: { kind, description: intent.scene, canGenerate }, images, clips,
+    }) }],
+    signal: options.signal,
+    aiUsage: { type: 'direct_chat', label: '通话回复选材' },
+  }));
+  if (!result || typeof result !== 'object' || !('apply' in result) || result.apply !== true) return;
+  const imageNumber = 'imageNumber' in result ? result.imageNumber : undefined;
+  const clipNumber = 'clipNumber' in result ? result.clipNumber : undefined;
+  const image = images.find((item) => item.imageNumber === imageNumber);
+  if (!image && (!canGenerate || imageNumber != null)) return;
+  return { ...intent, asset: image?.imageNumber, transition: clips.find((item) => item.clipNumber === clipNumber)?.clipNumber };
+}
+
+export async function reviewAvatarCallReference(options: {
+  profile: AIModelProfile;
+  situation: ReturnType<typeof buildAvatarCallSituation>;
+  kind: 'garment' | 'object' | 'appearance';
+  description: string;
+  transition?: string;
+  signal: AbortSignal;
+}) {
+  const { continuity, recentDialogue } = options.situation.openingContext();
+  const result: unknown = JSON.parse(await generateJsonWithAdapter({
+    profile: options.profile,
+    systemPrompt: [
+      '审核视频通话的画面操作。先从当前活动、可见对话和共同约定找出与这通电话有关的最新依据，再独立判断形象操作及可选短片。',
+      currentCallActivityPrompt,
+      '具体物品被收起、放在别处、计划以后使用、已拒绝、不可用，或者当前活动并未涉及该物品时，拒绝请求。参考图描述只说明它画了什么，不证明物品此刻在场。描述的建议不能充当依据。用最新记录处理冲突。',
+      'appearance 用于角色本人有明确理由改变整个镜头形象的情况。当前活动表明已就绪或正在兑现本次完整展示的约定，且图片相符，便支持切换到该机位。角色已经穿好衣服也可切换机位。仅需轻微动作、换衣或手持物的情况不适用。',
+      '短片可以是用户与角色为本次通话明确约定的短暂片头。它的题材可以和后续机位不同。短片已就绪，且当前约定要播放这段后再换形象时，应同时通过。当前约定跳过、延期或没有足够联系时，只省略短片。',
+      '返回 JSON，reason 为简短依据，apply 为形象操作布尔值，applyTransition 为短片布尔值。短片判断还要求提供了短片且形象通过。',
+    ].join('\n'),
+    messages: [{ role: 'user', content: JSON.stringify({
+      scene: options.situation.scene, continuity, recentDialogue,
+      candidate: { kind: options.kind, description: options.description, transition: options.transition },
+    }) }],
+    signal: options.signal,
+    aiUsage: { type: 'direct_chat', label: '通话服装道具校验' },
+  }));
+  const apply = Boolean(result && typeof result === 'object' && 'apply' in result && result.apply === true);
+  return { apply, applyTransition: Boolean(apply && options.transition && result && typeof result === 'object' &&
+    'applyTransition' in result && result.applyTransition === true) };
+}
+
+export async function planAvatarScene(options: {
+  profile: AIModelProfile;
+  situation: ReturnType<typeof buildAvatarCallSituation>;
+  assets: AvatarSceneAsset[];
+  signal: AbortSignal;
+  trigger: 'opening' | 'world-change' | 'pause';
+  previousScene?: string;
+  camera?: string;
+}): Promise<AvatarCallReaction> {
+  const { situation } = options;
+  const opening = situation.openingContext();
+  const context = { ...opening, scene: situation.scene, trigger: options.trigger, callerCamera: false };
+  const request: Parameters<typeof generateJsonWithAdapter>[0] = {
+    profile: options.profile,
+    systemPrompt: [
+      '你决定生息角色此刻在视频通话里怎么表现。一起考虑角色的性格、当下情绪、彼此的关系、共同记忆、正在做的事和最新对话。',
+      '角色的表达习惯和近期形成的倾向可以影响怎样接起电话和怎样接话。这些是熟悉的表达方式，是否开口、是否做动作仍由这一刻的处境决定。',
+      avatarCallSpeakingBoundaryPrompt,
+      '来电者只提供语音或文字。没有对方摄像头画面，不说看到了对方、对方的画面或表情。',
+      '用当前地点和正在进行的活动选择画面。比较在场记录、进行中活动和对话的时间。新记录明确变更了地点时，按新地点选图。地点没有变就保留画面。回忆、猜测和将来日程不能当成现状。',
+      '接通时 shownBackground 为空表示还没布置背景。若已经确认角色所在地点，并且 assets 有与这个地点吻合的环境图，选择对应 asset 和 referenceKind: background，建立首个通话场景。已显示的背景与当前地点一致时保持画面。',
+      currentCallActivityPrompt,
+      '如要提到手头的事，按记录原有的进度说。进行中的工作可以说正在做，只有明确记录了某个进度才可以说刚做完、快做完、只剩几项、收尾了或能歇一会儿。单纯打招呼或接续共同约定时，可以省略工作进度。',
+      '把是否换景、是否做动作、是否开口作为三个独立判断。接通时可以接一个已有的话题、约定或习惯。没有自然的开场理由，可以用表情接电话，省略寒暄和占位台词。关系和性格决定表达的亲疏、节奏与音量，已确认的事实仍然成立。',
+      '活动变化本身只影响镜头。若这件事会影响对方的行动、共同安排、正在谈的事，或者角色与对方有明确分享这类经历的习惯，才考虑开口。日常工作、整理、检查或移动即使带来新画面，也不需要向对方汇报。没有由对话、关系或记忆支持的发言理由时省略 utterance。',
+      '停顿后可以说出上一轮遗漏的已知信息，或让角色提出一个自然且具体的问题。如果话题已经说完就让停顿留在那里。停顿本身无法判断对方此刻的心情或态度。语言可以自然发挥，信件内容、有没有拆过、谁完成了什么、别人知道什么等事实只按确有的证据说。信息还缺时用询问、意图或感受表达，避免把猜到的新细节当成发生过的事。',
+      '服装、手持物也可以传达角色此刻的意图。仅在当前处境自然需要且素材明确描述了对应服装或手持物时，选素材编号 asset，并指定 referenceKind 为 garment 或 object。一次只选一张素材。新道具或衣服尚未在镜头里时，不编排依赖它的动作，也不说已经换好了。',
+      '已有参考图不表示物品此刻在场。处于收纳中、放在别处、今天无取用安排的物品不能选用，当前处境必须明确支持它出现在镜头里。',
+      '仅在交流明确需要切换角色本人的完整造型，并且已有相符且标记 canSwitchAppearance 的角色参考图时，可将 referenceKind 设为 appearance。',
+      '切换完整形象时，如果已有很短且与此刻情节直接相关的片段，可将 transition 设为标有 canUseAsTransition 的视频编号。该编号只用于 transition，不用于图片 asset。场景没有合适片段可省略。',
+      '先在素材列表里找能完成此次约定的图片和视频。完整换形象时填写 referenceKind: appearance 和对应的 asset 编号。若约定包括相符的开场片段，同时填写 transition 编号。用 scene 描述环境不能代替选图片；把播放片头写进 action 或台词也不能播放短片。没有选中的素材时，省略相应操作，也不承诺本轮展示它。',
+      '输出前按 camera 逐字复核 action。每次只写一个可见动作。全身或手部动作只有在构图明确包含所用部位时才能写。只拍脸或构图未知时，action 只能写脸部表情、头部小动作，或留空。把手举到脸旁也属于手部动作，不可借此绕过构图限制。',
+      avatarCallVisualEffectPrompt,
+      avatarCallVoiceDeliveryPrompt,
+      '返回 JSON {"referenceKind":null,"asset":null,"transition":null,"scene":null,"action":null,"actionRequiresScene":null,"utterance":null,"voiceStyle":null,"voiceDelivery":null,"visualEffect":null}。按实际选择填写，可省略字段，安静等待时可返回 {}。referenceKind 可为 background、garment、object 或 appearance。scene 是可选的环境描述。新背景是动作前提时设置 actionRequiresScene。utterance 是实际可朗读的台词，不加说话人标签、动作旁白、指令或引号。不写 URL。',
+    ].join('\n'),
+    messages: [{ role: 'user', content: JSON.stringify({
+      ...context,
+      shownBackground: options.previousScene,
+      camera: options.camera || '取景未知，没有证据表明手、腿或物件在画面中',
+      assets: JSON.parse(describeAvatarSceneAssets(options.assets)),
+    }) }],
+    signal: options.signal,
+    aiUsage: { type: 'direct_chat', label: options.trigger === 'opening' ? '通话开场场景'
+      : options.trigger === 'pause' ? '通话中对话停顿' : '通话中场景变化' },
+  };
+  const parseSceneResponse = (raw: string): Record<string, unknown> => {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new SyntaxError('通话场景规划和审核需要一个 JSON 对象');
+    return parsed as Record<string, unknown>;
+  };
+  const raw = await generateJsonWithAdapter(request);
+  let result: Record<string, unknown>;
+  try {
+    result = parseSceneResponse(raw);
+  } catch (failure) {
+    if (!(failure instanceof SyntaxError)) throw failure;
+    options.signal.throwIfAborted();
+    logDeveloperDiagnostic('avatar-call:scene-plan-invalid-json', { trigger: options.trigger }, 'debug', 'avatar-call');
+    result = parseSceneResponse(await generateJsonWithAdapter({
+      ...request,
+      systemPrompt: `${request.systemPrompt}\n上次没有返回合法格式。重新根据现有资料判断，只输出一个 JSON 对象。不要添加推理、解释、额外对象或 Markdown。`,
+    }));
+  }
+  const utterance = result && typeof result === 'object' && 'utterance' in result && typeof result.utterance === 'string'
+    ? result.utterance.trim().slice(0, 120) || undefined : undefined;
+  const performance = readAvatarCallPerformance(result);
+  logDeveloperDiagnostic('avatar-call:reaction-planned', {
+    trigger: options.trigger,
+    speech: Boolean(utterance),
+    action: Boolean(performance.action),
+    effect: performance.visualEffect?.shape,
+    reference: performance.referenceKind ?? (performance.asset || performance.scene ? 'background' : null),
+  }, 'debug', 'avatar-call');
+  return {
+    ...performance,
+    utterance,
+    reviewPerformance: utterance || performance.action ? async (signal, visual, isCurrent) => {
+      const activityEvidence = collectActivityEvidence(situation.scene, context.recentDialogue);
+      const reviewPrompt = [
+        '审核视频通话的候选台词和可见动作。以提供的环境、聊天、关系和共同记忆为证据，分别判断台词是否有据、时机是否自然，以及动作能否在已知环境和当前取景中执行。候选台词和动作都不能给自己或彼此作证。grounded 和 timely 仅针对传入的原句。',
+        'activityClaims 只列出候选台词对现实事务提出的进度断言，例如正在做什么、刚完成某步、还剩多少、快做完、忙完后有空。接听电话、招呼、对来电时机的感受、纯粹的近况询问都不属于活动进展。「喂，听得见吗？」应返回空数组。问句明确预设了某事已做完时，才列出这个前提。',
+        '逐句识别脱离记录的进度。「正在收拾」不能推出「刚收完」或某个未记录的步骤。当前活动的地点、物件和标题只说明已记录的活动，时间到了也不能证明完成。',
+        currentCallActivityPrompt,
+        activityClaimEvidencePrompt,
+        '「刚」需要证据足够近。前一项活动结束、提问、将来打算或猜测不能作证。缺少证据仍应列出该项，source 和 quote 填 null，grounded 为 false。',
+        '核对其余明确事实和隐含前提。若包含未确认的物品细节或对他人心情的猜测，grounded 为 false。已有约定、真实的提问、意图和感受可以成立。',
+        avatarActionReviewInstructions,
+        '检查 visual.camera，未提供时用 planningCamera。画面素材和候选动作均不能证明实物已经出现在镜头里。缺少动作时返回 actionGrounded=false 和空数组。',
+        '播放或切换画面只有 visual 中的已执行结果可以作证。若候选台词称画面已经换好、让对方看新形象或承诺此刻马上播放短片，但相应画面操作尚未执行，则 grounded 为 false。短片已经播完时，回顾片段可以成立，宣称现在才要播放则不成立。讨论过去或以后想看的画面不受此限。',
+        'callerCamera 为 false 时，只有本角色单向出镜。若台词声称看到了来电者、对方的画面、外貌、气色、背景或动作，grounded 为 false。即使来电者询问能否看到，也不能把提问视为对方已出镜的证据。',
+        '判断发言时机。接通时可以简短确认或续接已有话题。活动变化时，先找出此次新发生且确实影响来电者的变化：是对方应知道的新进展、需要调整共同安排，还是自然延续正在谈的事。如果记录明确说对方已经知道、安排没变，或只是角色在做自己的事，timely 为 false，即使台词附带一句原本相关的约定。停顿时，只接受自然继续尚未结束的话题。',
+        '如果 callerRelationshipNote 说明角色此时对这位来电者有具体的分享顾虑，而最近交流没有建立可以分享的变化，包含这些内容的主动发言判为 timely=false，展示这些细节的动作判为 actionGrounded=false。无具体顾虑时沿用普通的判断。',
+        '先列出活动状态及其依据，再独立判断台词事实、发言时机和动作。JSON 格式 {"activityClaims":[],"reason":"依据","grounded":false,"timely":false,"actionActivityClaims":[],"actionGrounded":false}。台词只有事实和时机同时满足才开口；动作单独判断。',
+      ];
+      const reviewContext = { ...context, planningCamera: options.camera, visual, activityEvidence };
+      const reviewRequest = {
+        profile: options.profile,
+        signal,
+        aiUsage: { type: 'direct_chat' as const, label: '通话主动发言校验' },
+      };
+      const rawReview = await generateJsonWithAdapter({
+        ...reviewRequest,
+        systemPrompt: [...reviewPrompt, options.trigger === 'opening'
+          ? '仅当开场含无依据的活动进度，而且删掉该片段后仍有自然、合乎关系的开场时，额外返回 openingRevision 字段，值为删改后的整句台词。保留角色已有的招呼或话题，不为凑台词增加场景细节、进展或新的发言理由。删掉后只剩无关汇报、涉及分享顾虑或应保持沉默时，省略 openingRevision。不要更改原句的判断字段。'
+          : '只判断当前候选，不改写台词。'].join('\n'),
+        messages: [{ role: 'user', content: JSON.stringify({ ...reviewContext, utterance, actionCandidate: performance.action }) }],
+      });
+      const decision = parseSceneResponse(rawReview);
+      const activityGrounded = Boolean(utterance && hasGroundedActivityClaims(utterance, decision.activityClaims, activityEvidence));
+      const grounded = decision.grounded === true && activityGrounded;
+      const timely = decision.timely === true;
+      const action = hasGroundedAvatarAction(performance.action, decision, activityEvidence);
+      logDeveloperDiagnostic('avatar-call:reaction-speech-reviewed', { trigger: options.trigger, grounded, timely, activityGrounded, action }, 'debug', 'avatar-call');
+      const reviewed = { speech: grounded && timely, action };
+      if (options.trigger !== 'opening' || activityGrounded || !utterance || !Array.isArray(decision.activityClaims) ||
+        signal.aborted || isCurrent?.() === false) return reviewed;
+      const unsupportedClaims = unsupportedActivityClaimParts(utterance, decision.activityClaims, activityEvidence);
+      if (!unsupportedClaims.length) return reviewed;
+      const proposed = typeof decision.openingRevision === 'string' ? speechTextFromMessage(decision.openingRevision) : '';
+      const sentences = typeof Intl.Segmenter === 'function'
+        ? Array.from(new Intl.Segmenter(undefined, { granularity: 'sentence' }).segment(utterance), ({ segment }) => segment)
+        : [utterance];
+      const line = proposed && proposed.length <= 120 && unsupportedClaims.every((claim) => !proposed.includes(claim))
+        ? proposed
+        : speechTextFromMessage(sentences.filter((sentence) => unsupportedClaims.every((claim) => !sentence.includes(claim))).join(''));
+      if (!line || line === speechTextFromMessage(utterance) || unsupportedClaims.some((claim) => line.includes(claim))) return reviewed;
+      try {
+        const revision = parseSceneResponse(await generateJsonWithAdapter({
+          ...reviewRequest,
+          systemPrompt: [...reviewPrompt, '只审核提供的这一句开场台词的事实和时机。此前候选与改写过程均不作为证据，不输出新台词。'].join('\n'),
+          messages: [{ role: 'user', content: JSON.stringify({ ...reviewContext, utterance: line }) }],
+          aiUsage: { ...reviewRequest.aiUsage, label: '通话开场改稿复核' },
+        }));
+        if (!signal.aborted && isCurrent?.() !== false && revision.grounded === true && revision.timely === true &&
+          hasGroundedActivityClaims(line, revision.activityClaims, activityEvidence)) return { speech: true, action, line };
+      } catch (failure) {
+        if (!signal.aborted) logDeveloperDiagnostic('avatar-call:opening-revision-review-failed', {
+          errorType: failure instanceof Error ? failure.name : 'unknown',
+        }, 'debug', 'avatar-call');
+      }
+      return reviewed;
+    } : undefined,
+  };
+}
+
+async function encodeBackground(source: string, signal: AbortSignal): Promise<string> {
+  const url = new URL(source, window.location.href);
+  if (url.protocol !== 'http:' && url.protocol !== 'https:' && url.protocol !== 'data:' && url.protocol !== 'blob:') {
+    throw new Error('通话背景图片格式不受支持');
+  }
+  const response = url.origin === window.location.origin && url.pathname.startsWith('/api/')
+    ? await api.fetchWithAuth(url.href, { signal })
+    : await fetch(url, { signal });
+  if (!response.ok) throw new Error('找不到通话背景图片');
+  const bytes = await response.blob();
+  signal.throwIfAborted();
+  const image = await createImageBitmap(bytes);
+  try {
+    signal.throwIfAborted();
+    const scale = Math.min(1, 1280 / Math.max(image.width, image.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(image.width * scale));
+    canvas.height = Math.max(1, Math.round(image.height * scale));
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('浏览器无法处理通话背景');
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', .84);
+  } finally {
+    image.close();
+  }
+}
+
+export async function prepareAvatarCallBackground(options: {
+  chatId: string;
+  plan: AvatarCallPerformance;
+  assets: AvatarSceneAsset[];
+  imageProfile?: AIModelProfile;
+  isCurrent?: () => boolean;
+  signal: AbortSignal;
+}): Promise<string | undefined> {
+  const { chatId, plan, assets, imageProfile, isCurrent, signal } = options;
+  signal.throwIfAborted();
+  if (isCurrent?.() === false) return;
+  const asset = plan.asset ? assets[plan.asset - 1] : undefined;
+  if (asset) {
+    const background = await encodeBackground(asset.url, signal);
+    signal.throwIfAborted();
+    return isCurrent?.() === false ? undefined : background;
+  }
+  if (plan.referenceKind && plan.referenceKind !== 'background') return;
+  if (!plan.scene) return;
+  const key = `${chatId}:${plan.scene.trim().toLowerCase()}`;
+  const cached = generatedBackgrounds.get(key);
+  if (cached) return cached;
+  const previousSession = backgroundGenerationSessions.get(signal);
+  const reusable = previousSession?.completed.get(key);
+  if (reusable) return reusable;
+  if (!imageProfile) return;
+  const session = previousSession ?? {
+    pending: new Map<string, Promise<string>>(),
+    completed: new Map<string, string>(),
+    exhaustedProfiles: new Set<string>(),
+  };
+  backgroundGenerationSessions.set(signal, session);
+  let generation = session.pending.get(key);
+  if (!generation) {
+    if (session.exhaustedProfiles.has(imageProfile.id)) return;
+    generation = generateAvatarCallBackground(plan.scene, imageProfile, signal).catch((error: unknown) => {
+      if (error instanceof Error && (error as PublicAiRequestError).diagnostic?.code === 'AI_IMAGE_UPSTREAM_BALANCE_INSUFFICIENT') {
+        session.exhaustedProfiles.add(imageProfile.id);
+      }
+      throw error;
+    });
+    session.pending.set(key, generation);
+  }
+  try {
+    const background = await generation;
+    signal.throwIfAborted();
+    session.completed.set(key, background);
+    if (session.completed.size > 8) session.completed.delete(session.completed.keys().next().value!);
+    if (isCurrent?.() === false) return;
+    generatedBackgrounds.set(key, background);
+    if (generatedBackgrounds.size > 8) generatedBackgrounds.delete(generatedBackgrounds.keys().next().value!);
+    return background;
+  } finally {
+    if (session.pending.get(key) === generation) session.pending.delete(key);
+  }
+}
+
+async function generateAvatarCallBackground(scene: string, profile: AIModelProfile, signal: AbortSignal) {
+  await assertMultimediaGenerationPermission();
+  signal.throwIfAborted();
+  const [image] = await generateImageWithAdapter({
+    profile,
+    prompt: `视频通话的环境背景，镜头与角色的视线高度一致，留出人物所在的近景空间。画面内不要出现人物、字幕或标识。场景：${scene}`,
+    intent: 'chat-image',
+    count: 1,
+    aspectRatio: '16:9',
+    signal,
+    aiUsage: { type: 'image_generation', label: '通话场景' },
+  });
+  signal.throwIfAborted();
+  if (!image) throw new Error('图片模型未返回通话背景');
+  return encodeBackground(image.dataUrl || image.url || '', signal);
+}

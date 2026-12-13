@@ -72,7 +72,9 @@ export default function CharacterEditorPage() {
   useLayoutEffect(() => {
     if (!useCharacterStore.persist.hasHydrated()) void useCharacterStore.persist.rehydrate();
     if (!useChatStore.persist.hasHydrated()) void useChatStore.persist.rehydrate();
-    void ensureCharacterArtifactStoreHydrated();
+    void ensureCharacterArtifactStoreHydrated().catch(() => {
+      console.warn('[character-artifact] local records unavailable in character editor');
+    });
   }, []);
 
   const goBack = useCallback(() => {

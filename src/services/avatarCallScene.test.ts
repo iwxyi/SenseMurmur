@@ -1,0 +1,817 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { collectAvatarSceneAssets, planAvatarScene, prepareAvatarCallBackground, reviewAvatarCallReference, reviewAvatarCallReply, selectAvatarCallReplyReference } from './avatarCallScene';
+import { generateJsonResponse } from './aiClient';
+import { generateImageWithAdapter, generateJsonWithAdapter } from './aiGenerationAdapter';
+import { buildAvatarCallSituation } from './avatarCallSituation';
+import { avatarCallCamera, avatarCallPreview } from './avatarCall';
+import { createTestCharacter, createTestChat } from '../test/fixtures';
+import { DEFAULT_API_CONFIG, type AIModelProfile } from '../types/settings';
+import type { Message } from '../types/message';
+
+vi.mock('./aiGenerationAdapter', () => ({
+  generateImageWithAdapter: vi.fn(),
+  generateJsonWithAdapter: vi.fn(),
+}));
+vi.mock('./multimediaPermission', () => ({
+  assertMultimediaGenerationPermission: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock('./aiClient', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./aiClient')>(),
+  generateJsonResponse: vi.fn(),
+}));
+
+const imageProfile = {
+  id: 'scene-image', type: 'image', name: '图片模型', provider: 'official',
+  model: 'scene-image', baseUrl: '/api/ai', apiKey: '', isDefault: true,
+} satisfies AIModelProfile;
+
+describe('avatar call reactions', () => {
+  it('selects a reference only for the authored intent without trusting draft asset or transition numbers', async () => {
+    const character = createTestCharacter();
+    const chat = createTestChat({ type: 'direct', memberIds: [character.id] });
+    const situation = buildAvatarCallSituation({ chat, character, characters: [character], messages: [], knownConversations: [] });
+    const assets = [
+      { url: '/fixture/outfit.jpg', description: '深蓝礼服形象', appearanceAssetId: 'approved-outfit' },
+      { url: '/fixture/intro.mp4', description: '深蓝礼服片头', transitionAssetId: 'approved-intro' },
+    ];
+    const options = { profile: { ...imageProfile, type: 'text' as const }, situation, assets,
+      callerLine: '礼服那段可以开始了吗？', allowBackgroundGeneration: false, signal: new AbortController().signal,
+      intent: { referenceKind: 'appearance' as const, scene: '深蓝礼服与片头', asset: 98, transition: 97 },
+    };
+    vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce('{"apply":true,"imageNumber":1,"clipNumber":2,"utterance":"不会进入台词"}');
+    await expect(selectAvatarCallReplyReference(options)).resolves.toEqual({
+      referenceKind: 'appearance', scene: '深蓝礼服与片头', asset: 1, transition: 2,
+    });
+    expect(JSON.parse(vi.mocked(generateJsonWithAdapter).mock.lastCall![0].messages[0].content)).toMatchObject({
+      callerLine: options.callerLine, reference: { kind: 'appearance', description: '深蓝礼服与片头' },
+      images: [{ imageNumber: 1, description: '深蓝礼服形象' }], clips: [{ clipNumber: 2, description: '深蓝礼服片头' }],
+    });
+    vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce('{"apply":true,"imageNumber":2}');
+    await expect(selectAvatarCallReplyReference(options)).resolves.toBeUndefined();
+    vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce('{"apply":false,"imageNumber":1}');
+    await expect(selectAvatarCallReplyReference(options)).resolves.toBeUndefined();
+    vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce('{"apply":true}');
+    await expect(selectAvatarCallReplyReference({ ...options, assets: [], allowBackgroundGeneration: true,
+      intent: { scene: '街边花园' },
+    })).resolves.toMatchObject({ scene: '街边花园', asset: undefined });
+    vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce('{"apply":true,"imageNumber":99}');
+    await expect(selectAvatarCallReplyReference({ ...options, allowBackgroundGeneration: true,
+      intent: { scene: '街边花园' },
+    })).resolves.toBeUndefined();
+  });
+
+  it('checks an ordinary reply with scoped evidence and requires a usable decision', async () => {
+    const actor = createTestCharacter({
+      presence: { status: 'online', activity: '收工具', locationHint: '工坊', updatedAt: 1 },
+      relationships: [{ characterId: 'user', warmth: 20, trust: 18, competence: 35, threat: 0, note: '还不愿意说出修理的细节' }],
+    });
+    const chat = createTestChat({ type: 'direct', memberIds: [actor.id] });
+    const situation = buildAvatarCallSituation({ chat, character: actor, characters: [actor], messages: [], knownConversations: [], now: 2 });
+    const options = { api: DEFAULT_API_CONFIG, situation, draft: '已经收完了，进来看看吧。', renderContext: '桌前半身画面' };
+    const generate = vi.mocked(generateJsonResponse);
+    generate.mockResolvedValueOnce(JSON.stringify({ verdict: 'revise', history: false, line: '我在收工具，进来看看吧。',
+      activityClaims: [{ text: '在收工具', status: 'ongoing', source: 'ongoing', quote: '收工具' }] }));
+    await expect(reviewAvatarCallReply(options)).resolves.toEqual({ line: '我在收工具，进来看看吧。', currentActivityStillSupported: expect.any(Function) });
+    expect(JSON.parse(generate.mock.lastCall![2][0].content)).toMatchObject({
+      scene: { currentPresence: { activity: '收工具', location: '工坊' } },
+      draft: options.draft,
+      callerRelationshipNote: '还不愿意说出修理的细节',
+      renderContext: options.renderContext,
+    });
+    generate.mockResolvedValueOnce('{"verdict":"keep","history":false,"activityClaims":[]}');
+    await expect(reviewAvatarCallReply({ ...options, draft: '进来看看吧。' })).resolves.toBeUndefined();
+    generate.mockResolvedValueOnce('{"verdict":"revise","history":false,"line":""}');
+    await expect(reviewAvatarCallReply(options)).rejects.toThrow('未能完成事实校验');
+    generate.mockResolvedValueOnce('无效的模型原文');
+    await expect(reviewAvatarCallReply(options)).rejects.toThrow('未能完成事实校验');
+    generate.mockResolvedValueOnce(JSON.stringify({ verdict: 'revise', history: false, line: options.draft, activityClaims: [] }))
+      .mockResolvedValueOnce('{"verdict":"revise","history":false,"line":"进来看看吧。","activityClaims":[]}');
+    await expect(reviewAvatarCallReply(options)).resolves.toEqual({ line: '进来看看吧。' });
+    generate.mockResolvedValueOnce(JSON.stringify({ verdict: 'keep', history: false, activityClaims: [], actionGrounded: true,
+      actionActivityClaims: [{ text: '工具已收好', status: 'completed', source: 'ongoing', quote: '收工具' }],
+    }));
+    await expect(reviewAvatarCallReply({ ...options, draft: '进来看看吧。', action: '看向工具已收好的桌面' })).resolves.toEqual({ actionAllowed: false });
+  });
+
+  it('offers labeled role reference images without repurposing the primary avatar', () => {
+    const primary = { id: 'portrait', url: '/fixture/portrait.jpg', label: '角色肖像', createdAt: 1 };
+    const coat = { id: 'coat', url: '/fixture/coat.jpg', label: '排练时穿的蓝外套', createdAt: 2 };
+    expect(collectAvatarSceneAssets([], { primaryReferenceImageId: primary.id, referenceImages: [primary, coat] }))
+      .toEqual([{ url: coat.url, description: coat.label, appearanceAssetId: coat.id }]);
+  });
+
+  it('requires new evidence for the exact revised line when the reviewer still cites draft wording', async () => {
+    const actor = createTestCharacter({ presence: { status: 'online', activity: '收工具', locationHint: '工坊', updatedAt: 1 } });
+    const chat = createTestChat({ type: 'direct', memberIds: [actor.id] });
+    const situation = buildAvatarCallSituation({ chat, character: actor, characters: [actor], messages: [], knownConversations: [], now: 2 });
+    const options = { api: DEFAULT_API_CONFIG, situation, draft: '我在收工具。' };
+    const line = '我这儿还在收工具呢。';
+    const oldClaim = { text: '我在收工具', status: 'ongoing', source: 'ongoing', quote: '收工具' };
+    const revision = JSON.stringify({ verdict: 'revise', history: false, line, activityClaims: [oldClaim] });
+    const generate = vi.mocked(generateJsonResponse);
+    generate.mockResolvedValueOnce(revision).mockResolvedValueOnce(JSON.stringify({
+      grounded: true, history: false, activityClaims: [{ ...oldClaim, text: '还在收工具' }],
+    }));
+    await expect(reviewAvatarCallReply(options)).resolves.toEqual({ line, currentActivityStillSupported: expect.any(Function) });
+    expect(generate.mock.lastCall?.[3]?.aiUsage?.label).toBe('通话改稿证据复核');
+    const proofInput = JSON.parse(generate.mock.lastCall![2][0].content);
+    expect(proofInput).toMatchObject({ line, activityEvidence: { ongoing: ['收工具'] } });
+    expect(proofInput).not.toHaveProperty('draft');
+    expect(proofInput).not.toHaveProperty('actionCandidate');
+    generate.mockResolvedValueOnce(revision).mockResolvedValueOnce(JSON.stringify({
+      grounded: true, history: false, activityClaims: [oldClaim],
+    }));
+    await expect(reviewAvatarCallReply(options)).rejects.toThrow('未能完成事实校验');
+  });
+
+  it('can answer from current evidence after both edits repeat an unsupported assumption', async () => {
+    const actor = createTestCharacter({ id: 'actor', presence: { status: 'online', activity: '收拾琴包', updatedAt: 100 } });
+    const chat = createTestChat({ id: 'call', type: 'direct', memberIds: [actor.id], runtimeEventsV2: [{
+      id: 'arrival', conversationId: 'call', kind: 'calendar_item_patch', createdAt: 200, actorIds: [actor.id],
+      visibility: 'public', summary: '现在已经到玻璃展厅，正在核对现场记录。',
+      payload: { calendarItemId: 'gallery', title: '核对现场记录', status: 'in_progress', kind: 'activity', locationHint: '玻璃展厅', participantIds: [actor.id] },
+    }] });
+    const wetHands = '手上还湿着呢。';
+    const situation = buildAvatarCallSituation({ chat, character: actor, characters: [actor], knownConversations: [], now: 400, messages: [{
+      id: 'earlier', chatId: chat.id, type: 'ai', senderId: actor.id, senderName: '', content: wetHands, timestamp: 190, emotion: 0, isDeleted: false,
+    }] });
+    const options = { api: DEFAULT_API_CONFIG, situation, draft: '准备去玻璃展厅，还差一点就核对完了。' };
+    const generatedLine = '在玻璃展厅核对现场记录呢，你那边怎么样？';
+    const claim = { text: '在玻璃展厅核对现场记录', status: 'ongoing', source: 'ongoing', quote: '核对现场记录' };
+    const invalidClaim = { text: '琴收好了', status: 'completed', source: 'completed', quote: '琴收好了' };
+    const generate = vi.mocked(generateJsonResponse);
+    const enqueueRewrite = (line = generatedLine, alternative?: string) => generate
+      .mockResolvedValueOnce(JSON.stringify({ verdict: 'revise', history: false, line: '琴收好了，现在准备去玻璃展厅。', activityClaims: [invalidClaim] }))
+      .mockResolvedValueOnce(JSON.stringify({ verdict: 'revise', history: false, line: '琴收好了，这会儿正准备过去看看。', activityClaims: [invalidClaim] }))
+      .mockResolvedValueOnce(JSON.stringify({ line, alternative }));
+
+    const start = generate.mock.calls.length;
+    enqueueRewrite().mockResolvedValueOnce(JSON.stringify({ grounded: true, history: false, activityClaims: [claim] }));
+    await expect(reviewAvatarCallReply(options)).resolves.toEqual({ line: generatedLine, currentActivityStillSupported: expect.any(Function) });
+    const rewrite = generate.mock.calls.slice(start).find(([, , , request]) => request?.aiUsage?.label === '通话回复按证据重写');
+    const input = JSON.parse(rewrite![2][0].content);
+    expect(input.scene.latestRecordedActivity).toMatchObject({ title: '核对现场记录', location: '玻璃展厅' });
+    expect(input).not.toHaveProperty('draft');
+    expect(input).not.toHaveProperty('rejected');
+    expect(input).not.toHaveProperty('actionCandidate');
+    expect(generate.mock.lastCall?.[3]?.aiUsage?.label).toBe('通话改稿证据复核');
+    expect(JSON.parse(generate.mock.lastCall![2][0].content)).toMatchObject({ line: generatedLine });
+
+    const omittedRevision = JSON.stringify({ verdict: 'revise', history: false, activityClaims: [invalidClaim] });
+    const omittedRevisionStart = generate.mock.calls.length;
+    generate.mockResolvedValueOnce(omittedRevision)
+      .mockResolvedValueOnce(JSON.stringify({ line: generatedLine }))
+      .mockResolvedValueOnce(JSON.stringify({ grounded: true, history: false, activityClaims: [claim] }));
+    await expect(reviewAvatarCallReply(options)).resolves.toEqual({ line: generatedLine, currentActivityStillSupported: expect.any(Function) });
+    expect(generate.mock.calls.slice(omittedRevisionStart).map(([, , , request]) => request?.aiUsage?.label)).toEqual([
+      '通话回复事实校验', '通话回复按证据重写', '通话改稿证据复核',
+    ]);
+
+    const action = '抬头朝镜头微微点头';
+    const rewritten = JSON.stringify({ line: generatedLine });
+    const verified = JSON.stringify({ grounded: true, history: false, activityClaims: [claim] });
+    generate.mockResolvedValueOnce(omittedRevision).mockResolvedValueOnce(rewritten).mockResolvedValueOnce(verified)
+      .mockResolvedValueOnce('{"actionGrounded":true,"actionActivityClaims":[]}');
+    const reviewed = await reviewAvatarCallReply({ ...options, action, renderContext: '正脸取景' });
+    expect(reviewed?.line).toBe(generatedLine);
+    expect(reviewed?.takeReviewedAction?.()).toBe(true);
+    const actionInput = JSON.parse(generate.mock.lastCall![2][0].content);
+    expect(actionInput).toMatchObject({ finalLine: generatedLine, actionCandidate: action, renderContext: '正脸取景' });
+    expect(actionInput).not.toHaveProperty('draft');
+    generate.mockResolvedValueOnce(JSON.stringify({ ...JSON.parse(omittedRevision), actionGrounded: false }))
+      .mockResolvedValueOnce(rewritten).mockResolvedValueOnce(verified);
+    await expect(reviewAvatarCallReply({ ...options, action })).resolves.toEqual({ line: generatedLine, currentActivityStillSupported: expect.any(Function) });
+    expect(generate.mock.lastCall?.[3]?.aiUsage?.label).toBe('通话改稿证据复核');
+
+    enqueueRewrite().mockResolvedValueOnce(JSON.stringify({ grounded: false, history: false, activityClaims: [] }));
+    await expect(reviewAvatarCallReply(options)).rejects.toThrow('未能完成事实校验');
+
+    const unverifiedLine = `刚冲了下手。${generatedLine}`;
+    const insufficientProof = JSON.stringify({ grounded: true, history: true,
+      activityClaims: [claim, { text: '刚冲了下手', status: 'completed', source: 'dialogue', quote: wetHands }],
+    });
+    enqueueRewrite(unverifiedLine).mockResolvedValueOnce(insufficientProof);
+    await expect(reviewAvatarCallReply(options)).rejects.toThrow('未能完成事实校验');
+    expect(generate.mock.lastCall?.[3]?.aiUsage?.label).toBe('通话改稿证据复核');
+
+    enqueueRewrite(unverifiedLine, generatedLine)
+      .mockResolvedValueOnce(insufficientProof)
+      .mockResolvedValueOnce(JSON.stringify({ grounded: true, history: false, activityClaims: [claim] }));
+    await expect(reviewAvatarCallReply(options)).resolves.toEqual({ line: generatedLine, currentActivityStillSupported: expect.any(Function) });
+  });
+
+  it('repairs a rewritten call reply that adds unverified timing to a past activity', async () => {
+    const actor = createTestCharacter({ id: 'actor', presence: {
+      status: 'online', activity: '收拾琴包', locationHint: '小展厅', updatedAt: 200,
+    } });
+    const chat = createTestChat({ type: 'direct', memberIds: [actor.id] });
+    const situation = buildAvatarCallSituation({ chat, character: actor, characters: [actor], knownConversations: [], now: 400, messages: [
+      { id: 'earlier', chatId: chat.id, type: 'ai', senderId: actor.id, senderName: '', content: '下午排练结束了。我在收拾琴包。',
+        timestamp: 100, emotion: 0, isDeleted: false },
+      { id: 'caller', chatId: chat.id, type: 'user', senderId: 'user', senderName: '', content: '你在那边忙什么呢？',
+        timestamp: 300, emotion: 0, isDeleted: false },
+    ] });
+    const options = { api: DEFAULT_API_CONFIG, situation, draft: '刚收好琴，准备去桥边走走。你今天怎么样？' };
+    const firstRewrite = '我还在收拾琴包，下午排练刚结束。';
+    const line = '我还在收拾琴包呢，你呢？';
+    const ongoing = { text: '还在收拾琴包', status: 'ongoing', source: 'ongoing', quote: '收拾琴包' };
+    const completion = { text: '下午排练刚结束', status: 'completed', source: 'dialogue', quote: '下午排练结束了' };
+    const generate = vi.mocked(generateJsonResponse);
+    const enqueue = () => generate
+      .mockResolvedValueOnce(JSON.stringify({ verdict: 'revise', history: false,
+        activityClaims: [{ text: '刚收好琴', status: 'completed', source: 'ongoing', quote: '收拾琴包' }] }))
+      .mockResolvedValueOnce(JSON.stringify({ line: firstRewrite }))
+      .mockResolvedValueOnce(JSON.stringify({ grounded: true, history: false, activityClaims: [ongoing, completion] }))
+      .mockResolvedValueOnce(JSON.stringify({ line }));
+    const start = generate.mock.calls.length;
+    enqueue().mockResolvedValueOnce(JSON.stringify({ grounded: true, history: false, activityClaims: [ongoing] }));
+    await expect(reviewAvatarCallReply(options)).resolves.toEqual({ line, currentActivityStillSupported: expect.any(Function) });
+    const [, , , repair, proof] = generate.mock.calls.slice(start);
+    expect(repair[3]?.aiUsage?.label).toBe('通话改稿去除未证实进展');
+    const input = JSON.parse(repair[2][0].content);
+    expect(input).toMatchObject({ unverifiedCompletion: { line: firstRewrite, completions: [completion.text] },
+      recentDialogue: [{ text: '下午排练结束了。我在收拾琴包。' }, { text: '你在那边忙什么呢？' }] });
+    expect(input).not.toHaveProperty('draft');
+    expect(proof[3]?.aiUsage?.label).toBe('通话改稿证据复核');
+    expect(JSON.parse(proof[2][0].content)).toMatchObject({ line });
+    enqueue().mockResolvedValueOnce(JSON.stringify({ grounded: false, history: false, activityClaims: [] }));
+    await expect(reviewAvatarCallReply(options)).rejects.toThrow('未能完成事实校验');
+  });
+
+  it('recovers a missing action decision without rewriting approved speech or retrying a rejection', async () => {
+    const actor = createTestCharacter();
+    const chat = createTestChat({ type: 'direct', memberIds: [actor.id] });
+    const situation = buildAvatarCallSituation({ chat, character: actor, characters: [actor], messages: [], knownConversations: [] });
+    const options = { api: DEFAULT_API_CONFIG, situation, draft: '那就三点见。', action: '朝镜头轻轻点头', renderContext: '脸部正面取景' };
+    const generate = vi.mocked(generateJsonResponse);
+    const approvedSpeech = { verdict: 'keep', history: false, activityClaims: [] };
+    generate.mockResolvedValueOnce(JSON.stringify(approvedSpeech))
+      .mockResolvedValueOnce('{"actionGrounded":true,"actionActivityClaims":[]}');
+    const approved = await reviewAvatarCallReply(options);
+    expect(approved?.takeReviewedAction?.()).toBe(true);
+    expect(generate.mock.lastCall?.[3]?.aiUsage?.label).toBe('通话回复动作校验');
+    expect(JSON.parse(generate.mock.lastCall![2][0].content)).toMatchObject({
+      actionCandidate: options.action, renderContext: options.renderContext,
+    });
+    generate.mockResolvedValueOnce(JSON.stringify({ ...approvedSpeech, actionGrounded: false }));
+    await expect(reviewAvatarCallReply(options)).resolves.toEqual({ actionAllowed: false });
+    expect(generate.mock.lastCall?.[3]?.aiUsage?.label).toBe('通话回复事实校验');
+    generate.mockResolvedValueOnce(JSON.stringify(approvedSpeech)).mockRejectedValueOnce(new Error('动作校验暂不可用'));
+    const failed = await reviewAvatarCallReply(options);
+    expect(failed?.takeReviewedAction?.()).toBe(false);
+    let finishReview!: (decision: string) => void;
+    generate.mockResolvedValueOnce(JSON.stringify(approvedSpeech))
+      .mockImplementationOnce(() => new Promise((resolve) => { finishReview = resolve; }));
+    const pending = await reviewAvatarCallReply(options);
+    const signal = generate.mock.lastCall?.[3]?.signal;
+    expect(signal?.aborted).toBe(false);
+    expect(pending?.takeReviewedAction?.()).toBe(false);
+    expect(signal?.aborted).toBe(true);
+    finishReview('{"actionGrounded":true,"actionActivityClaims":[]}');
+    await Promise.resolve();
+    expect(pending?.takeReviewedAction?.()).toBe(false);
+    generate.mockResolvedValueOnce('{"verdict":"revise","history":false,"activityClaims":[]}')
+      .mockResolvedValueOnce(JSON.stringify({ ...approvedSpeech, actionGrounded: true, actionActivityClaims: [] }));
+    await expect(reviewAvatarCallReply(options)).resolves.toEqual({ actionAllowed: false });
+    expect(generate.mock.lastCall?.[1]).toContain('上次返回了 revise 但缺少新的台词');
+    expect(JSON.parse(generate.mock.lastCall![2][0].content).actionCandidate).toBeUndefined();
+  });
+
+  it('retains old dialogue as history but only allows current activity to ground speech and actions', async () => {
+    const actor = createTestCharacter({ id: 'actor', presence: {
+      status: 'online', activity: '擦灶台', locationHint: '厨房', updatedAt: 100,
+    } });
+    const chat = createTestChat({ id: 'call', type: 'direct', memberIds: [actor.id], runtimeEventsV2: [{
+      id: 'arrival', conversationId: 'call', kind: 'calendar_item_patch', createdAt: 200, actorIds: [actor.id],
+      visibility: 'public', summary: '在展厅清点展签',
+      payload: { calendarItemId: 'gallery', title: '清点展签', status: 'in_progress', kind: 'activity', locationHint: '展厅', participantIds: [actor.id] },
+    }] });
+    const line = (id: string, type: 'ai' | 'user', content: string, timestamp: number): Message => ({
+      id, chatId: chat.id, type, senderId: type === 'ai' ? actor.id : 'user', senderName: '', content, timestamp, emotion: 0, isDeleted: false,
+    });
+    const situation = buildAvatarCallSituation({ chat, character: actor, characters: [actor], knownConversations: [], now: 400, messages: [
+      line('old', 'ai', '我在厨房擦灶台。', 110),
+      line('caller', 'user', '你还在厨房擦灶台吗？', 250),
+      line('new', 'ai', '我正在核对编号。', 300),
+    ] });
+    const generate = vi.mocked(generateJsonResponse);
+    const staleClaim = { text: '在厨房擦灶台', status: 'ongoing', source: 'dialogue', quote: '我在厨房擦灶台' };
+    const options = { api: DEFAULT_API_CONFIG, situation, draft: '我还在厨房擦灶台。' };
+    generate.mockResolvedValueOnce(JSON.stringify({ verdict: 'keep', history: false, activityClaims: [staleClaim] }));
+    await expect(reviewAvatarCallReply(options)).rejects.toThrow('未能完成事实校验');
+    expect(JSON.parse(generate.mock.lastCall![2][0].content).activityEvidence).toEqual({
+      ongoing: ['清点展签', '在展厅清点展签'],
+      completed: [],
+      currentDialogue: ['我正在核对编号。'],
+      dialogue: ['我在厨房擦灶台。', '你还在厨房擦灶台吗？', '我正在核对编号。'],
+    });
+    generate.mockResolvedValueOnce(JSON.stringify({ verdict: 'revise', history: false, line: '我晚点再在厨房擦灶台。',
+      activityClaims: [staleClaim],
+    })).mockResolvedValueOnce(JSON.stringify({ verdict: 'revise', history: false, line: '我现在在核对编号。',
+      activityClaims: [{ text: '在核对编号', status: 'ongoing', source: 'dialogue', quote: '正在核对编号' }],
+    }));
+    await expect(reviewAvatarCallReply(options)).resolves.toEqual({ line: '我现在在核对编号。', currentActivityStillSupported: expect.any(Function) });
+    expect(generate.mock.lastCall?.[1]).toContain('上次回答的台词与证据未通过核对');
+    expect(JSON.parse(generate.mock.lastCall![2][0].content).rejected).toEqual({
+      line: '我晚点再在厨房擦灶台。', unsupportedParts: ['在厨房擦灶台'],
+    });
+    generate.mockResolvedValueOnce(JSON.stringify({ verdict: 'keep', history: false, activityClaims: [], actionGrounded: true, actionActivityClaims: [staleClaim] }));
+    await expect(reviewAvatarCallReply({ ...options, draft: '你打来啦。', action: '指向正在厨房擦灶台的手' }))
+      .resolves.toEqual({ actionAllowed: false });
+  });
+
+  it('rechecks a historical attribution against the time asked about and the recorded progress', async () => {
+    const actor = createTestCharacter({ id: 'actor' });
+    const chat = createTestChat({ id: 'history', type: 'direct', memberIds: [actor.id] });
+    const line = (id: string, content: string, timestamp: number, type: 'user' | 'ai' = 'ai'): Message => ({
+      id, chatId: chat.id, type, senderId: type === 'ai' ? actor.id : 'user', senderName: '', content, timestamp, emotion: 0, isDeleted: false,
+    });
+    const quote = '排练结束了，我在收拾琴包。';
+    const later = '我到了展厅，正核对记录。';
+    const question = '你说排练结束以后在做什么来着？';
+    const situation = buildAvatarCallSituation({ chat, character: actor, characters: [actor], knownConversations: [], now: 400, messages: [
+      line('after-rehearsal', quote, 100), line('arrival', later, 200), line('question', question, 300, 'user'),
+    ] });
+    const generate = vi.mocked(generateJsonResponse);
+    const options = { api: DEFAULT_API_CONFIG, situation, draft: '我说我到了展厅。琴包也收好了。' };
+    generate.mockResolvedValueOnce(JSON.stringify({ verdict: 'keep', history: true, activityClaims: [] }))
+      .mockResolvedValueOnce('{"source":null}')
+      .mockResolvedValueOnce('{"supported":false,"quotes":[]}')
+      .mockResolvedValueOnce(JSON.stringify({ verdict: 'revise', line: '我说我在收拾琴包呢。', history: true, activityClaims: [] }))
+      .mockResolvedValueOnce(JSON.stringify({ supported: true, quotes: [quote] }));
+    await expect(reviewAvatarCallReply(options)).resolves.toEqual({ line: '我说我在收拾琴包呢。' });
+    expect(JSON.parse(generate.mock.lastCall![2][0].content)).toMatchObject({
+      line: '我说我在收拾琴包呢。', dialogue: [{ text: quote }, { text: later }, { text: question }],
+    });
+    const completion = { text: '琴包也收好了', status: 'completed', source: 'dialogue', quote };
+    generate.mockResolvedValueOnce(JSON.stringify({ verdict: 'keep', history: false, activityClaims: [completion] }))
+      .mockResolvedValueOnce('{"supported":false,"quotes":[]}')
+      .mockResolvedValueOnce(JSON.stringify({ verdict: 'revise', history: true, line: '我说我在收拾琴包呢。', activityClaims: [] }))
+      .mockResolvedValueOnce('{"source":null}')
+      .mockResolvedValueOnce('{"supported":true,"quotes":["原话里没有的内容"]}');
+    await expect(reviewAvatarCallReply(options)).rejects.toThrow('未能完成事实校验');
+  });
+
+  it('speaks only the selected visible statement when answering a question about earlier dialogue', async () => {
+    const actor = createTestCharacter({ id: 'actor' });
+    const chat = createTestChat({ id: 'recall', type: 'direct', memberIds: [actor.id] });
+    const line = (content: string, timestamp: number, type: 'user' | 'ai' = 'ai'): Message => ({
+      id: String(timestamp), chatId: chat.id, type, senderId: type === 'ai' ? actor.id : 'user', senderName: '',
+      content, timestamp, emotion: 0, isDeleted: false,
+    });
+    const question = line('你刚才说排练结束后在做什么来着？', 500, 'user');
+    const situation = buildAvatarCallSituation({ chat, character: actor, characters: [actor], knownConversations: [], now: 700, messages: [
+      line('下午排练结束了。我在收拾琴包。', 100),
+      { ...line('私下说的原话。', 200), metadata: { visibility: 'private' } },
+      line('我在玻璃展厅呢。', 300),
+      line('我以为你已经收好了。', 400, 'user'),
+      question,
+      line('那现在呢？', 600, 'user'),
+    ] });
+    const generate = vi.mocked(generateJsonResponse);
+    generate.mockResolvedValueOnce('{"verdict":"keep","history":true,"activityClaims":[]}')
+      .mockResolvedValueOnce('{"source":2}');
+    const draft = '我到玻璃展厅之前已经把琴包收好了。';
+    await expect(reviewAvatarCallReply({
+      api: DEFAULT_API_CONFIG, situation, draft, callerTurn: question, action: '指向收好的琴包',
+    })).resolves.toEqual({ line: '我当时说的是，“我在收拾琴包。”' });
+    const sourceRequest = generate.mock.lastCall![2][0].content;
+    expect(JSON.parse(sourceRequest)).toEqual({
+      question: question.content,
+      statements: [
+        { source: 1, timestamp: 100, statement: '下午排练结束了。我在收拾琴包。', sentence: '下午排练结束了。' },
+        { source: 2, timestamp: 100, statement: '下午排练结束了。我在收拾琴包。', sentence: '我在收拾琴包。' },
+        { source: 3, timestamp: 300, statement: '我在玻璃展厅呢。', sentence: '我在玻璃展厅呢。' },
+      ],
+    });
+  });
+
+  it('allows an established shared memory to support a recollection beyond recent dialogue', async () => {
+    const memory = '上次答应把银杏叶书签留给来电者，仍收着。';
+    const secret = '没有对来电者透露的旧信。';
+    const actor = createTestCharacter({ id: 'actor', memory: {
+      shortTermSummary: '', longTerm: [memory, secret], secrets: [secret], obsessions: [], tabooTopics: [], userMemories: [],
+    } });
+    const chat = createTestChat({ type: 'direct', memberIds: [actor.id] });
+    const prior: Message = {
+      id: 'old-line', chatId: chat.id, type: 'ai', senderId: actor.id, senderName: actor.name,
+      content: '对了，银杏叶书签还给你留着。', timestamp: 100, emotion: 0, isDeleted: false,
+    };
+    const question: Message = {
+      ...prior, id: 'caller-line', type: 'user', senderId: 'user', senderName: '',
+      content: '你那边在忙什么？上次说留给我的小东西是什么来着？', timestamp: 200,
+    };
+    const situation = buildAvatarCallSituation({ chat, character: actor, characters: [actor], messages: [prior, question], knownConversations: [] });
+    const updatedActor = { ...actor, memory: { ...actor.memory, longTerm: ['上次答应把木质书夹留给来电者。'] } };
+    const updatedSituation = buildAvatarCallSituation({
+      chat, character: updatedActor, characters: [updatedActor], messages: [prior, question], knownConversations: [],
+    });
+    expect(updatedSituation.reactionKey).not.toBe(situation.reactionKey);
+    expect(updatedSituation.activityKey).toBe(situation.activityKey);
+    const generate = vi.mocked(generateJsonResponse);
+    const decision = '{"verdict":"keep","history":true,"activityClaims":[]}';
+    const options = { api: DEFAULT_API_CONFIG, situation, callerTurn: question, draft: '我有点忙。是银杏叶书签，我还给你留着。' };
+    generate.mockResolvedValueOnce(decision).mockResolvedValueOnce(JSON.stringify({
+      supported: true, quotes: [], memoryQuotes: [memory],
+    }));
+    await expect(reviewAvatarCallReply(options)).resolves.toBeUndefined();
+    expect(generate.mock.lastCall?.[3]?.aiUsage?.label).toBe('通话历史依据校验');
+    expect(JSON.parse(generate.mock.lastCall![2][0].content).memoryEvidence).toEqual([memory]);
+    generate.mockResolvedValueOnce(decision).mockResolvedValueOnce(JSON.stringify({
+      supported: true, quotes: [], memoryQuotes: [secret],
+    }));
+    await expect(reviewAvatarCallReply(options)).rejects.toThrow('未能完成事实校验');
+  });
+
+  it('offers only assets from messages shared with the caller', () => {
+    const messageWithAsset = (id: string, metadata: NonNullable<Message['metadata']> = {}): Message => ({
+      id, chatId: 'call', type: 'ai', senderId: 'actor', senderName: '角色', timestamp: 1, content: id, emotion: 0,
+      isDeleted: false, metadata: { ...metadata,
+        attachments: [{ id, kind: 'image', status: 'ready', url: `/fixture/${id}.jpg`, altText: id }] },
+    });
+    expect(collectAvatarSceneAssets([
+      messageWithAsset('shared'),
+      messageWithAsset('private', { visibility: 'private' }),
+      messageWithAsset('withdrawn', { withdrawal: { withdrawn: true } }),
+    ])).toEqual([{ url: '/fixture/shared.jpg', description: 'shared' }]);
+  });
+
+  it('uses the reference actually selected for the camera and does not retain an old framing after a switch', () => {
+    const character = createTestCharacter({ visualIdentity: {
+      primaryReferenceImageId: 'selected', referenceImages: [
+        { id: 'alternate', assetId: 'alternate', url: '/uploads/alternate.jpg', label: '近景', createdAt: 1 },
+        { id: 'selected', assetId: 'selected', url: '/uploads/selected.jpg', label: '双手在桌上的半身照 https://example.test/signed?token=secret', createdAt: 2 },
+      ],
+    } });
+    expect(avatarCallPreview(character)).toBe('/uploads/selected.jpg');
+    expect(avatarCallCamera(character)).toBe('双手在桌上的半身照');
+    expect(avatarCallCamera(character, { description: '仅脸部特写' })).toBe('仅脸部特写');
+    expect(avatarCallCamera(character, {})).toBeUndefined();
+  });
+
+  it('separately checks the current situation before applying a clothing reference', async () => {
+    const character = createTestCharacter();
+    const chat = createTestChat({ type: 'direct', memberIds: [character.id] });
+    const situation = buildAvatarCallSituation({ chat, character, characters: [character], messages: [], knownConversations: [] });
+    const options = { situation, kind: 'garment' as const, description: '青蓝色夹克', profile: { ...imageProfile, type: 'text' as const }, signal: new AbortController().signal };
+    vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce('{"apply":false}').mockResolvedValueOnce('{"apply":true}');
+    await expect(reviewAvatarCallReference(options)).resolves.toEqual({ apply: false, applyTransition: false });
+    await expect(reviewAvatarCallReference(options)).resolves.toEqual({ apply: true, applyTransition: false });
+    const request = vi.mocked(generateJsonWithAdapter).mock.lastCall?.[0];
+    expect(JSON.parse(request!.messages[0].content)).toMatchObject({
+      recentDialogue: [], candidate: { kind: 'garment', description: '青蓝色夹克' },
+    });
+    vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce('{"apply":true,"applyTransition":true}');
+    await expect(reviewAvatarCallReference({ ...options, kind: 'appearance', transition: '舱口短片' }))
+      .resolves.toEqual({ apply: true, applyTransition: true });
+  });
+  it('plans an optional opening line using role context without inventing a caller message', async () => {
+    const character = createTestCharacter({ speakingStyle: '熟人面前说话轻' });
+    const chat = createTestChat({ type: 'direct', memberIds: [character.id] });
+    const situation = buildAvatarCallSituation({ chat, character, characters: [character], messages: [], knownConversations: [] });
+    const options = { situation, assets: [], profile: { ...imageProfile, type: 'text' as const }, signal: new AbortController().signal };
+    vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce('{"utterance":" 今天过来喝汤吗？ ","voiceStyle":"轻声问","voiceDelivery":{"pace":"slow","loudness":"soft"}}');
+    await expect(planAvatarScene({ ...options, trigger: 'opening', camera: '脸部特写' })).resolves.toMatchObject({
+      utterance: '今天过来喝汤吗？', voiceStyle: '轻声问', voiceDelivery: { pace: 'slow', loudness: 'soft' },
+    });
+    const request = vi.mocked(generateJsonWithAdapter).mock.lastCall?.[0];
+    expect(request?.systemPrompt).toContain('角色此刻愿意分享的部分');
+    expect(JSON.parse(request!.messages[0].content)).toMatchObject({
+      trigger: 'opening', camera: '脸部特写', callerCamera: false, recentDialogue: [], character: { speakingStyle: '熟人面前说话轻' },
+    });
+    vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce('{"utterance":{"text":"应被忽略"}}');
+    await expect(planAvatarScene({ ...options, trigger: 'pause' })).resolves.toMatchObject({ utterance: undefined });
+  });
+
+  it('checks optional speech against the original context without using proposed scenery as evidence', async () => {
+    const character = createTestCharacter();
+    const chat = createTestChat({ type: 'direct', memberIds: [character.id] });
+    const situation = buildAvatarCallSituation({ chat, character, characters: [character], messages: [], knownConversations: [] });
+    const signal = new AbortController().signal;
+    vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce('{"scene":"虚构的笔记","action":"打开笔记","utterance":"我拿到你的信了。"}');
+    const plan = await planAvatarScene({ situation, signal, assets: [], profile: { ...imageProfile, type: 'text' }, trigger: 'world-change' });
+    vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce('{"grounded":"true","timely":true,"activityClaims":[]}');
+    await expect(plan.reviewPerformance?.(signal, { transitionCompleted: false })).resolves.toEqual({ speech: false, action: false });
+    const request = vi.mocked(generateJsonWithAdapter).mock.lastCall?.[0];
+    expect(request?.signal).toBe(signal);
+    expect(request?.messages[0].content).toContain('我拿到你的信了。');
+    expect(request?.messages[0].content).not.toContain('虚构的笔记');
+    expect(JSON.parse(request!.messages[0].content)).toMatchObject({
+      actionCandidate: '打开笔记', visual: { transitionCompleted: false },
+    });
+    expect(plan.action).toBe('打开笔记');
+    vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce('{"grounded":true,"timely":false,"activityClaims":[]}');
+    await expect(plan.reviewPerformance?.(signal)).resolves.toEqual({ speech: false, action: false });
+    vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce('{"grounded":true,"timely":true}');
+    await expect(plan.reviewPerformance?.(signal)).resolves.toEqual({ speech: false, action: false });
+    vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce('{"grounded":true,"timely":true,"activityClaims":[]}');
+    await expect(plan.reviewPerformance?.(signal)).resolves.toEqual({ speech: true, action: false });
+  });
+
+  it('retries malformed scene plans from the original context without executing any partial plan', async () => {
+    const character = createTestCharacter();
+    const chat = createTestChat({ type: 'direct', memberIds: [character.id] });
+    const situation = buildAvatarCallSituation({ chat, character, characters: [character], messages: [], knownConversations: [] });
+    const signal = new AbortController().signal;
+    const options = { situation, signal, assets: [], profile: { ...imageProfile, type: 'text' as const }, trigger: 'opening' as const };
+    const generate = vi.mocked(generateJsonWithAdapter);
+    generate.mockResolvedValueOnce('{"action":"不应执行的旧动作"}\n{"asset":2}')
+      .mockResolvedValueOnce('{"referenceKind":"background","asset":1}');
+
+    await expect(planAvatarScene(options)).resolves.toMatchObject({ asset: 1, action: undefined });
+    const [first, retry] = generate.mock.calls.slice(-2).map(([request]) => request);
+    expect(retry.messages).toEqual(first.messages);
+    expect(retry.systemPrompt).toContain('上次没有返回合法格式');
+    expect(retry.systemPrompt).not.toContain('不应执行的旧动作');
+    expect(retry.signal).toBe(signal);
+
+    generate.mockResolvedValueOnce('[]').mockResolvedValueOnce('{"asset":1');
+    const previousCalls = generate.mock.calls.length;
+    await expect(planAvatarScene(options)).rejects.toBeInstanceOf(SyntaxError);
+    expect(generate.mock.calls).toHaveLength(previousCalls + 2);
+  });
+
+  it('requires a verified source for an asserted completion before allowing opening speech', async () => {
+    const character = createTestCharacter({ id: 'actor' });
+    const now = 100_000;
+    const completed = { id: 'complete', conversationId: 'call', kind: 'calendar_item_patch' as const,
+      createdAt: now - 1000, actorIds: [character.id], summary: '琴已收好放入琴盒', visibility: 'public' as const,
+      payload: { calendarItemId: 'instrument', title: '收好琴', status: 'completed', kind: 'activity', participantIds: [character.id] },
+    };
+    const ongoing = { ...completed, id: 'current', createdAt: now, summary: '正在整理琴包',
+      payload: { ...completed.payload, calendarItemId: 'case', title: '整理琴包', status: 'in_progress' } };
+    const makePlan = (completionVisibility?: 'public' | 'moderator_only') => {
+      const chat = createTestChat({ id: 'call', type: 'direct', memberIds: [character.id],
+        runtimeEventsV2: completionVisibility ? [{ ...completed, visibility: completionVisibility }, ongoing] : [ongoing] });
+      const situation = buildAvatarCallSituation({ chat, character, characters: [character], messages: [], knownConversations: [], now });
+      vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce('{"utterance":"刚收完琴，你电话来得正好。"}');
+      return planAvatarScene({ situation, assets: [], profile: { ...imageProfile, type: 'text' }, signal, trigger: 'opening' });
+    };
+    const signal = new AbortController().signal;
+    const plan = await makePlan();
+    const claimed = (source: string, quote: string) => JSON.stringify({ grounded: true, timely: true,
+      activityClaims: [{ text: '刚收完琴', status: 'completed', source, quote }],
+    });
+    vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce(claimed('ongoing', '正在整理琴包'));
+    await expect(plan.reviewPerformance?.(signal)).resolves.toEqual({ speech: false, action: false });
+    vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce(claimed('completed', '琴已收好放入琴盒'));
+    await expect(plan.reviewPerformance?.(signal)).resolves.toEqual({ speech: false, action: false });
+    const privatePlan = await makePlan('moderator_only');
+    vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce(claimed('completed', '琴已收好放入琴盒'));
+    await expect(privatePlan.reviewPerformance?.(signal)).resolves.toEqual({ speech: false, action: false });
+    const confirmed = await makePlan('public');
+    vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce(claimed('completed', '琴已收好放入琴盒'));
+    await expect(confirmed.reviewPerformance?.(signal)).resolves.toEqual({ speech: true, action: false });
+  });
+
+  it('keeps a supported gesture when speech is rejected and checks an action-only claim', async () => {
+    const character = createTestCharacter();
+    const chat = createTestChat({ type: 'direct', memberIds: [character.id] });
+    const situation = buildAvatarCallSituation({ chat, character, characters: [character], messages: [], knownConversations: [] });
+    const signal = new AbortController().signal;
+    const options = { situation, assets: [], profile: { ...imageProfile, type: 'text' as const }, signal, trigger: 'opening' as const };
+    const model = vi.mocked(generateJsonWithAdapter);
+    model.mockResolvedValueOnce('{"utterance":"我正好收完琴。","action":"朝镜头轻轻点头"}');
+    const greeting = await planAvatarScene(options);
+    model.mockResolvedValueOnce('{"grounded":false,"timely":true,"activityClaims":[],"actionGrounded":true,"actionActivityClaims":[]}');
+    await expect(greeting.reviewPerformance?.(signal)).resolves.toEqual({ speech: false, action: true });
+    model.mockResolvedValueOnce('{"action":"看向刚装好琴的盒子"}');
+    const actionOnly = await planAvatarScene(options);
+    model.mockResolvedValueOnce('{"grounded":false,"timely":false,"activityClaims":[],"actionGrounded":true,"actionActivityClaims":[{"text":"刚装好琴","status":"completed","source":"completed","quote":"琴已装进琴盒"}]}');
+    await expect(actionOnly.reviewPerformance?.(signal, { camera: '脸部特写', transitionCompleted: false }))
+      .resolves.toEqual({ speech: false, action: false });
+  });
+
+  it('rechecks the exact opening revision after removing an invented activity milestone', async () => {
+    const character = createTestCharacter({ presence: { status: 'online', activity: '核对观测记录', locationHint: '观测舱', updatedAt: 1 } });
+    const chat = createTestChat({ type: 'direct', memberIds: [character.id] });
+    const situation = buildAvatarCallSituation({ chat, character, characters: [character], messages: [], knownConversations: [], now: 2 });
+    const signal = new AbortController().signal;
+    const model = vi.mocked(generateJsonWithAdapter);
+    const options = { situation, assets: [], profile: { ...imageProfile, type: 'text' as const }, signal, trigger: 'opening' as const };
+    const utterance = '喂，来得正好。我这边快核对完了。';
+    const openingRevision = '喂，来得正好。';
+    const draft = JSON.stringify({ utterance, action: '朝镜头轻轻点头' });
+    model.mockResolvedValueOnce(draft);
+    const opening = await planAvatarScene(options);
+    const rejection = { grounded: false, timely: false, openingRevision,
+      activityClaims: [{ text: '快核对完了', status: 'ongoing', source: null, quote: null }],
+      actionGrounded: true, actionActivityClaims: [] };
+    const approval = JSON.stringify({ grounded: true, timely: true, activityClaims: [] });
+    model.mockResolvedValueOnce(JSON.stringify(rejection)).mockResolvedValueOnce(approval);
+    await expect(opening.reviewPerformance?.(signal)).resolves.toEqual({ speech: true, action: true, line: openingRevision });
+    const review = model.mock.lastCall![0];
+    expect(review.aiUsage?.label).toBe('通话开场改稿复核');
+    const input = JSON.parse(review.messages[0].content);
+    expect(input).toMatchObject({ utterance: openingRevision, trigger: 'opening', activityEvidence: { ongoing: ['核对观测记录'] } });
+    expect(input).not.toHaveProperty('actionCandidate');
+    expect(review.messages[0].content).not.toContain('快核对完了');
+
+    model.mockResolvedValueOnce(JSON.stringify({ grounded: true, timely: false,
+      activityClaims: [{ text: '我这边快核对完了', status: 'ongoing', source: 'ongoing', quote: '核对观测记录' }],
+      actionGrounded: true, actionActivityClaims: [] })).mockResolvedValueOnce(approval);
+    await expect(opening.reviewPerformance?.(signal)).resolves.toEqual({ speech: true, action: true, line: openingRevision });
+    expect(JSON.parse(model.mock.lastCall![0].messages[0].content).utterance).toBe(openingRevision);
+
+    model.mockResolvedValueOnce(JSON.stringify(rejection)).mockResolvedValueOnce('{"grounded":true,"timely":false,"activityClaims":[]}');
+    await expect(opening.reviewPerformance?.(signal)).resolves.toEqual({ speech: false, action: true });
+    model.mockResolvedValueOnce(JSON.stringify(rejection)).mockResolvedValueOnce('无效的复核结果');
+    await expect(opening.reviewPerformance?.(signal)).resolves.toEqual({ speech: false, action: true });
+    model.mockResolvedValueOnce(JSON.stringify(rejection));
+    await expect(opening.reviewPerformance?.(signal, undefined, () => false)).resolves.toEqual({ speech: false, action: true });
+    expect(model.mock.lastCall![0].aiUsage?.label).toBe('通话主动发言校验');
+
+    model.mockResolvedValueOnce(draft).mockResolvedValueOnce(JSON.stringify(rejection));
+    const pause = await planAvatarScene({ ...options, trigger: 'pause' });
+    await expect(pause.reviewPerformance?.(signal)).resolves.toEqual({ speech: false, action: true });
+    expect(model.mock.lastCall![0].aiUsage?.label).toBe('通话主动发言校验');
+  });
+
+  it('accepts a greeting with an explicitly neutral annotation while rejecting its separate action', async () => {
+    const character = createTestCharacter();
+    const chat = createTestChat({ type: 'direct', memberIds: [character.id] });
+    const situation = buildAvatarCallSituation({ chat, character, characters: [character], messages: [], knownConversations: [] });
+    const signal = new AbortController().signal;
+    const model = vi.mocked(generateJsonWithAdapter);
+    model.mockResolvedValueOnce('{"utterance":"你打来啦。你那边怎么样？","action":"看向刚装好琴的盒子"}');
+    const plan = await planAvatarScene({ situation, assets: [], profile: { ...imageProfile, type: 'text' }, signal, trigger: 'opening' });
+    model.mockResolvedValueOnce(JSON.stringify({ grounded: true, timely: true, actionGrounded: false,
+      activityClaims: [{ text: '你那边怎么样', status: null, source: null, quote: null }],
+      actionActivityClaims: [{ text: '刚装好琴', status: 'completed', source: null, quote: null }],
+    }));
+    await expect(plan.reviewPerformance?.(signal)).resolves.toEqual({ speech: true, action: false });
+  });
+
+  it.each(['刚核到一半', '还差最后一页'])('requires a quote to support the claimed progress: %s', async (detail) => {
+    const character = createTestCharacter();
+    const chat = createTestChat({ type: 'direct', memberIds: [character.id] });
+    const signal = new AbortController().signal;
+    const profile = { ...imageProfile, type: 'text' as const };
+    const model = vi.mocked(generateJsonWithAdapter);
+    const utterance = `观测记录${detail}。`;
+    for (const quote of ['核对观测记录', `观测记录${detail}`]) {
+      const speaker = { ...character, presence: {
+        status: 'online' as const, activity: quote, locationHint: '观测舱', updatedAt: 100,
+      } };
+      const situation = buildAvatarCallSituation({ chat, character: speaker, characters: [speaker], messages: [], knownConversations: [], now: 100 });
+      model.mockResolvedValueOnce(JSON.stringify({ utterance }));
+      const plan = await planAvatarScene({ situation, signal, assets: [], profile, trigger: 'opening' });
+      model.mockResolvedValueOnce(JSON.stringify({ grounded: true, timely: true,
+        activityClaims: [{ text: detail, status: 'ongoing', source: 'ongoing', quote }],
+      }));
+      await expect(plan.reviewPerformance?.(signal)).resolves.toEqual({
+        speech: quote === `观测记录${detail}`, action: false,
+      });
+    }
+  });
+
+  it('checks progress in the spoken clause when the reviewer quotes only its activity name', async () => {
+    const model = vi.mocked(generateJsonWithAdapter);
+    const signal = new AbortController().signal;
+    const profile = { ...imageProfile, type: 'text' as const };
+    const utterance = '喂，来得正好。观测记录快核对完了。';
+    for (const [activity, allowed] of [['核对观测记录', false], ['观测记录接近完成', true]] as const) {
+      const character = createTestCharacter({ presence: { status: 'online', activity, locationHint: '观测舱', updatedAt: 1 } });
+      const chat = createTestChat({ type: 'direct', memberIds: [character.id] });
+      const situation = buildAvatarCallSituation({ chat, character, characters: [character], messages: [], knownConversations: [], now: 2 });
+      model.mockResolvedValueOnce(JSON.stringify({ utterance, action: '朝镜头轻轻点头' }));
+      const plan = await planAvatarScene({ situation, signal, assets: [], profile, trigger: 'opening' });
+      model.mockResolvedValueOnce(JSON.stringify({ grounded: true, timely: true, actionGrounded: true, actionActivityClaims: [],
+        activityClaims: [{ text: '观测记录', status: 'ongoing', source: 'ongoing', quote: activity }],
+      }));
+      if (!allowed) model.mockResolvedValueOnce('{"grounded":true,"timely":true,"activityClaims":[]}');
+      await expect(plan.reviewPerformance?.(signal)).resolves.toEqual(allowed
+        ? { speech: true, action: true } : { speech: true, action: true, line: '喂，来得正好。' });
+    }
+  });
+
+  it('does not use the number already processed as evidence for the amount remaining', async () => {
+    const generate = vi.mocked(generateJsonResponse);
+    const character = createTestCharacter({ presence: { status: 'online', activity: '观测记录已核对三页', updatedAt: 1 } });
+    const chat = createTestChat({ type: 'direct', memberIds: [character.id] });
+    const situation = buildAvatarCallSituation({ chat, character, characters: [character], messages: [], knownConversations: [], now: 2 });
+    const draft = '观测记录还差三页。';
+    generate.mockResolvedValueOnce(JSON.stringify({ verdict: 'keep', history: false,
+      activityClaims: [{ text: '观测记录', status: 'ongoing', source: 'ongoing', quote: '观测记录已核对三页' }] }))
+      .mockResolvedValueOnce('{"verdict":"revise","history":false,"line":"我还在核对观测记录。","activityClaims":[]}');
+    await expect(reviewAvatarCallReply({ api: DEFAULT_API_CONFIG, situation, draft })).resolves.toEqual({ line: '我还在核对观测记录。' });
+    expect(JSON.parse(generate.mock.lastCall![2][0].content).rejected).toEqual({
+      line: draft, unsupportedParts: ['观测记录还差三页'],
+    });
+  });
+});
+
+describe('avatar call backgrounds', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+  });
+
+  it('keeps the current picture when there is no asset and image generation is off', async () => {
+    await expect(prepareAvatarCallBackground({
+      chatId: 'call-no-image', plan: { scene: '一间厨房', asset: 99 }, assets: [], signal: new AbortController().signal,
+    })).resolves.toBeUndefined();
+    expect(generateImageWithAdapter).not.toHaveBeenCalled();
+  });
+
+  it('does not transfer or cache a generated picture that finishes after a call ends', async () => {
+    const abort = new AbortController();
+    vi.mocked(generateImageWithAdapter).mockImplementation(async () => {
+      abort.abort();
+      return [{ mimeType: 'image/png', dataUrl: 'data:image/png;base64,AA==' }];
+    });
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const plan = { scene: '一间带窗户的厨房' };
+    await expect(prepareAvatarCallBackground({
+      chatId: 'call-ended', plan, assets: [], imageProfile, signal: abort.signal,
+    })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetch).not.toHaveBeenCalled();
+    await expect(prepareAvatarCallBackground({
+      chatId: 'call-ended', plan, assets: [], signal: new AbortController().signal,
+    })).resolves.toBeUndefined();
+  });
+
+  it('shares one image generation for the same in-progress call and scene', async () => {
+    const abort = new AbortController();
+    vi.mocked(generateImageWithAdapter).mockImplementation(async () => {
+      abort.abort();
+      return [{ mimeType: 'image/png', dataUrl: 'data:image/png;base64,AA==' }];
+    });
+    const options = { chatId: 'call-shared-generation', plan: { scene: '带天窗的排练房' }, assets: [], imageProfile, signal: abort.signal };
+    const results = await Promise.allSettled([prepareAvatarCallBackground(options), prepareAvatarCallBackground(options)]);
+    expect(generateImageWithAdapter).toHaveBeenCalledTimes(1);
+    expect(results).toEqual(Array.from({ length: 2 }, () => ({ status: 'rejected', reason: expect.objectContaining({ name: 'AbortError' }) })));
+  });
+
+  it('stops sending new scenes to an exhausted image profile for the current call', async () => {
+    const quota = Object.assign(new Error('图片供应商额度不足'), { diagnostic: { code: 'AI_IMAGE_UPSTREAM_BALANCE_INSUFFICIENT' } });
+    const transient = new Error('图片服务暂时无法连接');
+    vi.mocked(generateImageWithAdapter).mockRejectedValueOnce(quota).mockRejectedValue(transient);
+    const options = { chatId: 'call-image-quota', plan: { scene: '海洋观测室' }, assets: [], imageProfile, signal: new AbortController().signal };
+    const nextScene = { ...options, plan: { scene: '山顶天文台' } };
+
+    await expect(prepareAvatarCallBackground(options)).rejects.toBe(quota);
+    await expect(prepareAvatarCallBackground(nextScene)).resolves.toBeUndefined();
+    expect(generateImageWithAdapter).toHaveBeenCalledTimes(1);
+
+    await expect(prepareAvatarCallBackground({ ...nextScene, imageProfile: { ...imageProfile, id: 'another-profile' } })).rejects.toBe(transient);
+    const nextCall = { ...options, signal: new AbortController().signal };
+    await expect(prepareAvatarCallBackground(nextCall)).rejects.toBe(transient);
+    await expect(prepareAvatarCallBackground(nextCall)).rejects.toBe(transient);
+    expect(generateImageWithAdapter).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not cache the background if a call ends while the encoded image is being handed back', async () => {
+    const abort = new AbortController();
+    const image = { width: 640, height: 360, close: vi.fn() };
+    vi.mocked(generateImageWithAdapter).mockResolvedValue([{ mimeType: 'image/png', dataUrl: 'data:image/png;base64,AA==' }]);
+    vi.stubGlobal('window', { location: { href: 'https://example.test', origin: 'https://example.test' } });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(new Blob())));
+    vi.stubGlobal('createImageBitmap', vi.fn().mockResolvedValue(image));
+    vi.stubGlobal('document', { createElement: () => ({
+      getContext: () => ({ drawImage: vi.fn() }),
+      toDataURL: () => {
+        queueMicrotask(() => abort.abort());
+        return 'data:image/jpeg;base64,AA==';
+      },
+    }) });
+    const options = { chatId: 'call-ended-at-encode', plan: { scene: '有白墙的观测室' }, assets: [] };
+    await expect(prepareAvatarCallBackground({ ...options, imageProfile, signal: abort.signal }))
+      .rejects.toMatchObject({ name: 'AbortError' });
+    expect(image.close).toHaveBeenCalledOnce();
+    await expect(prepareAvatarCallBackground({ ...options, signal: new AbortController().signal }))
+      .resolves.toBeUndefined();
+  });
+
+  it.each(['existing', 'generated'])('keeps a late %s picture out of the wrong scene and reuses generated media in the same call', async (source) => {
+    let current = true;
+    const signal = new AbortController().signal;
+    const image = { width: 640, height: 360, close: vi.fn() };
+    vi.mocked(generateImageWithAdapter).mockResolvedValue([{ mimeType: 'image/png', dataUrl: 'data:image/png;base64,AA==' }]);
+    vi.stubGlobal('window', { location: { href: 'https://example.test', origin: 'https://example.test' } });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(new Blob())));
+    vi.stubGlobal('createImageBitmap', vi.fn().mockResolvedValue(image));
+    vi.stubGlobal('document', { createElement: () => ({
+      getContext: () => ({ drawImage: vi.fn() }),
+      toDataURL: () => {
+        queueMicrotask(() => { current = false; });
+        return 'data:image/jpeg;base64,AA==';
+      },
+    }) });
+    const options = { chatId: `call-stale-${source}`, plan: { scene: '临时活动场地' }, assets: [], signal };
+    const request = source === 'existing'
+      ? { ...options, plan: { asset: 1 }, assets: [{ url: 'https://assets.example.test/venue.jpg', description: '临时活动场地' }] }
+      : { ...options, imageProfile };
+
+    await expect(prepareAvatarCallBackground({ ...request, isCurrent: () => current })).resolves.toBeUndefined();
+    expect(image.close).toHaveBeenCalledOnce();
+    expect(signal.aborted).toBe(false);
+    await expect(prepareAvatarCallBackground({ ...options, isCurrent: () => current })).resolves.toBeUndefined();
+    await expect(prepareAvatarCallBackground({ ...options, signal: new AbortController().signal })).resolves.toBeUndefined();
+    current = true;
+    await expect(prepareAvatarCallBackground({ ...options, isCurrent: () => current }))
+      .resolves.toBe(source === 'generated' ? 'data:image/jpeg;base64,AA==' : undefined);
+    expect(generateImageWithAdapter).toHaveBeenCalledTimes(source === 'generated' ? 1 : 0);
+  });
+});

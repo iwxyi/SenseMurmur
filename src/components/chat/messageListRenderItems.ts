@@ -9,7 +9,10 @@ export type MessageListRenderKind =
   | ChatRenderItem['renderKind']
   | 'narrative-block'
   | 'narrative-progress'
+  | 'avatar-call'
   | 'story-choice';
+
+export type CompletedAvatarCall = { id: string; startedAt: number; endedAt: number; estimated?: boolean };
 
 export interface MessageListRenderItem {
   key: string;
@@ -20,6 +23,23 @@ export interface MessageListRenderItem {
   block?: NarrativeBlock;
   blockIndex?: number;
   completeNarrativeReveal?: boolean;
+  callMessages?: ChatRenderItem[];
+  callRecord?: CompletedAvatarCall;
+}
+
+const serverAvatarCallId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+export function getUnfinishedAvatarCallIds(messages: Message[]) {
+  const unfinished = new Set<string>();
+  const finished = new Set<string>();
+  for (const message of messages) {
+    const call = message.metadata?.avatarCall;
+    // The records endpoint only accepts server room IDs. Locally completed legacy calls can still render below.
+    if (!call || typeof call.id !== 'string' || !serverAvatarCallId.test(call.id) || message.isDeleted || message.isStreaming) continue;
+    if (message.type === 'system' && Number.isFinite(call.endedAt)) finished.add(call.id);
+    else if (message.type === 'system' || message.type === 'user' || message.type === 'ai') unfinished.add(call.id);
+  }
+  return [...unfinished].filter((id) => !finished.has(id));
 }
 
 export function buildMessageListRenderItems(params: {
@@ -28,12 +48,45 @@ export function buildMessageListRenderItems(params: {
   showDeveloperDetails: boolean;
   storyChoiceMessageId?: string | null;
   storyChoiceOptions?: NarrativeStoryChoiceOption[];
+  recoveredCalls?: CompletedAvatarCall[];
 }): MessageListRenderItem[] {
   const baseItems = buildChatRenderItems(params.messages)
     .filter((item) => item.renderKind !== 'event' || shouldRenderEventMessage(item.message, params.eventRenderFlags));
   const flattened: MessageListRenderItem[] = [];
+  const callEnds = new Map<string, ChatRenderItem>();
+  const callAnchors = new Map<string, ChatRenderItem>();
+  const callMessages = new Map<string, ChatRenderItem[]>();
+  for (const item of baseItems) {
+    const call = item.message.metadata?.avatarCall;
+    if (!call) continue;
+    if (item.message.type === 'system' && Number.isFinite(call.endedAt)) callEnds.set(call.id, item);
+    if (item.message.type === 'system' || item.message.type === 'user' || item.message.type === 'ai') callAnchors.set(call.id, item);
+    if (item.message.type === 'user' || item.message.type === 'ai') {
+      const entries = callMessages.get(call.id) || [];
+      entries.push(item);
+      callMessages.set(call.id, entries);
+    }
+  }
+  const recovered = new Map(params.recoveredCalls?.map((call) => [call.id, call]));
 
   for (const item of baseItems) {
+    const call = item.message.metadata?.avatarCall;
+    if (call) {
+      const canonicalEnd = callEnds.get(call.id);
+      const actual = canonicalEnd?.message.metadata?.avatarCall;
+      const record = actual?.endedAt !== undefined ? { ...actual, endedAt: actual.endedAt } : recovered.get(call.id);
+      const anchor = canonicalEnd ?? callAnchors.get(call.id);
+      if (record && anchor === item) {
+        const key = `avatar-call-${call.id}`;
+        const message: Message = canonicalEnd ? item.message : {
+          ...item.message, id: key, clientKey: undefined, serverId: undefined, type: 'system', timestamp: record.endedAt,
+        };
+        flattened.push({ key, message, sourceItem: item, pending: false, renderKind: 'avatar-call',
+          callMessages: callMessages.get(call.id) || [], callRecord: record });
+        continue;
+      }
+      if (item.message.type === 'system' || (record && (item.message.type === 'user' || item.message.type === 'ai'))) continue;
+    }
     if (item.renderKind !== 'narrative') {
       flattened.push({
         key: item.key,

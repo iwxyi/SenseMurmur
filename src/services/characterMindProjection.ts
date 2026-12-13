@@ -202,6 +202,10 @@ function formatMergedRelationshipStance(inputs: RelationshipProjectionInputs) {
   return formatRelationshipStance(inputs.authored || inputs.ledger);
 }
 
+export function buildCharacterRelationshipStance(character: AICharacter, chat: GroupChat, targetId: string) {
+  return formatMergedRelationshipStance(resolveRelationshipInputs({ character, chat, targetId }));
+}
+
 function collectRelationshipContinuity(params: {
   chat: GroupChat;
   character: AICharacter;

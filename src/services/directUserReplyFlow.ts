@@ -3,15 +3,19 @@ import type { AICharacter } from '../types/character';
 import type { DriverMessageCommitResult, GroupChat } from '../types/chat';
 import type { Message } from '../types/message';
 import type { RuntimeEventV2 } from '../types/runtimeEvent';
+import type { AvatarCallReplyDelivery, AvatarCallReplyReviewer } from './avatarCall';
 import { decayEmotionalState, getEmotionalBaseline } from './personalityDrift';
 import { retainRuntimeEvents } from './runtimeEventRetention';
 import { updateCharacterLayeredMemories } from './characterLayeredMemory';
 import { accumulateCharacterRuntime } from './characterRuntime';
 import { getCharacterGroupLabel } from '../types/character';
 import { projectCurrentChatMessages } from './currentChatMessages';
+import { messagesShareIdentity } from './messageIdentity';
+import { collectActiveBranchEvidence, isMessageBranchingEnabled } from './messageBranching';
 import { useMessageStore } from '../stores/useMessageStore';
 import { useChatStore } from '../stores/useChatStore';
 import { useCharacterStore } from '../stores/useCharacterStore';
+import { useSettingsStore } from '../stores/useSettingsStore';
 import type { LocalInterceptionEvent } from './chatEngine';
 import { resolveDirectCompanionshipAssessmentEvents } from './directCompanionshipAssessment';
 import { resolveCompanionshipRitualEventsFromDirectUserMessage } from './directCompanionshipRitual';
@@ -48,6 +52,9 @@ export async function runDirectUserReplyFlow(params: {
   deferRuntimePersistenceUntilCommit?: boolean;
   historyCutoffTimestamp?: number;
   voiceCall?: boolean;
+  onVoiceReply?: (text: string, delivery?: AvatarCallReplyDelivery) => void;
+  onAvatarPerformance?: (value: unknown, sceneStillCurrent?: () => boolean) => void;
+  avatarSceneContext?: string;
 }) {
   const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const elapsed = () => Number(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt).toFixed(2));
@@ -82,21 +89,35 @@ export async function runDirectUserReplyFlow(params: {
     cachedWindow: useMessageStore.getState().messageWindowsByChatId[params.chatId],
   });
   const textApiConfig = Array.isArray(params.api) ? params.api[0] : params.api;
-  const scheduleDirectRuntimeAssessment = () => {
-    void (async () => {
+  const scheduleDirectRuntimeAssessment = (turnChat: GroupChat, recentMessages: Message[], committedMessages: Message[]) => {
+    const readAssessmentChat = () => {
       if (params.signal?.aborted || (params.shouldContinue && !params.shouldContinue())) return;
-      const latestChat = useChatStore.getState().chats.find((item) => item.id === params.chat.id) || params.chat;
+      const current = useChatStore.getState().chats.find((item) => item.id === params.chat.id);
+      if (!current || current.deletedAt != null || current.type !== 'direct' || current.memberIds[0] !== directCharacter.id ||
+        (current.messageBranchState?.activeBranchName ?? 'main') !== startingBranch) return;
+      if (isMessageBranchingEnabled(current) || params.userMessage.metadata?.branching) {
+        const visible = getProjectedMessages();
+        const sources = [params.userMessage, ...committedMessages];
+        const stillVisible = sources.every((source) => visible.some((message) =>
+          !message.isDeleted && !message.isStreaming && !message.metadata?.withdrawal?.withdrawn &&
+          messagesShareIdentity(message, source) && message.content === source.content));
+        if (!stillVisible) return;
+      }
+      return current;
+    };
+    void (async () => {
+      if (!readAssessmentChat()) return;
       const latestCharacter = useCharacterStore.getState().characters.find((item) => item.id === directCharacter.id) || directCharacter;
-      const recentMessages = getProjectedMessages();
       const assessmentEvents = await resolveDirectCompanionshipAssessmentEvents({
-        chat: latestChat,
+        chat: turnChat,
         character: latestCharacter,
         message: params.userMessage,
         textApiConfig,
         recentMessages,
       });
+      if (!readAssessmentChat()) return;
       const ritualEvents = await resolveCompanionshipRitualEventsFromDirectUserMessage({
-        chat: latestChat,
+        chat: turnChat,
         character: latestCharacter,
         message: params.userMessage,
         textApiConfig,
@@ -104,14 +125,14 @@ export async function runDirectUserReplyFlow(params: {
       });
       const baseCompanionshipEvents = [...assessmentEvents, ...ritualEvents].filter((event): event is RuntimeEventV2 => Boolean(event));
       const sharedPhraseEvents = buildSharedPhraseEventsFromCompanionshipEvents({
-        chat: latestChat,
+        chat: turnChat,
         character: latestCharacter,
         events: baseCompanionshipEvents,
       });
       const companionshipEvents = [...baseCompanionshipEvents, ...sharedPhraseEvents];
       if (!companionshipEvents.length) return;
-      if (params.signal?.aborted || (params.shouldContinue && !params.shouldContinue())) return;
-      const currentChat = useChatStore.getState().chats.find((item) => item.id === params.chat.id) || latestChat;
+      const currentChat = readAssessmentChat();
+      if (!currentChat) return;
       const runtimeEventsV2 = retainRuntimeEvents([
         ...(currentChat.runtimeEventsV2 || []).filter((event) => !event.evidenceMessageIds?.includes(params.userMessage.id)),
         ...companionshipEvents,
@@ -175,6 +196,64 @@ export async function runDirectUserReplyFlow(params: {
   const projectedMessagesForGeneration = getProjectedMessages().filter((message) =>
     params.historyCutoffTimestamp === undefined || message.timestamp <= params.historyCutoffTimestamp
   );
+  let chatForEvidence = chatForGeneration;
+  if (isMessageBranchingEnabled(chatForGeneration) && chatForGeneration.runtimeEventsV2?.length) {
+    const store = useMessageStore.getState();
+    const branchMessages = [
+      ...(store.messageWindowsByChatId[params.chatId]?.messages || []),
+      ...store.messages.filter((message) => message.chatId === params.chatId),
+    ];
+    const evidence = collectActiveBranchEvidence(chatForGeneration, branchMessages, (message) =>
+      !message.isDeleted && !message.isStreaming && !message.metadata?.withdrawal?.withdrawn &&
+      (params.historyCutoffTimestamp === undefined || message.timestamp <= params.historyCutoffTimestamp));
+    const excluded = new Set<string>();
+    const runtimeEventsV2 = chatForGeneration.runtimeEventsV2.filter((event) => {
+      const visible = !event.evidenceMessageIds?.length || event.evidenceMessageIds.every((id) => evidence.has(id));
+      if (!visible) excluded.add(event.id);
+      return visible;
+    });
+    chatForEvidence = {
+      ...chatForGeneration, runtimeEventsV2,
+      relationshipLedger: chatForGeneration.relationshipLedger?.filter((entry) =>
+        !entry.recentEvents.some((event) => excluded.has(event.id))),
+    };
+  }
+  const callContext = params.voiceCall ? await import('./avatarCallSituation') : undefined;
+  const readMessagesThroughCallerTurn = (messages: Message[]) => {
+    const index = messages.findIndex((message) => !message.isDeleted && !message.metadata?.withdrawal?.withdrawn &&
+      messagesShareIdentity(message, params.userMessage) && message.content === params.userMessage.content);
+    return index >= 0 ? messages.slice(0, index + 1) : undefined;
+  };
+  const callSituation = callContext?.buildAvatarCallSituation({
+    chat: chatForGeneration, character: directCharacterForGeneration, characters: generationCharactersForTurn,
+    messages: readMessagesThroughCallerTurn(projectedMessagesForGeneration) ?? projectedMessagesForGeneration,
+    knownConversations: useChatStore.getState().chats,
+    knownMessageWindows: useMessageStore.getState().messageWindowsByChatId,
+  });
+  const startingBranch = chatForGeneration.messageBranchState?.activeBranchName ?? 'main';
+  const startingReactionKey = callSituation?.reactionKeyForEmotionalState(directCharacter.emotionalState);
+  const readCurrentCallSituation = callSituation && callContext ? () => {
+    const knownConversations = useChatStore.getState().chats;
+    const currentChat = knownConversations.find((item) => item.id === params.chatId);
+    if (!currentChat || currentChat.deletedAt != null || currentChat.memberIds[0] !== directCharacter.id) return;
+    if ((currentChat.messageBranchState?.activeBranchName ?? 'main') !== startingBranch) return;
+    const messages = readMessagesThroughCallerTurn(getProjectedMessages());
+    if (!messages) return;
+    const characters = useCharacterStore.getState().characters;
+    const character = characters.find((item) => item.id === directCharacter.id) || directCharacterForGeneration;
+    return callContext.buildAvatarCallSituation({ chat: currentChat, character, characters, knownConversations, messages,
+      knownMessageWindows: useMessageStore.getState().messageWindowsByChatId,
+    });
+  } : undefined;
+  const sceneStillCurrent = callSituation && readCurrentCallSituation
+    ? () => {
+      const current = readCurrentCallSituation();
+      return Boolean(current && current.activityKey === callSituation.activityKey && current.dialogueKey === callSituation.dialogueKey &&
+        (current.reactionKey === callSituation.reactionKey || current.reactionKey === startingReactionKey));
+    } : undefined;
+  const onAvatarPerformance = params.onAvatarPerformance;
+  let reviewedDialogueKey = callSituation?.dialogueKey;
+  let currentActivityStillSupported: NonNullable<Awaited<ReturnType<AvatarCallReplyReviewer>>>['currentActivityStillSupported'];
   logDeveloperDiagnostic('direct-reply:generation-start', {
     chatId: params.chatId,
     characterId: directCharacter.id,
@@ -184,6 +263,41 @@ export async function runDirectUserReplyFlow(params: {
 
   const committedTurn = await generateAndCommitAiMessage({
     directReplyToUserMessageId: params.userMessage.id,
+    avatarCall: params.userMessage.metadata?.avatarCall,
+    onAvatarPerformance: onAvatarPerformance ? (value) => onAvatarPerformance(value, sceneStillCurrent) : undefined,
+    reviewAvatarSpeech: callSituation && readCurrentCallSituation ? async (draft, api, signal, action) => {
+      const readSpeechSituation = () => {
+        const current = readCurrentCallSituation();
+        if (!current) throw new GenerationCancelledError('当前用户发言已不在通话分支');
+        return current;
+      };
+      const situation = readSpeechSituation();
+      if (!action && !situation.callerRelationshipNote && !situation.scene.latestRecordedActivity && !situation.scene.currentPresence.activity &&
+        !situation.generationInputs.messages.some((message) => message.type === 'ai') &&
+        situation.activityKey === callSituation.activityKey && sceneStillCurrent?.()) return;
+      const { reviewAvatarCallReply } = await import('./avatarCallScene');
+      const reviewOptions = { api, draft, signal, action, renderContext: params.avatarSceneContext,
+        language: useSettingsStore.getState().language, callerTurn: params.userMessage };
+      const revised = await reviewAvatarCallReply({ ...reviewOptions, situation });
+      const latest = readSpeechSituation();
+      if (latest.activityKey === situation.activityKey && latest.reactionKey === situation.reactionKey &&
+        latest.dialogueKey === situation.dialogueKey) {
+        reviewedDialogueKey = latest.dialogueKey;
+        currentActivityStillSupported = revised?.currentActivityStillSupported;
+        return revised;
+      }
+      revised?.takeReviewedAction?.();
+      logDeveloperDiagnostic('avatar-call:reply-review-context-changed', {}, 'debug', 'avatar-call');
+      const reviewed = await reviewAvatarCallReply({ ...reviewOptions, situation: latest });
+      const verified = readSpeechSituation();
+      if (verified.activityKey !== latest.activityKey || verified.reactionKey !== latest.reactionKey ||
+        verified.dialogueKey !== latest.dialogueKey) {
+        throw new Error('角色处境在回复前再次发生变化，请再试一次。');
+      }
+      reviewedDialogueKey = verified.dialogueKey;
+      currentActivityStillSupported = reviewed?.currentActivityStillSupported;
+      return reviewed;
+    } : undefined,
     api: textApiConfig,
     aiProfiles: params.aiProfiles,
     chatId: params.chatId,
@@ -193,15 +307,19 @@ export async function runDirectUserReplyFlow(params: {
     timestamp: params.userMessage.timestamp + 1,
     currentMessages: projectedMessagesForGeneration,
     onLocalInterception: params.onLocalInterception,
+    generationInputs: callSituation?.generationInputs ?? {
+      chat: chatForEvidence, speaker: directCharacterForGeneration,
+      characters: generationCharactersForTurn, messages: projectedMessagesForGeneration,
+    },
     signal: params.signal,
     shouldContinue: params.shouldContinue,
     generationContext: {
-      knownConversations: useChatStore.getState().chats,
+      knownConversations: callSituation?.knownConversations ?? useChatStore.getState().chats,
       buildPromptContext: (speaker) => {
         const context = sessionEngine.buildGenerationPromptContext?.({
-          conversation: chatForGeneration,
-          characters: generationCharactersForTurn,
-          messages: projectedMessagesForGeneration,
+          conversation: callSituation?.generationInputs.chat ?? chatForEvidence,
+          characters: callSituation?.generationInputs.characters ?? generationCharactersForTurn,
+          messages: callSituation?.generationInputs.messages ?? projectedMessagesForGeneration,
           speaker,
         });
         if (!params.voiceCall) return context || null;
@@ -210,6 +328,15 @@ export async function runDirectUserReplyFlow(params: {
           additionalConstraints: [
             ...(context?.additionalConstraints || []),
             '这轮回复会在视频通话中朗读。使用适合说出口的自然句子，通常一到两句。需要细节时再展开。',
+            '来电者只提供语音或文字。没有对方摄像头画面，不说看到了对方、对方的画面或表情。',
+            '尽量只输出一个发言气泡。结合你的性格、关系、刚发生的事和当前处境决定如何表现。安静交流是合理选择，避免重复动作。保持角色当前场景，在活动或视角确实发生变化时才建议换景。',
+            '从角色可知的记忆、双方的真实关系和最新处境里选有实际影响的线索，一起决定台词和动作。不要为每一类线索硬加动作，也不要把过去的事情或未来的日程演成现在正在发生。',
+            '来电者问你刚才说过什么时，先找可见聊天里相关的原话并按当时的处境回答。日程和背景可以补充说明，不能充作你刚才说过的内容。',
+            ...(callSituation ? [`通话此刻的处境（以最新的有效记录为准）：${JSON.stringify(callSituation.scene)}`] : []),
+            ...(callSituation ? [`角色在通话中的表达习惯和当前行为倾向：${JSON.stringify(callSituation.expressionProfile)}。将这些倾向与本轮关系、情绪和处境一起考虑；它们不规定必须说的话或必须做的动作。`] : []),
+            ...(callSituation?.callerRelationshipNote ? [`角色和这位来电者的具体相处记录：${JSON.stringify(callSituation.callerRelationshipNote)}。结合最新对话判断是否仍适用，尤其留意记录里已有的分享意愿。`] : []),
+            ...(params.avatarSceneContext ? [params.avatarSceneContext] : []),
+            '给对方看眼前的事物或聊你正在做什么时，先以最新有效的在场活动和之后由角色明确确认的进展为依据。来电者的提问或猜测不能改变角色自己所在的地点或正在做的事。画面可能比实际进展晚，素材目录也包含未使用的旧图。不要从图片标签、过往场景或现有画面推断角色现在做过什么或清点了多少。若想聊过去或之后的安排，清楚说出时间或地点的转换。',
           ],
         };
       },
@@ -241,12 +368,27 @@ export async function runDirectUserReplyFlow(params: {
   });
   ensureDirectReplyStillCurrent(params);
   const committedReplyId = committedTurn?.results?.at(-1)?.persistedMessage.id;
+  if (params.onVoiceReply && committedTurn?.results?.length) {
+    const committedMessages = committedTurn.results.map(({ persistedMessage }) => persistedMessage);
+    const delivery = readCurrentCallSituation && reviewedDialogueKey !== undefined ? {
+      stillCurrent: () => {
+        const current = readCurrentCallSituation();
+        return Boolean(current && current.dialogueKey === reviewedDialogueKey && currentActivityStillSupported?.(current) !== false);
+      },
+      withdrawUnplayedReply: async () => {
+        await Promise.all(committedMessages.map(({ id }) => useMessageStore.getState().withdrawMessage(id)));
+      },
+    } : undefined;
+    params.onVoiceReply(committedMessages.map(({ content }) => content).filter(Boolean).join('\n'), delivery);
+  }
   if (params.deferRuntimePersistenceUntilCommit) persistDirectRuntimePatch();
   logDeveloperDiagnostic('direct-reply:finished', {
     chatId: params.chatId,
     characterId: directCharacter.id,
     totalElapsedMs: elapsed(),
   }, 'info', 'chat-run');
-  scheduleDirectRuntimeAssessment();
+  const committedMessages = committedTurn?.results?.map(({ persistedMessage }) => persistedMessage) ?? [];
+  scheduleDirectRuntimeAssessment(callSituation?.generationInputs.chat ?? chatForEvidence,
+    [...projectedMessagesForGeneration, ...committedMessages], committedMessages);
   return committedReplyId;
 }

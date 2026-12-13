@@ -11,6 +11,7 @@ import { GenerationCancelledError } from './generationCancellation';
 import { hasRenderableStreamingContent } from './streamingContentGuard';
 import { createStreamingMessageDisplay } from './streamingMessageDisplay';
 import { useSettingsStore } from '../stores/useSettingsStore';
+import type { AvatarCallReplyReviewer } from './avatarCall';
 
 function ensureGenerationStillCurrent(params: { signal?: AbortSignal; shouldContinue?: () => boolean }) {
   if (params.signal?.aborted) throw new GenerationCancelledError();
@@ -28,6 +29,9 @@ export async function generateAndCommitAiMessage(params: {
   timestamp?: number;
   streamingMessage?: Message | null;
   directReplyToUserMessageId?: string;
+  avatarCall?: NonNullable<Message['metadata']>['avatarCall'];
+  onAvatarPerformance?: (value: unknown) => void;
+  reviewAvatarSpeech?: AvatarCallReplyReviewer;
   onChunk?: (content: string) => void;
   signal?: AbortSignal;
   shouldContinue?: () => boolean;
@@ -37,6 +41,7 @@ export async function generateAndCommitAiMessage(params: {
     promptContext?: SessionGenerationPromptContext | null;
     buildPromptContext?: (speaker: AICharacter) => SessionGenerationPromptContext | null | undefined;
   };
+  generationInputs?: { chat: GroupChat; speaker: AICharacter; characters: AICharacter[]; messages: Message[] };
   onCommit: (args: {
     conversation: GroupChat;
     characters: AICharacter[];
@@ -65,7 +70,10 @@ export async function generateAndCommitAiMessage(params: {
     senderName: params.speaker.name,
     content: '',
     emotion: 0,
-    metadata: params.directReplyToUserMessageId ? { directReplyToUserMessageId: params.directReplyToUserMessageId } : undefined,
+    metadata: params.directReplyToUserMessageId ? {
+      directReplyToUserMessageId: params.directReplyToUserMessageId,
+      ...(params.avatarCall ? { avatarCall: params.avatarCall } : {}),
+    } : undefined,
   }), { timestamp: params.timestamp });
   let streamingMessage = { ...placeholder, isStreaming: true };
   const display = createStreamingMessageDisplay({
@@ -77,14 +85,17 @@ export async function generateAndCommitAiMessage(params: {
 
   try {
     const message = await generateSpeakerMessage({
-      chat: generationChat,
-      speaker: params.speaker,
-      characters: params.characters,
-      messages: params.currentMessages,
+      chat: params.generationInputs?.chat ?? generationChat,
+      speaker: params.generationInputs?.speaker ?? params.speaker,
+      characters: params.generationInputs?.characters ?? params.characters,
+      messages: params.generationInputs?.messages ?? params.currentMessages,
       apiConfig: params.aiProfiles.length ? params.aiProfiles : params.api,
       profiles: params.aiProfiles,
       generationContext: params.generationContext,
       onLocalInterception: params.onLocalInterception,
+      onAvatarPerformance: params.onAvatarPerformance,
+      reviewAvatarSpeech: params.reviewAvatarSpeech,
+      voiceCall: Boolean(params.avatarCall),
       signal: params.signal,
       onChunk: (content) => {
         ensureGenerationStillCurrent(params);

@@ -1,5 +1,100 @@
 import { getCharacterModelProfileId, type AICharacter } from '../types/character';
-import { getUsablePreferredAIProfile, isAIProfileUsable, type AIModelProfile, type AIModelType } from '../types/settings';
+import { getUsablePreferredAIProfile, isAIProfileUsable, type AIModelProfile, type AIModelType, type APIConfig } from '../types/settings';
+import type { Message } from '../types/message';
+import { redactAiDiagnosticText } from './aiDiagnosticText';
+import { sanitizeUserFacingText } from './displayTextSanitizer';
+import type { buildAvatarCallSituation } from './avatarCallSituation';
+
+export type AvatarCallReferenceKind = 'background' | 'garment' | 'object' | 'appearance';
+export type AvatarCallReplyReviewer = (draft: string, api: APIConfig, signal?: AbortSignal, action?: string) =>
+  Promise<{
+    line?: string;
+    actionAllowed?: boolean;
+    takeReviewedAction?: () => boolean;
+    currentActivityStillSupported?: (situation: ReturnType<typeof buildAvatarCallSituation>) => boolean;
+  } | undefined>;
+export type AvatarCallVisualEffect = {
+  shape: 'glow' | 'frame' | 'sparks';
+  tone: 'warm' | 'cool' | 'soft';
+};
+export type AvatarCallVoiceDelivery = {
+  pace?: 'slow' | 'normal' | 'fast';
+  loudness?: 'soft' | 'normal' | 'firm';
+};
+
+export const avatarCallSpeakingBoundaryPrompt = '结合当前关系、共同经历和此刻的感受，判断角色愿意对来电者说到哪一步。人设和内心活动用来理解角色的反应，只有角色此刻愿意分享的部分才进入台词。已有文字说明角色愿意和谁分享某件事时，以该事项的具体相处经历和最近已经建立的变化为准。笼统的信任倾向和来电者表示愿意听，都不足以单独推翻角色对这件事的顾虑。角色仍可接住关心，说到自己愿意说的程度。';
+
+export const avatarCallVoiceDeliveryPrompt = '需要用语速或音量表达这一刻时，可以用 voiceDelivery。pace 为 slow、normal 或 fast，loudness 为 soft、normal 或 firm。根据此刻关系、情绪、性格和处境一起判断，可以只选一项。用角色平常的方式说话时省略。词句、停顿和声调仍以角色本来的表达习惯为准，不必念出这些标记。';
+
+export function avatarCallVoiceGain(delivery?: AvatarCallVoiceDelivery) {
+  return delivery?.loudness === 'soft' ? 0.72 : delivery?.loudness === 'firm' ? 1.12 : 1;
+}
+
+export const avatarCallVisualEffectPrompt = '画面层特效用 visualEffect，可选 {shape, tone}。shape 为 glow（边缘光）、frame（取景角标）或 sparks（边缘光点）。tone 为 warm、cool 或 soft。仅当当前共同情节或角色明确的表现意图支持时启用，普通通话省略。角色选了效果可以让画面自己表达，台词自然接着对话，除非来电者问起，无需朗读特效名称。特效只是本地画面装饰，不改变现实地点、身份和道具，也不代表直播、观众、礼物、录制或对方摄像头状态。无文字、声音或外部素材。';
+
+export function isSharedAvatarCallMessage(message: Message) {
+  return !message.isDeleted && !message.isStreaming && !message.metadata?.withdrawal?.withdrawn
+    && (!message.metadata?.visibility || message.metadata.visibility === 'public')
+    && (message.type === 'user' || message.type === 'ai');
+}
+
+export type AvatarCallReplyDelivery = {
+  stillCurrent: () => boolean;
+  withdrawUnplayedReply: () => Promise<void>;
+};
+
+export interface AvatarCallPerformance {
+  action?: string;
+  takeReviewedAction?: () => boolean;
+  actionRequiresScene?: boolean;
+  voiceStyle?: string;
+  voiceDelivery?: AvatarCallVoiceDelivery;
+  scene?: string;
+  asset?: number;
+  referenceKind?: AvatarCallReferenceKind;
+  transition?: number;
+  visualEffect?: AvatarCallVisualEffect;
+}
+
+export function readAvatarCallPerformance(value: unknown): AvatarCallPerformance {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const fields = value as Record<string, unknown>;
+  const text = (name: string, limit: number) => typeof fields[name] === 'string'
+    ? fields[name].trim().slice(0, limit) || undefined
+    : undefined;
+  const effect = fields.visualEffect;
+  const delivery = fields.voiceDelivery;
+  const pace = delivery && typeof delivery === 'object' && 'pace' in delivery
+    && (delivery.pace === 'slow' || delivery.pace === 'normal' || delivery.pace === 'fast') ? delivery.pace : undefined;
+  const loudness = delivery && typeof delivery === 'object' && 'loudness' in delivery
+    && (delivery.loudness === 'soft' || delivery.loudness === 'normal' || delivery.loudness === 'firm') ? delivery.loudness : undefined;
+  const visualEffect = effect && typeof effect === 'object' && 'shape' in effect && 'tone' in effect
+    && (effect.shape === 'glow' || effect.shape === 'frame' || effect.shape === 'sparks')
+    && (effect.tone === 'warm' || effect.tone === 'cool' || effect.tone === 'soft')
+    ? { shape: effect.shape, tone: effect.tone } as const : undefined;
+  return {
+    action: text('action', 180),
+    ...(typeof fields.takeReviewedAction === 'function' ? { takeReviewedAction: fields.takeReviewedAction as () => boolean } : {}),
+    actionRequiresScene: fields.actionRequiresScene === true ? true : undefined,
+    voiceStyle: text('voiceStyle', 120),
+    ...(pace || loudness ? { voiceDelivery: { ...(pace ? { pace } : {}), ...(loudness ? { loudness } : {}) } } : {}),
+    scene: text('scene', 240),
+    asset: typeof fields.asset === 'number' && Number.isInteger(fields.asset) && fields.asset > 0 ? fields.asset : undefined,
+    ...(fields.referenceKind === 'garment' || fields.referenceKind === 'object' || fields.referenceKind === 'appearance'
+      ? { referenceKind: fields.referenceKind } : {}),
+    ...(fields.referenceKind === 'appearance' && typeof fields.transition === 'number' && Number.isInteger(fields.transition) && fields.transition > 0
+      ? { transition: fields.transition } : {}),
+    ...(visualEffect ? { visualEffect } : {}),
+  };
+}
+
+export function avatarCallBackgroundKey(plan: AvatarCallPerformance, assets: readonly { url: string; appearanceAssetId?: string; transitionAssetId?: string }[]) {
+  const asset = plan.asset ? assets[plan.asset - 1] : undefined;
+  if (plan.referenceKind === 'appearance') return asset?.appearanceAssetId ? `appearance:${asset.appearanceAssetId}` : undefined;
+  if (asset?.transitionAssetId) return undefined;
+  if (plan.referenceKind && plan.referenceKind !== 'background') return asset ? `${plan.referenceKind}:${asset.url}` : undefined;
+  return asset?.url || plan.scene?.trim().toLowerCase();
+}
 
 export function avatarCallProfile(character: AICharacter | undefined, profiles: AIModelProfile[], type: AIModelType = 'call') {
   const assignedId = character && getCharacterModelProfileId(character, type);
@@ -7,7 +102,21 @@ export function avatarCallProfile(character: AICharacter | undefined, profiles: 
   return assigned && isAIProfileUsable(assigned) ? assigned : getUsablePreferredAIProfile(profiles, type);
 }
 
-export function avatarCallPreview(character: AICharacter) {
+function avatarCallReference(character: AICharacter) {
   const references = character.visualIdentity?.referenceImages || [];
-  return references.find((image) => image.isPrimary)?.url || references[0]?.url || character.avatar;
+  return references.find((image) => image.isPrimary)
+    ?? references.find((image) => image.id === character.visualIdentity?.primaryReferenceImageId)
+    ?? references[0];
+}
+
+export function avatarCallCamera(character: AICharacter, currentAppearance?: { description?: string }) {
+  const description = currentAppearance ? currentAppearance.description : avatarCallReference(character)?.label;
+  if (!description) return;
+  const text = sanitizeUserFacingText(redactAiDiagnosticText(description)
+    .replace(/(?:https?:\/\/|blob:|file:|\/?(?:api|uploads)\/)[^\s，。；、]+/gi, ' ')).replace(/\s+/g, ' ').trim();
+  return text.slice(0, 180) || undefined;
+}
+
+export function avatarCallPreview(character: AICharacter) {
+  return avatarCallReference(character)?.url || character.avatar;
 }

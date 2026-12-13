@@ -591,7 +591,7 @@ export default function AccountPage() {
     setSyncingAll(true);
     try {
       await runWithCloudSyncBootstrapLock(async () => {
-        const snapshot = await captureLocalCloudBootstrapSnapshot();
+        const snapshot = await captureLocalCloudBootstrapSnapshot(undefined, { pendingAccountSettingsOnly: true });
         await bootstrapLocalDataToCloud(snapshot);
         if (user?.id) markAccountCloudBootstrapReady(user.id);
       });

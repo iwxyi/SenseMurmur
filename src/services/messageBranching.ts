@@ -360,6 +360,28 @@ export function getActiveBranchTail(chat: BranchableChat | null | undefined, mes
   return projectActiveBranchMessages(chat, messages).at(-1) || null;
 }
 
+export function collectActiveBranchEvidence(
+  chat: BranchableChat,
+  messages: Message[],
+  canUseMessage: (message: Message) => boolean,
+) {
+  const branch = chat.messageBranchState;
+  const head = branch?.refs?.[branch.activeBranchName || 'main']?.headNodeId || branch?.activeLeafNodeId;
+  const evidence = new Set<string>();
+  if (!head || !messages.length) return evidence;
+  const identities = (message: Message) => [message.id, message.clientKey, message.serverId, message.metadata?.branching?.nodeId]
+    .filter((id): id is string => Boolean(id));
+  const nodes = nodeLookup(resolveMessageBranchNodes(messages, { includeDeleted: true }));
+  const visited = new Set<string>();
+  let current = nodes.get(head);
+  while (current && !visited.has(current.nodeId)) {
+    visited.add(current.nodeId);
+    if (canUseMessage(current.message)) identities(current.message).forEach((id) => evidence.add(id));
+    current = current.parentNodeId ? nodes.get(current.parentNodeId) : undefined;
+  }
+  return evidence;
+}
+
 export function getActiveBranchTailNode(chat: BranchableChat | null | undefined, messages: Message[]) {
   const tail = getActiveBranchTail(chat, messages);
   if (!tail) return null;

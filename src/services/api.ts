@@ -13,6 +13,8 @@ import { getChatExecutionFence } from './chatExecutionFence';
 
 const API_BASE = '/api';
 const AI_BALANCE_CACHE_TTL_MS = 60_000;
+// The server also ends a call after its 25-second heartbeat lease expires.
+const AVATAR_CALL_HANGUP_RECONNECT_MS = 25_000;
 
 export interface AuthUserResponse {
   id: string;
@@ -574,12 +576,14 @@ export interface PublicChatShareResponse {
 export class ApiError extends Error {
   code?: string;
   status?: number;
+  reason?: string;
 
-  constructor(message: string, options?: { code?: string; status?: number }) {
+  constructor(message: string, options?: { code?: string; status?: number; reason?: string }) {
     super(message);
     this.name = 'ApiError';
     this.code = options?.code;
     this.status = options?.status;
+    this.reason = options?.reason;
   }
 }
 
@@ -786,9 +790,13 @@ class ApiClient {
       ...(options.keepalive ? { keepalive: true } : {}),
     });
     if (!response.ok) {
-      const error: { error?: string; detail?: string; code?: string } = await this.parseJsonResponse<{ error?: string; detail?: string; code?: string }>(response).catch(() => ({ error: '请求失败', code: 'REQUEST_FAILED' }));
+      const error: { error?: string; detail?: string; code?: string; reason?: unknown } = await this.parseJsonResponse<{ error?: string; detail?: string; code?: string; reason?: unknown }>(response).catch(() => ({ error: '请求失败', code: 'REQUEST_FAILED' }));
       const detail = typeof error.detail === 'string' && error.detail ? ` (${error.detail})` : '';
-      throw new ApiError(`${error.error || `HTTP ${response.status}`}${detail}`, { code: error.code, status: response.status });
+      throw new ApiError(`${error.error || `HTTP ${response.status}`}${detail}`, {
+        code: error.code,
+        status: response.status,
+        reason: error.code === 'VIDU_BACKGROUND_FAILED' && error.reason === 'render_failed' ? error.reason : undefined,
+      });
     }
 
     return this.parseJsonResponse<T>(response);
@@ -1067,20 +1075,45 @@ class ApiClient {
     return this.request<{ maxSeconds: number; reservedPoints: number; availablePoints: number }>('GET', `/calls/quote?${params}`, undefined, { signal });
   }
 
-  async startAvatarCall(chatId: string, provider: string, model: string) {
+  async startAvatarCall(chatId: string, provider: string, model: string, signal?: AbortSignal) {
     return this.request<{
       id: string;
       rtc: { provider: string; appId: string; channelId: string; token: string; userId: string };
       expiresAt: number;
-    }>('POST', '/calls/sessions', { chatId, provider, model });
+    }>('POST', '/calls/sessions', { chatId, provider, model }, { signal });
   }
 
-  async keepAvatarCallAlive(id: string) {
-    return this.request<{ expiresAt: number }>('POST', `/calls/sessions/${encodeURIComponent(id)}/heartbeat`);
+  async keepAvatarCallAlive(id: string, connected: boolean) {
+    return this.request<{ expiresAt: number }>('POST', `/calls/sessions/${encodeURIComponent(id)}/heartbeat`, { connected }, { keepalive: connected });
   }
 
-  async sendAvatarCallReply(id: string, text: string, pcm: string, signal: AbortSignal) {
-    return this.request<{ success: true }>('POST', `/calls/sessions/${encodeURIComponent(id)}/reply`, { text, pcm }, { signal });
+  async sendAvatarCallReply(id: string, text: string, pcm: string, signal: AbortSignal, action?: string, reportTiming?: boolean, turnId?: string, previousActionId?: string) {
+    return this.request<{ success: true; actionSent?: boolean; timing?: { audioDurationMs: number; sendDurationMs: number; maxFrameLagMs: number } }>(
+      'POST', `/calls/sessions/${encodeURIComponent(id)}/reply`, { text, pcm, action, reportTiming, turnId, previousActionId }, { signal },
+    );
+  }
+
+  async setAvatarCallBackground(id: string, image: string, signal: AbortSignal, reference?: {
+    kind: 'garment' | 'object'; description?: string;
+  }) {
+    return this.request<{ success: true }>('POST', `/calls/sessions/${encodeURIComponent(id)}/background`, { image, ...reference }, { signal });
+  }
+
+  async switchAvatarCallAppearance(id: string, assetId: string, signal: AbortSignal, transitionAssetId?: string) {
+    return this.request<{ success: true; playedTransition: boolean }>('POST', `/calls/sessions/${encodeURIComponent(id)}/appearance`,
+      { assetId, transitionAssetId }, { signal });
+  }
+
+  async interruptAvatarCallReply(id: string, signal: AbortSignal, turnId?: string) {
+    return this.request<{ success: true }>('POST', `/calls/sessions/${encodeURIComponent(id)}/interrupt`, turnId ? { turnId } : undefined, { signal });
+  }
+
+  async sendAvatarCallAction(id: string, action: string, signal: AbortSignal, actionId?: string, previousActionId?: string) {
+    return this.request<{ success: true; actionSent?: boolean }>('POST', `/calls/sessions/${encodeURIComponent(id)}/action`, { action, actionId, previousActionId }, { signal });
+  }
+
+  async cancelAvatarCallAction(id: string, actionId: string, signal: AbortSignal) {
+    return this.request<{ success: true; resetSent?: boolean }>('POST', `/calls/sessions/${encodeURIComponent(id)}/interrupt`, { actionId }, { signal });
   }
 
   async getAvatarCallSettlement(id: string, signal?: AbortSignal) {
@@ -1088,7 +1121,37 @@ class ApiClient {
   }
 
   async endAvatarCall(id: string) {
-    return this.request<{ confirmed: boolean; chargedPoints: number | null }>('DELETE', `/calls/sessions/${encodeURIComponent(id)}`, undefined, { keepalive: true });
+    const workspace = getWorkspaceSignal();
+    const wasOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    const end = () => this.request<{ confirmed: boolean; chargedPoints: number | null }>(
+      'DELETE', `/calls/sessions/${encodeURIComponent(id)}`, undefined, { keepalive: true, signal: workspace },
+    );
+    try {
+      return await end();
+    } catch (failure) {
+      if (!(failure instanceof TypeError) || typeof window === 'undefined' ||
+        (!wasOffline && navigator.onLine !== false)) throw failure;
+      if (navigator.onLine === false) {
+        const deadline = AbortSignal.any([workspace, AbortSignal.timeout(AVATAR_CALL_HANGUP_RECONNECT_MS)]);
+        deadline.throwIfAborted();
+        await new Promise<void>((resolve, reject) => {
+          const onAbort = () => reject(deadline.reason);
+          deadline.addEventListener('abort', onAbort, { once: true });
+          window.addEventListener('online', () => {
+            deadline.removeEventListener('abort', onAbort);
+            resolve();
+          }, { once: true, signal: deadline });
+        });
+      }
+      assertWorkspaceActive(workspace);
+      return end();
+    }
+  }
+
+  async getAvatarCallRecords(chatId: string, ids: string[], signal: AbortSignal) {
+    return this.request<{ records: Array<{ id: string; startedAt: number; endedAt: number; estimated: boolean }>; pending: boolean }>(
+      'POST', '/calls/records', { chatId, ids }, { signal },
+    );
   }
 
   async getPublicOfficialAiProviders() {

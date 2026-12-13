@@ -73,12 +73,13 @@ function estimateAudioDurationMs(attachment: MessageAttachment) {
   return Math.max(1_500, Math.min(60_000, Math.round((textLength / 4.5) * 1_000)));
 }
 
-function MessageAudioAttachment({ attachment, showTranscript }: { attachment: MessageAttachment; showTranscript: boolean }) {
+function MessageAudioAttachment({ attachment, showTranscript, characterId }: { attachment: MessageAttachment; showTranscript: boolean; characterId?: string }) {
   const audioSource = attachment.url?.startsWith('/') ? backendUrl(attachment.url) : attachment.url;
   if (!audioSource) return null;
   return (
     <VoicePlaybackBar
       src={audioSource}
+      characterId={characterId}
       initialDurationMs={attachment.durationMs}
       estimatedDurationMs={estimateAudioDurationMs(attachment)}
       transcript={attachment.transcriptVisibility === 'hidden'
@@ -469,7 +470,7 @@ export function MessageContent({ message, onRetryMedia, onOpenImage, onOpenPromp
     }
     if (attachment.kind === 'audio') {
       if (attachment.status === 'ready' && attachment.url) {
-        return <MessageAudioAttachment key={attachment.id} attachment={attachment} showTranscript={showVoiceTranscript} />;
+        return <MessageAudioAttachment key={attachment.id} attachment={attachment} showTranscript={showVoiceTranscript} characterId={message.type === 'ai' ? message.senderId : undefined} />;
       }
       const estimatedDurationMs = estimateAudioDurationMs(attachment);
       const loadingWidth = Math.round(Math.min(300, Math.max(142, 118 + (estimatedDurationMs / 1000) * 9)));

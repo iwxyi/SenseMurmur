@@ -1,9 +1,10 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Box, IconButton, Typography } from '@mui/material';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import PauseIcon from '@mui/icons-material/Pause';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 import { useVoicePlayback } from './useVoicePlayback';
+import { Live2DVoiceContext, measureLive2DVoice } from './live2dVoice';
 
 function smoothWaveform(values: number[], radius: number) {
   if (values.length < 2 || radius < 1) return values;
@@ -63,6 +64,7 @@ export function VoicePlaybackBar({
   onAutoPlayStarted,
   onToggleReady,
   onPlaybackError,
+  characterId,
 }: {
   src: string;
   initialDurationMs?: number;
@@ -72,7 +74,10 @@ export function VoicePlaybackBar({
   onAutoPlayStarted?: () => void;
   onToggleReady?: (toggle: () => Promise<void>) => void;
   onPlaybackError?: (message: string) => void;
+  characterId?: string;
 }) {
+  const live2d = useContext(Live2DVoiceContext);
+  const live2dVoice = live2d?.characterId === characterId ? live2d?.voice : undefined;
   const waveformStyle = useSettingsStore((state) => state.chatAppearance.voiceWaveformStyle || 'wave');
   const playback = useVoicePlayback({ src, initialDurationMs, estimatedDurationMs, onError: onPlaybackError });
   const { audioRef, audioProps, playing, progress, remainingDurationMs, playbackError, seek, toggle } = playback;
@@ -93,6 +98,7 @@ export function VoicePlaybackBar({
 
   useEffect(() => {
     let cancelled = false;
+    let removeVoiceSource: (() => void) | undefined;
     const loadWaveform = async () => {
       try {
         const response = await fetch(src);
@@ -104,6 +110,12 @@ export function VoicePlaybackBar({
         try {
           const decoded = await context.decodeAudioData(audioData.slice(0));
           const samples = decoded.getChannelData(0);
+          if (!cancelled && live2dVoice && audioRef.current) {
+            removeVoiceSource = live2dVoice.add({
+              audio: audioRef.current,
+              levels: measureLive2DVoice(samples, decoded.sampleRate),
+            });
+          }
           const barCount = 96;
           const samplesPerBar = Math.max(1, Math.floor(samples.length / barCount));
           const rawEnergy = Array.from({ length: barCount }, (_, index) => {
@@ -130,8 +142,11 @@ export function VoicePlaybackBar({
       }
     };
     void loadWaveform();
-    return () => { cancelled = true; };
-  }, [src]);
+    return () => {
+      cancelled = true;
+      removeVoiceSource?.();
+    };
+  }, [audioRef, live2dVoice, src]);
 
   useEffect(() => {
     if (!autoPlay || autoPlayedSourceRef.current === src) return;

@@ -1221,6 +1221,21 @@ describe('cloud no-op sync', () => {
     expect(useChatStore.getState().hasChatLoaded('chat-1')).toBe(true);
     expect(merged.runtimeDetailLoaded).toBe(true);
     expect(merged.runtimeDetailHydratedAt).toBeGreaterThan(0);
+
+    const updatedDetail = chat({
+      id: 'chat-1',
+      runtimeDetailLoaded: true,
+      fieldVersions: { messageBranchState: 5 },
+      messageBranchState: { enabled: true, activeLeafNodeId: 'new-reply' },
+    });
+    apiMocks.getSyncChanges.mockImplementation(async ({ scope }: { scope: string }) => scope === 'chats.detail:chat-1'
+      ? { status: 'modified', cursor: 'rev-2', changes: [{ entity: 'chat_detail', id: 'chat-1', op: 'upsert', patch: updatedDetail }] }
+      : { status: 'not_modified', cursor: 'rev-1', changes: [] });
+    await useChatStore.getState().loadChat('chat-1', { revalidate: true });
+
+    await vi.waitFor(() => expect(useChatStore.getState().getChat('chat-1')?.messageBranchState?.activeLeafNodeId).toBe('new-reply'));
+    expect(apiMocks.getSyncChanges).toHaveBeenCalledWith(expect.objectContaining({ scope: 'chats.detail:chat-1' }));
+    expect(apiMocks.getChat).toHaveBeenCalledTimes(1);
   });
 
   it('rechecks chats that were incorrectly marked loaded by legacy summary data', async () => {

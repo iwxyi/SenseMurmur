@@ -122,6 +122,7 @@ function syncErrorKindLabel(kind: SyncErrorKind, isZh: boolean) {
     network: isZh ? '网络' : 'Network',
     server_unavailable: isZh ? '服务端' : 'Server',
     conflict_ignored: isZh ? '冲突忽略' : 'Conflict ignored',
+    ownership_wait: isZh ? '等待会话空闲' : 'Waiting for conversation availability',
     ownership_conflict: isZh ? '运行权冲突' : 'Execution ownership conflict',
     validation: isZh ? '校验失败' : 'Validation failed',
     unknown: isZh ? '未知' : 'Unknown',
@@ -295,6 +296,10 @@ export default function SyncStatusPage() {
   const [isLoadingMoreHistory, setIsLoadingMoreHistory] = useState(false);
   const [isClearingHistory, setIsClearingHistory] = useState(false);
   const [retryMenuAnchor, setRetryMenuAnchor] = useState<HTMLElement | null>(null);
+  const [artifactReadFailed, setArtifactReadFailed] = useState(false);
+  const [artifactReadRevision, setArtifactReadRevision] = useState(0);
+  const [isReadingArtifacts, setIsReadingArtifacts] = useState(true);
+  const [artifactRetryFailed, setArtifactRetryFailed] = useState(false);
   const [artifactCloudSummaries, setArtifactCloudSummaries] = useState<Map<string, CharacterArtifactSummaryEntry> | null>(null);
   const [artifactCloudCheckError, setArtifactCloudCheckError] = useState<string | null>(null);
   const [artifactCloudCheckLoading, setArtifactCloudCheckLoading] = useState(false);
@@ -304,8 +309,13 @@ export default function SyncStatusPage() {
   const recoveryImportInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    void ensureCharacterArtifactStoreHydrated();
-  }, []);
+    let active = true;
+    void ensureCharacterArtifactStoreHydrated().then(
+      () => { if (active) setArtifactReadFailed(false); },
+      () => { if (active) setArtifactReadFailed(true); },
+    ).finally(() => { if (active) setIsReadingArtifacts(false); });
+    return () => { active = false; };
+  }, [artifactReadRevision]);
 
   useEffect(() => {
     const refresh = () => setArtifactCloudCheckRevision((value) => value + 1);
@@ -715,7 +725,8 @@ export default function SyncStatusPage() {
     && item.status === 'failed' && (!parseSyncErrorClassification(item.lastError).terminal
       || (item.scopeType === 'message' && parseSyncErrorClassification(item.lastError).kind === 'ownership_conflict')));
   const retryableArtifactJobs = artifactStore.jobs.filter((job) => job.status === 'failed');
-  const canRetryArtifacts = retryableArtifactJobs.length > 0 && hasUsableDefaultTextAI(settingsStore.aiProfiles);
+  const canRetryArtifacts = !artifactReadFailed && !isReadingArtifacts
+    && retryableArtifactJobs.length > 0 && hasUsableDefaultTextAI(settingsStore.aiProfiles);
   const canRetryPersistence = Boolean(persistenceHealth.latestFailure) && !isMaintainingPersistence;
   const canRetryAnything = canRetrySync || canRetryArtifacts || canRetryPersistence;
   const retryDisabledReason = canRetryAnything ? ''
@@ -732,9 +743,23 @@ export default function SyncStatusPage() {
     messageStore.retryFailedOperations();
     scheduleSyncWorkersByPriority(0);
   };
+  const retryArtifactGeneration = async () => {
+    setArtifactRetryFailed(false);
+    try {
+      await ensureCharacterArtifactStoreHydrated();
+    } catch {
+      setArtifactReadFailed(true);
+      return;
+    }
+    try {
+      await artifactStore.resumeProcessing({ retryFailed: true });
+    } catch {
+      setArtifactRetryFailed(true);
+    }
+  };
   const retryAll = () => {
     if (canRetrySync) retrySync();
-    if (canRetryArtifacts) void artifactStore.resumeProcessing({ retryFailed: true });
+    if (canRetryArtifacts) void retryArtifactGeneration();
     if (canRetryPersistence) void maintainLocalPersistence();
   };
   const retryArtifactCloud = async () => {
@@ -990,7 +1015,7 @@ export default function SyncStatusPage() {
             <MenuItem disabled={!canRetrySync} onClick={() => { setRetryMenuAnchor(null); retrySync(); }}>
               {isZh ? '重试同步' : 'Retry sync'}
             </MenuItem>
-            <MenuItem disabled={!canRetryArtifacts} onClick={() => { setRetryMenuAnchor(null); void artifactStore.resumeProcessing({ retryFailed: true }); }}>
+            <MenuItem disabled={!canRetryArtifacts} onClick={() => { setRetryMenuAnchor(null); void retryArtifactGeneration(); }}>
               {isZh ? '重试信件与日记生成' : 'Retry letter and diary generation'}
             </MenuItem>
             {persistenceHealth.latestFailure || settingsStore.developerMode ? (
@@ -1016,6 +1041,22 @@ export default function SyncStatusPage() {
       {authMode === 'local' ? (
         <Alert severity="info" sx={{ mb: 2 }}>
           {isZh ? '当前为离线本地模式：云同步已关闭，登录后会自动尝试上传本地数据。' : 'You are in local-only offline mode. Cloud sync is disabled and local data will be uploaded automatically after login.'}
+        </Alert>
+      ) : null}
+
+      {artifactReadFailed ? (
+        <Alert severity="error" sx={{ mb: 2 }} action={
+          <Button color="inherit" size="small" disabled={isReadingArtifacts} onClick={() => {
+            setIsReadingArtifacts(true);
+            setArtifactReadRevision((value) => value + 1);
+          }}>{isZh ? '重新读取角色记录' : 'Read records again'}</Button>
+        }>
+          {isZh ? '角色信件与日记暂时无法读取，生成任务已暂停。' : 'Character letters and diaries could not be loaded. Generation is paused.'}
+        </Alert>
+      ) : null}
+      {artifactRetryFailed ? (
+        <Alert severity="error" sx={{ mb: 2 }}>
+          {isZh ? '信件与日记生成任务未能继续，请稍后重试。' : 'Letter and diary generation could not resume. Try again shortly.'}
         </Alert>
       ) : null}
 

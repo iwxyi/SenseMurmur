@@ -130,6 +130,22 @@ export interface CharacterVisualIdentity {
   referenceImages?: CharacterVisualReferenceImage[];
   primaryReferenceImageId?: string | null;
   defaults?: CharacterVisualIdentityDefaults;
+  live2dModelUrl?: string | null;
+}
+
+export function normalizeLive2DModelUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const input = value.trim();
+  if (!input || input.length > 2048 || /[\\\s]/u.test(input)) return null;
+  const relative = input.startsWith('/') && !input.startsWith('//');
+  if (!relative && !input.startsWith('https://')) return null;
+  try {
+    const url = relative ? new URL(input, 'https://example.invalid') : new URL(input);
+    if (url.username || url.password || url.search || url.hash || !url.pathname.endsWith('.model3.json')) return null;
+    return relative ? (url.pathname.startsWith('//') ? null : url.pathname) : url.href;
+  } catch {
+    return null;
+  }
 }
 
 export type CharacterGenerationOverride = 'follow_global' | 'on' | 'off';
@@ -165,6 +181,7 @@ export function normalizeCharacterVisualIdentity(input?: CharacterVisualIdentity
     defaults: {
       useReferenceImages: Boolean(input?.defaults?.useReferenceImages),
     },
+    live2dModelUrl: normalizeLive2DModelUrl(input?.live2dModelUrl),
   };
 }
 

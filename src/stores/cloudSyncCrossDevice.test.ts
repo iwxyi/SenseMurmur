@@ -281,11 +281,14 @@ function installCloudServerSnapshot(chat: GroupChat, messages: Message[]) {
 
 describe('cloud sync cross-device recovery', () => {
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     vi.resetModules();
     Object.values(apiMocks).forEach((mock) => mock.mockReset());
   });
 
   afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
   });

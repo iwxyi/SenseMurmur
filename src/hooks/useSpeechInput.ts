@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { transcribeAudioWithAdapter } from '../services/aiGenerationAdapter';
 import { ApiError, api } from '../services/api';
-import { normalizeAudioDataUrl, realtimeSpeechUrl, transcribeSpeech, usesManagedSpeechProfile } from '../services/speech';
+import { logDeveloperDiagnostic } from '../services/developerDiagnostics';
+import { describeMicrophoneAccessError, normalizeAudioDataUrl, realtimeSpeechUrl, transcribeSpeech, usesManagedSpeechProfile } from '../services/speech';
 import type { AIModelProfile } from '../types/settings';
 
 type SpeechInputOptions = {
@@ -13,8 +14,10 @@ type SpeechInputOptions = {
   onTranscript: (text: string) => void;
   onFinalized?: (text: string) => void;
   onError: (message: string) => void;
-  onStartError?: () => void;
+  onFallbackNotice?: (message: string) => void;
+  onStartError?: (message: string) => void;
   onLevel?: (level: number) => void;
+  onUtteranceStart?: () => void;
   takePreparedStream?: () => MediaStream | null;
 };
 
@@ -65,37 +68,90 @@ interface RealtimeSession {
   onUpdate?: () => void;
 }
 
-export function useSpeechInput({ profile, disabled, autoStop = false, language = 'zh', getBaseText, onTranscript, onFinalized, onError, onStartError, onLevel, takePreparedStream }: SpeechInputOptions) {
+interface SpeechRecorder {
+  context: AudioContext;
+  source: MediaStreamAudioSourceNode;
+  processor: ScriptProcessorNode;
+  muted: GainNode;
+  stream: MediaStream;
+  chunks: Float32Array[];
+  onTrackEnded: () => void;
+}
+
+const microphoneEndedNotice = '麦克风已断开。请重新连接设备后开启麦克风，或先用键盘输入。';
+
+export function useSpeechInput({ profile, disabled, autoStop = false, language = 'zh', getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onUtteranceStart, takePreparedStream }: SpeechInputOptions) {
   const [isRecording, setIsRecording] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
+  const [isStarting, setIsStarting] = useState(false);
+  const [signalMissing, setSignalMissing] = useState(false);
+  const signalTimer = useRef<number | undefined>(undefined);
   const recordingEpoch = useRef(0);
   const startingRef = useRef(false);
-  const recorderRef = useRef<{ context: AudioContext; source: MediaStreamAudioSourceNode; processor: ScriptProcessorNode; muted: GainNode; stream: MediaStream; chunks: Float32Array[] } | null>(null);
+  const preparedAudioContext = useRef<AudioContext | null>(null);
+  const recorderRef = useRef<SpeechRecorder | null>(null);
   const realtimeRef = useRef<RealtimeSession | null>(null);
   const stopRecordingRef = useRef<() => void>(() => undefined);
   const baseTextRef = useRef('');
-  const optionsRef = useRef({ getBaseText, onTranscript, onFinalized, onError, onStartError, onLevel, takePreparedStream });
-  optionsRef.current = { getBaseText, onTranscript, onFinalized, onError, onStartError, onLevel, takePreparedStream };
+  const optionsRef = useRef({ getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onUtteranceStart, takePreparedStream });
+  optionsRef.current = { getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onUtteranceStart, takePreparedStream };
   const present = useCallback((speech: string) => {
     const text = speech.trim();
     const base = baseTextRef.current.trim();
     return base && text ? `${base} ${text}` : base || text;
   }, []);
+  const closeAudioContext = useCallback((context: AudioContext | null) => {
+    if (!context || context.state === 'closed') return;
+    void context.close().catch((failure: unknown) => {
+      logDeveloperDiagnostic('speech-input:audio-context-close-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
+    });
+  }, []);
+  const releaseRecorder = useCallback((recorder: SpeechRecorder) => {
+    recorder.processor.onaudioprocess = null;
+    recorder.processor.disconnect();
+    recorder.source.disconnect();
+    recorder.muted.disconnect();
+    recorder.stream.getTracks().forEach((track) => {
+      track.removeEventListener('ended', recorder.onTrackEnded);
+      track.stop();
+    });
+    closeAudioContext(recorder.context);
+  }, [closeAudioContext]);
+  const prepareAudioFromGesture = useCallback(() => {
+    if (!window.AudioContext || preparedAudioContext.current || recorderRef.current) return;
+    try {
+      const context = new AudioContext();
+      preparedAudioContext.current = context;
+      void context.resume().catch((failure: unknown) => {
+        if (preparedAudioContext.current === context) {
+          logDeveloperDiagnostic('speech-input:audio-context-resume-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
+        }
+      });
+    } catch (failure) {
+      logDeveloperDiagnostic('speech-input:audio-context-unavailable', { errorType: failure instanceof Error ? failure.name : 'unknown' });
+    }
+  }, []);
   const cleanup = useCallback(() => {
+    window.clearTimeout(signalTimer.current);
     const recorder = recorderRef.current; recorderRef.current = null;
-    if (recorder) { recorder.processor.disconnect(); recorder.source.disconnect(); recorder.muted.disconnect(); recorder.stream.getTracks().forEach((track) => track.stop()); void recorder.context.close(); }
+    if (recorder) releaseRecorder(recorder);
+    closeAudioContext(preparedAudioContext.current);
+    preparedAudioContext.current = null;
     const realtime = realtimeRef.current; realtimeRef.current = null;
     window.clearTimeout(realtime?.readyTimer);
     window.clearTimeout(realtime?.finishTimer);
     realtime?.socket.close();
-  }, []);
+  }, [closeAudioContext, releaseRecorder]);
   const startRecording = useCallback(async () => {
     if (isRecording || startingRef.current || disabled || isTranscribing) return;
     if (!profile) { optionsRef.current.onError('请先在模型页面配置语音（STT）模型'); return; }
-    if (!navigator.mediaDevices?.getUserMedia) { optionsRef.current.onError(microphoneError()); optionsRef.current.onStartError?.(); return; }
+    const reportStartError = (message: string) => (optionsRef.current.onStartError ?? optionsRef.current.onError)(message);
+    if (!navigator.mediaDevices?.getUserMedia) { reportStartError(microphoneError()); return; }
     startingRef.current = true;
+    setIsStarting(true);
     const epoch = ++recordingEpoch.current;
     let acquiredStream: MediaStream | undefined;
+    let acquiredContext: AudioContext | null = null;
     try {
       // WebSocket cannot reuse the HTTP client's Authorization header. Verify the
       // browser's current login state before opening the microphone, so a rejected
@@ -108,13 +164,36 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
         stream.getTracks().forEach((track) => track.stop());
         return;
       }
-      stream.getAudioTracks().forEach((track) => { track.enabled = true; });
+      const audioTracks = stream.getAudioTracks().filter((track) => track.readyState === 'live');
+      if (!audioTracks.length) throw new Error(microphoneEndedNotice);
+      audioTracks.forEach((track) => { track.enabled = false; });
       if (!window.AudioContext) throw new Error('当前浏览器不支持 WAV 语音输入，请使用新版 Chrome、Edge 或 Safari');
+      const context = preparedAudioContext.current ?? new AudioContext();
+      preparedAudioContext.current = null;
+      acquiredContext = context;
+      if (context.state !== 'running') {
+        let deadline: number | undefined;
+        try {
+          await Promise.race([context.resume(), new Promise<void>((_, reject) => {
+            deadline = window.setTimeout(() => reject(new Error('浏览器暂停了麦克风音频处理。请点击「开启麦克风」，或先用键盘输入。')), 1_500);
+          })]);
+        } finally {
+          window.clearTimeout(deadline);
+        }
+        if (epoch !== recordingEpoch.current) {
+          closeAudioContext(context);
+          stream.getTracks().forEach((track) => track.stop());
+          return;
+        }
+      }
+      if (audioTracks.some((track) => track.readyState !== 'live')) throw new Error(microphoneEndedNotice);
+      audioTracks.forEach((track) => { track.enabled = true; });
       baseTextRef.current = optionsRef.current.getBaseText();
-      const context = new AudioContext(); const source = context.createMediaStreamSource(stream); const processor = context.createScriptProcessor(4096, 1, 1); const muted = context.createGain(); muted.gain.value = 0;
+      const source = context.createMediaStreamSource(stream); const processor = context.createScriptProcessor(4096, 1, 1); const muted = context.createGain(); muted.gain.value = 0;
       const connectRealtime = () => {
+        optionsRef.current.onFallbackNotice?.('');
         if (!usesManagedSpeechProfile(profile)) {
-          optionsRef.current.onError('当前 STT 配置不支持服务端实时转写，将在录音结束后进行整段转写。');
+          (optionsRef.current.onFallbackNotice ?? optionsRef.current.onError)('当前 STT 配置不支持服务端实时转写，将在录音结束后进行整段转写。');
           return null;
         }
         const socket = new WebSocket(realtimeSpeechUrl(profile));
@@ -126,7 +205,7 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
           next.pending = [];
           if (next.failureReported) return;
           next.failureReported = true;
-          optionsRef.current.onError(`实时语音输入失败，已切换为录音结束后转写。原因：${reason}`);
+          (optionsRef.current.onFallbackNotice ?? optionsRef.current.onError)(`实时语音输入失败，已切换为录音结束后转写。原因：${reason}`);
           next.onUpdate?.();
         };
         next.readyTimer = window.setTimeout(() => {
@@ -143,9 +222,12 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
               next.pending = [];
             }
             if (message.type === 'transcript' && typeof message.text === 'string') {
-              if (message.text.trim()) next.transcript = message.text;
               next.final = message.final === true;
-              if (next.transcript) optionsRef.current.onTranscript(present(next.transcript));
+              if (message.text.trim() || next.final) {
+                const previous = next.transcript;
+                next.transcript = message.text.trim();
+                if (next.transcript !== previous) optionsRef.current.onTranscript(present(next.transcript));
+              }
             }
             if (message.type === 'error') {
               fail(message.error || '服务端拒绝实时转写');
@@ -174,6 +256,7 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
       let voicedMs = 0;
       let silenceMs = 0;
       let utteranceMs = 0;
+      let signalDetected = false;
       const sendPcm = (target: RealtimeSession, chunk: Float32Array) => {
         if (target.failed || target.socket.readyState > WebSocket.OPEN) return;
         const ratio = context.sampleRate / 16_000;
@@ -193,6 +276,11 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
         const rms = Math.sqrt(chunk.reduce((sum, sample) => sum + sample * sample, 0) / chunk.length);
         optionsRef.current.onLevel?.(rms);
         if (!autoStop) return;
+        if (!signalDetected && rms >= 0.0025) {
+          signalDetected = true;
+          window.clearTimeout(signalTimer.current);
+          setSignalMissing(false);
+        }
         const durationMs = chunk.length / context.sampleRate * 1_000;
         if (rms >= 0.012) {
           voicedMs += durationMs;
@@ -207,6 +295,7 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
         }
         if (!realtimeStarted) {
           realtimeStarted = true;
+          optionsRef.current.onUtteranceStart?.();
           session = connectRealtime();
           realtimeRef.current = session;
           if (session) for (const buffered of chunks) sendPcm(session, buffered);
@@ -214,19 +303,45 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
         utteranceMs += durationMs;
         if (silenceMs >= 1_000 || utteranceMs >= 30_000) stopRecordingRef.current();
       };
-      source.connect(processor); processor.connect(muted); muted.connect(context.destination); recorderRef.current = { context, source, processor, muted, stream, chunks }; setIsRecording(true);
+      const onTrackEnded = () => {
+        if (epoch !== recordingEpoch.current || recorderRef.current?.stream !== stream) return;
+        recordingEpoch.current++;
+        cleanup();
+        setIsRecording(false);
+        setSignalMissing(false);
+        reportStartError(microphoneEndedNotice);
+      };
+      source.connect(processor);
+      processor.connect(muted);
+      muted.connect(context.destination);
+      recorderRef.current = { context, source, processor, muted, stream, chunks, onTrackEnded };
+      audioTracks.forEach((track) => track.addEventListener('ended', onTrackEnded));
+      acquiredContext = null;
+      if (autoStop) {
+        setSignalMissing(false);
+        signalTimer.current = window.setTimeout(() => setSignalMissing(true), 6_000);
+      }
+      setIsRecording(true);
     } catch (error) {
+      closeAudioContext(acquiredContext);
       acquiredStream?.getTracks().forEach((track) => track.stop());
       if (epoch !== recordingEpoch.current) return;
       cleanup();
-      if (error instanceof ApiError && error.status === 401) optionsRef.current.onError('当前登录状态未被服务器接受，请重新登录后再使用语音输入');
-      else if (error instanceof DOMException && error.name === 'NotAllowedError') optionsRef.current.onError('麦克风权限未开启。请在浏览器中允许访问后重试，也可以先用键盘输入。');
-      else optionsRef.current.onError(error instanceof Error ? error.message : '无法访问麦克风');
-      optionsRef.current.onStartError?.();
-    } finally { startingRef.current = false; }
-  }, [autoStop, cleanup, disabled, isRecording, isTranscribing, present, profile]);
+      if (error instanceof ApiError && error.status === 401) reportStartError('当前登录状态未被服务器接受，请重新登录后再使用语音输入');
+      else reportStartError(describeMicrophoneAccessError(error) ?? (error instanceof Error ? error.message : '无法访问麦克风'));
+    } finally {
+      startingRef.current = false;
+      setIsStarting(false);
+    }
+  }, [autoStop, cleanup, closeAudioContext, disabled, isRecording, isTranscribing, present, profile]);
   const stopRecording = useCallback(() => {
-    const recorder = recorderRef.current; if (!recorder) return; const realtime = realtimeRef.current; recorderRef.current = null; recorder.processor.disconnect(); recorder.source.disconnect(); recorder.muted.disconnect(); recorder.stream.getTracks().forEach((track) => track.stop()); void recorder.context.close(); setIsRecording(false);
+    const recorder = recorderRef.current;
+    if (!recorder) return;
+    const realtime = realtimeRef.current;
+    recorderRef.current = null;
+    releaseRecorder(recorder);
+    setIsRecording(false);
+    window.clearTimeout(signalTimer.current);
     const epoch = recordingEpoch.current;
     setIsTranscribing(true);
     const closeRealtime = () => {
@@ -251,8 +366,9 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
             })
             : await transcribeAudioWithAdapter({ profile, file: wav, fileName: 'voice-input.wav', language, intent: 'audio-transcription' });
           if (epoch !== recordingEpoch.current) return;
-          const text = present(result.text);
-          if (result.text.trim()) optionsRef.current.onTranscript(text);
+          const speech = result.text.trim();
+          const text = speech ? present(speech) : '';
+          if (speech || realtime?.transcript) optionsRef.current.onTranscript(present(speech));
           optionsRef.current.onFinalized?.(text);
         } catch (error) {
           if (epoch === recordingEpoch.current) optionsRef.current.onError(`录音结束后的语音转文字也失败了。原因：${error instanceof Error ? error.message : '未知错误'}`);
@@ -269,7 +385,7 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
       if (realtime.final) {
         closeRealtime();
         setIsTranscribing(false);
-        optionsRef.current.onFinalized?.(present(realtime.transcript));
+        optionsRef.current.onFinalized?.(realtime.transcript ? present(realtime.transcript) : '');
         return;
       }
       if (!realtime.ready || stopSent) return;
@@ -277,12 +393,12 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
       realtime.socket.send(JSON.stringify({ type: 'stop' }));
       realtime.finishTimer = window.setTimeout(() => {
         if (realtimeRef.current !== realtime || epoch !== recordingEpoch.current) return;
-        optionsRef.current.onError('未及时收到最终转写，正在用完整录音转写。');
+        (optionsRef.current.onFallbackNotice ?? optionsRef.current.onError)('实时语音输入未及时返回最终结果，已切换为录音结束后转写。');
         fallback();
       }, 4_000);
     };
     realtime.onUpdate();
-  }, [language, present, profile]);
+  }, [language, present, profile, releaseRecorder]);
   stopRecordingRef.current = stopRecording;
   useEffect(() => () => { recordingEpoch.current++; cleanup(); }, [cleanup]);
   const cancelRecording = useCallback(() => {
@@ -291,5 +407,5 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
     setIsRecording(false);
     setIsTranscribing(false);
   }, [cleanup]);
-  return { isRecording, isTranscribing, startRecording, stopRecording, cancelRecording };
+  return { isRecording, isTranscribing, isStarting, signalMissing, prepareAudioFromGesture, startRecording, stopRecording, cancelRecording };
 }

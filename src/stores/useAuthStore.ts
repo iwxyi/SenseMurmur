@@ -124,7 +124,7 @@ async function refreshStoresAfterCloudAuth(user: User | null, signal: AbortSigna
     const bootstrap = await import('../services/localToCloudBootstrap');
     assertWorkspaceActive(signal);
     await runWithCloudSyncBootstrapLock(async () => {
-      const snapshot = await bootstrap.captureLocalCloudBootstrapSnapshot(signal);
+      const snapshot = await bootstrap.captureLocalCloudBootstrapSnapshot(signal, { pendingAccountSettingsOnly: true });
       await bootstrap.bootstrapLocalDataToCloud(snapshot, signal);
       assertWorkspaceActive(signal);
       markAccountCloudBootstrapReady(user.id);

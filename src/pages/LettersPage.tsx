@@ -74,16 +74,22 @@ export default function LettersPage() {
 
   useEffect(() => {
     let cancelled = false;
-    void ensureCharacterArtifactStoreHydrated().then(() => {
+    void ensureCharacterArtifactStoreHydrated().then(async () => {
       if (cancelled) return;
       syncArtifactsFromCharacters(useCharacterStore.getState().characters);
-      void resumeArtifactProcessing();
-      void syncArtifactCloud();
+      await Promise.all([resumeArtifactProcessing(), syncArtifactCloud()]);
+    }).catch(() => {
+      if (cancelled) return;
+      setSnackbar({
+        open: true,
+        message: i18n.language.startsWith('zh') ? '角色记录暂时无法加载，请到同步状态重新读取。' : 'Character records are temporarily unavailable. Retry from Sync Status.',
+        severity: 'error',
+      });
     });
     return () => {
       cancelled = true;
     };
-  }, [resumeArtifactProcessing, syncArtifactCloud, syncArtifactsFromCharacters, tab]);
+  }, [i18n.language, resumeArtifactProcessing, syncArtifactCloud, syncArtifactsFromCharacters, tab]);
 
   const letters = useMemo(() => items.filter((item) => item.deletedAt == null && (item.kind === 'birth_letter' || item.kind === 'final_letter')).slice().sort((a, b) => b.createdAt - a.createdAt), [items]);
   const diaries = useMemo(() => items.filter((item) => item.deletedAt == null && item.kind === 'diary').slice().sort((a, b) => (a.dateKey || '').localeCompare(b.dateKey || '') || a.createdAt - b.createdAt), [items]);

@@ -40,7 +40,8 @@ import { buildInlineInteractionContract, buildMemberReference, hasInvalidConvers
 import { getExpressionFeedbackCategoryLabel, summarizeExpressionFeedbackInfluence } from './expressionFeedbackInfluence';
 import type { UserGuidanceIntent } from './userGuidanceIntent';
 import { collectGuidanceProgressAfterTimestamp, evaluateGuidanceGeneratedContent, type GuidanceExecutionReason, type GuidanceRejectionReason } from './guidanceExecution';
-import { projectWorldAttentionStates, projectWorldCalendar, projectWorldMoments } from './worldRuntimeProjection';
+import { projectWorldAttentionStates, projectWorldCalendar } from './worldRuntimeProjection';
+import { buildWorldEventContextPrompt } from './worldEventPrompt';
 import { buildTurnPlanPrompt, deriveTurnPlan, type TurnPlan } from './turnPlanner';
 import { resolvePersonaActivation, type PersonaActivation } from './personaActivation';
 import { buildGenerationRuntimeBundle } from './generationRuntime';
@@ -63,6 +64,7 @@ import { canUseStickerCapability } from './capabilityGraph';
 import { getPromptSpeakerLabel, getPromptTurnTypeLabel, isHumanDirectedMessage } from './chatMessageSemantics';
 import { GenerationCancelledError } from './generationCancellation';
 import { selectDominantInteraction } from './roomStateSynthesizer';
+import { readAvatarCallPerformance, type AvatarCallReplyReviewer } from './avatarCall';
 
 type GeneratedPartRouting = Pick<Message, 'addressedTargetIds' | 'primaryAddressedTargetId' | 'replyDebtTargetIds' | 'primaryReplyDebtTargetId'>;
 
@@ -559,12 +561,12 @@ function resolveInnerLifeTypingDelayMs(projection: InnerLifeProjection, chat: Gr
   return Math.round(Math.max(250, Math.min(2600, (baseDelay + (impulseExtra[projection.impulse] || 0) + residueExtra) / speed)));
 }
 
-function shouldApplyInnerLifeTypingDelay(chat: GroupChat) {
-  return chat.sessionKind?.scenarioId !== 'story-reader';
+function shouldApplyInnerLifeTypingDelay(chat: GroupChat, voiceCall = false) {
+  return !voiceCall && chat.sessionKind?.scenarioId !== 'story-reader';
 }
 
-async function waitForInnerLifeTypingDelay(projection: InnerLifeProjection, chat: GroupChat, delay?: (ms: number) => Promise<void>) {
-  if (!shouldApplyInnerLifeTypingDelay(chat)) return 0;
+async function waitForInnerLifeTypingDelay(projection: InnerLifeProjection, chat: GroupChat, voiceCall?: boolean, delay?: (ms: number) => Promise<void>) {
+  if (!shouldApplyInnerLifeTypingDelay(chat, voiceCall)) return 0;
   const ms = resolveInnerLifeTypingDelayMs(projection, chat);
   if (isTestRuntime() || ms <= 0) return ms;
   await (delay || sleep)(ms);
@@ -1992,89 +1994,6 @@ function buildExpressionSurfaceChoicePrompt(input: {
 - The length tendency is not a cap. Scene needs, user tasks, play-mode obligations, and role competence override it.
 - A character profile is not a job interview. Background and expertise are available sources, not the required source of every example.
 - Avoid defaulting every turn to setup + joke + explanation + marker or acknowledgement + full carry-forward. Believable replies can be blunt, unfinished, practical, curious, quiet, partially informed, or locally off-angle.${roomLine}${ownLine}`;
-}
-
-function buildWorldEventContextPrompt(input: {
-  chat: GroupChat;
-  speaker: AICharacter;
-  members: AICharacter[];
-  knownConversations?: GroupChat[];
-  now?: number;
-}) {
-  const now = input.now ?? Date.now();
-  const attention = projectWorldAttentionStates([input.chat], input.members, { now })
-    .find((item) => item.actorId === input.speaker.id)
-    || null;
-  const calendar = projectWorldCalendar([input.chat], input.members, { now, inferTemporalStatus: false, publicOnly: true }).items;
-  const ownOtherActivities = projectWorldCalendar((input.knownConversations || [])
-    .filter((chat) => chat.id !== input.chat.id && chat.deletedAt == null && chat.memberIds.includes(input.speaker.id))
-    .map((chat) => ({ ...chat, runtimeEventsV2: (chat.runtimeEventsV2 || [])
-      .filter((event) => !event.visibleToIds?.length && !event.visibleToRoles?.length) })),
-  input.members, { now, inferTemporalStatus: false, publicOnly: true }).items
-    .filter((item) => !item.derivedFromItemId && item.participantIds.includes(input.speaker.id)
-      && item.participantStates[input.speaker.id] === 'going')
-    .filter((item) => item.status === 'in_progress' || ((item.status === 'planned' || item.status === 'confirmed')
-      && item.startAt != null && item.startAt >= now && item.startAt - now <= 48 * 60 * 60_000))
-    .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 2);
-  const upcomingCalendar = calendar
-    .filter((item) => item.status !== 'cancelled' && item.status !== 'completed' && item.participantIds.includes(input.speaker.id))
-    .filter((item) => {
-      const startAt = item.startAt ?? null;
-      return item.status === 'in_progress' || startAt == null
-        || (startAt >= now && startAt - now <= 48 * 60 * 60_000);
-    })
-    .sort((a, b) => Number(b.status === 'in_progress') - Number(a.status === 'in_progress')
-      || (a.startAt ?? Number.MAX_SAFE_INTEGER) - (b.startAt ?? Number.MAX_SAFE_INTEGER))
-    .slice(0, 2);
-  const publicActivities = input.chat.type === 'group' ? calendar
-    .filter((item) => !item.derivedFromItemId && !item.participantIds.includes(input.speaker.id)
-      && item.participantIds.some((id) => input.members.some((member) => member.id === id)))
-    .filter((item) => item.status === 'in_progress'
-      || ((item.status === 'completed' || item.status === 'cancelled') && now - item.updatedAt <= 24 * 60 * 60_000)
-      || (!['completed', 'cancelled'].includes(item.status)
-        && (item.startAt == null || (item.startAt >= now && item.startAt - now <= 48 * 60 * 60_000))))
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, 2) : [];
-  const recentMoments = projectWorldMoments([input.chat], input.members)
-    .filter((item) => item.actorId !== input.speaker.id)
-    .filter((item) => now - item.createdAt <= 24 * 60 * 60_000)
-    .slice(0, 2);
-  if (!attention && !upcomingCalendar.length && !publicActivities.length && !recentMoments.length && !ownOtherActivities.length) return '';
-  const lines: string[] = [];
-  if (attention) {
-    const targetName = attention.targetId === 'user'
-      ? '用户'
-      : input.members.find((member) => member.id === attention.targetId)?.name || '相关成员';
-    lines.push(`- Attention context: You previously paid attention to ${targetName}. This records past attention, not a new request or a need to speak.${attention.restraint >= 0.72 ? ' Keep pressure low; do not repeatedly prompt them.' : ''}`);
-  }
-  upcomingCalendar.forEach((item) => {
-    const timing = item.status === 'in_progress' ? 'Last recorded ongoing activity' : item.startAt == null ? 'Schedule with unconfirmed time' : 'Upcoming schedule';
-    lines.push(`- ${timing}: ${item.title}${item.timeHint ? ` @ ${item.timeHint}` : ''}${item.locationHint ? ` at ${item.locationHint}` : ''}.`);
-  });
-  ownOtherActivities.forEach((item) => {
-    lines.push(`- Your public activity recorded elsewhere (context only; update in its source conversation): ${item.title}; recorded status: ${item.status}${item.timeHint ? ` @ ${item.timeHint}` : ''}${item.locationHint ? ` at ${item.locationHint}` : ''}. Do not attribute this knowledge to the people here.`);
-  });
-  publicActivities.forEach((item) => {
-    const participants = item.participantIds.map((id) => {
-      const name = id === 'user' ? '用户' : input.members.find((member) => member.id === id)?.name;
-      if (!name) return null;
-      const state = item.participantStates[id];
-      const participation = state === 'going' ? 'participating'
-        : state === 'invited' ? 'invited'
-          : state === 'late' ? 'late'
-            : state === 'declined' ? 'declined'
-              : state === 'withdrawn' || state === 'left_early' ? 'left'
-                : state === 'no_show' ? 'absent'
-                  : state === 'cancelled_by_dependency' ? 'participation cancelled'
-                    : 'participation unconfirmed';
-      return `${name} (${participation})`;
-    }).filter(Boolean).join(', ');
-    lines.push(`- Known public activity: ${item.title}; ${participants}; recorded status: ${item.status}${item.timeHint ? ` @ ${item.timeHint}` : ''}${item.locationHint ? ` at ${item.locationHint}` : ''}.`);
-  });
-  recentMoments.forEach((item) => {
-    lines.push(`- Recent social signal: ${item.actorName} posted "${item.title}" (${item.kind}).`);
-  });
-  return `\n\nWorld event context:\n${lines.join('\n')}\n- Calendar entries are last recorded facts. Explicit current circumstances or newer visible progress can supersede their location/status; do not invent a different location or progress.\n- Let these signals subtly shape tone and priorities, but do not quote this block directly.`;
 }
 
 function buildWorldEventInfluenceRulesPrompt(input: {
@@ -4105,7 +4024,10 @@ type GenerateSpeakerMessageParams = {
     sessionEngine?: SessionEngineDefinition | null;
   };
   onChunk?: (content: string) => void;
+  onAvatarPerformance?: (value: unknown) => void;
+  reviewAvatarSpeech?: AvatarCallReplyReviewer;
   onLocalInterception?: (event: LocalInterceptionEvent) => void | Promise<void>;
+  voiceCall?: boolean;
   delay?: (ms: number) => Promise<void>;
   signal?: AbortSignal;
 };
@@ -4202,7 +4124,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
       reason: reconciledSpeakerScore.reasons.join(', ') || params.speakerSelection.reason,
     }
     : params.speakerSelection;
-  const typingDelayMs = await waitForInnerLifeTypingDelay(innerLife, params.chat, params.delay);
+  const typingDelayMs = await waitForInnerLifeTypingDelay(innerLife, params.chat, params.voiceCall, params.delay);
   if (typingDelayMs > 0) {
     logDeveloperDiagnostic('chat-run:typing-delay', {
       chatId: params.chat.id,
@@ -4342,6 +4264,8 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     : '';
   const mediaProfiles = resolveMediaProfiles(params.apiConfig, params.profiles);
   const mediaCapabilities = buildMediaCapabilities(params.chat, params.speaker, mediaProfiles);
+  const userGuidance = effectiveDirectorIntent?.userGuidance || null;
+  if (params.onAvatarPerformance && !userGuidance?.voiceRequest) mediaCapabilities.audio = false;
   const richDelivery = resolveRichDeliveryPolicy(enginePromptContext?.styleProfile || resolveDefaultStyleProfile({ scenarioId: params.chat.sessionKind?.scenarioId, family: params.chat.sessionKind?.family }));
   const responseSurface = resolveResponseSurface(params.chat, enginePromptContext, activeMessages, params.speaker);
   const showRoleActions = resolveShowRoleActions(params.chat);
@@ -4381,7 +4305,6 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     ? null
     : await buildCompanionshipTraceIfNeeded({ chat: params.chat, character: params.speaker, messages: activeMessages });
   const companionshipTraceReadyAt = nowMs();
-  const userGuidance = effectiveDirectorIntent?.userGuidance || null;
   const priorGuidanceReplies = countPriorGuidanceReplies(activeMessages, userGuidance, params.speaker.id);
   const guidanceFloorState = resolveGuidanceFloorState({
     guidance: userGuidance,
@@ -4476,7 +4399,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     { id: 'focused_situational_job_contract', layer: 'output', priority: 5, content: usesUnifiedGroupTurn ? '' : buildFocusedSituationalJobContract(activeMessages, params.speaker, responseSurface) },
     { id: 'natural_chat_surface_contract', layer: 'output', priority: 7, content: buildNaturalChatSurfaceContract(activeMessages, responseSurface, showRoleActions) },
     { id: 'generation_constraints', layer: 'output', priority: 10, content: buildGenerationConstraints(params.chat, activeMessages, params.speaker.id, responseSurface) },
-    { id: 'inline_interaction_contract', layer: 'output', priority: 20, content: buildInlineInteractionContract({ chat: params.chat, speaker: params.speaker, characters: effectiveMembers, recentMessages: activeMessages, turnPlan: finalTurnPlan, mediaCapabilities, richDelivery, mediaRequested: Boolean(userGuidance?.mediaRequest), webSearchEnabled, allowNoSend }) },
+    { id: 'inline_interaction_contract', layer: 'output', priority: 20, content: buildInlineInteractionContract({ chat: params.chat, speaker: params.speaker, characters: effectiveMembers, recentMessages: activeMessages, turnPlan: finalTurnPlan, mediaCapabilities, richDelivery, mediaRequested: Boolean(userGuidance?.mediaRequest), webSearchEnabled, allowNoSend, avatarCall: Boolean(params.onAvatarPerformance) }) },
     { id: 'engine_suffix', layer: 'suffix', priority: 100, content: promptSuffix },
   ];
   const baseSystemPrompt = isStoryReader
@@ -4521,7 +4444,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     chatMessages: chatMessages.length,
     elapsedMs: Number((nowMs() - startedAt).toFixed(2)),
   }, 'debug', 'chat-run');
-  const generated = await generateNonDuplicateResponse({
+  let generated = await generateNonDuplicateResponse({
     chat: params.chat,
     resolvedApi,
     systemPrompt,
@@ -4536,7 +4459,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     conversationMovePlan,
     guidance: userGuidance,
     mediaCapabilities,
-    onChunk: params.onChunk,
+    onChunk: params.reviewAvatarSpeech ? undefined : params.onChunk,
     onLocalInterception: params.onLocalInterception,
     signal: params.signal,
     allowNoSend,
@@ -4545,6 +4468,35 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     if (params.signal?.aborted) throw new GenerationCancelledError();
     return { delivery: 'no_send', speakerId: params.speaker.id };
   }
+  let actionAllowed: boolean | undefined;
+  let takeReviewedAction: (() => boolean) | undefined;
+  if (generated.fullResponse && params.reviewAvatarSpeech) {
+    const intent = readAvatarCallPerformance(generated.parsedEnvelope?.avatarPerformance);
+    const reviewed = await params.reviewAvatarSpeech(generated.fullResponse, resolvedApi, params.signal, intent.action);
+    if (params.signal?.aborted) throw new GenerationCancelledError();
+    actionAllowed = reviewed?.actionAllowed;
+    takeReviewedAction = reviewed?.takeReviewedAction;
+    const revised = reviewed?.line;
+    if (revised) {
+      const revisedVisualIntent = intent.referenceKind && intent.scene
+        ? { scene: intent.scene, referenceKind: intent.referenceKind } : undefined;
+      const reviewedAction = takeReviewedAction || actionAllowed === true ? {
+        action: intent.action, actionRequiresScene: intent.actionRequiresScene,
+      } : undefined;
+      const rawResponse = JSON.stringify({
+        messages: [{ content: revised }],
+        avatarPerformance: revisedVisualIntent || intent.voiceDelivery || reviewedAction ? {
+          ...revisedVisualIntent, ...reviewedAction, voiceDelivery: intent.voiceDelivery,
+        } : undefined,
+      });
+      generated = { parsedEnvelope: parseInlineInteractionEnvelope(rawResponse), rawResponse,
+        finalResponse: revised, fullResponse: revised };
+    }
+  }
+  const performance = generated.parsedEnvelope?.avatarPerformance;
+  params.onAvatarPerformance?.(performance && (actionAllowed === false || takeReviewedAction)
+    ? { ...readAvatarCallPerformance(performance), ...(actionAllowed === false ? { action: undefined } : { takeReviewedAction }) }
+    : performance);
   const generatedDialogueResponse = generated.fullResponse || '';
   const generatedStoryResponse = generated.fullNarrativeResponse || generatedDialogueResponse || '';
   if (!normalizeForComparison(generatedStoryResponse)) {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Message } from '../../types/message';
 import { buildChatRenderItems } from './chatRenderModel';
-import { buildMessageListRenderItems } from './messageListRenderItems';
+import { buildMessageListRenderItems, getUnfinishedAvatarCallIds } from './messageListRenderItems';
 import { getContinuousAiMessageKeys } from './messageListPresentation';
 import { shouldMaintainTailAfterMutation } from './messageListTailOwnership';
 import { getVisibleNarrativeDisplayBlocks, isNarrativeRevealAllowed } from './messageListPresentation';
@@ -41,6 +41,67 @@ function buildNarrativeMessage(id: string, overrides: Partial<Message> = {}): Me
     ...overrides,
   });
 }
+
+describe('video call timeline', () => {
+  const eventRenderFlags = { developerMode: false, showStateEvents: false, showRelationshipEvents: false, showAffectEvents: false, showMemoryDebug: false, showMemoryDistillationEvents: false, showDetailedFactHints: false, showCalendarEvents: false, showLocalInterceptionHints: false, showConflictEvents: false };
+
+  it('recovers a single call card from confirmed duration and anchors only on visible messages', () => {
+    const call = { id: 'a0123456-0000-4000-8000-000000000000', startedAt: 1000 };
+    const start = buildMessage('call-start', { type: 'system', metadata: { avatarCall: call } });
+    const utterance = buildMessage('utterance', { type: 'user', timestamp: 2000, content: '明天上午见。', metadata: { avatarCall: call } });
+    const end = buildMessage('call-end', { type: 'system', timestamp: 4000, metadata: { avatarCall: { ...call, endedAt: 4000 } } });
+    const recovered = { ...call, endedAt: 3000, estimated: true };
+    const render = (messages: Message[], recoveredCalls = [recovered]) => buildMessageListRenderItems({
+      messages, recoveredCalls, eventRenderFlags, showDeveloperDetails: false,
+    });
+
+    expect(getUnfinishedAvatarCallIds([start, utterance])).toEqual([call.id]);
+    expect(getUnfinishedAvatarCallIds([start, utterance, end])).toEqual([]);
+    expect(render([start, utterance], [])).toMatchObject([{ message: { id: utterance.id }, renderKind: 'bubble' }]);
+    expect(render([start, utterance])).toMatchObject([{ renderKind: 'avatar-call', callRecord: recovered, callMessages: [{ message: utterance }] }]);
+    expect(render([start])).toMatchObject([{ renderKind: 'avatar-call', callMessages: [] }]);
+    expect(render([start, utterance, end])).toMatchObject([{ renderKind: 'avatar-call', callRecord: { endedAt: 4000 } }]);
+    expect(render([{ ...utterance, isDeleted: true }])).toEqual([]);
+  });
+
+  it('does not request cloud records for legacy room identifiers and still folds locally completed calls', () => {
+    const legacy = { id: 'local-call,old', startedAt: 1000 };
+    const valid = { id: 'a0123456-0000-4000-8000-000000000001', startedAt: 1000 };
+    const oldMessage = buildMessage('legacy', { content: '旧通话', metadata: { avatarCall: legacy } });
+    const newMessage = buildMessage('cloud', { metadata: { avatarCall: valid } });
+    expect(getUnfinishedAvatarCallIds([oldMessage, newMessage])).toEqual([valid.id]);
+
+    const legacyEnd = buildMessage('legacy-ended', {
+      type: 'system', timestamp: 2000, metadata: { avatarCall: { ...legacy, endedAt: 2000 } },
+    });
+    expect(buildMessageListRenderItems({
+      messages: [oldMessage, legacyEnd], eventRenderFlags, showDeveloperDetails: false,
+    })).toMatchObject([
+      { renderKind: 'avatar-call', callRecord: { id: legacy.id, endedAt: 2000 }, callMessages: [{ message: oldMessage }] },
+    ]);
+  });
+
+  it('folds only the visible transcript for a completed call and keeps ordinary and incomplete turns visible', () => {
+    const avatarCall = { id: 'call-a', startedAt: 1000 };
+    const messages = [
+      buildMessage('question', { type: 'user', content: '明天见。', timestamp: 2000, metadata: { avatarCall } }),
+      buildMessage('ordinary', { senderId: 'character-1', senderName: '小鱼', content: '普通聊天', timestamp: 3000 }),
+      buildMessage('answer', { content: '我会记得。', timestamp: 4000, metadata: { avatarCall } }),
+      buildMessage('other-branch', { isDeleted: true, timestamp: 4500, metadata: { avatarCall } }),
+      buildMessage('call-end', { type: 'system', timestamp: 5000, metadata: { avatarCall: { ...avatarCall, endedAt: 5000 } } }),
+      buildMessage('interrupted', { senderId: 'character-1', senderName: '小鱼', content: '刚才说到哪？', timestamp: 6000, metadata: { avatarCall: { id: 'call-b', startedAt: 5200 } } }),
+    ];
+    const items = buildMessageListRenderItems({
+      messages, showDeveloperDetails: false,
+      eventRenderFlags,
+    });
+    expect(items.map(({ message, renderKind }) => [message.id, renderKind])).toEqual([
+      ['ordinary', 'bubble'], ['call-end', 'avatar-call'], ['interrupted', 'bubble'],
+    ]);
+    expect(items[1].callMessages?.map(({ message }) => message.content)).toEqual(['明天见。', '我会记得。']);
+    expect(messages[0].content).toBe('明天见。');
+  });
+});
 
 describe('MessageList narrative reveal eligibility', () => {
   it('groups adjacent AI bubbles from the same character, but not separated or stale messages', () => {

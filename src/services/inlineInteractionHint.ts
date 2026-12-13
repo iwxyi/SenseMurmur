@@ -15,6 +15,7 @@ import type { ConversationUpdate } from '../types/conversationContinuity';
 import { sanitizeUserFacingText } from './displayTextSanitizer';
 import { projectWorldCalendar } from './worldRuntimeProjection';
 import { buildPendingSocialIntentContext } from './socialIntentArtifact';
+import { avatarCallSpeakingBoundaryPrompt, avatarCallVisualEffectPrompt, avatarCallVoiceDeliveryPrompt } from './avatarCall';
 
 export interface InlineStoryChoice {
   label: string;
@@ -96,6 +97,7 @@ export interface InlineDeliberationArtifacts {
 }
 
 export interface InlineInteractionEnvelope {
+  avatarPerformance?: unknown;
   delivery?: 'send' | 'no_send';
   conversationUpdate?: ConversationUpdate | null;
   content: string;
@@ -527,6 +529,7 @@ export function buildInlineInteractionContract(params: {
   webSearchEnabled?: boolean;
   webSearchResultInjected?: boolean;
   allowNoSend?: boolean;
+  avatarCall?: boolean;
 }) {
   const isStoryReader = params.chat.sessionKind?.scenarioId === 'story-reader';
   const storyBeatPlan = isStoryReader ? resolveStoryBeatPlan(params.chat) : null;
@@ -726,7 +729,7 @@ ${pendingSocialIntents ? `Your pending social intentions (optional attention, ne
   const activityRule = `activityUpdate records an actual calendar arrangement, including solo activities: {"title":"actual activity","kind":"activity|travel|rest|preparation|blocked_time|reminder","status":"planned|in_progress|completed|cancelled","participantIds":["member-id"],"startsNow":true,"startAt":null,"durationMinutes":60,"timeHint":"time as spoken","locationHint":"place as spoken","availability":"away|online","calendarItemId":null,"evidenceText":"short exact quote from one visible send"}. Use null when nothing changes. Describe only what this turn actually establishes. Other participants are invited, never forced offline. availability changes ONLY this speaker and is optional: doing an activity may still allow chatting. Use away when actually leaving now; a goodbye may still address someone, but with no expected immediate reply it has replyDebtTargets=null. Do not keep saying goodbye to someone who has left. startsNow is true only for actually starting now; future plans are planned and never set current availability. startAt is Unix milliseconds only when an exact real-world time is known, otherwise omit it and keep timeHint; never convert a fictional historical date to today's date. Duration is minutes, 3..43200, default away duration 30 when unknown. A three-day report interval is not a three-day absence: set 4320 only if the absence itself lasts three days. For returning or cancelling use the known calendarItemId, completed/cancelled; presenceUpdate online also ends the linked absence. Current speaker activity key: ${params.speaker.presence?.calendarItemId || '(none)'}. Do not expose these internal fields in dialogue.`;
   return `${mediaCapabilityInstruction}\n## Output Contract
 Return exactly one JSON object. It must be parseable. messages is the ordered list of this speaker's visible sends, including a single send; use null for absent fields and never expose protocol text.
-{"delivery":"send","messages":[{"content":"visible send","addressedTargets":null,"replyDebtTargets":null${mediaExample}}],"intentionalRepeat":false${deliberationExample}${studyUpdateExample},"presenceUpdate":null,"activityUpdate":null,"conflictFocus":null,"incomingImpact":null,"interactionHints":null,"socialEventHints":null${continuityEnabled ? ',"conversationUpdate":null' : ''}${toolRequestExample}}
+{"delivery":"send","messages":[{"content":"visible send","addressedTargets":null,"replyDebtTargets":null${mediaExample}}],"intentionalRepeat":false${deliberationExample}${studyUpdateExample},"presenceUpdate":null,"activityUpdate":null,"conflictFocus":null,"incomingImpact":null,"interactionHints":null,"socialEventHints":null${continuityEnabled ? ',"conversationUpdate":null' : ''}${toolRequestExample}${params.avatarCall ? ',"avatarPerformance":{"action":null,"actionRequiresScene":null,"voiceStyle":null,"voiceDelivery":null,"scene":null,"referenceKind":null,"visualEffect":null}' : ''}}
 
 ${params.allowNoSend ? 'This is an autonomous opportunity to speak, not an obligation. If you have nothing you want to express now, return exactly {"delivery":"no_send","messages":[]}. This sends nothing and changes no state; it does not mean leaving or ending the room. Otherwise use delivery="send" and the contract below.' : 'This turn requires a delivered reply. Use delivery="send"; delivery="no_send" is not available.'}
 
@@ -739,6 +742,8 @@ Every non-null activityUpdate requires title, kind, status and evidenceText. Kno
 ${interactionRule}
 Use familiar names, nicknames or relationship-based forms of address when supported by the character and conversation; dialogue does not require a full display name or an @ mention. Do not invent familiarity. Resolve who is being addressed from meaning and context in the routing fields below, even without a spoken name; these fields do not require adding a name to content.
 ${addressedTargetRule}
+${params.avatarCall ? avatarCallSpeakingBoundaryPrompt : ''}
+${params.avatarCall ? 'avatarPerformance is optional and independent of spoken words. When your character chooses a visible action, including an appropriate action directly requested by the caller, use action with one brief physical description. Saying or agreeing to do something does not perform it. Keep this field out of content and do not add an action just to fill the field. voiceStyle describes speech delivery. If a current activity or an explicit agreement makes a visible change appropriate, use scene for a short description of what to show and referenceKind for background, garment, object, or appearance. Use appearance only for a reason to change the same character’s full visual appearance. For an agreed introduction clip, describe it with the appearance intent. The application selects the files separately; do not output asset or transition numbers. If there is no reason to change what is shown, leave scene and referenceKind empty. Do not say a new image or clip is already visible. If the action needs the proposed image, set actionRequiresScene to true. All fields can be null. ' + avatarCallVoiceDeliveryPrompt + ' ' + avatarCallVisualEffectPrompt : ''}
 ${continuityRule}
 ${socialRule}
 ${isStudyRoom ? 'studyUpdate is required for every learning-progress reply: this is the teacher\'s explicit judgement of the most recent learner turn, not optional bookkeeping. Return a non-null object with phase and knowledgeObservations. Record only knowledge actually introduced, practiced, demonstrated, corrected, or checked in the visible exchange. For the same underlying knowledge point already in the known learning map, copy its exact knowledgeItemId as one ID token even if you phrase its title differently; never shorten the ID or append the title to it. Use null only for a genuinely new point. Use exposed for newly introduced material, practicing when the learner attempts it, usable when they apply it successfully with some support, and verified only after clear independent evidence. If the learner gives no assessable answer, still return knowledgeObservations:[] with the phase; never use null merely because the turn is conversational. Never infer mastery from encouragement, topic mention, or one untested explanation. evidenceSummary must point to the exact learner attempt or the concrete material just taught.' : ''}

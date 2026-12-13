@@ -242,6 +242,37 @@ describe('commitGeneratedMessageTurn', () => {
       .toEqual(['user-7', 'user-7']);
   });
 
+  it('commits every call segment without waiting for chat bubble animation', async () => {
+    useSettingsStore.setState({ enableStreamingDisplayAnimation: true });
+    const params = baseParams();
+    const avatarCall = { id: 'call-1', startedAt: 100 };
+    const streamingMessage = {
+      ...buildPersistedMessage('', 0), isStreaming: true,
+      metadata: { avatarCall, directReplyToUserMessageId: 'user-7' },
+    };
+    runSessionCommitPipelineMock.mockImplementation(async (args: { message: Message }) => ({
+      persistedMessage: buildPersistedMessage(args.message.content, runSessionCommitPipelineMock.mock.calls.length),
+      transition: { chatPatch: {}, characterPatches: [], runtimeEvents: [] },
+      nextChat: { id: 'chat-1' }, nextCharacters: [],
+    }));
+
+    await commitGeneratedMessageTurn({
+      ...params,
+      streamingMessage,
+      message: {
+        chatId: 'chat-1', type: 'ai', senderId: 'char-1', senderName: '甲', content: '我还在观测舱。', emotion: 0,
+        messageParts: [{ content: '我还在观测舱。' }, { content: '门口见。' }],
+      },
+    } as never);
+
+    expect(params.upsertMessage).not.toHaveBeenCalled();
+    expect(runSessionCommitPipelineMock.mock.calls.map(([args]) => ({
+      content: args.message.content,
+      avatarCall: args.message.metadata.avatarCall,
+      directReplyToUserMessageId: args.message.metadata.directReplyToUserMessageId,
+    }))).toEqual(['我还在观测舱。', '门口见。'].map(content => ({ content, avatarCall, directReplyToUserMessageId: 'user-7' })));
+  });
+
   it('keeps the existing single-message commit path when no explicit parts are provided', async () => {
     runSessionCommitPipelineMock.mockResolvedValue({
       persistedMessage: buildPersistedMessage('完整回复', 0),

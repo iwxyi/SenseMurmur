@@ -5,8 +5,53 @@ import { createTestChat } from '../test/fixtures';
 import { normalizeInteractionHintCollection } from '../types/runtimeEvent';
 import type { RuntimeEventV2 } from '../types/runtimeEvent';
 import { buildInlineInteractionContract, buildMemberReference, hasInvalidConversationMemberReferences, hasInvalidStateEvidence, parseInlineInteractionEnvelope, resolveConversationMemberReferences } from './inlineInteractionHint';
+import { avatarCallBackgroundKey, readAvatarCallPerformance } from './avatarCall';
 
 describe('envelope rejection diagnostics', () => {
+  it('keeps optional call performance outside spoken text and only accepts a numbered asset', () => {
+    const envelope = parseInlineInteractionEnvelope(JSON.stringify({
+      messages: [{ content: '你来啦。' }],
+      avatarPerformance: { action: '翻开橱柜旁的食谱', actionRequiresScene: true, voiceStyle: '压低声音', scene: '有白色橱柜的厨房', asset: 2, url: 'https://example.test/background' },
+    }));
+    expect(envelope?.content).toBe('你来啦。');
+    expect(readAvatarCallPerformance(envelope?.avatarPerformance)).toEqual({
+      action: '翻开橱柜旁的食谱', actionRequiresScene: true, voiceStyle: '压低声音', scene: '有白色橱柜的厨房', asset: 2,
+    });
+    expect(readAvatarCallPerformance({ action: [], asset: -1 }).asset).toBeUndefined();
+    expect(readAvatarCallPerformance({ actionRequiresScene: 'true' }).actionRequiresScene).toBeUndefined();
+    const plan = readAvatarCallPerformance(envelope?.avatarPerformance);
+    expect(avatarCallBackgroundKey(plan, [{ url: 'fixture-kitchen-a' }, { url: 'fixture-kitchen-b' }])).toBe('fixture-kitchen-b');
+    expect(avatarCallBackgroundKey(plan, [])).toBe('有白色橱柜的厨房');
+    const object = readAvatarCallPerformance({ asset: 1, referenceKind: 'object', scene: '不应当作背景' });
+    expect(avatarCallBackgroundKey(object, [{ url: 'fixture-prop' }])).toBe('object:fixture-prop');
+    expect(avatarCallBackgroundKey(object, [])).toBeUndefined();
+    const appearance = readAvatarCallPerformance({ asset: 1, referenceKind: 'appearance' });
+    expect(avatarCallBackgroundKey(appearance, [{ url: 'conversation-image' }])).toBeUndefined();
+    expect(avatarCallBackgroundKey(appearance, [{ url: 'role-image', appearanceAssetId: 'role-image-id' }])).toBe('appearance:role-image-id');
+    expect(readAvatarCallPerformance({ asset: 1, referenceKind: 'appearance', transition: 2 }).transition).toBe(2);
+    expect(readAvatarCallPerformance({ asset: 1, referenceKind: 'garment', transition: 2 }).transition).toBeUndefined();
+    expect(avatarCallBackgroundKey({ asset: 1 }, [{ url: 'clip', transitionAssetId: 'media-id' }])).toBeUndefined();
+    expect(readAvatarCallPerformance({ asset: 1, referenceKind: 'voice' }).referenceKind).toBeUndefined();
+    const speaker = { id: 'speaker', name: '角色' } as AICharacter;
+    const options = { chat: createTestChat({ type: 'direct', memberIds: [speaker.id] }), speaker, characters: [speaker], recentMessages: [] };
+    const ordinaryContract = buildInlineInteractionContract(options);
+    expect(ordinaryContract).not.toContain('avatarPerformance');
+    expect(ordinaryContract).not.toContain('角色此刻愿意分享的部分');
+    const callContract = buildInlineInteractionContract({ ...options, avatarCall: true });
+    expect(callContract).toContain('"avatarPerformance":{"action":null');
+    expect(callContract).toContain('角色此刻愿意分享的部分');
+  });
+
+  it('accepts only local call effect styles and leaves the character line intact', () => {
+    const envelope = parseInlineInteractionEnvelope(JSON.stringify({
+      messages: [{ content: '准备好了。' }],
+      avatarPerformance: { visualEffect: { shape: 'frame', tone: 'cool', label: '直播中', url: 'https://example.test/' } },
+    }));
+    expect(envelope?.content).toBe('准备好了。');
+    expect(readAvatarCallPerformance(envelope?.avatarPerformance).visualEffect).toEqual({ shape: 'frame', tone: 'cool' });
+    expect(readAvatarCallPerformance({ visualEffect: { shape: 'recording', tone: 'warm' } }).visualEffect).toBeUndefined();
+    expect(readAvatarCallPerformance({ visualEffect: { shape: 'sparks', tone: 'red' } }).visualEffect).toBeUndefined();
+  });
   it.each([
     ['group', ['speaker'], false],
     ['group', ['speaker', 'user'], true],

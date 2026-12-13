@@ -20,6 +20,19 @@ describe('official AI error diagnostics', () => {
     expect(isAiBalanceError(error)).toBe(true);
   });
 
+  it('explains conversation ownership when a text request is rejected with 409', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
+      code: 'CHAT_EXECUTION_OWNED',
+      error: '此会话正在另一台设备运行，请恢复任务后重试',
+    }, { status: 409 })));
+    await expect(generateResponse({ provider: 'official-deepseek', apiKey: '', model: 'deepseek-v4-flash', baseUrl: '/api/ai' }, '', []))
+      .rejects.toMatchObject({
+        message: '此会话正在另一台设备运行，请恢复任务后重试',
+        diagnostic: { status: 409, code: 'CHAT_EXECUTION_OWNED' },
+      });
+  });
+
   it.each([
     [400, '请求参数'], [401, '上游认证失败'], [402, '账户额度不足'],
     [403, '拒绝访问'], [404, '未找到模型或接口'], [429, '限流'], [504, '超时'],

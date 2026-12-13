@@ -538,7 +538,7 @@ interface ChatStore extends PersistedChatState {
   fieldConflicts: FieldConflictRecord[];
   chatSummaryLoadedAt: number;
   loadChats: (options?: { waitForCloud?: boolean }) => Promise<void>;
-  loadChat: (id: string) => Promise<GroupChat | null>;
+  loadChat: (id: string, options?: { revalidate?: boolean }) => Promise<GroupChat | null>;
   loadWorldRuntime: () => Promise<void>;
   prefetchChats: () => Promise<void>;
   prefetchWorldRuntime: () => Promise<void>;
@@ -687,6 +687,11 @@ function buildChatListSignature(chats: GroupChat[]) {
       chat.latestMessage?.content || '',
       chat.runtimeDetailLoaded ? 1 : 0,
       chat.runtimeDetailHydratedAt || 0,
+      chat.fieldVersions?.messageBranchState || 0,
+      chat.messageBranchState?.enabled ?? '',
+      chat.messageBranchState?.stateVersion || 0,
+      chat.messageBranchState?.activeBranchName || '',
+      chat.messageBranchState?.activeLeafNodeId || '',
       chat.worldRuntimeLoaded ? 1 : 0,
       JSON.stringify(chat.sessionKind || {}),
       JSON.stringify(chat.modeState || {}),
@@ -1436,7 +1441,7 @@ export const useChatStore = create<ChatStore>()(
           return refresh;
         },
 
-        loadChat: async (id): Promise<GroupChat | null> => {
+        loadChat: async (id, options): Promise<GroupChat | null> => {
           if (!id) return null;
           await ensureChatStoreHydrated();
           const cached = get().chats.find((chat) => chat.id === id);
@@ -1460,7 +1465,8 @@ export const useChatStore = create<ChatStore>()(
             return cached;
           }
           const scope = chatDetailScope(id);
-          if ((isChatRuntimeDetailLoaded(cached) || cached?.id.startsWith('local-chat-')) && chatSyncScopes.isFresh(scope, CHAT_DETAIL_REFRESH_TTL_MS)) {
+          if (!options?.revalidate && (isChatRuntimeDetailLoaded(cached) || cached?.id.startsWith('local-chat-'))
+            && chatSyncScopes.isFresh(scope, CHAT_DETAIL_REFRESH_TTL_MS)) {
             logDeveloperDiagnostic('chat-store:loadChat:skip-fresh', {
               chatId: id,
               cachedRuntimeDetailLoaded: cached?.runtimeDetailLoaded,
