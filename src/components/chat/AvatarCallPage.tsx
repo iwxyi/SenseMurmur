@@ -34,6 +34,7 @@ type Phase = 'preview' | 'connecting' | 'connected' | 'ended';
 const providerEndPending = '已退出网页通话，平台结束状态待核对';
 const audioTrackInterruptedNotice = '这一轮播放时音轨中断。声音恢复后可以重试播放。';
 const audioOutputStoppedNotice = '数字人声音播放已中断。可以重试播放上一轮回复。';
+const idlePoseResetDelayMs = 1_200;
 type AudioSource = 'mic' | 'avatar';
 // A confirmed location can outlive a reply. Its relevance is checked against the branch and scene.
 type SceneRequest = { key: string; description?: string; epoch: number | undefined; stillRelevant?: () => boolean };
@@ -248,6 +249,8 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
   const [sendingText, setSendingText] = useState(false);
   const busy = replyStage !== null || interrupting || sendingText;
   const [input, setInput] = useState('');
+  const hasTextDraft = useRef(false);
+  hasTextDraft.current = Boolean(input.trim());
   const [textInputOpen, setTextInputOpen] = useState(false);
   const [subtitle, setSubtitle] = useState('');
   const [userSubtitle, setUserSubtitle] = useState('');
@@ -302,7 +305,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
   const activeAction = useRef<{
     id: string; sessionId: string; text: string; activityKey: string | null; branchName: string; stillRelevant?: () => boolean;
   } | null>(null);
-  const mutedActionTimeout = useRef<number | undefined>(undefined);
+  const actionResetTimer = useRef<number | undefined>(undefined);
   const actionCancellation = useRef<{ sessionId: string; actionId: string } | null>(null);
   const openingAction = useRef<{ text?: string; backgroundKey?: string; reaction?: AvatarCallReaction;
     effect?: AvatarCallVisualEffect; appearanceKey?: string; stillRelevant: ReactionValidity }>(undefined);
@@ -429,7 +432,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     saveReplayAudio(null);
     releasePreparedMicrophone();
     window.clearTimeout(firstFrameTimer.current);
-    window.clearTimeout(mutedActionTimeout.current);
+    window.clearTimeout(actionResetTimer.current);
     window.clearInterval(replyAudioProbe.current);
     removeVideoListener.current?.();
     removeVideoListener.current = undefined;
@@ -609,7 +612,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       return actionCancellation.current?.sessionId === active.id ? actionCancellation.current.actionId : undefined;
     }
     activeAction.current = null;
-    window.clearTimeout(mutedActionTimeout.current);
+    window.clearTimeout(actionResetTimer.current);
     if (!keepRecentAction && recentAction.current?.text === action.text) recentAction.current = null;
     const cancellation = { sessionId: active.id, actionId: action.id };
     actionCancellation.current = cancellation;
@@ -1198,13 +1201,20 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       }
       if (session.current === active && activeAction.current?.id === turnId) {
         if (playout === 'finished') {
-          cancelCurrentAction(active, true, true);
+          // Leave time for the user to take the next turn before a full scene reset.
+          window.clearTimeout(actionResetTimer.current);
+          actionResetTimer.current = window.setTimeout(() => {
+            if (session.current !== active || activeAction.current?.id !== turnId) return;
+            const userTakingTurn = textSubmission.current || hasTextDraft.current ||
+              Date.now() - lastVoiceSignal.current < idlePoseResetDelayMs;
+            cancelCurrentAction(active, true, !userTakingTurn && readBranchName() === branchName);
+          }, idlePoseResetDelayMs);
         } else if (!audioEnabled.current) {
           // Local mute hides the audio tail even though the avatar is still rendering this reply.
           const expectedEnd = firstAudibleAt === undefined ? acknowledgedAt : firstAudibleAt + duration;
           const expiresAt = Math.max(acknowledgedAt, expectedEnd) + AVATAR_CALL_PLAYBACK_GRACE_MS;
-          window.clearTimeout(mutedActionTimeout.current);
-          mutedActionTimeout.current = window.setTimeout(() => {
+          window.clearTimeout(actionResetTimer.current);
+          actionResetTimer.current = window.setTimeout(() => {
             if (session.current === active && activeAction.current?.id === turnId) cancelCurrentAction(active, true);
           }, Math.max(0, expiresAt - performance.now()));
         }
