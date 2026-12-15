@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Message } from '../../types/message';
 import { buildChatRenderItems } from './chatRenderModel';
-import { buildMessageListRenderItems, getUnfinishedAvatarCallIds } from './messageListRenderItems';
+import { buildMessageListRenderItems, getUnfinishedAvatarCallIds, mergeAvatarCallHistory } from './messageListRenderItems';
 import { getContinuousAiMessageKeys } from './messageListPresentation';
 import { shouldMaintainTailAfterMutation } from './messageListTailOwnership';
 import { getVisibleNarrativeDisplayBlocks, isNarrativeRevealAllowed } from './messageListPresentation';
@@ -100,6 +100,27 @@ describe('video call timeline', () => {
     ]);
     expect(items[1].callMessages?.map(({ message }) => message.content)).toEqual(['明天见。', '我会记得。']);
     expect(messages[0].content).toBe('明天见。');
+  });
+
+  it('adds call messages on both sides of the visible item, excluding a sibling branch and duplicate rows', () => {
+    const avatarCall = { id: 'call-a', startedAt: 1000 };
+    const node = (id: string, parentNodeId: string | null, timestamp: number) => buildMessage(id, {
+      timestamp, metadata: { avatarCall, branching: { nodeId: id, parentNodeId } },
+    });
+    const earlier = node('earlier', null, 1100);
+    const visible = { ...node('local-visible', 'earlier', 1200), serverId: 'server-visible' };
+    const serverCopy = { ...visible, id: 'server-visible' };
+    const later = node('later', 'local-visible', 1300);
+    const alternative = node('side', 'local-visible', 1400);
+    const unrelated = node('ordinary', 'later', 1500);
+    unrelated.metadata = { branching: unrelated.metadata?.branching };
+    const visibleItems = buildChatRenderItems([visible, alternative]);
+    const result = mergeAvatarCallHistory(avatarCall.id, [earlier, serverCopy, later, alternative, unrelated], {
+      chat: { messageBranchState: { enabled: true, activeLeafNodeId: 'ordinary' } },
+      messages: [visible],
+    }, visibleItems);
+    expect(result.map(({ message }) => message.id)).toEqual(['earlier', 'local-visible', 'later']);
+    expect(result[1]).toBe(visibleItems[0]);
   });
 });
 

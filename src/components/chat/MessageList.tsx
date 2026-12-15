@@ -18,19 +18,18 @@ import SystemMessageItem from './SystemMessageItem';
 import ChatNoticeMessage from './ChatNoticeMessage';
 import ChatTimelineFrame from './ChatTimelineFrame';
 import { resolveCharacterOrDeleted } from '../../utils/deletedEntity';
-import { buildChatRenderItems, type ChatRenderItem } from './chatRenderModel';
+import type { ChatRenderItem } from './chatRenderModel';
 import { getContinuousAiMessageKeys, isNarrativeRevealAllowed } from './messageListPresentation';
 import type { ExpressionFeedbackKind } from '../../services/characterExpressionFeedback';
 import ImageLightbox, { type LightboxImageItem } from '../common/ImageLightbox';
 import { getChatSendAnimation, useChatSendAnimation, useSettingsStore } from '../../stores/useSettingsStore';
 import { logDeveloperDiagnostic } from '../../services/developerDiagnostics';
 import { buildStoryNodeProgress, type StoryNodeProgressChip } from '../../services/storyNodeProgress';
-import { projectActiveBranchMessages, type MessageBranchVersionInfo } from '../../services/messageBranching';
-import { mergeMessages } from '../../stores/messageStoreMerge';
+import type { MessageBranchVersionInfo } from '../../services/messageBranching';
 import type { AssistantHtmlInteractionPayload, AssistantHtmlRuntimeError } from '../../features/assistantHtml/AssistantHtmlFrame';
 import { buildBubblePreview, resolveCharacterBubbleStyle } from '../../utils/bubbleStyle';
 import { prefersReducedMotion } from '../../styles/motion';
-import { buildMessageListRenderItems, getUnfinishedAvatarCallIds, type CompletedAvatarCall, type MessageListRenderItem } from './messageListRenderItems';
+import { buildMessageListRenderItems, getUnfinishedAvatarCallIds, mergeAvatarCallHistory, type CompletedAvatarCall, type MessageListRenderItem } from './messageListRenderItems';
 import { api } from '../../services/api';
 import { useAuthStore } from '../../stores/useAuthStore';
 import { extractMessageSelectionRange } from './messageListSelection';
@@ -590,6 +589,7 @@ export default function MessageList({
   const cloudAccountId = useAuthStore((state) => state.authMode === 'cloud' ? state.user?.id : undefined);
   const chatId = messages[0]?.chatId;
   const earliestMessageTimestamp = messages[0]?.timestamp;
+  const latestMessageTimestamp = messages.at(-1)?.timestamp;
   const loadedCallStarts = useMemo(() => new Set(messages.flatMap((message) => {
     const call = message.metadata?.avatarCall;
     return message.type === 'system' && call && call.endedAt === undefined ? [call.id] : [];
@@ -888,29 +888,23 @@ export default function MessageList({
     };
     if (item.renderKind === 'avatar-call') {
       const call = item.callRecord;
-      const earlier = call && hasMore && loadCallRecords && cloudAccountId && chatId && callHistoryContext && !loadedCallStarts.has(call.id)
-        && earliestMessageTimestamp !== undefined && call.startedAt < earliestMessageTimestamp
-        ? { chatId, startedAt: call.startedAt, before: earliestMessageTimestamp } : undefined;
+      const missingStart = call && hasMore && !loadedCallStarts.has(call.id)
+        && earliestMessageTimestamp !== undefined && call.startedAt < earliestMessageTimestamp;
+      const missingEnd = call && hasMoreNewer && latestMessageTimestamp !== undefined && latestMessageTimestamp < call.endedAt;
+      const historyRange = call && loadCallRecords && cloudAccountId && chatId && callHistoryContext && (missingStart || missingEnd)
+        ? { chatId, startedAt: call.startedAt, before: call.endedAt + 1 } : undefined;
       const branch = callHistoryContext?.chat.messageBranchState?.activeBranchName || 'main';
+      const visible = item.callMessages || [];
       return (
         <Box key={item.key} {...anchorProps}>
           <AvatarCallRecord key={`${cloudAccountId || ''}:${branch}`}
-            elapsedMs={call ? call.endedAt - call.startedAt : 0} estimated={call?.estimated} earlier={earlier}>
+            elapsedMs={call ? call.endedAt - call.startedAt : 0} estimated={call?.estimated} historyRange={historyRange}>
             {(history) => {
-              let entries = item.callMessages;
-              if (history.length && callHistoryContext && call) {
-                const merged = mergeMessages(history, callHistoryContext.messages);
-                const projected = projectActiveBranchMessages(callHistoryContext.chat, merged);
-                const earlierEntries = buildChatRenderItems(projected.filter((message) =>
-                  message.timestamp < (earliestMessageTimestamp ?? Infinity)
-                  && message.metadata?.avatarCall?.id === call.id
-                  && (message.type === 'user' || message.type === 'ai'),
-                ));
-                entries = [...earlierEntries, ...(entries || [])];
-              }
-              return entries?.length ? entries.map((entry) => (
+              const entries = history.length && callHistoryContext && call
+                ? mergeAvatarCallHistory(call.id, history, callHistoryContext, visible) : visible;
+              return entries.length ? entries.map((entry) => (
                 <Box key={entry.key} data-message-id={entry.message.id} data-scroll-timestamp={entry.message.timestamp}>
-                  {renderBubble(entry, { historical: entry.message.timestamp < (earliestMessageTimestamp ?? -Infinity) })}
+                  {renderBubble(entry, { historical: !visible.includes(entry) })}
                 </Box>
               )) : undefined;
             }}
@@ -999,7 +993,7 @@ export default function MessageList({
       );
     }
     return <Box key={item.key} {...anchorProps}>{renderBubble(item.sourceItem)}</Box>;
-  }, [callHistoryContext, characters, chatAppearance.storyReader.fontSize, chatAppearance.storyReader.lineHeight, chatId, cloudAccountId, contentMaxWidth, customBubbleStyles, developerMode, earliestMessageTimestamp, hasMore, loadCallRecords, loadedCallStarts, narrativeRevealMessageKeys, noticeActionFeedback, onCharacterAvatarClick, onChooseStoryChoice, onNarrativeRevealComplete, onNoticeAction, pendingNoticeActionRunId, renderBubble, storyChoiceOptions, storyChoiceSubmittingValue, storyReaderFontFamily, storyRevealMode]);
+  }, [callHistoryContext, characters, chatAppearance.storyReader.fontSize, chatAppearance.storyReader.lineHeight, chatId, cloudAccountId, contentMaxWidth, customBubbleStyles, developerMode, earliestMessageTimestamp, hasMore, hasMoreNewer, latestMessageTimestamp, loadCallRecords, loadedCallStarts, narrativeRevealMessageKeys, noticeActionFeedback, onCharacterAvatarClick, onChooseStoryChoice, onNarrativeRevealComplete, onNoticeAction, pendingNoticeActionRunId, renderBubble, storyChoiceOptions, storyChoiceSubmittingValue, storyReaderFontFamily, storyRevealMode]);
 
   const topStatusText = useMemo(() => {
     if (messages.length === 0) return null;

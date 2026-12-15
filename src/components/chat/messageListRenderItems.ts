@@ -1,4 +1,7 @@
 import type { Message, NarrativeBlock } from '../../types/message';
+import { buildMessageIdentityKeys } from '../../services/messageIdentity';
+import { projectActiveBranchMessages } from '../../services/messageBranching';
+import { mergeMessages } from '../../stores/messageStoreMerge';
 import { buildStoryNodeProgress } from '../../services/storyNodeProgress';
 import { buildChatRenderItems, type ChatRenderItem } from './chatRenderModel';
 import { shouldRenderEventMessage, type EventRenderFlags } from './eventMessagePresentation';
@@ -13,6 +16,25 @@ export type MessageListRenderKind =
   | 'story-choice';
 
 export type CompletedAvatarCall = { id: string; startedAt: number; endedAt: number; estimated?: boolean };
+
+export function mergeAvatarCallHistory(
+  callId: string,
+  history: Message[],
+  context: { chat: Parameters<typeof projectActiveBranchMessages>[0]; messages: Message[] },
+  visible: ChatRenderItem[],
+) {
+  const merged = mergeMessages(history, context.messages);
+  const projected = projectActiveBranchMessages(context.chat, merged);
+  const visibleByIdentity = new Map(visible.flatMap((entry) =>
+    buildMessageIdentityKeys(entry.message).map((identity) => [identity, entry] as const),
+  ));
+  const transcript = projected.filter((message) =>
+    message.metadata?.avatarCall?.id === callId && (message.type === 'user' || message.type === 'ai')
+  );
+  return buildChatRenderItems(transcript).map((entry) =>
+    buildMessageIdentityKeys(entry.message).map((identity) => visibleByIdentity.get(identity)).find(Boolean) ?? entry,
+  );
+}
 
 export interface MessageListRenderItem {
   key: string;
