@@ -356,6 +356,36 @@ describe('avatar call reactions', () => {
     await expect(reviewAvatarCallReply(options)).rejects.toThrow('未能完成事实校验');
   });
 
+  it('keeps checking past claims after an edit stops marking the reply as historical', async () => {
+    const actor = createTestCharacter({ presence: { status: 'online', activity: '核对清单', updatedAt: 100 } });
+    const chat = createTestChat({ type: 'direct', memberIds: [actor.id] });
+    const prior: Message = {
+      id: 'rehearsal', chatId: chat.id, type: 'ai', senderId: actor.id, senderName: actor.name,
+      timestamp: 80, emotion: 0, isDeleted: false, content: '排练时我把第一句念错了。',
+    };
+    const situation = buildAvatarCallSituation({ chat, character: actor, characters: [actor],
+      knownConversations: [], messages: [prior, { ...prior, id: 'caller', timestamp: 110,
+        type: 'user', senderId: 'user', content: '等会儿就要上台了，你准备得怎么样？' }], now: 200 });
+    const draft = '清单只剩两行，第一句我练了好几遍。';
+    const unsupported = '第一句我练了好几遍，这回我会慢点说。';
+    const finalLine = '我有点没底，等会儿再过一遍。';
+    const generate = vi.mocked(generateJsonResponse);
+    const start = generate.mock.calls.length;
+    generate.mockResolvedValueOnce(JSON.stringify({ verdict: 'revise', history: true, line: unsupported,
+      activityClaims: [{ text: '清单只剩两行', status: 'ongoing', source: 'ongoing', quote: '核对清单' }] }))
+      .mockResolvedValueOnce('{"source":null}')
+      .mockResolvedValueOnce('{"grounded":false,"history":true,"activityClaims":[]}')
+      .mockResolvedValueOnce(JSON.stringify({ verdict: 'revise', history: false, line: unsupported, activityClaims: [] }))
+      .mockResolvedValueOnce('{"supported":false,"quotes":[]}')
+      .mockResolvedValueOnce(JSON.stringify({ line: finalLine }))
+      .mockResolvedValueOnce('{"grounded":true,"history":false,"activityClaims":[]}')
+      .mockResolvedValueOnce('{"supported":true,"quotes":[]}');
+
+    await expect(reviewAvatarCallReply({ api: DEFAULT_API_CONFIG, situation, draft })).resolves.toEqual({ line: finalLine });
+    const historyReviews = generate.mock.calls.slice(start).filter((call) => call[3]?.aiUsage?.label === '通话历史依据校验');
+    expect(historyReviews.map((call) => JSON.parse(call[2][0].content).line)).toEqual([unsupported, finalLine]);
+  });
+
   it('speaks only the selected visible statement when answering a question about earlier dialogue', async () => {
     const actor = createTestCharacter({ id: 'actor' });
     const chat = createTestChat({ id: 'recall', type: 'direct', memberIds: [actor.id] });

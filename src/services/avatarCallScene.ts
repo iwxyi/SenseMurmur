@@ -184,6 +184,7 @@ async function verifyAvatarCallHistory(
     '核对通话回复对过去言行、已经完成的进度的归因，以及回复回忆问题时附带的具体事实。不要改写台词。正常的问句、感受和未来意图可以保留。',
     '若来电者问的是某个过去时间或事件，就找能回答那个时间或事件的原话。更晚的一句话即使确实说过，也不能回答另一个时间的问题。角色说过什么只能引用角色自己的原话。若确实没有相关记录，允许自然承认记不清。',
     '一句话提到先后两件事，不能据此推断前一件已经完成。说正在做或原打算做，不能支持后来做完。原话是否确实支持完成状态，要检查所称完成的是同一件事。回忆过去当时在做什么可以照实保留。',
+    '过去事件的次数和进度也需要直接依据。只知道角色做过某件事时，具体做了多少次、练到什么程度仍需分别确认。',
     'memoryEvidence 可支持双方共同经历、共同约定或已向该来电者分享过的事实。以回忆延续约定，例如说明仍留着共同约定的东西，可以在 memoryQuotes 引用对应原文。记忆不能替代角色说过的精确措辞，也不能把过去的状态或意图当成现在已完成的进展。来电者提问并未证实其中的假设。',
     '逐句分别核对身份、状态和位置。记忆可以证明答应给对方留下某件东西。如果没有直接记录，同时声称已将它收进某个地方、夹在某样东西里或带到了某处，都属于新增事实。物件名称或双方约定的引文不能为同一句里新增的处置或存放细节作证。只要一项不受支持就返回 supported:false。',
     '核对 callerRelationshipNote 是否限制分享。记忆里的私人细节只在记录表明来电者共同经历或已获分享，且当前关系没有明确限制时才能入台词。',
@@ -373,6 +374,7 @@ export async function reviewAvatarCallReply(options: {
   let lookedUpSpokenRecall = false;
   let missingRevision = false;
   let verifiedRevision = false;
+  let needsHistoryReview = false;
   for (let attempt = 0; attempt < 2; attempt++) {
     const actionCandidate = attempt === 0 ? options.action : undefined;
     const prompt = [
@@ -404,6 +406,8 @@ export async function reviewAvatarCallReply(options: {
     }
     if (!result || typeof result !== 'object' || !('verdict' in result) ||
       !('history' in result) || typeof result.history !== 'boolean' || !('activityClaims' in result)) continue;
+    // A retry can omit a past claim that is still present in the revised line.
+    needsHistoryReview ||= result.history;
     if (actionCandidate && 'actionGrounded' in result && result.actionGrounded === false) rejectedAction = true;
     if (result.history && !lookedUpSpokenRecall) {
       lookedUpSpokenRecall = true;
@@ -423,7 +427,6 @@ export async function reviewAvatarCallReply(options: {
     if (!line || line.length > 1600) continue;
     if (!Array.isArray(result.activityClaims)) continue;
     let activityClaims = result.activityClaims;
-    let history = result.history;
     let grounded = hasGroundedActivityClaims(line, activityClaims, activityEvidence);
     if (!grounded && adjusted && !verifiedRevision && activityClaims.some((claim: unknown) =>
       claim && typeof claim === 'object' && 'text' in claim && typeof claim.text === 'string' &&
@@ -432,7 +435,7 @@ export async function reviewAvatarCallReply(options: {
       const proof = await verifyAvatarCallRevision(options.api, line, evidence, instructions, requestOptions);
       if (proof) {
         grounded = true;
-        history ||= proof.history;
+        needsHistoryReview ||= proof.history;
         activityClaims = proof.activityClaims;
       }
     }
@@ -441,8 +444,8 @@ export async function reviewAvatarCallReply(options: {
       rejected = { line, unsupportedParts };
       continue;
     }
-    const quotesDialogueCompletion = activityClaims.some((claim) => claim.status === 'completed' && claim.source === 'dialogue');
-    if ((history || quotesDialogueCompletion) &&
+    needsHistoryReview ||= activityClaims.some((claim) => claim.status === 'completed' && claim.source === 'dialogue');
+    if (needsHistoryReview &&
       !await verifyAvatarCallHistory(options.api, line, context.recentDialogue, activityEvidence.completed, options.situation, requestOptions)) {
       rejected = { line, historyUnsupported: true };
       continue;
@@ -476,7 +479,7 @@ export async function reviewAvatarCallReply(options: {
           unverifiedCompletion ??= { line, completions: unsupported };
           continue;
         }
-        if ((proof.history || completions.length > 0) &&
+        if ((needsHistoryReview || proof.history || completions.length > 0) &&
           !await verifyAvatarCallHistory(options.api, line, context.recentDialogue, activityEvidence.completed, options.situation, requestOptions)) continue;
         return revisedReply(line, proof.activityClaims);
       }
