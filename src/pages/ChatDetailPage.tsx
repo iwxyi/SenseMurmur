@@ -4990,6 +4990,7 @@ export default function ChatDetailPage() {
             key={id}
             messages={visibleChatMessages}
             loadCallRecords={!callRequested}
+            callHistoryContext={chat ? { chat, messages: currentChatAllMessages } : undefined}
             outgoingMessageMotion={outgoingMessageMotion}
             characters={characters}
             currentUser={currentUser ? { nickname: currentUser.nickname, avatar: currentUser.avatar } : undefined}

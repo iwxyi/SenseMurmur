@@ -1453,18 +1453,15 @@ class ApiClient {
     return this.request<{ group: number; direct: number; aiDirect: number; assistant: number }>('GET', '/chats/recycle-bin/stats');
   }
 
-  async getMessages(chatId: string, options?: { limit?: number; before?: number; after?: number; aroundTimestamp?: number }) {
+  async getMessages(chatId: string, options?: { limit?: number; before?: number; after?: number; aroundTimestamp?: number; signal?: AbortSignal }) {
     const params = new URLSearchParams();
     if (options?.limit !== undefined) params.set('limit', String(options.limit));
     if (options?.before !== undefined) params.set('before', String(options.before));
     if (options?.after !== undefined) params.set('after', String(options.after));
     if (options?.aroundTimestamp !== undefined) params.set('aroundTimestamp', String(options.aroundTimestamp));
     const query = params.toString() ? `?${params.toString()}` : '';
-    return this.request<Array<{
-      id: string; chatId: string; type: string; senderId: string;
-      senderName: string; content: string; metadata?: unknown; emotion: number;
-      timestamp: number; isDeleted: boolean;
-    }>>('GET', `/chats/${chatId}/messages${query}`);
+    return this.request<Message[]>('GET', `/chats/${chatId}/messages${query}`, undefined,
+      options?.signal ? { signal: options.signal } : undefined);
   }
 
   async createMessage(chatId: string, data: {

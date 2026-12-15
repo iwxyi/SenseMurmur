@@ -3,6 +3,7 @@ import { useVirtualizer, type Range } from '@tanstack/react-virtual';
 import { Box, Chip, CircularProgress, Fab, Stack, Typography, keyframes } from '@mui/material';
 import { memo, type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Message, MessageAttachment, NarrativeBlock, NarrativeTurnMetadata } from '../../types/message';
+import type { GroupChat } from '../../types/chat';
 import type { AICharacter } from '../../types/character';
 import MessageBubble from './MessageBubble';
 import AvatarCallRecord from './AvatarCallRecord';
@@ -17,14 +18,15 @@ import SystemMessageItem from './SystemMessageItem';
 import ChatNoticeMessage from './ChatNoticeMessage';
 import ChatTimelineFrame from './ChatTimelineFrame';
 import { resolveCharacterOrDeleted } from '../../utils/deletedEntity';
-import type { ChatRenderItem } from './chatRenderModel';
+import { buildChatRenderItems, type ChatRenderItem } from './chatRenderModel';
 import { getContinuousAiMessageKeys, isNarrativeRevealAllowed } from './messageListPresentation';
 import type { ExpressionFeedbackKind } from '../../services/characterExpressionFeedback';
 import ImageLightbox, { type LightboxImageItem } from '../common/ImageLightbox';
 import { getChatSendAnimation, useChatSendAnimation, useSettingsStore } from '../../stores/useSettingsStore';
 import { logDeveloperDiagnostic } from '../../services/developerDiagnostics';
 import { buildStoryNodeProgress, type StoryNodeProgressChip } from '../../services/storyNodeProgress';
-import type { MessageBranchVersionInfo } from '../../services/messageBranching';
+import { projectActiveBranchMessages, type MessageBranchVersionInfo } from '../../services/messageBranching';
+import { mergeMessages } from '../../stores/messageStoreMerge';
 import type { AssistantHtmlInteractionPayload, AssistantHtmlRuntimeError } from '../../features/assistantHtml/AssistantHtmlFrame';
 import { buildBubblePreview, resolveCharacterBubbleStyle } from '../../utils/bubbleStyle';
 import { prefersReducedMotion } from '../../styles/motion';
@@ -93,6 +95,7 @@ export interface MessageListScrollRequest extends ScrollAnchorSnapshot {
 interface MessageListProps {
   messages: Message[];
   loadCallRecords?: boolean;
+  callHistoryContext?: { chat: GroupChat; messages: Message[] };
   outgoingMessageMotion?: OutgoingMessageMotion | null;
   characters: AICharacter[];
   currentUser?: { nickname?: string; avatar?: string };
@@ -527,6 +530,7 @@ const LightweightNarrativeBlock = memo(function LightweightNarrativeBlock({
 export default function MessageList({
   messages,
   loadCallRecords = true,
+  callHistoryContext,
   outgoingMessageMotion,
   characters,
   currentUser,
@@ -585,6 +589,11 @@ export default function MessageList({
   const developerUI = useSettingsStore((state) => state.developerUI);
   const cloudAccountId = useAuthStore((state) => state.authMode === 'cloud' ? state.user?.id : undefined);
   const chatId = messages[0]?.chatId;
+  const earliestMessageTimestamp = messages[0]?.timestamp;
+  const loadedCallStarts = useMemo(() => new Set(messages.flatMap((message) => {
+    const call = message.metadata?.avatarCall;
+    return message.type === 'system' && call && call.endedAt === undefined ? [call.id] : [];
+  })), [messages]);
   const unfinishedCallIds = useMemo(() => getUnfinishedAvatarCallIds(messages).sort().join(','), [messages]);
   const [recoveredCalls, setRecoveredCalls] = useState<{ chatId: string; accountId: string; records: CompletedAvatarCall[] }>();
   useEffect(() => {
@@ -832,7 +841,7 @@ export default function MessageList({
     void onReachTop();
   }, [hasMore, isLoadingOlder, onReachTop]);
 
-  const renderBubble = useCallback((item: ChatRenderItem, options?: { key?: string; message?: Message; character?: AICharacter }) => (
+  const renderBubble = useCallback((item: ChatRenderItem, options?: { key?: string; message?: Message; character?: AICharacter; historical?: boolean }) => (
     <MessageBubble
       key={options?.key || item.key}
       message={options?.message || item.message}
@@ -844,19 +853,19 @@ export default function MessageList({
       characters={characters}
       character={options?.character || (item.message.type === 'ai' ? resolveCharacterOrDeleted(characters, item.message.senderId, item.message.senderName) : undefined)}
       currentUser={currentUser}
-      onDelete={item.pending || item.message.type === 'system' || (options?.message && options.message.id !== item.message.id) ? undefined : onDeleteMessage}
-      onWithdraw={item.pending || readOnly || item.message.type === 'system' ? undefined : onWithdrawMessage}
-      onAnalyze={item.pending || readOnly || item.message.type === 'system' ? undefined : onAnalyzeMessage}
-      onExpressionFeedback={item.pending || readOnly || (options?.message || item.message).type !== 'ai' ? undefined : onExpressionFeedback}
-      onRetryMedia={item.pending || readOnly ? undefined : onRetryMedia}
+      onDelete={item.pending || options?.historical || item.message.type === 'system' || (options?.message && options.message.id !== item.message.id) ? undefined : onDeleteMessage}
+      onWithdraw={item.pending || readOnly || options?.historical || item.message.type === 'system' ? undefined : onWithdrawMessage}
+      onAnalyze={item.pending || readOnly || options?.historical || item.message.type === 'system' ? undefined : onAnalyzeMessage}
+      onExpressionFeedback={item.pending || readOnly || options?.historical || (options?.message || item.message).type !== 'ai' ? undefined : onExpressionFeedback}
+      onRetryMedia={item.pending || readOnly || options?.historical ? undefined : onRetryMedia}
       onOpenImage={item.pending ? undefined : openChatImage}
       onAddImagesToReference={item.pending || readOnly ? undefined : onAddImagesToReference}
       onOpenDiagram={item.pending ? undefined : openChatDiagram}
       onCharacterAvatarClick={item.pending ? undefined : onCharacterAvatarClick}
       onMentionCharacter={item.pending || readOnly ? undefined : onMentionCharacter}
-      onCreateRevision={item.pending || readOnly ? undefined : onCreateRevision}
-      onRegenerate={item.pending || readOnly ? undefined : onRegenerate}
-      onSwitchRevision={item.pending ? undefined : onSwitchRevision}
+      onCreateRevision={item.pending || readOnly || options?.historical ? undefined : onCreateRevision}
+      onRegenerate={item.pending || readOnly || options?.historical ? undefined : onRegenerate}
+      onSwitchRevision={item.pending || options?.historical ? undefined : onSwitchRevision}
       onOpenArtifact={item.pending ? undefined : onOpenArtifact}
       onOpenHtmlFullscreen={item.pending ? undefined : onOpenHtmlFullscreen}
       onHtmlAutosave={item.pending || readOnly ? undefined : onHtmlAutosave}
@@ -879,12 +888,32 @@ export default function MessageList({
     };
     if (item.renderKind === 'avatar-call') {
       const call = item.callRecord;
+      const earlier = call && hasMore && loadCallRecords && cloudAccountId && chatId && callHistoryContext && !loadedCallStarts.has(call.id)
+        && earliestMessageTimestamp !== undefined && call.startedAt < earliestMessageTimestamp
+        ? { chatId, startedAt: call.startedAt, before: earliestMessageTimestamp } : undefined;
+      const branch = callHistoryContext?.chat.messageBranchState?.activeBranchName || 'main';
       return (
         <Box key={item.key} {...anchorProps}>
-          <AvatarCallRecord elapsedMs={call ? call.endedAt - call.startedAt : 0} estimated={call?.estimated}>
-            {item.callMessages?.length ? item.callMessages.map((entry) => (
-              <Box key={entry.key} data-message-id={entry.message.id} data-scroll-timestamp={entry.message.timestamp}>{renderBubble(entry)}</Box>
-            )) : undefined}
+          <AvatarCallRecord key={`${cloudAccountId || ''}:${branch}`}
+            elapsedMs={call ? call.endedAt - call.startedAt : 0} estimated={call?.estimated} earlier={earlier}>
+            {(history) => {
+              let entries = item.callMessages;
+              if (history.length && callHistoryContext && call) {
+                const merged = mergeMessages(history, callHistoryContext.messages);
+                const projected = projectActiveBranchMessages(callHistoryContext.chat, merged);
+                const earlierEntries = buildChatRenderItems(projected.filter((message) =>
+                  message.timestamp < (earliestMessageTimestamp ?? Infinity)
+                  && message.metadata?.avatarCall?.id === call.id
+                  && (message.type === 'user' || message.type === 'ai'),
+                ));
+                entries = [...earlierEntries, ...(entries || [])];
+              }
+              return entries?.length ? entries.map((entry) => (
+                <Box key={entry.key} data-message-id={entry.message.id} data-scroll-timestamp={entry.message.timestamp}>
+                  {renderBubble(entry, { historical: entry.message.timestamp < (earliestMessageTimestamp ?? -Infinity) })}
+                </Box>
+              )) : undefined;
+            }}
           </AvatarCallRecord>
         </Box>
       );
@@ -970,7 +999,7 @@ export default function MessageList({
       );
     }
     return <Box key={item.key} {...anchorProps}>{renderBubble(item.sourceItem)}</Box>;
-  }, [characters, chatAppearance.storyReader.fontSize, chatAppearance.storyReader.lineHeight, contentMaxWidth, customBubbleStyles, developerMode, narrativeRevealMessageKeys, noticeActionFeedback, onCharacterAvatarClick, onChooseStoryChoice, onNarrativeRevealComplete, onNoticeAction, pendingNoticeActionRunId, renderBubble, storyChoiceOptions, storyChoiceSubmittingValue, storyReaderFontFamily, storyRevealMode]);
+  }, [callHistoryContext, characters, chatAppearance.storyReader.fontSize, chatAppearance.storyReader.lineHeight, chatId, cloudAccountId, contentMaxWidth, customBubbleStyles, developerMode, earliestMessageTimestamp, hasMore, loadCallRecords, loadedCallStarts, narrativeRevealMessageKeys, noticeActionFeedback, onCharacterAvatarClick, onChooseStoryChoice, onNarrativeRevealComplete, onNoticeAction, pendingNoticeActionRunId, renderBubble, storyChoiceOptions, storyChoiceSubmittingValue, storyReaderFontFamily, storyRevealMode]);
 
   const topStatusText = useMemo(() => {
     if (messages.length === 0) return null;
