@@ -23,6 +23,8 @@ export interface AvatarCallReaction extends AvatarCallPerformance {
   reviewPerformance?: (signal: AbortSignal, visual?: {
     background?: string;
     appearance?: string;
+    garment?: string;
+    object?: string;
     camera?: string;
     transitionCompleted: boolean;
   }, isCurrent?: () => boolean) => Promise<{ speech: boolean; action: boolean; line?: string }>;
