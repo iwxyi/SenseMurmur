@@ -319,7 +319,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
   const retriedPauseEpoch = useRef<number | undefined>(undefined);
   const lastVoiceSignal = useRef(0);
   const interactionEpoch = useRef(0);
-  const changingBackground = useRef(false);
+  const changingBackground = useRef<{ background: NonNullable<typeof pendingBackground.current>; completed: Promise<void> } | null>(null);
   const saveRecordStart = useRef(onRecordStarted);
   saveRecordStart.current = onRecordStarted;
   const controller = useRef<AbortController | null>(null);
@@ -504,11 +504,19 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     }
   }, [changePhase, closeTransport]);
 
-  const showPendingBackground = useCallback(async () => {
-    const active = session.current;
+  const showPendingBackground = useCallback(async (): Promise<void> => {
     const background = pendingBackground.current;
+    if (!background) return;
+    while (changingBackground.current) {
+      const inFlight = changingBackground.current;
+      if (inFlight.background === background) return inFlight.completed;
+      if (pendingBackground.current !== background) return;
+      await inFlight.completed;
+    }
+    if (pendingBackground.current !== background) return;
+    const active = session.current;
     const signal = sceneController.current?.signal;
-    if (!active || !background || !signal || signal.aborted || changingBackground.current || !callVideoAvailable() ||
+    if (!active || !signal || signal.aborted || !callVideoAvailable() ||
       controller.current || pendingInterrupt.current || unconfirmedStop.current || textSubmission.current ||
       phaseRef.current !== 'connected' || connectedAt.current == null) return;
     pendingBackground.current = null;
@@ -519,7 +527,9 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       logDeveloperDiagnostic('avatar-call:visual-discarded', { stage: 'before-submit' }, 'debug', 'avatar-call');
       return;
     }
-    changingBackground.current = true;
+    let complete!: () => void;
+    const completed = new Promise<void>((resolve) => { complete = resolve; });
+    changingBackground.current = { background, completed };
     try {
       if (background.kind === 'appearance') {
         appearanceInFlight.current = active;
@@ -574,7 +584,8 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       }
     } finally {
       if (appearanceInFlight.current === active) appearanceInFlight.current = null;
-      changingBackground.current = false;
+      changingBackground.current = null;
+      complete();
       if (pendingBackground.current) void showPendingBackground();
     }
   }, [callVideoAvailable]);
