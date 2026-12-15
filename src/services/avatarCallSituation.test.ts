@@ -438,7 +438,7 @@ describe('call situation grounding', () => {
     const shared = { scope: 'relationship', visibility: 'pair_private', subjectIds: [characterId, 'user'] } as const;
     const sharedMemory = (id: string, sources: string[], extra: Partial<MemoryItem> = {}) =>
       memory(id, sources, { ...shared, subjectIds: [...shared.subjectIds], ...extra });
-    const raw = sharedMemory('来自旁支的约定', ['sibling-client']);
+    const raw = sharedMemory('来自旁支的约定', ['sibling-client', 'sibling-node']);
     const distilled = sharedMemory('提炼的旁支约定', ['synthetic-id'], { distilledFromIds: [raw.id] });
     const trail = memory('合并后的旁支证据', [], { evidenceTrail: [{ text: '不可见的旁支证据', sourceEventIds: ['sibling-node'] }] });
     const allowed = sharedMemory('主线共有的约定', ['root']);
@@ -450,6 +450,7 @@ describe('call situation grounding', () => {
       refs: {
         main: { name: 'main', headNodeId: 'active', createdAt: now, updatedAt: now, version: 1 },
         alternate: { name: 'alternate', headNodeId: 'sibling-node', createdAt: now, updatedAt: now, version: 1 },
+        earlier: { name: 'earlier', headNodeId: 'root', createdAt: now, updatedAt: now, version: 1 },
       },
     };
     const args = {
@@ -466,6 +467,18 @@ describe('call situation grounding', () => {
     expect(situation.memoryEvidence).toEqual([allowed.text]);
     expect(character.layeredMemories).toHaveLength(4);
     expect(chat.layeredMemories).toEqual([raw]);
+
+    const withoutSiblingCache = buildAvatarCallSituation({
+      ...args, messages: [active], knownMessageWindows: { [chatId]: { messages: [root, active] } },
+    });
+    expect(withoutSiblingCache.generationInputs.chat.layeredMemories).toEqual([]);
+    expect(withoutSiblingCache.openingContext().continuity).not.toMatch(/旁支/);
+    expect(withoutSiblingCache.memoryEvidence).toEqual([allowed.text]);
+
+    const missingAncestor = buildAvatarCallSituation({
+      ...args, messages: [active], knownMessageWindows: { [chatId]: { messages: [active] } },
+    });
+    expect(missingAncestor.memoryEvidence).toContain(allowed.text);
 
     const switched = buildAvatarCallSituation({
       ...args, chat: { ...chat, messageBranchState: { ...chat.messageBranchState, activeBranchName: 'alternate' } },

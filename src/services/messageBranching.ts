@@ -364,6 +364,7 @@ export function collectActiveBranchEvidence(
   chat: BranchableChat,
   messages: Message[],
   canUseMessage: (message: Message) => boolean,
+  excludedBranchHeads?: Set<string>,
 ) {
   const branch = chat.messageBranchState;
   const head = branch?.refs?.[branch.activeBranchName || 'main']?.headNodeId || branch?.activeLeafNodeId;
@@ -373,11 +374,20 @@ export function collectActiveBranchEvidence(
     .filter((id): id is string => Boolean(id));
   const nodes = nodeLookup(resolveMessageBranchNodes(messages, { includeDeleted: true }));
   const visited = new Set<string>();
-  let current = nodes.get(head);
-  while (current && !visited.has(current.nodeId)) {
+  let cursor: string | null = head;
+  while (cursor) {
+    const current = nodes.get(cursor);
+    if (!current || visited.has(current.nodeId)) break;
     visited.add(current.nodeId);
     if (canUseMessage(current.message)) identities(current.message).forEach((id) => evidence.add(id));
-    current = current.parentNodeId ? nodes.get(current.parentNodeId) : undefined;
+    cursor = current.parentNodeId;
+  }
+  // A ref outside a complete active path is excluded even if its head is not cached.
+  // With a missing ancestor, another ref could still point to a shared prefix.
+  if (cursor === null && excludedBranchHeads) {
+    for (const { headNodeId } of Object.values(branch?.refs || {})) {
+      if (headNodeId && !visited.has(nodes.get(headNodeId)?.nodeId || headNodeId)) excludedBranchHeads.add(headNodeId);
+    }
   }
   return evidence;
 }

@@ -97,15 +97,15 @@ export function buildAvatarCallSituation(params: {
   const branched = isMessageBranchingEnabled(params.chat);
   const hasBranchHead = branched && Boolean(branch?.refs?.[branch.activeBranchName || 'main']?.headNodeId || branch?.activeLeafNodeId);
   const cached = params.knownMessageWindows?.[params.chat.id]?.messages || [];
+  const hiddenMessageIds = new Set<string>();
   const visibleMessageIds = branched
-    ? collectActiveBranchEvidence(params.chat, [...cached, ...conversationMessages], isSharedAvatarCallMessage)
+    ? collectActiveBranchEvidence(params.chat, [...cached, ...conversationMessages], isSharedAvatarCallMessage, hiddenMessageIds)
     : new Set<string>();
   const messages = conversationMessages.filter((message) => isSharedAvatarCallMessage(message)
     && (!hasBranchHead || !message.metadata?.branching || evidenceIds(message).some((id) => visibleMessageIds.has(id)))
     && (message.type === 'user' || (message.senderId === character.id &&
       (!params.ownSpeechClientKey || message.clientKey !== params.ownSpeechClientKey))));
   messages.forEach((message) => evidenceIds(message).forEach((id) => visibleMessageIds.add(id)));
-  const hiddenMessageIds = new Set<string>();
   rejectCachedMessageEvidence([...cached, ...conversationMessages], hiddenMessageIds, branched ? visibleMessageIds : undefined);
   const events = params.chat.runtimeEventsV2 || [];
   const runtimeEventsV2 = events.filter((event) => {
@@ -124,8 +124,8 @@ export function buildAvatarCallSituation(params: {
     .filter((item) => item.id !== params.chat.id && item.deletedAt == null && item.memberIds.includes(character.id))
     .map((item) => {
       const cached = params.knownMessageWindows?.[item.id]?.messages || [];
-      const evidence = isMessageBranchingEnabled(item) ? collectActiveBranchEvidence(item, cached, isSharedAvatarCallMessage) : undefined;
       const hidden = new Set<string>();
+      const evidence = isMessageBranchingEnabled(item) ? collectActiveBranchEvidence(item, cached, isSharedAvatarCallMessage, hidden) : undefined;
       rejectCachedMessageEvidence(cached, hidden, evidence);
       hidden.forEach((id) => hiddenMessageIds.add(id));
       return { ...item, runtimeEventsV2: (item.runtimeEventsV2 || []).filter((event) => {
