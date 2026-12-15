@@ -443,6 +443,36 @@ describe('runDirectUserReplyFlow', () => {
     },
   );
 
+  it('gives ordinary call replies the same current affect cues as the opening planner', async () => {
+    const directChat = chat('direct');
+    const actor = { ...character(), emotionalState: { ...DEFAULT_EMOTIONAL_STATE, embarrassment: 76, insecurity: 45 } };
+    const userMessage = message('我到门口了，你现在方便说话吗？');
+    const { characters: previousCharacters } = useCharacterStore.getState();
+    const { chats: previousChats } = useChatStore.getState();
+    const { messages: previousMessages } = useMessageStore.getState();
+    useCharacterStore.setState({ characters: [actor] });
+    useChatStore.setState({ chats: [directChat] });
+    useMessageStore.setState({ messages: [userMessage] });
+    const constraints: string[] = [];
+    directFlowMocks.generateAndCommitAiMessage.mockImplementationOnce(async (generation: Parameters<typeof generateAndCommitAiMessage>[0]) => {
+      constraints.push(...generation.generationContext?.buildPromptContext?.(generation.speaker)?.additionalConstraints || []);
+    });
+    try {
+      await runDirectUserReplyFlow({
+        api: DEFAULT_API_CONFIG, aiProfiles: [], chatId: directChat.id, chat: directChat,
+        userMessage, content: userMessage.content, characters: [actor], voiceCall: true,
+        updateCharacter: vi.fn().mockResolvedValue(undefined), updateCharacters: vi.fn().mockResolvedValue(undefined),
+        upsertMessage: vi.fn(), appendEventMessage: vi.fn().mockResolvedValue(undefined),
+        updateChat: vi.fn().mockResolvedValue(undefined), recordSpeak: vi.fn(),
+      });
+      expect(constraints.join('\n')).toContain('"currentAffect":["有点防备","明显尴尬"]');
+    } finally {
+      useCharacterStore.setState({ characters: previousCharacters });
+      useChatStore.setState({ chats: previousChats });
+      useMessageStore.setState({ messages: previousMessages });
+    }
+  });
+
   it.each([false, true])('checks an in-flight call draft against the current relationship (further change: %s)', async (changesAgain) => {
     const directChat = chat('direct');
     const actor = { ...character(), emotionalState: { ...DEFAULT_EMOTIONAL_STATE, excitement: 55 },

@@ -343,7 +343,7 @@ export async function runDirectUserReplyFlow(params: {
             '从角色可知的记忆、双方的真实关系和最新处境里选有实际影响的线索，一起决定台词和动作。不要为每一类线索硬加动作，也不要把过去的事情或未来的日程演成现在正在发生。',
             '来电者问你刚才说过什么时，先找可见聊天里相关的原话并按当时的处境回答。日程和背景可以补充说明，不能充作你刚才说过的内容。',
             ...(callSituation ? [`通话此刻的处境（以最新的有效记录为准）：${JSON.stringify(callSituation.scene)}`] : []),
-            ...(callSituation ? [`角色在通话中的表达习惯和当前行为倾向：${JSON.stringify(callSituation.expressionProfile)}。将这些倾向与本轮关系、情绪和处境一起考虑；它们不规定必须说的话或必须做的动作。`] : []),
+            ...(callSituation ? [`角色在通话中的表达习惯、行为倾向和当前情绪：${JSON.stringify(callSituation.expressionProfile)}。结合本轮关系与处境决定台词、声音和动作；这些线索不规定固定表现。`] : []),
             ...(callSituation?.callerRelationshipNote ? [`角色和这位来电者的具体相处记录：${JSON.stringify(callSituation.callerRelationshipNote)}。结合最新对话判断是否仍适用，尤其留意记录里已有的分享意愿。`] : []),
             ...(params.avatarSceneContext ? [params.avatarSceneContext] : []),
             '给对方看眼前的事物或聊你正在做什么时，先以最新有效的在场活动和之后由角色明确确认的进展为依据。来电者的提问或猜测不能改变角色自己所在的地点或正在做的事。画面可能比实际进展晚，素材目录也包含未使用的旧图。不要从图片标签、过往场景或现有画面推断角色现在做过什么或清点了多少。若想聊过去或之后的安排，清楚说出时间或地点的转换。',

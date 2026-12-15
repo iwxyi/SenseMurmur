@@ -197,6 +197,7 @@ export function buildAvatarCallSituation(params: {
     expressionHabits: describeHabits(character.coreProfile?.expressionHabits),
     learnedTendencies: formatLocalizedDriftSummary(character.personalityDrift || {}, 'zh', 2, 6) || undefined,
   };
+  const callExpression = { ...expressionProfile, currentAffect: currentAffect.length ? currentAffect : undefined };
   const reactionKeyForEmotionalState = (emotionalState: AICharacter['emotionalState']) => JSON.stringify([
     describeCallAffect(emotionalState), callerRelationshipStance, callerRelationshipNote, character.personality, expressionProfile, roleBackground, memoryEvidence,
   ]);
@@ -230,7 +231,7 @@ export function buildAvatarCallSituation(params: {
     dialogueKey: JSON.stringify(recentDialogue),
     reactionKey: reactionKeyForEmotionalState(character.emotionalState),
     reactionKeyForEmotionalState,
-    expressionProfile,
+    expressionProfile: callExpression,
     callerRelationshipNote,
     memoryEvidence,
     sceneMessages: messages,
@@ -250,9 +251,8 @@ export function buildAvatarCallSituation(params: {
     openingContext: () => ({
       character: {
         name: character.name, personality: character.personality,
-        ...expressionProfile,
+        ...callExpression,
         background: roleBackground || undefined,
-        currentAffect: currentAffect.length ? currentAffect : undefined,
       },
       callerRelationshipNote: callerRelationshipNote || undefined,
       continuity: buildCrossModeMemoryPrompt(scopedCharacter, chat, messages, characters),
