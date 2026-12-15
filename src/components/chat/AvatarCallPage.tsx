@@ -18,7 +18,7 @@ import type { PublicAiRequestError } from '../../services/aiClient';
 import { avatarCallBackgroundKey, avatarCallCamera, avatarCallPreview, avatarCallProfile, avatarCallVoiceGain, type AvatarCallPerformance, type AvatarCallReplyDelivery, type AvatarCallVisualEffect } from '../../services/avatarCall';
 import type { AvatarCallReaction, AvatarSceneAsset } from '../../services/avatarCallScene';
 import { captureAvatarScene, coverAvatarPoseRestoration, observeAvatarScenePlayback } from '../../services/avatarCallScenePlayback';
-import { AVATAR_CALL_OUTPUT_STOP_GRACE_MS, AVATAR_CALL_PLAYBACK_GRACE_MS, avatarCallAudioMissingOpening, avatarCallAudioNeedsReplay, avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout, type AvatarCallPlayoutSample } from '../../services/avatarCallPlayout';
+import { AVATAR_CALL_OUTPUT_STOP_GRACE_MS, AVATAR_CALL_PLAYBACK_GRACE_MS, avatarCallAudioNeedsReplay, avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout, type AvatarCallPlayoutSample } from '../../services/avatarCallPlayout';
 import { AVATAR_CALL_REPLY_VIDEO_WAIT_MS, observeAvatarCallVideoLag, observeAvatarCallVideoProgress } from '../../services/avatarCallVideoHealth';
 import type { Message } from '../../types/message';
 import type { GroupChat } from '../../types/chat';
@@ -1295,8 +1295,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         if (samples && audioEnabled.current && audibleTrack === audio.current) {
           const [atSpeechStart, afterReply] = samples;
           const beforeReply = audibleTrack === submittedAudioTrack ? audioBeforeReply : undefined;
-          if (avatarCallAudioNeedsReplay(atSpeechStart, afterReply, duration) ||
-            avatarCallAudioMissingOpening(beforeReply, atSpeechStart, duration)) {
+          if (avatarCallAudioNeedsReplay(atSpeechStart, afterReply, duration, beforeReply)) {
             await interruptReply('上一轮语音可能缺了一段。可以重试播放。');
             return;
           }

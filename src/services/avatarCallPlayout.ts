@@ -40,28 +40,31 @@ function counterDelta(before: number | undefined, after: number | undefined) {
   return after - before;
 }
 
-type AudioConcealmentStats = Pick<PlayoutStats, 'id' | 'silentConcealedSamples' | 'jitterBufferEmittedCount'>;
+type AudioConcealmentStats = Pick<PlayoutStats, 'id' | 'silentConcealedSamples' | 'jitterBufferEmittedCount'> & {
+  opusClockRate?: number;
+};
 
-export function avatarCallAudioMissingOpening(
-  beforeReply: AudioConcealmentStats | undefined,
-  atSpeechStart: (AudioConcealmentStats & { opusClockRate?: number }) | undefined,
+export function avatarCallAudioNeedsReplay(
+  atSpeechStart: AudioConcealmentStats | undefined,
+  afterReply: AudioConcealmentStats | undefined,
   durationMs: number,
+  beforeReply?: AudioConcealmentStats,
 ) {
-  if (!beforeReply || !atSpeechStart || beforeReply.id !== atSpeechStart.id) return false;
-  const { opusClockRate } = atSpeechStart;
-  const silent = counterDelta(beforeReply.silentConcealedSamples, atSpeechStart.silentConcealedSamples);
-  if (silent === undefined || !opusClockRate || opusClockRate <= 0 || !Number.isFinite(opusClockRate)) return false;
-  return silent * 1000 / opusClockRate >= Math.max(quietTailMs, durationMs * 0.2);
-}
+  if (!atSpeechStart) return false;
+  const end = afterReply?.id === atSpeechStart.id ? afterReply : undefined;
+  const during = counterDelta(atSpeechStart.silentConcealedSamples, end?.silentConcealedSamples);
+  const leading = beforeReply?.id === atSpeechStart.id
+    ? counterDelta(beforeReply.silentConcealedSamples, atSpeechStart.silentConcealedSamples)
+    : undefined;
+  const opusClockRate = atSpeechStart.opusClockRate ?? end?.opusClockRate;
+  // Contiguous samples on one receiver let us count loss on both sides of the first sound.
+  if (leading !== undefined && opusClockRate && opusClockRate > 0 && Number.isFinite(opusClockRate) &&
+    (leading + (during ?? 0)) * 1000 / opusClockRate >= Math.max(quietTailMs, durationMs * 0.2)) return true;
 
-export function avatarCallAudioNeedsReplay(before: AudioConcealmentStats | undefined, after: AudioConcealmentStats | undefined,
-  durationMs: number) {
-  if (!before || !after || before.id !== after.id) return false;
-  const silent = counterDelta(before.silentConcealedSamples, after.silentConcealedSamples);
-  const emitted = counterDelta(before.jitterBufferEmittedCount, after.jitterBufferEmittedCount);
-  if (!emitted || silent === undefined) return false;
+  const emitted = counterDelta(atSpeechStart.jitterBufferEmittedCount, end?.jitterBufferEmittedCount);
+  if (!emitted || during === undefined) return false;
   // Require a material gap in the reply. An ordinary pause has no concealment samples.
-  const share = silent / emitted;
+  const share = during / emitted;
   return share >= 0.2 && durationMs * share >= quietTailMs;
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { avatarCallAudioMissingOpening, avatarCallAudioNeedsReplay, avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout } from './avatarCallPlayout';
+import { avatarCallAudioNeedsReplay, avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout } from './avatarCallPlayout';
 
 describe('reply playback completion', () => {
   it('derives the sample duration without decoding the base64 upload again', () => {
@@ -60,11 +60,24 @@ describe('avatarCallPlayoutMetrics', () => {
     const atSpeechStart = { id: 'audio', opusClockRate: 48_000, silentConcealedSamples: 54_814, jitterBufferEmittedCount: 373_440 };
     const afterReply = { ...atSpeechStart, jitterBufferEmittedCount: 632_640 };
     expect(avatarCallAudioNeedsReplay(atSpeechStart, afterReply, 5_472)).toBe(false);
-    expect(avatarCallAudioMissingOpening(beforeReply, atSpeechStart, 5_472)).toBe(true);
-    expect(avatarCallAudioMissingOpening(beforeReply, { ...atSpeechStart, silentConcealedSamples: 0 }, 5_472)).toBe(false);
-    expect(avatarCallAudioMissingOpening(beforeReply, { ...atSpeechStart, opusClockRate: undefined }, 5_472)).toBe(false);
-    expect(avatarCallAudioMissingOpening(beforeReply, { ...atSpeechStart, id: 'other-audio' }, 5_472)).toBe(false);
-    expect(avatarCallAudioMissingOpening(beforeReply, { ...atSpeechStart, silentConcealedSamples: 35_999 }, 2_000)).toBe(false);
+    expect(avatarCallAudioNeedsReplay(atSpeechStart, afterReply, 5_472, beforeReply)).toBe(true);
+    expect(avatarCallAudioNeedsReplay(atSpeechStart, undefined, 5_472, beforeReply)).toBe(true);
+    expect(avatarCallAudioNeedsReplay({ ...atSpeechStart, silentConcealedSamples: 0 }, undefined, 5_472, beforeReply)).toBe(false);
+    expect(avatarCallAudioNeedsReplay({ ...atSpeechStart, opusClockRate: undefined }, undefined, 5_472, beforeReply)).toBe(false);
+    expect(avatarCallAudioNeedsReplay({ ...atSpeechStart, id: 'other-audio' }, undefined, 5_472, beforeReply)).toBe(false);
+    expect(avatarCallAudioNeedsReplay({ ...atSpeechStart, silentConcealedSamples: 35_999 }, undefined, 2_000, beforeReply)).toBe(false);
+  });
+
+  it('combines substantial loss before and during speech for the same receiver', () => {
+    const beforeReply = { id: 'audio', silentConcealedSamples: 3_000, jitterBufferEmittedCount: 300_000 };
+    const atSpeechStart = { id: 'audio', opusClockRate: 48_000, silentConcealedSamples: 32_000, jitterBufferEmittedCount: 345_000 };
+    const afterReply = { ...atSpeechStart, silentConcealedSamples: 59_000, jitterBufferEmittedCount: 580_000 };
+    expect(avatarCallAudioNeedsReplay(atSpeechStart, afterReply, 5_472)).toBe(false);
+    expect(avatarCallAudioNeedsReplay(atSpeechStart, undefined, 5_472, beforeReply)).toBe(false);
+    expect(avatarCallAudioNeedsReplay(atSpeechStart, afterReply, 5_472, beforeReply)).toBe(true);
+    expect(avatarCallAudioNeedsReplay(atSpeechStart, { ...afterReply, id: 'new-audio' }, 5_472, beforeReply)).toBe(false);
+    expect(avatarCallAudioNeedsReplay(atSpeechStart, afterReply, 5_472, { ...beforeReply, silentConcealedSamples: 40_000 })).toBe(false);
+    expect(avatarCallAudioNeedsReplay(atSpeechStart, { ...afterReply, silentConcealedSamples: 12_000 }, 5_472, beforeReply)).toBe(false);
   });
 
   it('reports buffers and decoded frames accumulated during this reply', () => {
