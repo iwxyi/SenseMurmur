@@ -957,23 +957,27 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       if (preparedAction && planned) {
         preparedAction.stillRelevant = () => (planned.actionStillRelevant ?? planned.stillRelevant)?.(ownSpeechClientKey) !== false;
       }
-      let replyBackgroundStillCurrent: (() => boolean) | undefined;
+      let replyVisualStillCurrent: (() => boolean) | undefined;
       if (!existingReply && !planned) {
         const { collectAvatarSceneAssets, selectAvatarCallReplyReference } = await import('../../services/avatarCallScene');
         const epoch = interactionEpoch.current;
-        const camera = avatarCallCamera(character, appliedReferences.current.appearance);
+        const observedReferences = { ...appliedReferences.current };
+        const camera = avatarCallCamera(character, observedReferences.appearance);
         const observedBackground = readPresentedBackground();
-        replyBackgroundStillCurrent = () => observedBackground?.key === readPresentedBackground()?.key;
+        replyVisualStillCurrent = () => observedBackground?.key === readPresentedBackground()?.key &&
+          observedReferences.appearance === appliedReferences.current.appearance &&
+          observedReferences.garment === appliedReferences.current.garment &&
+          observedReferences.object === appliedReferences.current.object;
         const context = [
           observedBackground?.description ? `播放画面已确认的背景：${observedBackground.description}`
             : '当前背景尚未从播放画面确认，取景候选和渲染服务回执不能证明画面里有什么。',
           '即使建议更换背景，回复时的动作仍应适合当前画面，避免操作尚未出现在画面中的物件。',
-          appliedReferences.current.appearance && camera ? `渲染服务最近确认的角色造型，作为当前取景资料：${camera}`
+          observedReferences.appearance && camera ? `渲染服务最近确认的角色造型，作为当前取景资料：${camera}`
             : `角色参考图取景资料只供判断画面可见范围：${camera || '未知'}`,
           '输出前按取景逐字复核动作，只写一次可见动作。只拍脸或取景未知时，限用脸部表情、头部小动作，或留空。把手抬到脸旁也属于手部动作。',
           recentAction.current ? `最近发给画面的动作提示（执行结果未确认，请避免重复）：${recentAction.current.text}` : '',
-          appliedReferences.current.garment?.description ? `渲染服务最近确认的服装参考：${appliedReferences.current.garment.description}` : '',
-          appliedReferences.current.object?.description ? `渲染服务最近确认的手持物参考：${appliedReferences.current.object.description}` : '',
+          observedReferences.garment?.description ? `渲染服务最近确认的服装参考：${observedReferences.garment.description}` : '',
+          observedReferences.object?.description ? `渲染服务最近确认的手持物参考：${observedReferences.object.description}` : '',
         ].filter(Boolean).join('\n');
         const result = await onSend(prompt.trim(), abort.signal, { id: active.id, startedAt }, context);
         abort.signal.throwIfAborted();
@@ -1057,7 +1061,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       };
       const pcmSource = planned?.pcm ?? (staleVoice ? undefined : existingReply?.pcm) ?? synthesize();
       const actionStillCurrent = () => readBranchName() === branchName && callVideoAvailable() &&
-        delivery?.stillCurrent() !== false && visualStillCurrent?.() !== false && replyBackgroundStillCurrent?.() !== false &&
+        delivery?.stillCurrent() !== false && visualStillCurrent?.() !== false && replyVisualStillCurrent?.() !== false &&
         planned?.actionStillRelevant?.(ownSpeechClientKey) !== false;
       const isRepeatingAction = () => {
         const lastAction = recentAction.current;
@@ -1134,7 +1138,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         (presentedSceneKey.current === actionBackgroundKey || appliedReferences.current.appearance?.key === actionBackgroundKey));
       const showReplyEffect = () => {
         if (effectShown || existingReply || !expression.visualEffect || abort.signal.aborted ||
-          session.current !== active || visualStillCurrent?.() === false || replyBackgroundStillCurrent?.() === false) return;
+          session.current !== active || visualStillCurrent?.() === false || replyVisualStillCurrent?.() === false) return;
         if (expression.actionRequiresScene && !actionReferenceReady()) return;
         effectShown = true;
         setVisualEffect(expression.visualEffect);
