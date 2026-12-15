@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { avatarCallAudioNeedsReplay, avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout } from './avatarCallPlayout';
+import { avatarCallAudioMissingOpening, avatarCallAudioNeedsReplay, avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout } from './avatarCallPlayout';
 
 describe('reply playback completion', () => {
   it('derives the sample duration without decoding the base64 upload again', () => {
@@ -53,6 +53,18 @@ describe('avatarCallPlayoutMetrics', () => {
     expect(avatarCallAudioNeedsReplay(start, { ...heavy, id: 'other-audio' }, 5_472)).toBe(false);
     expect(avatarCallAudioNeedsReplay(start, { ...heavy, silentConcealedSamples: 20 }, 5_472)).toBe(false);
     expect(avatarCallAudioNeedsReplay(start, { ...heavy, silentConcealedSamples: undefined }, 5_472)).toBe(false);
+  });
+
+  it('keeps a reply replayable when the silent concealment happens before the first sound', () => {
+    const beforeReply = { id: 'audio', silentConcealedSamples: 0, jitterBufferEmittedCount: 327_360 };
+    const atSpeechStart = { id: 'audio', opusClockRate: 48_000, silentConcealedSamples: 54_814, jitterBufferEmittedCount: 373_440 };
+    const afterReply = { ...atSpeechStart, jitterBufferEmittedCount: 632_640 };
+    expect(avatarCallAudioNeedsReplay(atSpeechStart, afterReply, 5_472)).toBe(false);
+    expect(avatarCallAudioMissingOpening(beforeReply, atSpeechStart, 5_472)).toBe(true);
+    expect(avatarCallAudioMissingOpening(beforeReply, { ...atSpeechStart, silentConcealedSamples: 0 }, 5_472)).toBe(false);
+    expect(avatarCallAudioMissingOpening(beforeReply, { ...atSpeechStart, opusClockRate: undefined }, 5_472)).toBe(false);
+    expect(avatarCallAudioMissingOpening(beforeReply, { ...atSpeechStart, id: 'other-audio' }, 5_472)).toBe(false);
+    expect(avatarCallAudioMissingOpening(beforeReply, { ...atSpeechStart, silentConcealedSamples: 35_999 }, 2_000)).toBe(false);
   });
 
   it('reports buffers and decoded frames accumulated during this reply', () => {

@@ -18,7 +18,7 @@ import type { PublicAiRequestError } from '../../services/aiClient';
 import { avatarCallBackgroundKey, avatarCallCamera, avatarCallPreview, avatarCallProfile, avatarCallVoiceGain, type AvatarCallPerformance, type AvatarCallReplyDelivery, type AvatarCallVisualEffect } from '../../services/avatarCall';
 import type { AvatarCallReaction, AvatarSceneAsset } from '../../services/avatarCallScene';
 import { captureAvatarScene, coverAvatarPoseRestoration, observeAvatarScenePlayback } from '../../services/avatarCallScenePlayback';
-import { AVATAR_CALL_OUTPUT_STOP_GRACE_MS, AVATAR_CALL_PLAYBACK_GRACE_MS, avatarCallAudioNeedsReplay, avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout, type AvatarCallPlayoutSample } from '../../services/avatarCallPlayout';
+import { AVATAR_CALL_OUTPUT_STOP_GRACE_MS, AVATAR_CALL_PLAYBACK_GRACE_MS, avatarCallAudioMissingOpening, avatarCallAudioNeedsReplay, avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout, type AvatarCallPlayoutSample } from '../../services/avatarCallPlayout';
 import { AVATAR_CALL_REPLY_VIDEO_WAIT_MS, observeAvatarCallVideoProgress } from '../../services/avatarCallVideoHealth';
 import type { Message } from '../../types/message';
 import type { GroupChat } from '../../types/chat';
@@ -138,7 +138,12 @@ async function inboundAvatarTrackStats(track: IRemoteTrack | undefined) {
   const receiver = track.getRTCRtpTransceiver()?.receiver;
   if (!receiver) return;
   const report = await receiver.getStats();
-  return [...report.values()].find((entry): entry is RTCInboundRtpStreamStats => entry.type === 'inbound-rtp' && entry.kind === track.trackMediaType);
+  const stats = [...report.values()].find((entry): entry is RTCInboundRtpStreamStats =>
+    entry.type === 'inbound-rtp' && entry.kind === track.trackMediaType);
+  if (!stats) return;
+  const codec: { mimeType: string; clockRate: number } | undefined = stats.codecId ? report.get(stats.codecId) : undefined;
+  const opusClockRate = codec?.mimeType.toLowerCase() === 'audio/opus' ? codec.clockRate : undefined;
+  return { ...stats, opusClockRate };
 }
 
 function callTransportAvailable(client: IAgoraRTCClient | null | undefined) {
@@ -1203,6 +1208,12 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         playbackSuppressed.current = false;
         playRemoteAudio();
       }
+      // Start sampling before the reply is sent so a missing opening can count as loss.
+      const submittedAudioTrack = audioEnabled.current ? audio.current : null;
+      let audioBeforeReply: Awaited<ReturnType<typeof readAudioConcealment>>;
+      if (submittedAudioTrack) {
+        void readAudioConcealment(submittedAudioTrack).then((stats) => { audioBeforeReply = stats; });
+      }
       const transport = await api.sendAvatarCallReply(
         active.id, response, pcm, abort.signal, action, collectPlayout || undefined, turnId, previousActionId,
       );
@@ -1239,9 +1250,14 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
           new Promise<undefined>((resolve) => window.setTimeout(resolve, 250)),
         ]);
         abort.signal.throwIfAborted();
-        if (samples && audioEnabled.current && audibleTrack === audio.current && avatarCallAudioNeedsReplay(...samples, duration)) {
-          await interruptReply('上一轮语音可能缺了一段。可以重试播放。');
-          return;
+        if (samples && audioEnabled.current && audibleTrack === audio.current) {
+          const [atSpeechStart, afterReply] = samples;
+          const beforeReply = audibleTrack === submittedAudioTrack ? audioBeforeReply : undefined;
+          if (avatarCallAudioNeedsReplay(atSpeechStart, afterReply, duration) ||
+            avatarCallAudioMissingOpening(beforeReply, atSpeechStart, duration)) {
+            await interruptReply('上一轮语音可能缺了一段。可以重试播放。');
+            return;
+          }
         }
       }
       if (audioEnabled.current) {

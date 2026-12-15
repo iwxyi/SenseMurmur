@@ -42,6 +42,18 @@ function counterDelta(before: number | undefined, after: number | undefined) {
 
 type AudioConcealmentStats = Pick<PlayoutStats, 'id' | 'silentConcealedSamples' | 'jitterBufferEmittedCount'>;
 
+export function avatarCallAudioMissingOpening(
+  beforeReply: AudioConcealmentStats | undefined,
+  atSpeechStart: (AudioConcealmentStats & { opusClockRate?: number }) | undefined,
+  durationMs: number,
+) {
+  if (!beforeReply || !atSpeechStart || beforeReply.id !== atSpeechStart.id) return false;
+  const { opusClockRate } = atSpeechStart;
+  const silent = counterDelta(beforeReply.silentConcealedSamples, atSpeechStart.silentConcealedSamples);
+  if (silent === undefined || !opusClockRate || opusClockRate <= 0 || !Number.isFinite(opusClockRate)) return false;
+  return silent * 1000 / opusClockRate >= Math.max(quietTailMs, durationMs * 0.2);
+}
+
 export function avatarCallAudioNeedsReplay(before: AudioConcealmentStats | undefined, after: AudioConcealmentStats | undefined,
   durationMs: number) {
   if (!before || !after || before.id !== after.id) return false;
