@@ -6,6 +6,26 @@ const sceneDifference = 18;
 const stableDifference = 8;
 const minVisibleComponent = 12;
 
+function sceneSampler(video: HTMLVideoElement) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = frameSize;
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  if (!context) return;
+  return () => {
+    context.drawImage(video, 0, 0, frameSize, frameSize);
+    return context.getImageData(0, 0, frameSize, frameSize).data;
+  };
+}
+
+export function captureAvatarScene(video: HTMLVideoElement) {
+  try {
+    const sample = sceneSampler(video)?.();
+    return sample && hasVisibleSceneSample(sample) ? sample : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function hasVisibleSceneSample(image: Uint8ClampedArray) {
   return image.some((value, index) => index % 4 !== 3 && value > minVisibleComponent);
 }
@@ -30,14 +50,9 @@ export function observeAvatarScenePlayback(video: HTMLVideoElement | null) {
   let sample: () => Uint8ClampedArray;
   let baseline: Uint8ClampedArray;
   try {
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = frameSize;
-    const context = canvas.getContext('2d', { willReadFrequently: true });
-    if (!context) return;
-    sample = () => {
-      context.drawImage(video, 0, 0, frameSize, frameSize);
-      return context.getImageData(0, 0, frameSize, frameSize).data;
-    };
+    const read = sceneSampler(video);
+    if (!read) return;
+    sample = read;
     baseline = sample();
     if (!hasVisibleSceneSample(baseline)) return;
   } catch {
@@ -85,4 +100,75 @@ export function observeAvatarScenePlayback(video: HTMLVideoElement | null) {
     signal.addEventListener('abort', abort, { once: true });
     check();
   });
+}
+
+export function coverAvatarPoseRestoration(video: HTMLVideoElement, host: HTMLElement, initial: Uint8ClampedArray) {
+  if (!video.videoWidth || document.hidden) return;
+  const sample = sceneSampler(video);
+  const canvas = document.createElement('canvas');
+  const scale = Math.min(1, 720 / Math.max(video.videoWidth, video.videoHeight));
+  canvas.width = Math.round(video.videoWidth * scale);
+  canvas.height = Math.round(video.videoHeight * scale);
+  const context = canvas.getContext('2d');
+  if (!sample || !context) return;
+  try {
+    const current = sample();
+    if (!hasVisibleSceneSample(current) || avatarSceneBorderDifferences(initial, current).filter((region) => region >= sceneDifference).length < 2) return;
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+  } catch {
+    return undefined;
+  }
+  Object.assign(canvas.style, { position: 'absolute', inset: '0', width: '100%', height: '100%',
+    objectFit: 'contain', pointerEvents: 'none', opacity: '0.999' });
+  canvas.setAttribute('aria-hidden', 'true');
+  host.append(canvas);
+  const stream = video.srcObject;
+  let confirmed = false;
+  let sawInitial = false;
+  let candidate: Uint8ClampedArray | undefined;
+  let lastFrame = -1;
+  let frameRequest: number | undefined;
+  let complete!: () => void;
+  const done = new Promise<void>((resolve) => { complete = resolve; });
+  const cancel = () => {
+    window.clearTimeout(deadline);
+    window.clearInterval(timer);
+    if (frameRequest !== undefined) video.cancelVideoFrameCallback(frameRequest);
+    canvas.remove();
+    complete();
+  };
+  const update = () => {
+    if (document.hidden || !video.isConnected || video.srcObject !== stream || !canvas.isConnected) return cancel();
+    try {
+      const current = sample();
+      if (!hasVisibleSceneSample(current)) return;
+      const differsFromInitial = avatarSceneBorderDifferences(initial, current).filter((region) => region >= sceneDifference).length >= 2;
+      if (!differsFromInitial) {
+        sawInitial = true;
+        candidate = undefined;
+      } else if (!sawInitial) {
+        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+      } else if (confirmed) {
+        if (candidate && avatarSceneBorderDifferences(candidate, current).filter((region) => region >= stableDifference).length < 2) return cancel();
+        candidate = current;
+      }
+    } catch {
+      cancel();
+    }
+  };
+  const onFrame = () => {
+    frameRequest = undefined;
+    update();
+    if (canvas.isConnected) frameRequest = video.requestVideoFrameCallback(onFrame);
+  };
+  const deadline = window.setTimeout(cancel, 9_000);
+  const useFrameCallback = typeof video.requestVideoFrameCallback === 'function';
+  const timer = useFrameCallback ? undefined : window.setInterval(() => {
+    const frame = video.currentTime;
+    if (frame === lastFrame) return;
+    lastFrame = frame;
+    update();
+  }, sampleIntervalMs);
+  if (useFrameCallback) frameRequest = video.requestVideoFrameCallback(onFrame);
+  return { done, cancel, confirm: () => { confirmed = true; } };
 }

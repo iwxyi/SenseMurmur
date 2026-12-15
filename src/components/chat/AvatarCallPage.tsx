@@ -17,7 +17,7 @@ import { api, ApiError } from '../../services/api';
 import type { PublicAiRequestError } from '../../services/aiClient';
 import { avatarCallBackgroundKey, avatarCallCamera, avatarCallPreview, avatarCallProfile, avatarCallVoiceGain, type AvatarCallPerformance, type AvatarCallReplyDelivery, type AvatarCallVisualEffect } from '../../services/avatarCall';
 import type { AvatarCallReaction, AvatarSceneAsset } from '../../services/avatarCallScene';
-import { observeAvatarScenePlayback } from '../../services/avatarCallScenePlayback';
+import { captureAvatarScene, coverAvatarPoseRestoration, observeAvatarScenePlayback } from '../../services/avatarCallScenePlayback';
 import { AVATAR_CALL_OUTPUT_STOP_GRACE_MS, AVATAR_CALL_PLAYBACK_GRACE_MS, avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout, type AvatarCallPlayoutSample } from '../../services/avatarCallPlayout';
 import { AVATAR_CALL_REPLY_VIDEO_WAIT_MS, observeAvatarCallVideoProgress } from '../../services/avatarCallVideoHealth';
 import type { Message } from '../../types/message';
@@ -257,6 +257,8 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
   const [replayableAudio, setReplayableAudio] = useState<ReplayableAudio | null>(null);
   const mounted = useRef(true);
   const videoHost = useRef<HTMLDivElement>(null);
+  const initialScene = useRef<{ video: HTMLVideoElement; stream: HTMLVideoElement['srcObject']; sample: Uint8ClampedArray } | null>(null);
+  const poseRestoration = useRef<{ session: Session; cancel: () => void } | null>(null);
   const firstFrameTimer = useRef<number | undefined>(undefined);
   const removeVideoListener = useRef<(() => void) | undefined>(undefined);
   const replyAudioProbe = useRef<number | undefined>(undefined);
@@ -292,7 +294,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
   const presentedSceneKey = useRef('');
   const readPresentedBackground = useCallback(() => {
     const key = presentedSceneKey.current;
-    return !changingBackground.current && key && key === shownSceneKey.current
+    return !changingBackground.current && !poseRestoration.current && key && key === shownSceneKey.current
       ? { key, description: shownScene.current }
       : undefined;
   }, []);
@@ -421,6 +423,9 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
   const closeTransport = useCallback(async () => {
     controller.current?.abort();
     sceneController.current?.abort();
+    poseRestoration.current?.cancel();
+    poseRestoration.current = null;
+    initialScene.current = null;
     saveReplayAudio(null);
     releasePreparedMicrophone();
     window.clearTimeout(firstFrameTimer.current);
@@ -516,7 +521,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     if (pendingBackground.current !== background) return;
     const active = session.current;
     const signal = sceneController.current?.signal;
-    if (!active || !signal || signal.aborted || !callVideoAvailable() ||
+    if (!active || !signal || signal.aborted || !callVideoAvailable() || poseRestoration.current ||
       controller.current || pendingInterrupt.current || unconfirmedStop.current || textSubmission.current ||
       phaseRef.current !== 'connected' || connectedAt.current == null) return;
     pendingBackground.current = null;
@@ -545,6 +550,10 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         return;
       }
       const video = videoHost.current?.querySelector('video') ?? null;
+      if (video && !background.kind && !initialScene.current && !shownSceneKey.current && !Object.keys(appliedReferences.current).length) {
+        const sample = captureAvatarScene(video);
+        if (sample) initialScene.current = { video, stream: video.srcObject, sample };
+      }
       const waitForPresentation = background.kind ? undefined : observeAvatarScenePlayback(video);
       const reference = background.kind ? { kind: background.kind, description: background.description } : undefined;
       try {
@@ -594,7 +603,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     const current = useChatStore.getState().getChat(chatId);
     return current?.messageBranchState?.activeBranchName ?? 'main';
   }, [chatId]);
-  const cancelCurrentAction = useCallback((active: Session, keepRecentAction = false) => {
+  const cancelCurrentAction = useCallback((active: Session, keepRecentAction = false, finishPose = false) => {
     const action = activeAction.current;
     if (!action || action.sessionId !== active.id) {
       return actionCancellation.current?.sessionId === active.id ? actionCancellation.current.actionId : undefined;
@@ -604,29 +613,60 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     if (!keepRecentAction && recentAction.current?.text === action.text) recentAction.current = null;
     const cancellation = { sessionId: active.id, actionId: action.id };
     actionCancellation.current = cancellation;
+    const host = videoHost.current;
+    const video = host?.querySelector('video');
+    const initial = initialScene.current;
+    let cover: ReturnType<typeof coverAvatarPoseRestoration>;
+    const sceneKey = shownSceneKey.current;
+    if (finishPose && video && !document.hidden && !changingBackground.current && !pendingBackground.current && !Object.keys(appliedReferences.current).length) {
+      if (host && initial?.video === video && initial.stream === video.srcObject && sceneKey && presentedSceneKey.current === sceneKey) {
+        cover = coverAvatarPoseRestoration(video, host, initial.sample);
+      }
+    } else {
+      finishPose = false;
+    }
+    finishPose = finishPose && (!sceneKey || Boolean(cover));
+    const restoration = finishPose ? { session: active, cancel: () => cover?.cancel() } : null;
+    if (restoration) poseRestoration.current = restoration;
     const sendCancellation = async (canRetry: boolean) => {
       if (session.current !== active || actionCancellation.current !== cancellation) return;
       try {
-        const { resetSent } = await api.cancelAvatarCallAction(active.id, action.id, AbortSignal.timeout(6_000));
+        const { resetSent, sceneRestored } = await api.cancelAvatarCallAction(active.id, action.id,
+          AbortSignal.timeout(finishPose ? 9_000 : 6_000), finishPose || undefined);
         if (actionCancellation.current === cancellation) actionCancellation.current = null;
         logDeveloperDiagnostic('avatar-call:action-reset', { sent: resetSent }, 'debug', 'avatar-call');
+        if (sceneRestored && cover) {
+          cover.confirm();
+          await cover.done;
+        } else if (sceneRestored === false && sceneKey && session.current === active && shownSceneKey.current === sceneKey) {
+          // A successful reset can clear the background even if its reapplication fails.
+          presentedSceneKey.current = '';
+          shownSceneKey.current = '';
+          if (sceneRequest.current?.key === sceneKey) sceneRequest.current = null;
+        }
       } catch (failure) {
         logDeveloperDiagnostic('avatar-call:action-interrupt-failed',
           { errorType: failure instanceof Error ? failure.name : 'unknown' }, 'debug', 'avatar-call');
         const transientFailure = (failure instanceof ApiError && (failure.status ?? 0) >= 500)
           || failure instanceof TypeError || (failure instanceof DOMException && failure.name === 'TimeoutError');
-        if (canRetry && transientFailure && navigator.onLine) {
+        if (canRetry && transientFailure && navigator.onLine && !finishPose) {
           await new Promise<void>((resolve) => window.setTimeout(resolve, 400));
           await sendCancellation(false);
         }
       }
     };
-    void sendCancellation(true);
+    void sendCancellation(true).finally(() => {
+      cover?.cancel();
+      if (restoration && poseRestoration.current === restoration) {
+        poseRestoration.current = null;
+        void showPendingBackground();
+      }
+    });
     return action.id;
-  }, []);
+  }, [showPendingBackground]);
 
   const sendQuietAction = useCallback(async (active: Session, text: string, signal: AbortSignal, trigger: string, stillRelevant: () => boolean) => {
-    if (signal.aborted || session.current !== active || !callVideoAvailable() || !stillRelevant()) return;
+    if (signal.aborted || session.current !== active || poseRestoration.current || !callVideoAvailable() || !stillRelevant()) return;
     const previousActionId = cancelCurrentAction(active, true);
     const action = { id: crypto.randomUUID(), sessionId: active.id, text, activityKey: activityKey.current, branchName: readBranchName(), stillRelevant };
     activeAction.current = action;
@@ -979,7 +1019,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       const waitForPresentation = async () => {
         const deadline = performance.now() + AVATAR_CALL_REPLY_VIDEO_WAIT_MS;
         while (session.current === active && !abort.signal.aborted && readBranchName() === branchName &&
-          (appearanceInFlight.current === active || !callVideoAvailable())) {
+          (appearanceInFlight.current === active || poseRestoration.current?.session === active || !callVideoAvailable())) {
           setReplyStage('waiting-video');
           if (performance.now() >= deadline) {
             throw new Error(persisted ? '画面暂未恢复。已保留回复，恢复后可重试播放。' : '画面暂未恢复，已取消这次主动发言。');
@@ -1158,7 +1198,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       }
       if (session.current === active && activeAction.current?.id === turnId) {
         if (playout === 'finished') {
-          cancelCurrentAction(active, true);
+          cancelCurrentAction(active, true, true);
         } else if (!audioEnabled.current) {
           // Local mute hides the audio tail even though the avatar is still rendering this reply.
           const expectedEnd = firstAudibleAt === undefined ? acknowledgedAt : firstAudibleAt + duration;
@@ -1649,6 +1689,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
             const track = user.videoTrack;
             pendingVideoPublisher = undefined;
             if (videoTrack.current === track) return;
+            poseRestoration.current?.cancel();
             removeVideoListener.current?.();
             videoTrack.current?.stop();
             videoTrack.current = track;
@@ -1735,6 +1776,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
           removeVideoListener.current = undefined;
           videoTrack.current?.stop();
           videoTrack.current = null;
+          poseRestoration.current?.cancel();
           videoPublisher = undefined;
           presentedSceneKey.current = '';
           shownSceneKey.current = '';

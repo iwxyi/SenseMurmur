@@ -1124,8 +1124,8 @@ class ApiClient {
     return this.request<{ success: true; actionSent?: boolean }>('POST', `/calls/sessions/${encodeURIComponent(id)}/action`, { action, actionId, previousActionId }, { signal });
   }
 
-  async cancelAvatarCallAction(id: string, actionId: string, signal: AbortSignal) {
-    return this.request<{ success: true; resetSent?: boolean }>('POST', `/calls/sessions/${encodeURIComponent(id)}/interrupt`, { actionId }, { signal });
+  async cancelAvatarCallAction(id: string, actionId: string, signal: AbortSignal, finishPose?: boolean) {
+    return this.request<{ success: true; resetSent?: boolean; sceneRestored?: boolean }>('POST', `/calls/sessions/${encodeURIComponent(id)}/interrupt`, { actionId, finishPose }, { signal });
   }
 
   async getAvatarCallSettlement(id: string, signal?: AbortSignal) {
