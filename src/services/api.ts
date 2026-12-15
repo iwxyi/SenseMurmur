@@ -1088,7 +1088,19 @@ class ApiClient {
   }
 
   async sendAvatarCallReply(id: string, text: string, pcm: string, signal: AbortSignal, action?: string, reportTiming?: boolean, turnId?: string, previousActionId?: string) {
-    return this.request<{ success: true; actionSent?: boolean; timing?: { audioDurationMs: number; sendDurationMs: number; maxFrameLagMs: number } }>(
+    return this.request<{
+      success: true;
+      actionSent?: boolean;
+      timing?: {
+        audioDurationMs: number;
+        sendDurationMs: number;
+        maxFrameLagMs: number;
+        maxFrameGapMs?: number;
+        maxFrameGapOffsetMs?: number;
+        maxSocketWriteMs?: number;
+        maxSocketWriteOffsetMs?: number;
+      };
+    }>(
       'POST', `/calls/sessions/${encodeURIComponent(id)}/reply`, { text, pcm, action, reportTiming, turnId, previousActionId }, { signal },
     );
   }
