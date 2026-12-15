@@ -10,12 +10,13 @@ export function observeAvatarCallVideoProgress(
 ) {
   let lastFrameAt = performance.now();
   let frameRequest: number | undefined;
-  let fallbackPosition: number | undefined;
+  let lastPolledPosition: number | undefined;
   let stalled = false;
+  const supportsFrameCallback = typeof video.requestVideoFrameCallback === 'function';
 
   const resetClock = () => {
     lastFrameAt = performance.now();
-    fallbackPosition = undefined;
+    lastPolledPosition = undefined;
   };
   const framePresented = () => {
     lastFrameAt = performance.now();
@@ -31,17 +32,18 @@ export function observeAvatarCallVideoProgress(
   };
   const check = () => {
     if (document.hidden) return;
-    if (typeof video.requestVideoFrameCallback === 'function') {
+    if (supportsFrameCallback) {
       frameRequest ??= video.requestVideoFrameCallback(() => {
         frameRequest = undefined;
         if (!document.hidden) framePresented();
       });
-    } else {
-      const quality = video.getVideoPlaybackQuality?.();
-      const position = quality?.totalVideoFrames ? quality.totalVideoFrames - quality.droppedVideoFrames : video.currentTime;
-      if (fallbackPosition !== undefined && position > fallbackPosition) framePresented();
-      fallbackPosition = position;
     }
+    // Compositing can keep advancing before the main thread receives the frame callback.
+    const quality = video.getVideoPlaybackQuality?.();
+    const position = quality ? quality.totalVideoFrames - quality.droppedVideoFrames
+      : supportsFrameCallback ? undefined : video.currentTime;
+    if (position !== undefined && lastPolledPosition !== undefined && position > lastPolledPosition) framePresented();
+    lastPolledPosition = position;
 
     const wait = performance.now() - lastFrameAt;
     if (wait >= stallTimeoutMs) {

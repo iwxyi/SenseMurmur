@@ -59,6 +59,40 @@ describe('avatar call video progress', () => {
     expect(cancelVideoFrameCallback).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the call connected when presentation counters advance without a frame callback', async () => {
+    let presented = 10;
+    const media = {
+      ...video,
+      getVideoPlaybackQuality: () => ({ totalVideoFrames: presented, droppedVideoFrames: 0 }),
+    } as HTMLVideoElement;
+    const stop = observeAvatarCallVideoProgress(media, onStallChange, onTimeout);
+    for (let index = 0; index < 7; index++) {
+      presented++;
+      await advance(3_000);
+    }
+    expect(onStallChange).not.toHaveBeenCalled();
+    expect(onTimeout).not.toHaveBeenCalled();
+    expect(requestVideoFrameCallback).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
+  it('reports a stalled picture when all new frames are dropped despite a progressing clock', async () => {
+    let dropped = 0;
+    const media = {
+      ...video,
+      currentTime: 0,
+      getVideoPlaybackQuality: () => ({ totalVideoFrames: dropped, droppedVideoFrames: dropped }),
+    } as HTMLVideoElement;
+    observeAvatarCallVideoProgress(media, onStallChange, onTimeout);
+    for (let index = 0; index < 6; index++) {
+      dropped++;
+      media.currentTime++;
+      await advance(3_000);
+    }
+    expect(onStallChange).toHaveBeenCalledExactlyOnceWith(true);
+    expect(onTimeout).toHaveBeenCalledTimes(1);
+  });
+
   it('prefers actual frame counters to a progressing timeline without a frame callback', async () => {
     const media = {
       currentTime: 0,
