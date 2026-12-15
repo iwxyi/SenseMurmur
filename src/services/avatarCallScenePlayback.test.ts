@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { observeAvatarScenePlayback } from './avatarCallScenePlayback';
+import { coverAvatarPoseRestoration, observeAvatarScenePlayback } from './avatarCallScenePlayback';
 
 function frame(left: number, middle: number, right: number) {
   return Uint8ClampedArray.from({ length: 20 * 20 * 4 }, (_, index) => {
@@ -14,12 +14,18 @@ function frame(left: number, middle: number, right: number) {
 function playbackFixture() {
   let pixels = frame(15, 15, 15);
   const context = { drawImage: vi.fn(), getImageData: vi.fn(() => ({ data: pixels })) };
-  vi.stubGlobal('document', { createElement: () => ({ getContext: () => context }) });
+  const createCanvas = () => ({
+    getContext: () => context, style: {}, setAttribute: vi.fn(), isConnected: false,
+    remove() { this.isConnected = false; },
+  });
+  vi.stubGlobal('document', { createElement: createCanvas });
   vi.stubGlobal('HTMLMediaElement', { HAVE_CURRENT_DATA: 2 });
   vi.stubGlobal('window', globalThis);
-  const video = { videoWidth: 640, isConnected: true, readyState: 4, currentTime: 1 } as HTMLVideoElement;
+  const video = { videoWidth: 640, videoHeight: 640, isConnected: true, readyState: 4, currentTime: 1 } as HTMLVideoElement;
+  const host = { append: vi.fn((canvas: ReturnType<typeof createCanvas>) => { canvas.isConnected = true; }) };
   return {
     observe: () => observeAvatarScenePlayback(video)!,
+    cover: () => coverAvatarPoseRestoration(video, host as unknown as HTMLElement, frame(15, 15, 15))!,
     render: (next: Uint8ClampedArray) => { pixels = next; video.currentTime += 0.15; },
     samples: context.getImageData,
   };
@@ -102,5 +108,46 @@ describe('avatar scene playback verification', () => {
     const timedOut = observe()(new AbortController().signal, () => true);
     await vi.advanceTimersByTimeAsync(8_000);
     await expect(timedOut).resolves.toBe(false);
+  });
+
+  it('releases a confirmed cover on advancing scene frames even if the initial background never appears', async () => {
+    const { cover, render } = playbackFixture();
+    render(frame(81, 31, 90));
+    const restoration = cover();
+    const released = vi.fn();
+    void restoration.done.then(released);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(released).not.toHaveBeenCalled();
+    restoration.confirm();
+    for (let i = 0; i < 8; i++) {
+      render(frame(81, 32 + i, 90));
+      await vi.advanceTimersByTimeAsync(150);
+    }
+    expect(released).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(400);
+    render(frame(81, 45, 90));
+    await vi.advanceTimersByTimeAsync(150);
+    expect(released).not.toHaveBeenCalled();
+    render(frame(82, 50, 89));
+    await vi.advanceTimersByTimeAsync(150);
+    expect(released).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a late initial background covered and waits for consecutive visible frames', async () => {
+    const { cover, render } = playbackFixture();
+    render(frame(81, 31, 90));
+    const restoration = cover();
+    const released = vi.fn();
+    void restoration.done.then(released);
+    restoration.confirm();
+    await vi.advanceTimersByTimeAsync(1_000);
+    for (const image of [frame(15, 15, 15), frame(80, 20, 90), frame(0, 0, 0), frame(81, 27, 91)]) {
+      render(image);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(released).not.toHaveBeenCalled();
+    }
+    render(frame(82, 32, 90));
+    await vi.advanceTimersByTimeAsync(150);
+    expect(released).toHaveBeenCalledOnce();
   });
 });

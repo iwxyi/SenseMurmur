@@ -5,6 +5,7 @@ const sceneWaitMs = 8_000;
 const sceneDifference = 18;
 const stableDifference = 8;
 const minVisibleComponent = 12;
+const restorePlayoutGraceMs = 1_500;
 
 function sceneSampler(video: HTMLVideoElement) {
   const canvas = document.createElement('canvas');
@@ -123,7 +124,7 @@ export function coverAvatarPoseRestoration(video: HTMLVideoElement, host: HTMLEl
   canvas.setAttribute('aria-hidden', 'true');
   host.append(canvas);
   const stream = video.srcObject;
-  let confirmed = false;
+  let confirmedAt: number | undefined;
   let sawInitial = false;
   let candidate: Uint8ClampedArray | undefined;
   let lastFrame = -1;
@@ -141,17 +142,22 @@ export function coverAvatarPoseRestoration(video: HTMLVideoElement, host: HTMLEl
     if (document.hidden || !video.isConnected || video.srcObject !== stream || !canvas.isConnected) return cancel();
     try {
       const current = sample();
-      if (!hasVisibleSceneSample(current)) return;
+      if (!hasVisibleSceneSample(current)) {
+        candidate = undefined;
+        return;
+      }
       const differsFromInitial = avatarSceneBorderDifferences(initial, current).filter((region) => region >= sceneDifference).length >= 2;
       if (!differsFromInitial) {
         sawInitial = true;
         candidate = undefined;
-      } else if (!sawInitial) {
-        context.drawImage(video, 0, 0, canvas.width, canvas.height);
-      } else if (confirmed) {
-        if (candidate && avatarSceneBorderDifferences(candidate, current).filter((region) => region >= stableDifference).length < 2) return cancel();
-        candidate = current;
+        return;
       }
+      if (!sawInitial) context.drawImage(video, 0, 0, canvas.width, canvas.height);
+      // A successful operation may skip the initial scene in the browser. Give
+      // queued RTC frames time to arrive before accepting the current scene.
+      if (confirmedAt === undefined || (!sawInitial && performance.now() - confirmedAt < restorePlayoutGraceMs)) return;
+      if (candidate && avatarSceneBorderDifferences(candidate, current).filter((region) => region >= stableDifference).length < 2) return cancel();
+      candidate = current;
     } catch {
       cancel();
     }
@@ -170,5 +176,5 @@ export function coverAvatarPoseRestoration(video: HTMLVideoElement, host: HTMLEl
     update();
   }, sampleIntervalMs);
   if (useFrameCallback) frameRequest = video.requestVideoFrameCallback(onFrame);
-  return { done, cancel, confirm: () => { confirmed = true; } };
+  return { done, cancel, confirm: () => { confirmedAt ??= performance.now(); } };
 }
