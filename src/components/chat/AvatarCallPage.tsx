@@ -628,11 +628,14 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     finishPose = finishPose && (!sceneKey || Boolean(cover));
     const restoration = finishPose ? { session: active, cancel: () => cover?.cancel() } : null;
     if (restoration) poseRestoration.current = restoration;
+    const callSignal = sceneController.current?.signal;
     const sendCancellation = async (canRetry: boolean) => {
-      if (session.current !== active || actionCancellation.current !== cancellation) return;
+      if (callSignal?.aborted || session.current !== active || actionCancellation.current !== cancellation) return;
       try {
+        const timeout = AbortSignal.timeout(finishPose ? 9_000 : 6_000);
         const { resetSent, sceneRestored } = await api.cancelAvatarCallAction(active.id, action.id,
-          AbortSignal.timeout(finishPose ? 9_000 : 6_000), finishPose || undefined);
+          callSignal ? AbortSignal.any([timeout, callSignal]) : timeout, finishPose || undefined);
+        if (callSignal?.aborted || session.current !== active) return;
         if (actionCancellation.current === cancellation) actionCancellation.current = null;
         logDeveloperDiagnostic('avatar-call:action-reset', { sent: resetSent }, 'debug', 'avatar-call');
         if (sceneRestored && cover) {
@@ -645,6 +648,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
           if (sceneRequest.current?.key === sceneKey) sceneRequest.current = null;
         }
       } catch (failure) {
+        if (callSignal?.aborted || session.current !== active) return;
         logDeveloperDiagnostic('avatar-call:action-interrupt-failed',
           { errorType: failure instanceof Error ? failure.name : 'unknown' }, 'debug', 'avatar-call');
         const transientFailure = (failure instanceof ApiError && (failure.status ?? 0) >= 500)
