@@ -11,6 +11,7 @@ export interface AvatarCallPlayoutSample {
 }
 
 const quietTailMs = 750;
+const minShortReplyLossMs = 200;
 export const AVATAR_CALL_PLAYBACK_GRACE_MS = 5_000;
 export const AVATAR_CALL_OUTPUT_STOP_GRACE_MS = 750;
 
@@ -40,7 +41,7 @@ function counterDelta(before: number | undefined, after: number | undefined) {
   return after - before;
 }
 
-type AudioConcealmentStats = Pick<PlayoutStats, 'id' | 'silentConcealedSamples' | 'jitterBufferEmittedCount'> & {
+type AudioConcealmentStats = Pick<PlayoutStats, 'id' | 'concealedSamples' | 'silentConcealedSamples' | 'jitterBufferEmittedCount'> & {
   opusClockRate?: number;
 };
 
@@ -51,21 +52,26 @@ export function avatarCallAudioNeedsReplay(
   beforeReply?: AudioConcealmentStats,
 ) {
   if (!atSpeechStart) return false;
+  // A missing half of a brief answer can be material before reaching the usual quiet-tail duration.
+  const minimumLossMs = Math.max(durationMs * 0.2, Math.min(quietTailMs, Math.max(minShortReplyLossMs, durationMs / 2)));
   const end = afterReply?.id === atSpeechStart.id ? afterReply : undefined;
+  const baseline = beforeReply?.id === atSpeechStart.id ? beforeReply : undefined;
   const during = counterDelta(atSpeechStart.silentConcealedSamples, end?.silentConcealedSamples);
-  const leading = beforeReply?.id === atSpeechStart.id
-    ? counterDelta(beforeReply.silentConcealedSamples, atSpeechStart.silentConcealedSamples)
-    : undefined;
+  const leading = counterDelta(baseline?.silentConcealedSamples, atSpeechStart.silentConcealedSamples);
   const opusClockRate = atSpeechStart.opusClockRate ?? end?.opusClockRate;
   // Contiguous samples on one receiver let us count loss on both sides of the first sound.
-  if (leading !== undefined && opusClockRate && opusClockRate > 0 && Number.isFinite(opusClockRate) &&
-    (leading + (during ?? 0)) * 1000 / opusClockRate >= Math.max(quietTailMs, durationMs * 0.2)) return true;
+  if (opusClockRate && opusClockRate > 0 && Number.isFinite(opusClockRate)) {
+    if (leading !== undefined && (leading + (during ?? 0)) * 1000 / opusClockRate >= minimumLossMs) return true;
+    // Opus can fill the lost opening with synthesized samples that are not counted as silent.
+    const concealedOpening = counterDelta(baseline?.concealedSamples, atSpeechStart.concealedSamples);
+    if (durationMs < quietTailMs * 2 && concealedOpening !== undefined &&
+      concealedOpening * 1000 / opusClockRate >= minimumLossMs) return true;
+  }
 
   const emitted = counterDelta(atSpeechStart.jitterBufferEmittedCount, end?.jitterBufferEmittedCount);
   if (!emitted || during === undefined) return false;
   // Require a material gap in the reply. An ordinary pause has no concealment samples.
-  const share = during / emitted;
-  return share >= 0.2 && durationMs * share >= quietTailMs;
+  return durationMs * (during / emitted) >= minimumLossMs;
 }
 
 function bufferMs(before: PlayoutStats | undefined, after: PlayoutStats | undefined,

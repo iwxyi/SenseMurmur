@@ -80,6 +80,27 @@ describe('avatarCallPlayoutMetrics', () => {
     expect(avatarCallAudioNeedsReplay(atSpeechStart, { ...afterReply, silentConcealedSamples: 12_000 }, 5_472, beforeReply)).toBe(false);
   });
 
+  it('retains replay when at least half of a short reply is concealed, with a floor for tiny gaps', () => {
+    const beforeReply = { id: 'audio', silentConcealedSamples: 0, jitterBufferEmittedCount: 0, opusClockRate: 48_000 };
+    const atSpeechStart = { ...beforeReply, silentConcealedSamples: 24_000, jitterBufferEmittedCount: 26_000 };
+    expect(avatarCallAudioNeedsReplay(atSpeechStart, undefined, 840, beforeReply)).toBe(true);
+    expect(avatarCallAudioNeedsReplay(atSpeechStart, undefined, 5_472, beforeReply)).toBe(false);
+    expect(avatarCallAudioNeedsReplay({ ...atSpeechStart, silentConcealedSamples: 7_200 }, undefined, 300, beforeReply)).toBe(false);
+
+    const afterSpeech = { ...beforeReply, silentConcealedSamples: 24_000, jitterBufferEmittedCount: 40_000 };
+    expect(avatarCallAudioNeedsReplay(beforeReply, afterSpeech, 840)).toBe(true);
+    expect(avatarCallAudioNeedsReplay(beforeReply, { ...afterSpeech, silentConcealedSamples: 16_000 }, 840)).toBe(false);
+  });
+
+  it('counts synthesized concealment before the first sound of an otherwise short reply', () => {
+    const beforeReply = { id: 'audio', concealedSamples: 4_795, silentConcealedSamples: 0, jitterBufferEmittedCount: 274_560 };
+    const atSpeechStart = { ...beforeReply, concealedSamples: 31_827, silentConcealedSamples: 5_886, opusClockRate: 48_000 };
+    expect(avatarCallAudioNeedsReplay(atSpeechStart, undefined, 840, beforeReply)).toBe(true);
+    expect(avatarCallAudioNeedsReplay(atSpeechStart, undefined, 5_472, beforeReply)).toBe(false);
+    expect(avatarCallAudioNeedsReplay(atSpeechStart, undefined, 840, { ...beforeReply, id: 'other' })).toBe(false);
+    expect(avatarCallAudioNeedsReplay(beforeReply, atSpeechStart, 840, beforeReply)).toBe(false);
+  });
+
   it('reports buffers and decoded frames accumulated during this reply', () => {
     expect(avatarCallPlayoutMetrics(before, {
       audio: { id: 'audio', jitterBufferDelay: 19, jitterBufferEmittedCount: 1_100, estimatedPlayoutTimestamp: 1_021 },
