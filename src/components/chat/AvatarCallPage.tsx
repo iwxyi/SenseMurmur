@@ -309,6 +309,9 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
   const shownScene = useRef('');
   const shownSceneKey = useRef('');
   const presentedSceneKey = useRef('');
+  const visualReferenceIsReady = useCallback((key?: string) => Boolean(key && (
+    presentedSceneKey.current === key || Object.values(appliedReferences.current).some((reference) => reference?.key === key)
+  )), []);
   const readPresentedBackground = useCallback(() => {
     const key = presentedSceneKey.current;
     return !changingBackground.current && !poseRestoration.current && key && key === shownSceneKey.current
@@ -759,9 +762,10 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       return;
     }
     if (controller.current || pendingInterrupt.current || userInputPending.current || now - lastVoiceSignal.current < 1_200) return;
-    if (action.appearanceKey) {
+    const requiredReference = action.appearanceKey ?? (action.reaction?.utterance ? undefined : action.backgroundKey);
+    if (requiredReference) {
       if (preparingOpeningReference.current || pendingBackground.current || changingBackground.current) return;
-      if (appliedReferences.current.appearance?.key !== action.appearanceKey) {
+      if (!visualReferenceIsReady(requiredReference)) {
         openingAction.current = undefined;
         return;
       }
@@ -779,7 +783,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     }
     if (action.reaction || preparingOpeningReference.current || pendingBackground.current || changingBackground.current) return;
     openingAction.current = undefined;
-    if (action.actionStillRelevant?.() === false || (action.backgroundKey && presentedSceneKey.current !== action.backgroundKey)) return;
+    if (action.actionStillRelevant?.() === false) return;
     if (action.effect) setVisualEffect(action.effect);
     if (!action.text) return;
     try {
@@ -787,7 +791,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     } catch (failure) {
       if (!signal.aborted) logDeveloperDiagnostic('avatar-call:opening-action-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
     }
-  }, [callVideoAvailable, sendQuietAction]);
+  }, [callVideoAvailable, sendQuietAction, visualReferenceIsReady]);
 
   useEffect(() => {
     if (phase === 'connected' && videoReady && !transportPaused) {
@@ -804,8 +808,8 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     const description = asset?.description ?? (kind ? undefined : plan.scene);
     const key = avatarCallBackgroundKey(plan, assets);
     if (!signal || signal.aborted || !key || stillRelevant?.() === false) return false;
-    if (kind && appliedReferences.current[kind]?.key === key) return kind === 'appearance';
-    if (key === shownSceneKey.current) return key === presentedSceneKey.current;
+    if (visualReferenceIsReady(key)) return true;
+    if (key === shownSceneKey.current) return false;
     if (key === sceneRequest.current?.key && epoch === sceneRequest.current.epoch &&
       sceneRequest.current.stillRelevant?.() !== false) return false;
     const request = { key, description, epoch, stillRelevant };
@@ -841,7 +845,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         if (!asset?.appearanceAssetId || epoch !== interactionEpoch.current) return false;
         pendingBackground.current = { ...request, kind, assetId: asset.appearanceAssetId, transitionAssetId };
         await showPendingBackground();
-        return isCurrent() && appliedReferences.current.appearance?.key === key;
+        return isCurrent() && visualReferenceIsReady(key);
       }
       const image = await prepareAvatarCallBackground({ chatId, plan, assets, signal, imageProfile, isCurrent });
       if (!isCurrent()) {
@@ -852,7 +856,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       pendingBackground.current = { ...request, image, kind };
       setSceneNotice('');
       await showPendingBackground();
-      return presentedSceneKey.current === key;
+      return isCurrent() && visualReferenceIsReady(key);
     } catch (failure) {
       if (!signal.aborted && sceneRequest.current === request) {
         const current = isCurrent();
@@ -868,7 +872,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     } finally {
       if (sceneRequest.current === request && !isCurrent()) sceneRequest.current = null;
     }
-  }, [allowSceneGeneration, character, chat, chatId, profiles, showPendingBackground]);
+  }, [allowSceneGeneration, character, chat, chatId, profiles, showPendingBackground, visualReferenceIsReady]);
 
   const selectedBranchName = chat.messageBranchState?.activeBranchName ?? 'main';
   const confirmReplyStopped = useCallback(async (active: Session) => {
@@ -1142,8 +1146,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       let lastAudibleAt: number | undefined;
       let outputStoppedAt: number | undefined;
       let effectShown = false;
-      const actionReferenceReady = () => Boolean(actionBackgroundKey &&
-        (presentedSceneKey.current === actionBackgroundKey || appliedReferences.current.appearance?.key === actionBackgroundKey));
+      const actionReferenceReady = () => visualReferenceIsReady(actionBackgroundKey);
       const showReplyEffect = () => {
         if (effectShown || existingReply || !expression.visualEffect || abort.signal.aborted ||
           session.current !== active || visualStillCurrent?.() === false || replyVisualStillCurrent?.() === false ||
@@ -1473,7 +1476,8 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     let referencePending = Boolean(pendingReference);
     const referenceReady = pendingReference?.then(() => { referencePending = false; });
     const reviewedActionStillRelevant: ReactionValidity = (ownSpeechClientKey) =>
-      !referencePending && referencesStillCurrent() && (actionStillRelevant ?? stillRelevant)?.(ownSpeechClientKey) !== false;
+      !referencePending && referencesStillCurrent() && (!reaction.actionRequiresScene || visualReferenceIsReady(backgroundKey)) &&
+      (actionStillRelevant ?? stillRelevant)?.(ownSpeechClientKey) !== false;
     try {
       const review = await reaction.reviewPerformance?.(signal, {
         background: readPresentedBackground()?.description,
@@ -1495,12 +1499,10 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       const pcmSource = synthesizeAvatarPcm(tts, character, response, language, signal, reaction);
       let voiceReady = false;
       const actionReady = () => valid() && reviewedActionStillRelevant() && !changingBackground.current && !pendingBackground.current &&
-        !poseRestoration.current && (!backgroundKey || presentedSceneKey.current === backgroundKey ||
-          appliedReferences.current.appearance?.key === backgroundKey);
+        !poseRestoration.current && (!backgroundKey || visualReferenceIsReady(backgroundKey));
       const prepareAction = () => {
         const lastAction = recentAction.current;
-        if (voiceReady || pendingReaction.current !== preparation || !approvedAction ||
-          (reaction.actionRequiresScene && !backgroundKey) || !actionReady() ||
+        if (voiceReady || pendingReaction.current !== preparation || !approvedAction || !actionReady() ||
           !audioEnabled.current || autoplayBlocked.current || !audio.current ||
           (lastAction?.text === approvedAction && Date.now() - lastAction.at < 5_000)) return;
         const id = crypto.randomUUID();
@@ -1655,8 +1657,9 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         } : stillRelevant;
         const prepareScene = () => prepareBackground(plan, followLocation ? undefined : epoch, assets, sceneStillRelevant);
         const appearance = plan.referenceKind === 'appearance';
-        let background = appearance ? prepareScene() : undefined;
-        if (appearance && (!(await background) || !quiet() || !stillRelevant())) return;
+        const reviewAfterReference = appearance || (plan.actionRequiresScene && !plan.utterance);
+        let background = reviewAfterReference ? prepareScene() : undefined;
+        if (background && (!(await background) || !quiet() || !stillRelevant())) return;
         const waitForScene = !appearance && (plan.actionRequiresScene || (isBackground && Boolean(plan.asset && assets[plan.asset - 1])));
         let approvedAction: string | undefined;
         let actionStillRelevant: ReactionValidity | undefined;
