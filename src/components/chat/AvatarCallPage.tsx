@@ -1840,9 +1840,11 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         if (media === 'audio') pendingAudioPublisher = user.uid;
         else pendingVideoPublisher = user.uid;
         const latest = () => publication === (media === 'audio' ? audioPublication : videoPublication);
+        let videoUnsubscribed = false;
         try {
           if (recovering) {
             await client.unsubscribe(user, 'video');
+            videoUnsubscribed = true;
             if (rtc.current !== client || !mounted.current || !latest()) return;
           }
           await client.subscribe(user, media);
@@ -1952,8 +1954,15 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         } catch {
           if (mounted.current && rtc.current === client && latest()) {
             if (recovering) {
-              removeVideoListener.current?.();
-              setError('数字人画面暂未恢复，仍可听当前回复。');
+              pendingVideoPublisher = undefined;
+              if (!videoUnsubscribed && videoPublisher === user.uid && user.videoTrack && user.videoTrack === videoTrack.current) {
+                // The old track is still attached. Keep its progress watcher and let it detect any subsequent freeze.
+                updateVideoStalled(false);
+                setError('数字人画面仍可能延迟，可以继续通话。');
+              } else {
+                removeVideoListener.current?.();
+                setError('数字人画面暂未恢复，仍可听当前回复。');
+              }
             } else setError(media === 'audio' ? '未能接通数字人音轨，可以继续看字幕。' : '数字人画面播放失败');
           }
         }
