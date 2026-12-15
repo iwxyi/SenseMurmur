@@ -480,17 +480,6 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     return () => window.clearTimeout(timer);
   }, [videoReady, visualEffect]);
 
-  useEffect(() => {
-    mounted.current = true;
-    const leavePage = () => { void closeTransport(); };
-    window.addEventListener('pagehide', leavePage);
-    return () => {
-      mounted.current = false;
-      window.removeEventListener('pagehide', leavePage);
-      leavePage();
-    };
-  }, [closeTransport]);
-
   const finish = useCallback(async (reason?: string) => {
     if (phaseRef.current !== 'connected' && phaseRef.current !== 'connecting') return;
     if (reason) setError(reason);
@@ -508,6 +497,21 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       setPendingSettlement(undefined);
     }
   }, [changePhase, closeTransport]);
+
+  useEffect(() => {
+    mounted.current = true;
+    const leavePage = (event: PageTransitionEvent) => {
+      // The browser may restore this component with its existing React state.
+      if (event.persisted) void finish();
+      else void closeTransport();
+    };
+    window.addEventListener('pagehide', leavePage);
+    return () => {
+      mounted.current = false;
+      window.removeEventListener('pagehide', leavePage);
+      void closeTransport();
+    };
+  }, [closeTransport, finish]);
 
   const showPendingBackground = useCallback(async (): Promise<void> => {
     const background = pendingBackground.current;
