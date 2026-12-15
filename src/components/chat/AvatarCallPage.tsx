@@ -311,7 +311,8 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
   }, []);
   const recentAction = useRef<{ text: string; at: number } | null>(null);
   const activeAction = useRef<{
-    id: string; sessionId: string; text: string; activityKey: string | null; branchName: string; stillRelevant?: () => boolean;
+    id: string; sessionId: string; text: string; activityKey: string | null; branchName: string;
+    stillRelevant?: () => boolean; submitted?: boolean;
   } | null>(null);
   const actionResetTimer = useRef<number | undefined>(undefined);
   const actionCancellation = useRef<{ sessionId: string; actionId: string } | null>(null);
@@ -676,14 +677,17 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
   const sendQuietAction = useCallback(async (active: Session, text: string, signal: AbortSignal, trigger: string, stillRelevant: () => boolean, id: string = crypto.randomUUID()) => {
     if (signal.aborted || session.current !== active || poseRestoration.current || !callVideoAvailable() || !stillRelevant()) return;
     const previousActionId = cancelCurrentAction(active, true);
-    const action = { id, sessionId: active.id, text, activityKey: activityKey.current, branchName: readBranchName(), stillRelevant };
+    const action: NonNullable<typeof activeAction.current> = {
+      id, sessionId: active.id, text, activityKey: activityKey.current, branchName: readBranchName(), stillRelevant,
+    };
     activeAction.current = action;
     const { actionSent } = await api.sendAvatarCallAction(active.id, text, signal, action.id, previousActionId);
     const cancellation = actionCancellation.current;
     if (cancellation?.sessionId === active.id && cancellation.actionId === previousActionId) actionCancellation.current = null;
     if (activeAction.current !== action || session.current !== active || signal.aborted) return;
-    if (actionSent === false) activeAction.current = null;
-    if (actionSent !== true) return;
+    if (actionSent === false && playbackRequest.current?.turnId !== action.id) activeAction.current = null;
+    if (actionSent !== true || action.submitted) return;
+    action.submitted = true;
     recentAction.current = { text, at: Date.now() };
     logDeveloperDiagnostic('avatar-call:action-submitted', { trigger }, 'debug', 'avatar-call');
   }, [callVideoAvailable, cancelCurrentAction, readBranchName]);
@@ -923,7 +927,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     }
     let response = existingReply?.text ?? (planned ? prompt : '');
     let persisted = !planned;
-    const turnId = preparedAction?.id ?? crypto.randomUUID();
+    const turnId = planned?.actionId ?? crypto.randomUUID();
     let earlyAction = Boolean(preparedAction);
     let replyAccepted = false;
     let takeReviewedAction: AvatarCallPerformance['takeReviewedAction'];
@@ -1053,7 +1057,8 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       };
       const pcmSource = planned?.pcm ?? (staleVoice ? undefined : existingReply?.pcm) ?? synthesize();
       const actionStillCurrent = () => readBranchName() === branchName && callVideoAvailable() &&
-        delivery?.stillCurrent() !== false && visualStillCurrent?.() !== false && replyBackgroundStillCurrent?.() !== false;
+        delivery?.stillCurrent() !== false && visualStillCurrent?.() !== false && replyBackgroundStillCurrent?.() !== false &&
+        planned?.actionStillRelevant?.(ownSpeechClientKey) !== false;
       const isRepeatingAction = () => {
         const lastAction = recentAction.current;
         return Boolean(lastAction && lastAction.text === expression.action && Date.now() - lastAction.at < 5_000);
@@ -1065,7 +1070,6 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(2_000)]);
         void sendQuietAction(active, expression.action, signal, 'user-reply', actionStillCurrent, turnId).catch((failure: unknown) => {
           if (session.current !== active || abort.signal.aborted) return;
-          if (activeAction.current?.id === turnId) cancelCurrentAction(active);
           logDeveloperDiagnostic('avatar-call:reply-action-send-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
         });
       }
@@ -1215,18 +1219,19 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       }, 100);
       const repeatingAction = isRepeatingAction();
       const awaitingScene = expression.actionRequiresScene && !actionReferenceReady();
-      const staleVisual = Boolean(expression.action &&
-        (visualStillCurrent?.() === false || replyBackgroundStillCurrent?.() === false));
+      const staleVisual = Boolean(expression.action && !actionStillCurrent());
       const approvedAction = takeReviewedAction?.() ?? true;
-      const action = earlyAction || existingReply || repeatingAction || awaitingScene || staleVisual || !approvedAction ? undefined : expression.action;
-      if (!earlyAction && expression.action && !action) {
+      const actionAlreadySubmitted = activeAction.current?.id === turnId && activeAction.current.submitted;
+      // The reply can carry the same action ID while the early request is still uncertain.
+      const action = actionAlreadySubmitted || existingReply || repeatingAction || awaitingScene || staleVisual || !approvedAction ? undefined : expression.action;
+      if (!actionAlreadySubmitted && expression.action && !action) {
         logDeveloperDiagnostic('avatar-call:action-skipped', {
           reason: existingReply ? 'replay' : staleVisual ? 'situation-changed' : repeatingAction ? 'repeated'
             : awaitingScene ? 'scene-unconfirmed' : 'action-review-incomplete',
         }, 'debug', 'avatar-call');
       }
       if (!audioEnabled.current || autoplayBlocked.current || !audio.current) setSubtitle(response);
-      if (action) activeAction.current = {
+      if (action && activeAction.current?.id !== turnId) activeAction.current = {
         id: turnId, sessionId: active.id, text: action, branchName,
         activityKey: planned ? activityKey.current : null,
         stillRelevant: planned ? () => (planned.actionStillRelevant ?? planned.stillRelevant)?.(ownSpeechClientKey) !== false : visualStillCurrent,
@@ -1259,10 +1264,13 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       if (transport.timing && !abort.signal.aborted && session.current === active) {
         logDeveloperDiagnostic('avatar-call:reply-send-timing', transport.timing, 'debug', 'avatar-call');
       }
-      if ((action || earlyAction) && activeAction.current?.id === turnId) {
+      const currentAction = activeAction.current;
+      if ((action || earlyAction) && currentAction?.id === turnId) {
         if (transport.actionSent === false) activeAction.current = null;
-        if (action && transport.actionSent === true) {
-          recentAction.current = { text: action, at: Date.now() };
+        if (transport.actionSent === true && !currentAction.submitted) {
+          currentAction.submitted = true;
+          const { text } = currentAction;
+          recentAction.current = { text, at: Date.now() };
           logDeveloperDiagnostic('avatar-call:action-submitted', { trigger: planned ? 'proactive-reply' : 'user-reply' }, 'debug', 'avatar-call');
         }
       }
@@ -1478,7 +1486,6 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         const actionSignal = AbortSignal.any([signal, AbortSignal.timeout(2_000)]);
         void sendQuietAction(active, approvedAction, actionSignal, 'proactive-reply', actionReady, id).catch((failure: unknown) => {
           if (session.current !== active || signal.aborted) return;
-          if (activeAction.current?.id === id) cancelCurrentAction(active);
           logDeveloperDiagnostic('avatar-call:proactive-action-send-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
         });
       };
