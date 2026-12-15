@@ -1730,43 +1730,55 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
             updateVideoStalled(false);
             watchForVideo();
             let stopWatching: (() => void) | undefined;
-            const showFrame = (video?: HTMLVideoElement) => {
+            let video: HTMLVideoElement | null = null;
+            let playerObserver: MutationObserver | undefined;
+            const showFrame = () => {
               if (rtc.current !== client || videoTrack.current !== track || !mounted.current) return;
-              window.clearTimeout(firstFrameTimer.current);
-              if (connectedAt.current == null) {
-                connectedAt.current = Date.now();
-                void api.keepAvatarCallAlive(active.id, true).catch((failure: unknown) => {
-                  logDeveloperDiagnostic('avatar-call:connected-heartbeat-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
-                });
-                void saveRecordStart.current({ id: active.id, startedAt: connectedAt.current }).catch((failure: unknown) => {
-                  logDeveloperDiagnostic('avatar-call:record-start-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
-                });
+              if (!currentVideoReady.current) {
+                window.clearTimeout(firstFrameTimer.current);
+                if (connectedAt.current == null) {
+                  connectedAt.current = Date.now();
+                  void api.keepAvatarCallAlive(active.id, true).catch((failure: unknown) => {
+                    logDeveloperDiagnostic('avatar-call:connected-heartbeat-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
+                  });
+                  void saveRecordStart.current({ id: active.id, startedAt: connectedAt.current }).catch((failure: unknown) => {
+                    logDeveloperDiagnostic('avatar-call:record-start-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
+                  });
+                }
+                updateVideoReady(true);
+                logDeveloperDiagnostic('avatar-call:video-ready', { elapsedMs: Math.round(performance.now() - startedAt) });
               }
-              updateVideoReady(true);
-              if (video) {
+              if (video && !stopWatching) {
                 stopWatching = observeAvatarCallVideoProgress(video, updateVideoStalled, () => {
                   if (rtc.current !== client || videoTrack.current !== track) return;
                   cancelRecording();
                   void finish('数字人画面长时间停止更新，已结束通话。系统会核对本次费用。');
                 });
               }
-              logDeveloperDiagnostic('avatar-call:video-ready', { elapsedMs: Math.round(performance.now() - startedAt) });
+            };
+            const onDecoded = () => { if (!video) showFrame(); };
+            const attachPlayer = () => {
+              video = host.querySelector('video');
+              if (!video) return false;
+              playerObserver?.disconnect();
+              if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) showFrame();
+              else video.addEventListener('loadeddata', showFrame, { once: true });
+              return true;
             };
             track.play(host, { fit: 'contain' });
-            const video = host.querySelector('video');
-            if (video) {
-              const ready = () => showFrame(video);
-              removeVideoListener.current = () => {
-                video.removeEventListener('loadeddata', ready);
-                stopWatching?.();
-              };
-              if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) ready();
-              else video.addEventListener('loadeddata', ready, { once: true });
-            } else {
-              const ready = () => showFrame();
-              track.on('first-frame-decoded', ready);
-              removeVideoListener.current = () => track.off('first-frame-decoded', ready);
+            const hasPlayer = attachPlayer();
+            if (!hasPlayer) {
+              // The track can decode before Agora has added the video element to the host.
+              track.on('first-frame-decoded', onDecoded);
+              playerObserver = new MutationObserver(attachPlayer);
+              playerObserver.observe(host, { childList: true, subtree: true });
             }
+            removeVideoListener.current = () => {
+              playerObserver?.disconnect();
+              if (!hasPlayer) track.off('first-frame-decoded', onDecoded);
+              video?.removeEventListener('loadeddata', showFrame);
+              stopWatching?.();
+            };
           }
           if (media === 'audio' && user.audioTrack) {
             pendingAudioPublisher = undefined;
