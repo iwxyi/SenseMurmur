@@ -1844,15 +1844,26 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         if (media === 'audio') pendingAudioPublisher = user.uid;
         else pendingVideoPublisher = user.uid;
         const latest = () => publication === (media === 'audio' ? audioPublication : videoPublication);
+        const stillCurrent = () => rtc.current === client && mounted.current && latest();
         let videoUnsubscribed = false;
         try {
           if (recovering) {
             await client.unsubscribe(user, 'video');
             videoUnsubscribed = true;
-            if (rtc.current !== client || !mounted.current || !latest()) return;
+            if (!stillCurrent()) return;
           }
-          await client.subscribe(user, media);
-          if (rtc.current !== client || !mounted.current || !latest()) return;
+          try {
+            await client.subscribe(user, media);
+          } catch (failure) {
+            const code = failure && typeof failure === 'object' && 'code' in failure ? failure.code : undefined;
+            if (!videoUnsubscribed || !stillCurrent() ||
+              (code !== 'OPERATION_ABORTED' && code !== 'UNEXPECTED_RESPONSE' && code !== 'NETWORK_TIMEOUT')) throw failure;
+            await new Promise<void>((resolve) => window.setTimeout(resolve, 500));
+            if (!stillCurrent()) return;
+            if (!user.hasVideo || client.connectionState !== 'CONNECTED') throw failure;
+            await client.subscribe(user, 'video');
+          }
+          if (!stillCurrent()) return;
           if (media === 'video' && videoHost.current && user.videoTrack) {
             const host = videoHost.current;
             const track = user.videoTrack;
