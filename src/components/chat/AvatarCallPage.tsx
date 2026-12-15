@@ -604,13 +604,24 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     if (!keepRecentAction && recentAction.current?.text === action.text) recentAction.current = null;
     const cancellation = { sessionId: active.id, actionId: action.id };
     actionCancellation.current = cancellation;
-    void api.cancelAvatarCallAction(active.id, action.id, AbortSignal.timeout(6_000)).then(({ resetSent }) => {
-      if (actionCancellation.current === cancellation) actionCancellation.current = null;
-      logDeveloperDiagnostic('avatar-call:action-reset', { sent: resetSent }, 'debug', 'avatar-call');
-    }).catch((failure) => {
-      logDeveloperDiagnostic('avatar-call:action-interrupt-failed',
-        { errorType: failure instanceof Error ? failure.name : 'unknown' }, 'debug', 'avatar-call');
-    });
+    const sendCancellation = async (canRetry: boolean) => {
+      if (session.current !== active || actionCancellation.current !== cancellation) return;
+      try {
+        const { resetSent } = await api.cancelAvatarCallAction(active.id, action.id, AbortSignal.timeout(6_000));
+        if (actionCancellation.current === cancellation) actionCancellation.current = null;
+        logDeveloperDiagnostic('avatar-call:action-reset', { sent: resetSent }, 'debug', 'avatar-call');
+      } catch (failure) {
+        logDeveloperDiagnostic('avatar-call:action-interrupt-failed',
+          { errorType: failure instanceof Error ? failure.name : 'unknown' }, 'debug', 'avatar-call');
+        const transientFailure = (failure instanceof ApiError && (failure.status ?? 0) >= 500)
+          || failure instanceof TypeError || (failure instanceof DOMException && failure.name === 'TimeoutError');
+        if (canRetry && transientFailure && navigator.onLine) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 400));
+          await sendCancellation(false);
+        }
+      }
+    };
+    void sendCancellation(true);
     return action.id;
   }, []);
 
