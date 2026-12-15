@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useState, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
+import { Activity, lazy, Suspense, useEffect, useLayoutEffect, useState, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
 import { Box, IconButton, Button, Typography, Switch, Stack, TextField, Chip, Alert, Dialog, DialogTitle, DialogContent, DialogActions, Slider, FormControl, InputLabel, Select, MenuItem, Divider, FormControlLabel, Checkbox, CircularProgress, Tooltip, Collapse } from '@mui/material';
 import { allowsAssistantSkill, assistantBuiltinCommands, assistantSkillPermissions, isAssistantSkillActive, isAssistantSkillsEnabled, listAssistantSkills, requiredWorkspaceMutationPermissions, skillLibraryEvent } from '../services/assistantSkills';
 import { useAssistantPermissionRequests } from '../services/assistantPermissionRequest';
@@ -4789,7 +4789,8 @@ export default function ChatDetailPage() {
         overflow: 'hidden',
       }}
     >
-      <Box data-chat-flight-surface sx={{
+      {/* Let the existing Live2D instance pause and resume without remounting. */}
+      <Activity mode={callRequested && callCharacter && !callDisabledReason && !live2dModelUrl ? 'hidden' : 'visible'}><Box data-chat-flight-surface sx={{
         '--chat-send-primary': (theme) => theme.palette.primary.main,
         '--chat-send-paper': (theme) => theme.palette.background.paper,
         flex: 1,
@@ -5414,7 +5415,7 @@ export default function ChatDetailPage() {
             }}
           />
         </Box>}
-      </Box>
+      </Box></Activity>
 
       {callCharacter && callRequested ? (
         callDisabledReason ? (
