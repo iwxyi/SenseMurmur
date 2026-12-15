@@ -1335,8 +1335,11 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         const isBackground = !plan.referenceKind || plan.referenceKind === 'background';
         const followLocation = !pauseDue && isBackground &&
           Boolean(situation.scene.latestRecordedActivity?.location || situation.scene.currentPresence.location);
-        const sceneStillRelevant = followLocation ? () =>
-          readBranchName() === branch && readSituation().sceneKey === situation.sceneKey : stillRelevant;
+        const sceneStillRelevant = followLocation ? () => {
+          const current = readSituation();
+          return readBranchName() === branch && current.sceneKey === situation.sceneKey &&
+            current.callerRelationshipNote === situation.callerRelationshipNote;
+        } : stillRelevant;
         const prepareScene = () => prepareBackground(plan, followLocation ? undefined : epoch, assets, sceneStillRelevant);
         const waitForScene = plan.actionRequiresScene || (isBackground && Boolean(plan.asset && assets[plan.asset - 1]));
         let background: Promise<boolean> | undefined;
@@ -1510,6 +1513,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
             ? () => {
               const current = readSituation();
               return branchRef() === branch && current.sceneKey === situation.sceneKey &&
+                current.callerRelationshipNote === situation.callerRelationshipNote &&
                 JSON.stringify(collectOpeningAssets(current)) === assetsKey;
             }
             : stillRelevant);

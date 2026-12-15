@@ -27,7 +27,10 @@ const imageProfile = {
 
 describe('avatar call reactions', () => {
   it('selects a reference only for the authored intent without trusting draft asset or transition numbers', async () => {
-    const character = createTestCharacter();
+    const note = '这身礼服要等对方到场再展示，通话里先保留一点惊喜。';
+    const character = createTestCharacter({ relationships: [{
+      characterId: 'user', warmth: 70, competence: 40, trust: 80, threat: 0, note,
+    }] });
     const chat = createTestChat({ type: 'direct', memberIds: [character.id] });
     const situation = buildAvatarCallSituation({ chat, character, characters: [character], messages: [], knownConversations: [] });
     const assets = [
@@ -43,6 +46,7 @@ describe('avatar call reactions', () => {
       referenceKind: 'appearance', scene: '深蓝礼服与片头', asset: 1, transition: 2,
     });
     expect(JSON.parse(vi.mocked(generateJsonWithAdapter).mock.lastCall![0].messages[0].content)).toMatchObject({
+      callerRelationshipNote: note,
       callerLine: options.callerLine, reference: { kind: 'appearance', description: '深蓝礼服与片头' },
       images: [{ imageNumber: 1, description: '深蓝礼服形象' }], clips: [{ clipNumber: 2, description: '深蓝礼服片头' }],
     });
@@ -456,7 +460,10 @@ describe('avatar call reactions', () => {
   });
 
   it('separately checks the current situation before applying a clothing reference', async () => {
-    const character = createTestCharacter();
+    const note = '要等对方到场再展示青蓝色夹克。';
+    const character = createTestCharacter({ relationships: [{
+      characterId: 'user', warmth: 70, competence: 40, trust: 80, threat: 0, note,
+    }] });
     const chat = createTestChat({ type: 'direct', memberIds: [character.id] });
     const situation = buildAvatarCallSituation({ chat, character, characters: [character], messages: [], knownConversations: [] });
     const options = { situation, kind: 'garment' as const, description: '青蓝色夹克', profile: { ...imageProfile, type: 'text' as const }, signal: new AbortController().signal };
@@ -465,7 +472,7 @@ describe('avatar call reactions', () => {
     await expect(reviewAvatarCallReference(options)).resolves.toEqual({ apply: true, applyTransition: false });
     const request = vi.mocked(generateJsonWithAdapter).mock.lastCall?.[0];
     expect(JSON.parse(request!.messages[0].content)).toMatchObject({
-      recentDialogue: [], candidate: { kind: 'garment', description: '青蓝色夹克' },
+      recentDialogue: [], callerRelationshipNote: note, candidate: { kind: 'garment', description: '青蓝色夹克' },
     });
     vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce('{"apply":true,"applyTransition":true}');
     await expect(reviewAvatarCallReference({ ...options, kind: 'appearance', transition: '舱口短片' }))

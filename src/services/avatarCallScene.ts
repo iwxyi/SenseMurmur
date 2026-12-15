@@ -524,6 +524,8 @@ export function describeAvatarSceneAssets(assets: AvatarSceneAsset[]) {
   })));
 }
 
+const avatarCallVisualSharingPrompt = '判断来电者此刻是否适合看到画面里的具体细节。callerRelationshipNote 若明确暂缓展示某物、某处或某个片段，已有素材或来电者提出想看都不能替角色确认同意。只有最近可见的交流中角色明确改变了这项决定，才按新的决定展示。只限制相关细节，允许合适的普通背景、表情和其他素材。';
+
 export async function selectAvatarCallReplyReference(options: {
   profile: AIModelProfile;
   situation: ReturnType<typeof buildAvatarCallSituation>;
@@ -541,18 +543,19 @@ export async function selectAvatarCallReplyReference(options: {
   const clips = kind === 'appearance' ? assets.flatMap(({ description, transitionAssetId }, index) =>
     transitionAssetId ? [{ clipNumber: index + 1, description }] : []) : [];
   if (!intent.scene || (!images.length && !canGenerate)) return;
-  const { continuity, recentDialogue } = situation.openingContext();
+  const { continuity, recentDialogue, callerRelationshipNote } = situation.openingContext();
   const result: unknown = JSON.parse(await generateJsonWithAdapter({
     profile: options.profile,
     systemPrompt: [
       '给一轮已经准备好台词的视频通话选择渲染素材。只处理指定的画面意图和类型，禁止输出台词或编排新的动作。',
       currentCallActivityPrompt,
+      avatarCallVisualSharingPrompt,
       '先用当前有效活动、共享约定或来电者这轮实际说的话，独立判断这个画面变化现在是否适合。意图和图片描述只是建议，不能证明角色已经在场、穿了某件衣服、拿到了某个道具或已经完成了某项活动。缺少明确的在场依据或当轮约定用 apply:false。若来电者明确希望现在展示已就绪的效果，可以采用合适素材。',
       '从 images 选吻合的 imageNumber。相近但实际地点、道具或服装不同的图不能代替。appearance 的 images 已经限定为本角色可切换的完整形象图。只有双方明确约定本次还要放片头时，再从 clips 选对应的 clipNumber。两项有不同用途，片头不能作为形象图。没有匹配图片时，只有允许生成且有当前场景依据的 background 可以 apply:true 并留空 imageNumber。',
       '只返回 JSON {"apply":false,"imageNumber":null,"clipNumber":null}。',
     ].join('\n'),
     messages: [{ role: 'user', content: JSON.stringify({
-      scene: situation.scene, continuity, recentDialogue, callerLine: options.callerLine,
+      scene: situation.scene, continuity, recentDialogue, callerRelationshipNote, callerLine: options.callerLine,
       reference: { kind, description: intent.scene, canGenerate }, images, clips,
     }) }],
     signal: options.signal,
@@ -574,19 +577,20 @@ export async function reviewAvatarCallReference(options: {
   transition?: string;
   signal: AbortSignal;
 }) {
-  const { continuity, recentDialogue } = options.situation.openingContext();
+  const { continuity, recentDialogue, callerRelationshipNote } = options.situation.openingContext();
   const result: unknown = JSON.parse(await generateJsonWithAdapter({
     profile: options.profile,
     systemPrompt: [
       '审核视频通话的画面操作。先从当前活动、可见对话和共同约定找出与这通电话有关的最新依据，再独立判断形象操作及可选短片。',
       currentCallActivityPrompt,
+      avatarCallVisualSharingPrompt,
       '具体物品被收起、放在别处、计划以后使用、已拒绝、不可用，或者当前活动并未涉及该物品时，拒绝请求。参考图描述只说明它画了什么，不证明物品此刻在场。描述的建议不能充当依据。用最新记录处理冲突。',
       'appearance 用于角色本人有明确理由改变整个镜头形象的情况。当前活动表明已就绪或正在兑现本次完整展示的约定，且图片相符，便支持切换到该机位。角色已经穿好衣服也可切换机位。仅需轻微动作、换衣或手持物的情况不适用。',
       '短片可以是用户与角色为本次通话明确约定的短暂片头。它的题材可以和后续机位不同。短片已就绪，且当前约定要播放这段后再换形象时，应同时通过。当前约定跳过、延期或没有足够联系时，只省略短片。',
       '返回 JSON，reason 为简短依据，apply 为形象操作布尔值，applyTransition 为短片布尔值。短片判断还要求提供了短片且形象通过。',
     ].join('\n'),
     messages: [{ role: 'user', content: JSON.stringify({
-      scene: options.situation.scene, continuity, recentDialogue,
+      scene: options.situation.scene, continuity, recentDialogue, callerRelationshipNote,
       candidate: { kind: options.kind, description: options.description, transition: options.transition },
     }) }],
     signal: options.signal,
@@ -615,6 +619,7 @@ export async function planAvatarScene(options: {
       '你决定生息角色此刻在视频通话里怎么表现。一起考虑角色的性格、当下情绪、彼此的关系、共同记忆、正在做的事和最新对话。',
       '角色的表达习惯和近期形成的倾向可以影响怎样接起电话和怎样接话。这些是熟悉的表达方式，是否开口、是否做动作仍由这一刻的处境决定。',
       avatarCallSpeakingBoundaryPrompt,
+      avatarCallVisualSharingPrompt,
       '来电者只提供语音或文字。没有对方摄像头画面，不说看到了对方、对方的画面或表情。',
       '用当前地点和正在进行的活动选择画面。比较在场记录、进行中活动和对话的时间。新记录明确变更了地点时，按新地点选图。地点没有变就保留画面。回忆、猜测和将来日程不能当成现状。',
       '接通时 shownBackground 为空表示还没布置背景。若已经确认角色所在地点，并且 assets 有与这个地点吻合的环境图，选择对应 asset 和 referenceKind: background，建立首个通话场景。已显示的背景与当前地点一致时保持画面。',
