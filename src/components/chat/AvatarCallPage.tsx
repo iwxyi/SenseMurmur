@@ -319,7 +319,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     effect?: AvatarCallVisualEffect; appearanceKey?: string; stillRelevant: ReactionValidity }>(undefined);
   const playReaction = useRef<(reaction: AvatarCallReaction, backgroundKey?: string, stillRelevant?: ReactionValidity,
     actionStillRelevant?: ReactionValidity) => Promise<{ action?: string } | undefined>>(undefined);
-  const pendingReaction = useRef(false);
+  const pendingReaction = useRef<AbortController | null>(null);
   const speechSequence = useRef(0);
   const userInputPending = useRef(false);
   const preparingOpeningReference = useRef(false);
@@ -1422,14 +1422,17 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     if (interruptedPlayback) void interruptReply(audioTrackInterruptedNotice);
   };
   playReaction.current = async (reaction, backgroundKey, stillRelevant, actionStillRelevant) => {
-    const signal = sceneController.current?.signal;
+    const sceneSignal = sceneController.current?.signal;
+    if (!sceneSignal || pendingReaction.current) return;
+    const preparation = new AbortController();
+    const signal = AbortSignal.any([sceneSignal, preparation.signal]);
     const epoch = interactionEpoch.current;
     const voiceAt = lastVoiceSignal.current;
     const valid = () => !signal?.aborted && !controller.current && !pendingInterrupt.current && !userInputPending.current &&
       phaseRef.current === 'connected' && callVideoAvailable() && voiceAt === lastVoiceSignal.current &&
       epoch === interactionEpoch.current && stillRelevant?.() !== false;
-    if (!signal || pendingReaction.current || !valid()) return;
-    pendingReaction.current = true;
+    if (!valid()) return;
+    pendingReaction.current = preparation;
     let approvedAction: string | undefined;
     try {
       const review = await reaction.reviewPerformance?.(signal, {
@@ -1453,7 +1456,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       if (!signal.aborted) logDeveloperDiagnostic('avatar-call:character-speech-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
       return valid() ? { action: approvedAction } : undefined;
     } finally {
-      pendingReaction.current = false;
+      if (pendingReaction.current === preparation) pendingReaction.current = null;
     }
   };
 
@@ -1463,6 +1466,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     getBaseText: () => '',
     onTranscript: setLiveTranscript,
     onUtteranceStart: () => {
+      pendingReaction.current?.abort();
       if (session.current) cancelCurrentAction(session.current);
     },
     onLevel: (level) => {
@@ -2050,6 +2054,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     const branch = readBranchName();
     const previousReply = replySettled.current;
     textSubmission.current = true;
+    pendingReaction.current?.abort();
     setSendingText(true);
     cancelRecording();
     setLiveTranscript('');
@@ -2251,6 +2256,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
                 <IconButton aria-label={showTextInput ? '收起文字输入' : '展开文字输入'} aria-expanded={showTextInput}
                   disabled={!stt} onClick={() => {
                     if (!textInputOpen) {
+                      pendingReaction.current?.abort();
                       releasePreparedMicrophone();
                       cancelRecording();
                       setLiveTranscript('');
