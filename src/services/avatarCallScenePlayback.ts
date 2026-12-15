@@ -4,6 +4,11 @@ const sampleIntervalMs = 150;
 const sceneWaitMs = 8_000;
 const sceneDifference = 18;
 const stableDifference = 8;
+const minVisibleComponent = 12;
+
+function hasVisibleSceneSample(image: Uint8ClampedArray) {
+  return image.some((value, index) => index % 4 !== 3 && value > minVisibleComponent);
+}
 
 function avatarSceneBorderDifferences(previous: Uint8ClampedArray, current: Uint8ClampedArray) {
   const sums = [0, 0, 0, 0];
@@ -34,6 +39,7 @@ export function observeAvatarScenePlayback(video: HTMLVideoElement | null) {
       return context.getImageData(0, 0, frameSize, frameSize).data;
     };
     baseline = sample();
+    if (!hasVisibleSceneSample(baseline)) return;
   } catch {
     // Some embedded browsers disallow sampling the RTC stream into a canvas.
     return;
@@ -59,6 +65,10 @@ export function observeAvatarScenePlayback(video: HTMLVideoElement | null) {
         if (frame === lastFrame) return;
         lastFrame = frame;
         const image = sample();
+        if (!hasVisibleSceneSample(image)) {
+          candidate = undefined;
+          return;
+        }
         const [topLeft, topRight, bottomLeft, bottomRight] = avatarSceneBorderDifferences(baseline, image);
         if (Math.max(topLeft, bottomLeft) < sceneDifference || Math.max(topRight, bottomRight) < sceneDifference) {
           candidate = undefined;

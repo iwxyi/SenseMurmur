@@ -69,6 +69,30 @@ describe('avatar scene playback verification', () => {
     expect(samples).toHaveBeenCalledTimes(count);
   });
 
+  it('does not confirm a scene change on consecutive blank transition frames', async () => {
+    const { observe, render } = playbackFixture();
+    render(frame(60, 80, 65));
+    const confirmed = vi.fn();
+    const pending = observe()(new AbortController().signal, () => true).then(confirmed);
+    for (const shade of [0, 4, 10]) {
+      render(frame(shade, shade, shade));
+      await vi.advanceTimersByTimeAsync(150);
+    }
+    expect(confirmed).not.toHaveBeenCalled();
+    render(frame(7, 90, 8)); // A dark environment can still show the character.
+    await vi.advanceTimersByTimeAsync(150);
+    render(frame(8, 94, 9));
+    await vi.advanceTimersByTimeAsync(150);
+    await pending;
+    expect(confirmed).toHaveBeenCalledWith(true);
+  });
+
+  it('does not use a blank frame as the scene before a transition', () => {
+    const { observe, render } = playbackFixture();
+    render(frame(0, 0, 0));
+    expect(observe()).toBeUndefined();
+  });
+
   it('resolves on hangup or on timeout when there is no change in the displayed background', async () => {
     const { observe } = playbackFixture();
     const abort = new AbortController();
