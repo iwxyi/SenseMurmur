@@ -36,6 +36,7 @@ const audioTrackInterruptedNotice = '这一轮播放时音轨中断。声音恢�
 const audioOutputStoppedNotice = '数字人声音播放已中断。可以重试播放上一轮回复。';
 const networkInterruptedNotice = '网络中断，上一轮语音可能没有播完。连接恢复后可以重试播放。';
 const idlePoseResetDelayMs = 1_200;
+const openingActionSceneWaitMs = 1_600;
 type AudioSource = 'mic' | 'avatar';
 // A confirmed location can outlive a reply. Its relevance is checked against the branch and scene.
 type SceneRequest = { key: string; description?: string; epoch: number | undefined; stillRelevant?: () => boolean };
@@ -330,7 +331,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     actionStillRelevant?: ReactionValidity }>(undefined);
   const playReaction = useRef<(reaction: AvatarCallReaction, options: {
     backgroundKey?: string; stillRelevant: ReactionValidity; actionStillRelevant?: ReactionValidity;
-    referencePreparation?: Promise<boolean>;
+    referencePreparation?: Promise<boolean>; opening?: boolean;
   }) => Promise<{ action?: string; actionStillRelevant: ReactionValidity } | undefined>>(undefined);
   const pendingReaction = useRef<AbortController | null>(null);
   const speechSequence = useRef(0);
@@ -774,6 +775,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       openingAction.current = undefined;
       const outcome = await playReaction.current?.(action.reaction, {
         backgroundKey: action.appearanceKey ?? action.backgroundKey, stillRelevant: stillOpening, actionStillRelevant: action.stillRelevant,
+        opening: true,
       });
       const approvedAction = action.text && outcome?.action;
       if (outcome && (approvedAction || action.effect) && !signal.aborted && !hasSpoken.current && !openingAction.current && stillOpening()) {
@@ -1453,7 +1455,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     setSubtitle(playback.text);
     if (interruptedPlayback) void interruptReply(audioTrackInterruptedNotice);
   };
-  playReaction.current = async (reaction, { backgroundKey, stillRelevant, actionStillRelevant, referencePreparation }) => {
+  playReaction.current = async (reaction, { backgroundKey, stillRelevant, actionStillRelevant, referencePreparation, opening }) => {
     const sceneSignal = sceneController.current?.signal;
     if (!sceneSignal || pendingReaction.current) return;
     const active = session.current;
@@ -1518,6 +1520,19 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       else prepareAction();
       const pcm = await pcmSource;
       voiceReady = true;
+      // The approved opening gesture can share the audio when its requested background is nearly ready.
+      if (opening && approvedAction && reaction.actionRequiresScene && referencePending && referenceReady &&
+        changingBackground.current?.background.key === backgroundKey && valid()) {
+        let timer: number | undefined;
+        try {
+          await Promise.race([
+            referenceReady,
+            new Promise<void>((resolve) => { timer = window.setTimeout(resolve, openingActionSceneWaitMs); }),
+          ]);
+        } finally {
+          window.clearTimeout(timer);
+        }
+      }
       if (valid() && !awaitingReplay()) {
         handedOff = true;
         await speak(response, undefined, {
