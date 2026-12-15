@@ -655,7 +655,7 @@ describe('avatar call reactions', () => {
     await expect(plan.reviewPerformance?.(signal)).resolves.toEqual({ speech: true, action: false });
   });
 
-  it.each(['刚核到一半', '还差最后一页'])('requires a quote to support the claimed progress: %s', async (detail) => {
+  it.each(['刚核到一半', '还差最后一页', '还有一点没核完', '只剩一点没核完'])('requires a quote to support the claimed progress: %s', async (detail) => {
     const character = createTestCharacter();
     const chat = createTestChat({ type: 'direct', memberIds: [character.id] });
     const signal = new AbortController().signal;
@@ -711,6 +711,21 @@ describe('avatar call reactions', () => {
     expect(JSON.parse(generate.mock.lastCall![2][0].content).rejected).toEqual({
       line: draft, unsupportedParts: ['观测记录还差三页'],
     });
+  });
+
+  it('sends a short confirmation question to the opening reviewer without treating it as a recorded fact', async () => {
+    const model = vi.mocked(generateJsonWithAdapter);
+    const character = createTestCharacter();
+    const chat = createTestChat({ type: 'direct', memberIds: [character.id] });
+    const situation = buildAvatarCallSituation({ chat, character, characters: [character], messages: [], knownConversations: [] });
+    const signal = new AbortController().signal;
+    const utterance = '喂，到了？';
+    model.mockResolvedValueOnce(JSON.stringify({ utterance }));
+    const plan = await planAvatarScene({ situation, assets: [], profile: { ...imageProfile, type: 'text' }, signal, trigger: 'opening' });
+    model.mockResolvedValueOnce('{"grounded":true,"timely":true,"activityClaims":[]}');
+    await expect(plan.reviewPerformance?.(signal)).resolves.toEqual({ speech: true, action: false });
+    expect(model.mock.lastCall![0].systemPrompt).toContain('允许对方回答还没到');
+    expect(model.mock.lastCall![0].systemPrompt).toContain('这个前提需要证据');
   });
 });
 

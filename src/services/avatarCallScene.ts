@@ -56,20 +56,22 @@ function collectActivityEvidence(scene: CallSituation['scene'], dialogue: Return
 }
 
 const currentCallActivityPrompt = '把当前处境与历史分开。角色本身的地点或活动以最新有效记录和之后角色明确确认的进展为准。来电者的问题、转述、假设和猜测不能更新角色的在场状态，之前的话和记忆可以用来回顾或解释。区分角色自己作出的选择与无法行动的现实限制。正在做某件事只说明当前活动，可以自然请对方先等一会儿。若说自己出不去、对方进不来或必须留在原地，需要有直接支持该限制的记录，不能从忙碌、地点、取景或对方的提问推断。';
-const callSpeechExpressionPrompt = '角色可以表达此刻自己的感受、口语夸张、意图和邀请，这些本身不需要外部事实证明，也不列入活动进度。例如核对清单时说「眼睛都快花了」可以是自嘲，「我这就放下清单」是接下来准备做的事。若同句还断言已经做完、只剩几项，或捏造引发感受的具体事件，仍须分别核对这些事实。';
-const activityClaimEvidencePrompt = '列出角色当下正在进行或已经完成的活动断言，包括隐含进度。过去在做什么的回忆、以后要做什么的计划、疑问及邀请都不是正在进行或完成的断言。每项填写 {"text":"台词中原样的片段","status":"ongoing 或 completed","source":"ongoing、completed 或 dialogue","quote":"从 activityEvidence 原样引用的片段"}。断言须包含台词实际说出的接近完成、完成比例或剩余数量，引文也须支持这些限定。已经处理的数量不能证明还剩多少。ongoing 与 completed 只支持对应的状态。进行中的断言若引用 dialogue，只能从 currentDialogue 引用角色在最新处境之后确认的原话；完成的断言可引用 dialogue 中明确确认完成的内容。只说出状态或证据明确的内容。无活动状态断言返回空数组。';
+const callSpeechExpressionPrompt = '角色可以表达此刻自己的感受、口语夸张、意图和邀请，这些本身不需要外部事实证明，也不列入活动进度。例如核对清单时说「眼睛都快花了」可以是自嘲，「我这就放下清单」是接下来准备做的事。「到了？」和「你到门口了吗？」是在询问未知事实，允许对方回答还没到，无需先证明对方到了；「到了以后怎么没进来？」已经把对方到了当成前提，这个前提需要证据。若同句另有明确断言，逐项核对。';
+const activityClaimEvidencePrompt = '列出角色当下正在进行或已经完成的活动断言，包括隐含进度。过去在做什么的回忆、以后要做什么的计划、单纯求证及邀请都不是正在进行或完成的断言。每项填写 {"text":"台词中原样的片段","status":"ongoing 或 completed","source":"ongoing、completed 或 dialogue","quote":"从 activityEvidence 原样引用的片段"}。引文须支持台词实际说出的接近完成、完成比例或剩余数量。「还有一点没核完」也声称只剩少量工作，只有正在核对的记录不够。已经处理的数量不能证明还剩多少。ongoing 与 completed 只支持对应的状态。进行中的断言若引用 dialogue，只能从 currentDialogue 引用角色在最新处境之后确认的原话；完成的断言可引用 dialogue 中明确确认完成的内容。只说出状态或证据明确的内容。无活动状态断言返回空数组。';
 const groundedRewriteCompletionPrompt = '只回答来电者关心的事，省去无关的刚才做过什么、为什么会这样以及完成进展。一种结果或身体状态不能推出导致它的动作。若回答确实需要依靠某句对话说明发生过一件事，照用原话中明确说过的动作及其完成限定。核对时该完成断言的 text 必须原样出现在对应的 dialogue 引文 quote 中。';
 
 function hasSupportedProgressPrecision(statement: string, quote: string) {
   const half = /一半|(?:[到过完成]|刚过)半|halfway/iu;
   const nearlyFinished = /(?:快|即将|差不多|将近|马上)[^。，；！？\n]{0,6}(?:完成|结束|完了|完)|(?:接近|临近)完成|(?:almost|nearly)\s+(?:done|finished)/iu;
+  const littleRemaining = /(?:只剩(?:下)?|还差)\s*(?:一[点小]|些许|少量)|还有\s*(?:一点|少量)[^。，；！？\n]{0,8}(?:没|未)[^。，；！？\n]{0,6}(?:完|结束)/u;
   const remaining = /(?:剩下?|剩余|还差|还要)\s*(?:最后\s*)?([零一二两三四五六七八九十百几\d]+\s*(?:分钟|小时|[个件页项步份]))/gu;
   const percentages = /\d+(?:\.\d+)?\s*[%％]|百分之[零一二两三四五六七八九十百]+|[一二两三四五六七八九十]\s*成/gu;
+  const closeToCompletion = (text: string) => nearlyFinished.test(text) || littleRemaining.test(text);
   const remainingAmounts = (text: string) => Array.from(text.matchAll(remaining), (match) => match[1].replace(/\s/gu, ''));
   const recordedRemaining = remainingAmounts(quote);
   const normalizedQuote = quote.replace(/\s/gu, '');
   return (!half.test(statement) || half.test(quote)) &&
-    (!nearlyFinished.test(statement) || nearlyFinished.test(quote)) &&
+    (!closeToCompletion(statement) || closeToCompletion(quote)) &&
     remainingAmounts(statement).every((amount) => recordedRemaining.includes(amount)) &&
     (statement.match(percentages) || []).every((amount) => normalizedQuote.includes(amount.replace(/\s/gu, '')));
 }
