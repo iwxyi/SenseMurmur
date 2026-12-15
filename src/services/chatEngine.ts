@@ -4488,8 +4488,8 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
       } : undefined;
       const rawResponse = JSON.stringify({
         messages: [{ content: revised }],
-        avatarPerformance: revisedVisualIntent || intent.voiceDelivery || reviewedAction ? {
-          ...revisedVisualIntent, ...reviewedAction, voiceDelivery: intent.voiceDelivery,
+        avatarPerformance: revisedVisualIntent || intent.voiceStyle || intent.voiceDelivery || reviewedAction ? {
+          ...revisedVisualIntent, ...reviewedAction, voiceStyle: intent.voiceStyle, voiceDelivery: intent.voiceDelivery,
         } : undefined,
       });
       generated = { parsedEnvelope: parseInlineInteractionEnvelope(rawResponse), rawResponse,

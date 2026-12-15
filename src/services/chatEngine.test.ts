@@ -4382,6 +4382,7 @@ describe('chatEngine streaming preview', () => {
     generateResponseMock.mockResolvedValue(JSON.stringify({
       delivery: 'send', messages: [{ content: draft }],
       avatarPerformance: { action: '放下刚收好的工具', scene: '约好的礼服机位', referenceKind: 'appearance',
+        voiceStyle: '语调平缓，稍显拘谨',
         asset: 2, visualEffect: { shape: 'glow', tone: 'warm' } },
       activityUpdate: { title: '收工具', kind: 'activity', status: 'completed', evidenceText: draft },
     }));
@@ -4404,7 +4405,9 @@ describe('chatEngine streaming preview', () => {
     expect(onChunk).not.toHaveBeenCalled();
     expect(message.content).toBe(revision);
     expect(message.metadata?.activityUpdate).toBeFalsy();
-    expect(onAvatarPerformance).toHaveBeenCalledWith({ scene: '约好的礼服机位', referenceKind: 'appearance' });
+    expect(onAvatarPerformance).toHaveBeenCalledWith({
+      scene: '约好的礼服机位', referenceKind: 'appearance', voiceStyle: '语调平缓，稍显拘谨',
+    });
   });
 
   it('drops a rejected call action while preserving the approved reply and voice delivery', async () => {
