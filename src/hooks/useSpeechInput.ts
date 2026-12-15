@@ -371,7 +371,10 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
           if (speech || realtime?.transcript) optionsRef.current.onTranscript(present(speech));
           optionsRef.current.onFinalized?.(text);
         } catch (error) {
-          if (epoch === recordingEpoch.current) optionsRef.current.onError(`录音结束后的语音转文字也失败了。原因：${error instanceof Error ? error.message : '未知错误'}`);
+          if (epoch === recordingEpoch.current) {
+            if (realtime?.transcript) optionsRef.current.onTranscript(present(''));
+            optionsRef.current.onError(`录音结束后的语音转文字也失败了。原因：${error instanceof Error ? error.message : '未知错误'}`);
+          }
         } finally {
           if (epoch === recordingEpoch.current) setIsTranscribing(false);
         }
