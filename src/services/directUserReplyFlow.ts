@@ -170,6 +170,10 @@ export async function runDirectUserReplyFlow(params: {
   const generationCharactersForTurn = generationCharacters.map((character) =>
     character.id === directCharacter.id ? { ...character, ...directRuntimePatch } : character
   );
+  const readCurrentCharacters = () => {
+    const characters = useCharacterStore.getState().characters;
+    return characters.length ? characters : generationCharactersForTurn;
+  };
   const persistDirectRuntimePatch = () => {
     void params.updateCharacter(directCharacter.id, directRuntimePatch).catch((error) => {
       reportRecoverableError({
@@ -354,7 +358,10 @@ export async function runDirectUserReplyFlow(params: {
       previousAiMessage: Pick<Message, 'senderId'> | null;
       recentMessages?: Message[];
       apiConfig?: APIConfig;
-    }) => DriverMessageCommitResult | Promise<DriverMessageCommitResult>)(args),
+    }) => DriverMessageCommitResult | Promise<DriverMessageCommitResult>)(
+      // The call may have received a live character update while waiting for the model.
+      params.voiceCall ? { ...args, characters: readCurrentCharacters() } : args,
+    ),
     upsertMessage: params.upsertMessage,
     updateCharacter: params.updateCharacter,
     updateCharacters: async (patches) => params.updateCharacters(patches.map((patch) => ({ id: patch.id, updates: patch.patch }))),
@@ -364,13 +371,10 @@ export async function runDirectUserReplyFlow(params: {
     applyChatRuntimeDelta: params.applyChatRuntimeDelta,
     recordSpeak: params.recordSpeak,
     getCurrentChat: (chatId) => useChatStore.getState().chats.find((item) => item.id === chatId),
-    getCurrentCharacters: () => {
-      const currentCharacters = useCharacterStore.getState().characters;
-      const source = currentCharacters.length ? currentCharacters : generationCharactersForTurn;
-      return source.map((character) =>
+    getCurrentCharacters: params.voiceCall ? readCurrentCharacters : () =>
+      readCurrentCharacters().map((character) =>
         character.id === directCharacter.id ? { ...character, ...directRuntimePatch } : character
-      );
-    },
+      ),
   });
   ensureDirectReplyStillCurrent(params);
   const committedReplyId = committedTurn?.results?.at(-1)?.persistedMessage.id;

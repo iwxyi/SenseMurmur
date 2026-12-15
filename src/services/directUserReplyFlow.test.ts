@@ -662,6 +662,50 @@ describe('runDirectUserReplyFlow', () => {
     expect(directFlowMocks.generateAndCommitAiMessage).not.toHaveBeenCalled();
   });
 
+  it('commits a call reply against the live mood and memories rather than the generation snapshot', async () => {
+    const directChat = chat('direct');
+    const actor = character();
+    const userMessage = message('刚才那个约定还算数吗？');
+    const liveActor = {
+      ...actor,
+      emotionalState: { ...actor.emotionalState, embarrassment: 81 },
+      memory: { ...actor.memory, longTerm: ['约好在东侧木桥碰头。'] },
+    };
+    const previous = {
+      characters: useCharacterStore.getState().characters,
+      chats: useChatStore.getState().chats,
+      messages: useMessageStore.getState().messages,
+    };
+    const onMessageCommitted = vi.fn(() => ({ chatPatch: {}, characterPatches: [], runtimeEvents: [] }));
+    directFlowMocks.resolveSessionEngine.mockReturnValueOnce({ buildGenerationPromptContext: () => null, onMessageCommitted });
+    useCharacterStore.setState({ characters: [actor] });
+    useChatStore.setState({ chats: [directChat] });
+    useMessageStore.setState({ messages: [userMessage] });
+    directFlowMocks.generateAndCommitAiMessage.mockImplementationOnce(async (generation: Parameters<typeof generateAndCommitAiMessage>[0]) => {
+      useCharacterStore.setState({ characters: [liveActor] });
+      await generation.onCommit({
+        conversation: directChat, characters: generation.characters,
+        message: { content: '当然。', type: 'ai', senderId: actor.id }, previousAiMessage: null,
+      });
+      expect(generation.getCurrentCharacters?.()).toEqual([liveActor]);
+      return { results: [] };
+    });
+    try {
+      await runDirectUserReplyFlow({
+        api: DEFAULT_API_CONFIG, aiProfiles: [], chatId: directChat.id, chat: directChat,
+        userMessage, content: userMessage.content, characters: [actor], voiceCall: true,
+        updateCharacter: vi.fn(async () => undefined), updateCharacters: vi.fn(async () => undefined),
+        upsertMessage: vi.fn(), appendEventMessage: vi.fn(async () => undefined),
+        updateChat: vi.fn(async () => undefined), recordSpeak: vi.fn(),
+      });
+      expect(onMessageCommitted).toHaveBeenCalledWith(expect.objectContaining({ characters: [liveActor] }));
+    } finally {
+      useCharacterStore.setState({ characters: previous.characters });
+      useChatStore.setState({ chats: previous.chats });
+      useMessageStore.setState({ messages: previous.messages });
+    }
+  });
+
   it('uses current-turn runtime state for generation without waiting for persistence', async () => {
     const directChat = chat('direct');
     const directCharacter = character();
