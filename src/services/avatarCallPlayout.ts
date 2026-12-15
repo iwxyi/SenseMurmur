@@ -40,6 +40,19 @@ function counterDelta(before: number | undefined, after: number | undefined) {
   return after - before;
 }
 
+type AudioConcealmentStats = Pick<PlayoutStats, 'id' | 'silentConcealedSamples' | 'jitterBufferEmittedCount'>;
+
+export function avatarCallAudioNeedsReplay(before: AudioConcealmentStats | undefined, after: AudioConcealmentStats | undefined,
+  durationMs: number) {
+  if (!before || !after || before.id !== after.id) return false;
+  const silent = counterDelta(before.silentConcealedSamples, after.silentConcealedSamples);
+  const emitted = counterDelta(before.jitterBufferEmittedCount, after.jitterBufferEmittedCount);
+  if (!emitted || silent === undefined) return false;
+  // Require a material gap in the reply. An ordinary pause has no concealment samples.
+  const share = silent / emitted;
+  return share >= 0.2 && durationMs * share >= quietTailMs;
+}
+
 function bufferMs(before: PlayoutStats | undefined, after: PlayoutStats | undefined,
   field: 'jitterBufferDelay' | 'jitterBufferTargetDelay' | 'jitterBufferMinimumDelay') {
   if (!before || !after || before.id !== after.id) return;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout } from './avatarCallPlayout';
+import { avatarCallAudioNeedsReplay, avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout } from './avatarCallPlayout';
 
 describe('reply playback completion', () => {
   it('derives the sample duration without decoding the base64 upload again', () => {
@@ -43,6 +43,17 @@ describe('avatarCallPlayoutMetrics', () => {
     audio: { id: 'audio', jitterBufferDelay: 10, jitterBufferEmittedCount: 1_000 },
     video: { id: 'video', jitterBufferDelay: 20, jitterBufferEmittedCount: 1_000, framesDecoded: 1_000, framesDropped: 20 },
   };
+
+  it('retains replay only for substantial silent concealment on the same receiver', () => {
+    const start = { id: 'audio', silentConcealedSamples: 500, jitterBufferEmittedCount: 200_000 };
+    const heavy = { id: 'audio', silentConcealedSamples: 58_675, jitterBufferEmittedCount: 380_000 };
+    expect(avatarCallAudioNeedsReplay(start, heavy, 5_472)).toBe(true);
+    expect(avatarCallAudioNeedsReplay(start, { ...heavy, silentConcealedSamples: 2_000 }, 5_472)).toBe(false);
+    expect(avatarCallAudioNeedsReplay(start, heavy, 1_000)).toBe(false);
+    expect(avatarCallAudioNeedsReplay(start, { ...heavy, id: 'other-audio' }, 5_472)).toBe(false);
+    expect(avatarCallAudioNeedsReplay(start, { ...heavy, silentConcealedSamples: 20 }, 5_472)).toBe(false);
+    expect(avatarCallAudioNeedsReplay(start, { ...heavy, silentConcealedSamples: undefined }, 5_472)).toBe(false);
+  });
 
   it('reports buffers and decoded frames accumulated during this reply', () => {
     expect(avatarCallPlayoutMetrics(before, {

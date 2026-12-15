@@ -18,7 +18,7 @@ import type { PublicAiRequestError } from '../../services/aiClient';
 import { avatarCallBackgroundKey, avatarCallCamera, avatarCallPreview, avatarCallProfile, avatarCallVoiceGain, type AvatarCallPerformance, type AvatarCallReplyDelivery, type AvatarCallVisualEffect } from '../../services/avatarCall';
 import type { AvatarCallReaction, AvatarSceneAsset } from '../../services/avatarCallScene';
 import { captureAvatarScene, coverAvatarPoseRestoration, observeAvatarScenePlayback } from '../../services/avatarCallScenePlayback';
-import { AVATAR_CALL_OUTPUT_STOP_GRACE_MS, AVATAR_CALL_PLAYBACK_GRACE_MS, avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout, type AvatarCallPlayoutSample } from '../../services/avatarCallPlayout';
+import { AVATAR_CALL_OUTPUT_STOP_GRACE_MS, AVATAR_CALL_PLAYBACK_GRACE_MS, avatarCallAudioNeedsReplay, avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout, type AvatarCallPlayoutSample } from '../../services/avatarCallPlayout';
 import { AVATAR_CALL_REPLY_VIDEO_WAIT_MS, observeAvatarCallVideoProgress } from '../../services/avatarCallVideoHealth';
 import type { Message } from '../../types/message';
 import type { GroupChat } from '../../types/chat';
@@ -1129,6 +1129,11 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         }, 'debug', 'avatar-call');
       };
       const audibleThreshold = 0.012 * Math.min(1, avatarCallVoiceGain(expression.voiceDelivery));
+      const readAudioConcealment = (track: IRemoteAudioTrack) => inboundAvatarTrackStats(track).catch((failure: unknown) => {
+        logDeveloperDiagnostic('avatar-call:rtp-stats-unavailable', { errorType: failure instanceof Error ? failure.name : 'unknown' }, 'debug', 'avatar-call');
+        return undefined;
+      });
+      let audioAtSpeechStart: ReturnType<typeof readAudioConcealment> | undefined;
       window.clearInterval(replyAudioProbe.current);
       replyAudioProbe.current = window.setInterval(() => {
         if (abort.signal.aborted) return;
@@ -1158,6 +1163,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         if (firstAudibleAt === undefined) {
           const currentPlayback = playbackRequest.current;
           if (currentPlayback?.controller === abort) currentPlayback.audibleTrack = track ?? undefined;
+          if (track) audioAtSpeechStart = readAudioConcealment(track);
           firstAudibleAt = now;
           setReplyStage('playing');
           setSubtitle(response);
@@ -1187,7 +1193,9 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         activityKey: planned ? activityKey.current : null,
         stillRelevant: planned ? () => (planned.actionStillRelevant ?? planned.stillRelevant)?.(ownSpeechClientKey) !== false : visualStillCurrent,
       };
-      const playback = { controller: abort, turnId, text: response, blocked: autoplayBlocked.current, trackLost: false };
+      const playback: NonNullable<typeof playbackRequest.current> = {
+        controller: abort, turnId, text: response, blocked: autoplayBlocked.current, trackLost: false,
+      };
       // Once submitted, replay reproduces the same audio the caller heard.
       if (recording.voiceStillCurrent) saveReplayAudio({ ...recording, pcm, delivery: replayDelivery, voiceStillCurrent: undefined });
       playbackRequest.current = playback;
@@ -1224,6 +1232,18 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       abort.signal.throwIfAborted();
       void tracePlayout('reply-ended');
       setSubtitle(response);
+      const audibleTrack = playback.audibleTrack;
+      if (playout === 'finished' && audioEnabled.current && audibleTrack && audibleTrack === audio.current && audioAtSpeechStart) {
+        const samples = await Promise.race([
+          Promise.all([audioAtSpeechStart, readAudioConcealment(audibleTrack)]),
+          new Promise<undefined>((resolve) => window.setTimeout(resolve, 250)),
+        ]);
+        abort.signal.throwIfAborted();
+        if (samples && audioEnabled.current && audibleTrack === audio.current && avatarCallAudioNeedsReplay(...samples, duration)) {
+          await interruptReply('上一轮语音可能缺了一段。可以重试播放。');
+          return;
+        }
+      }
       if (audioEnabled.current) {
         const recoveryNotice = playback.blocked ? '声音被浏览器阻止。开启声音后可以重试播放。'
           : playback.trackLost ? audioTrackInterruptedNotice
