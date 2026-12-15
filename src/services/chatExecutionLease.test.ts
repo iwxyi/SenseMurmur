@@ -193,13 +193,34 @@ describe('chat execution lease', () => {
     flush.mockRestore();
   });
 
-  it('reports the pending operation state when no sync error has been recorded yet', async () => {
+  it('waits for a background upload before returning the result or releasing the lease', async () => {
     const flush = vi.spyOn(useMessageStore.getState(), 'flushPendingOperations').mockResolvedValue();
-    await expect(runWithChatExecutionLease('chat-pending-state', async () => {
+    const running = runWithChatExecutionLease('chat-uploading', async () => {
+      const fence = getChatExecutionFence('chat-uploading')!;
+      useMessageStore.setState({ pendingOperations: [{ id: 'message-test', chatId: 'chat-uploading', executionFence: fence,
+        status: 'syncing', attemptCount: 0, createdAt: Date.now(), kind: 'create' }] });
+      setTimeout(() => useMessageStore.setState({ pendingOperations: [] }), 2400);
+      return 'saved';
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(api.releaseChatExecutionLease).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(running).resolves.toBe('saved');
+    expect(api.releaseChatExecutionLease).toHaveBeenCalledOnce();
+    flush.mockRestore();
+  });
+
+  it('reports an unconfirmed upload once the sync deadline expires', async () => {
+    const flush = vi.spyOn(useMessageStore.getState(), 'flushPendingOperations').mockResolvedValue();
+    const running = runWithChatExecutionLease('chat-pending-state', async () => {
       const fence = getChatExecutionFence('chat-pending-state')!;
       useMessageStore.setState({ pendingOperations: [{ id: 'message-test', chatId: 'chat-pending-state', executionFence: fence,
         status: 'syncing', attemptCount: 2, createdAt: Date.now(), kind: 'create', targetLabel: '团队任务消息' }] });
-    })).rejects.toThrow('未确认操作：create「团队任务消息」（syncing，尝试 2）');
+    });
+    const result = expect(running).rejects.toThrow('未确认操作：create「团队任务消息」（syncing，尝试 2）');
+    await vi.advanceTimersByTimeAsync(46_000);
+    await result;
+    expect(api.releaseChatExecutionLease).toHaveBeenCalledOnce();
     flush.mockRestore();
   });
 

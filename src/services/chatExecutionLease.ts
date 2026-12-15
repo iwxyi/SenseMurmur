@@ -51,19 +51,23 @@ async function confirmFencedWrites(chatId: string, fence: ChatExecutionFence, si
   const deadline = Date.now() + FENCED_WRITE_CONFIRM_TIMEOUT_MS;
   let rounds = 0;
   while (pendingCount() > 0 && Date.now() < deadline && rounds < 12) {
-    rounds += 1;
     signal?.throwIfAborted();
     await useChatStore.getState().flushPendingOperations();
     await useMessageStore.getState().flushPendingOperations();
     await useChatStore.getState().flushPendingOperations();
+    signal?.throwIfAborted();
     if (!pendingCount()) break;
     const pending = [...useMessageStore.getState().pendingOperations, ...useChatStore.getState().pendingOperations]
       .filter((operation) => operation.executionFence?.ownerId === fence.ownerId && operation.executionFence.generation === fence.generation);
     if (pending.some((operation) => operation.status === 'failed')) break;
+    // A background flush can already own the request. Give it time to
+    // finish without spending the budget for draining additional batches.
+    const syncing = pending.some((operation) => operation.status === 'syncing');
+    if (!syncing) rounds += 1;
     const retryTimes = pending.filter((operation) => operation.status === 'pending' && operation.retryAt)
       .map((operation) => operation.retryAt!);
-    if (!retryTimes.length) continue;
-    const nextRetryAt = Math.min(...retryTimes);
+    if (!syncing && !retryTimes.length) continue;
+    const nextRetryAt = syncing ? Date.now() + 100 : Math.min(...retryTimes);
     const delay = Math.max(50, Math.min(5_000, nextRetryAt - Date.now(), deadline - Date.now()));
     await new Promise<void>((resolve, reject) => {
       const abort = () => { clearTimeout(timer); signal?.removeEventListener('abort', abort); reject(signal?.reason || new Error('会话同步确认已中断')); };
@@ -168,12 +172,12 @@ export async function runWithChatExecutionLease<T>(chatId: string, work: (signal
   const onVisible = () => { if (document.visibilityState === 'visible') void renew(); };
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
 
-  let writesConfirmed = false;
+  let confirmationAttempted = false;
   try {
     const result = await work(controller.signal);
     if (externalSignal?.aborted) throw externalSignal.reason || new Error('任务已取消');
+    confirmationAttempted = true;
     await confirmFencedWrites(chatId, fence, controller.signal);
-    writesConfirmed = true;
     if (pendingRenewal) await pendingRenewal;
     if (leaseError) throw leaseError;
     return result;
@@ -183,7 +187,7 @@ export async function runWithChatExecutionLease<T>(chatId: string, work: (signal
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
     if (activeLeaseRefreshers.get(chatId)?.fence.ownerId === fence.ownerId) activeLeaseRefreshers.delete(chatId);
     if (pendingRenewal) await pendingRenewal;
-    if (!writesConfirmed && !leaseError) {
+    if (!confirmationAttempted && !leaseError) {
       try {
         await confirmFencedWrites(chatId, fence, controller.signal);
       } catch {
