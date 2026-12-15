@@ -232,6 +232,8 @@ export async function runDirectUserReplyFlow(params: {
   });
   const startingBranch = chatForGeneration.messageBranchState?.activeBranchName ?? 'main';
   const startingReactionKey = callSituation?.reactionKeyForEmotionalState(directCharacter.emotionalState);
+  // Committing this reply releases the speaker's fast affect even without a new stimulus.
+  const spokenReactionKey = callSituation?.reactionKeyForEmotionalState(decayEmotionalState(emotion, 'speaker'));
   const readCurrentCallSituation = callSituation && callContext ? () => {
     const knownConversations = useChatStore.getState().chats;
     const currentChat = knownConversations.find((item) => item.id === params.chatId);
@@ -249,7 +251,8 @@ export async function runDirectUserReplyFlow(params: {
     ? () => {
       const current = readCurrentCallSituation();
       return Boolean(current && current.activityKey === callSituation.activityKey && current.dialogueKey === callSituation.dialogueKey &&
-        (current.reactionKey === callSituation.reactionKey || current.reactionKey === startingReactionKey));
+        (current.reactionKey === callSituation.reactionKey || current.reactionKey === startingReactionKey ||
+          current.reactionKey === spokenReactionKey));
     } : undefined;
   const onAvatarPerformance = params.onAvatarPerformance;
   let reviewedDialogueKey = callSituation?.dialogueKey;
@@ -373,14 +376,13 @@ export async function runDirectUserReplyFlow(params: {
   const committedReplyId = committedTurn?.results?.at(-1)?.persistedMessage.id;
   if (params.onVoiceReply && committedTurn?.results?.length) {
     const committedMessages = committedTurn.results.map(({ persistedMessage }) => persistedMessage);
-    const voiceScene = readCurrentCallSituation?.()?.sceneKey;
     const delivery = readCurrentCallSituation && reviewedDialogueKey !== undefined ? {
       stillCurrent: () => {
         const current = readCurrentCallSituation();
         return Boolean(current && current.dialogueKey === reviewedDialogueKey &&
           current.callerRelationshipNote === reviewedSharingBoundary && currentActivityStillSupported?.(current) !== false);
       },
-      voiceStillCurrent: voiceScene === undefined ? undefined : () => readCurrentCallSituation()?.sceneKey === voiceScene,
+      voiceStillCurrent: sceneStillCurrent,
       withdrawUnplayedReply: async () => {
         await Promise.all(committedMessages.map(({ id }) => useMessageStore.getState().withdrawMessage(id)));
       },

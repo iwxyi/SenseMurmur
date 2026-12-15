@@ -546,10 +546,17 @@ describe('runDirectUserReplyFlow', () => {
     }
   });
 
-  it.each([false, true])('rechecks sharing boundaries and any ongoing claims before playback (claims an activity: %s)', async (activityClaim) => {
+  it.each([
+    { activityClaim: false, moveBeforeCommit: false },
+    { activityClaim: true, moveBeforeCommit: false },
+    { activityClaim: false, moveBeforeCommit: true },
+  ])('rechecks speech and expression before playback ($activityClaim, $moveBeforeCommit)', async ({ activityClaim, moveBeforeCommit }) => {
     const directChat = chat('direct');
     const userMessage = message('方便说话吗？');
-    const actor = { ...character(), presence: { status: 'online' as const, activity: '收琴包', locationHint: '排练室', updatedAt: 10 } };
+    const actor = { ...character(),
+      emotionalState: { irritation: 0, affection: 0, insecurity: 0, excitement: 32, embarrassment: 0 },
+      presence: { status: 'online' as const, activity: '收琴包', locationHint: '排练室', updatedAt: 10 },
+    };
     const line = activityClaim ? '我还在排练室收琴包。' : '你说，我听着。';
     const previous = {
       characters: useCharacterStore.getState().characters,
@@ -566,6 +573,11 @@ describe('runDirectUserReplyFlow', () => {
     }));
     directFlowMocks.generateAndCommitAiMessage.mockImplementationOnce(async (generation: Parameters<typeof generateAndCommitAiMessage>[0]) => {
       await generation.reviewAvatarSpeech?.(line, DEFAULT_API_CONFIG);
+      if (moveBeforeCommit) {
+        useCharacterStore.setState({ characters: [{ ...actor, presence: {
+          ...actor.presence, locationHint: '门厅', updatedAt: 15,
+        } }] });
+      }
       return { results: [{ persistedMessage: { id: 'reply-1', content: line } }] };
     });
     try {
@@ -580,10 +592,28 @@ describe('runDirectUserReplyFlow', () => {
       const [text, delivery] = onVoiceReply.mock.calls[0];
       expect(text).toBe(line);
       expect(delivery.stillCurrent()).toBe(true);
-      expect(delivery.voiceStillCurrent()).toBe(true);
+      expect(delivery.voiceStillCurrent()).toBe(!moveBeforeCommit);
       useCharacterStore.setState({ characters: [{ ...actor, group: '工作' }] });
       expect(delivery.stillCurrent()).toBe(true);
       expect(delivery.voiceStillCurrent()).toBe(true);
+      useCharacterStore.setState({ characters: [{ ...actor, emotionalState: { ...actor.emotionalState, excitement: 21 } }] });
+      expect(delivery.voiceStillCurrent()).toBe(true);
+      useCharacterStore.setState({ characters: [actor] });
+      const now = Date.now();
+      useChatStore.setState({ chats: [{ ...directChat, runtimeEventsV2: [{
+        id: 'next-event', conversationId: directChat.id, kind: 'calendar_item_patch', createdAt: now,
+        actorIds: [actor.id], visibility: 'public', summary: '隔壁录音结束，可以正常说话。',
+        payload: { calendarItemId: 'next-task', kind: 'activity', title: '检查器材', status: 'confirmed',
+          locationHint: '排练室', startAt: now + 60_000, participantIds: [actor.id] },
+      }] }] });
+      expect(delivery.stillCurrent()).toBe(true);
+      expect(delivery.voiceStillCurrent()).toBe(false);
+      useChatStore.setState({ chats: [directChat] });
+      useCharacterStore.setState({ characters: [{ ...actor, emotionalState: {
+        irritation: 15, affection: 20, insecurity: 83, excitement: 5, embarrassment: 80,
+      } }] });
+      expect(delivery.stillCurrent()).toBe(true);
+      expect(delivery.voiceStillCurrent()).toBe(false);
       useCharacterStore.setState({ characters: [{ ...actor, presence: { ...actor.presence, locationHint: '门厅', updatedAt: 20 } }] });
       expect(delivery.stillCurrent()).toBe(!activityClaim);
       expect(delivery.voiceStillCurrent()).toBe(false);
