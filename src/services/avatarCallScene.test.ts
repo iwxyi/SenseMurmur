@@ -772,6 +772,41 @@ describe('avatar call backgrounds', () => {
     expect(results).toEqual(Array.from({ length: 2 }, () => ({ status: 'rejected', reason: expect.objectContaining({ name: 'AbortError' }) })));
   });
 
+  it('uses the new call’s image when redialing before the canceled generation settles', async () => {
+    const firstCall = new AbortController();
+    const secondCall = new AbortController();
+    const oldImage = [{ mimeType: 'image/png', dataUrl: 'data:image/png;base64,AA==' }];
+    const newImage = [{ mimeType: 'image/png', dataUrl: 'data:image/png;base64,AQ==' }];
+    let finishFirstGeneration!: (images: typeof oldImage) => void;
+    const firstGeneration = new Promise<typeof oldImage>((resolve) => { finishFirstGeneration = resolve; });
+    const generate = vi.mocked(generateImageWithAdapter)
+      .mockReturnValueOnce(firstGeneration)
+      .mockResolvedValueOnce(newImage);
+    const fetch = vi.fn().mockResolvedValue(new Response(new Blob()));
+    const encodedNewImage = 'data:image/jpeg;base64,Ag==';
+    vi.stubGlobal('window', { location: { href: 'https://example.test', origin: 'https://example.test' } });
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('createImageBitmap', vi.fn().mockResolvedValue({ width: 640, height: 360, close: vi.fn() }));
+    vi.stubGlobal('document', { createElement: () => ({
+      getContext: () => ({ drawImage: vi.fn() }),
+      toDataURL: () => encodedNewImage,
+    }) });
+    const options = { chatId: 'call-scene-redial', plan: { scene: '蓝色海洋观测室' }, assets: [], imageProfile };
+
+    const canceled = prepareAvatarCallBackground({ ...options, signal: firstCall.signal });
+    await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce());
+    firstCall.abort();
+    const rejected = expect(canceled).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(prepareAvatarCallBackground({ ...options, signal: secondCall.signal })).resolves.toBe(encodedNewImage);
+    finishFirstGeneration(oldImage);
+    await rejected;
+    await expect(prepareAvatarCallBackground({
+      ...options, imageProfile: undefined, signal: new AbortController().signal,
+    })).resolves.toBe(encodedNewImage);
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(new URL(newImage[0].dataUrl), { signal: secondCall.signal });
+  });
+
   it('stops sending new scenes to an exhausted image profile for the current call', async () => {
     const quota = Object.assign(new Error('图片供应商额度不足'), { diagnostic: { code: 'AI_IMAGE_UPSTREAM_BALANCE_INSUFFICIENT' } });
     const transient = new Error('图片服务暂时无法连接');
