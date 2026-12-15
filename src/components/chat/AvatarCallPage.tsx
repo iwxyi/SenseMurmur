@@ -1856,9 +1856,12 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
             removeVideoListener.current?.();
             videoTrack.current?.stop();
             videoTrack.current = track;
+            // Renewing a subscription to the same publisher does not change its scene.
+            if (!recovering || videoPublisher !== user.uid) {
+              presentedSceneKey.current = '';
+              shownSceneKey.current = '';
+            }
             videoPublisher = user.uid;
-            presentedSceneKey.current = '';
-            shownSceneKey.current = '';
             updateVideoReady(false);
             updateVideoStalled(false);
             watchForVideo(recovering);
@@ -1890,17 +1893,18 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
                 });
                 if (!attemptedVideoRecovery) {
                   const currentVideo = () => rtc.current === client && latest() && videoTrack.current === track;
+                  const canRecover = () => currentVideo() && callVideoAvailable() && !changingBackground.current && !poseRestoration.current;
                   stopWatchingLag = observeAvatarCallVideoLag(async () => {
                     const source = audio.current;
-                    if (!source || !currentVideo() || audioPublisher.current !== user.uid || !callVideoAvailable()) return;
+                    if (!source || !canRecover() || audioPublisher.current !== user.uid) return;
                     try {
                       const [audioStats, videoStats] = await Promise.all([inboundAvatarTrackStats(source), inboundAvatarTrackStats(track)]);
-                      if (currentVideo() && audio.current === source) return { audio: audioStats, video: videoStats };
+                      if (canRecover() && audio.current === source) return { audio: audioStats, video: videoStats };
                     } catch (failure) {
                       if (currentVideo()) logDeveloperDiagnostic('avatar-call:rtp-stats-unavailable', { errorType: failure instanceof Error ? failure.name : 'unknown' });
                     }
                   }, () => {
-                    if (currentVideo() && callVideoAvailable()) {
+                    if (canRecover()) {
                       attemptedVideoRecovery = true;
                       updateVideoStalled(true);
                       void subscribePublished(user, 'video', true);
