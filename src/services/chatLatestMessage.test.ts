@@ -35,6 +35,15 @@ describe('chat latest message helpers', () => {
     expect(sanitizeChatLatestMessage(message({ type: 'ai' }))?.type).toBe('ai');
   });
 
+  it('omits a withdrawn call turn from chat previews', () => {
+    const spoken = message({ id: 'spoken' });
+    const withdrawn = message({ id: 'withdrawn', timestamp: 2,
+      metadata: { avatarCall: { id: 'call-1', startedAt: 1 }, withdrawal: { withdrawn: true } },
+    });
+    expect(sanitizeChatLatestMessage(withdrawn)).toBeNull();
+    expect(getLatestChatPreviewMessage([spoken, withdrawn])).toBe(spoken);
+  });
+
   it('picks the latest preview from an unsorted window and preserves precedence for equal timestamps', () => {
     const active = message({ id: 'active', timestamp: 10 });
     const cached = message({ id: 'cached', timestamp: 10 });

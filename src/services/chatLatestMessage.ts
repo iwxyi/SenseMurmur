@@ -1,7 +1,8 @@
 import type { Message } from '../types/message';
 
 export function isChatPreviewMessage(message: Message | null | undefined): message is Message {
-  return Boolean(message && !message.isDeleted && message.type !== 'system' && message.type !== 'event');
+  return Boolean(message && !message.isDeleted && message.type !== 'system' && message.type !== 'event' &&
+    !(message.metadata?.avatarCall && message.metadata.withdrawal?.withdrawn));
 }
 
 export function sanitizeChatLatestMessage(message: Message | null | undefined): Message | null {

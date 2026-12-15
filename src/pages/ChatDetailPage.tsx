@@ -2319,7 +2319,10 @@ export default function ChatDetailPage() {
     });
   }, [chat, chats, currentChatMessages, upsertMessages]);
 
-  const addAnchoredMessage = useCallback(async (message: Omit<Message, 'id' | 'timestamp' | 'isDeleted'> & { timestamp?: number }) => {
+  const addAnchoredMessage = useCallback(async (
+    message: Omit<Message, 'id' | 'timestamp' | 'isDeleted'> & { timestamp?: number },
+    shouldAdvanceBranchHead?: () => boolean,
+  ) => {
     const liveChat = useChatStore.getState().chats.find((item) => item.id === message.chatId);
     const messageState = useMessageStore.getState();
     const liveMessages = projectMergedChatMessages({
@@ -2333,7 +2336,7 @@ export default function ChatDetailPage() {
       ? attachMessageToActiveBranch(liveChat, liveMessages, message)
       : message;
     const created = await addMessage(anchoredMessage as Parameters<typeof addMessage>[0]);
-    if (liveChat && created && isMessageBranchingEnabled(liveChat)) {
+    if (liveChat && created && isMessageBranchingEnabled(liveChat) && shouldAdvanceBranchHead?.() !== false) {
       const nodeId = created.metadata?.branching?.nodeId || created.clientKey || created.id;
       const latestChat = useChatStore.getState().chats.find((item) => item.id === message.chatId) || liveChat;
       await updateChat(liveChat.id, { messageBranchState: buildBranchStateWithHead(latestChat.messageBranchState, nodeId) });
@@ -5435,14 +5438,22 @@ export default function ChatDetailPage() {
                     metadata: { avatarCall: call }, timestamp: getNextMessageTimestamp() });
                 });
               }}
-              onCharacterSpeech={async (text, signal, call, clientKey) => {
+              onCharacterSpeech={async (text, signal, call, clientKey, stillCurrent) => {
+                let saved: Message | undefined;
                 await enqueueManualInput(async () => {
                   signal.throwIfAborted();
+                  if (!stillCurrent()) return;
                   const message = await addMessageStable({ chatId: chat.id, type: 'ai', senderId: callCharacter.id,
                     senderName: callCharacter.name, clientKey,
-                    content: text, emotion: 0, metadata: { avatarCall: call }, timestamp: getNextMessageTimestamp() });
-                  void updateChat(chat.id, { lastMessageAt: message.timestamp, latestMessage: message });
+                    content: text, emotion: 0, metadata: { avatarCall: call }, timestamp: getNextMessageTimestamp() },
+                  () => !signal.aborted && stillCurrent());
+                  saved = message;
+                  if (!signal.aborted && stillCurrent()) {
+                    void updateChat(chat.id, { lastMessageAt: message.timestamp, latestMessage: message });
+                  }
                 });
+                const messageId = saved?.id;
+                return messageId ? { stillCurrent, withdrawUnplayedReply: () => useMessageStore.getState().withdrawMessage(messageId) } : undefined;
               }}
               onSend={async (text, signal, call, sceneContext) => {
                 let reply = '';

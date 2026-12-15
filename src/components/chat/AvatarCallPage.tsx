@@ -151,7 +151,8 @@ interface Props {
   language: string;
   onSend: (text: string, signal: AbortSignal, call: { id: string; startedAt: number }, sceneContext: string) =>
     Promise<{ text: string; sceneStillCurrent?: () => boolean; delivery?: AvatarCallReplyDelivery } & AvatarCallPerformance>;
-  onCharacterSpeech: (text: string, signal: AbortSignal, call: { id: string; startedAt: number }, clientKey: string) => Promise<void>;
+  onCharacterSpeech: (text: string, signal: AbortSignal, call: { id: string; startedAt: number },
+    clientKey: string, stillCurrent: () => boolean) => Promise<AvatarCallReplyDelivery | undefined>;
   onRecordStarted: (call: { id: string; startedAt: number }) => Promise<void>;
   onClose: () => void;
   onContinueChat: () => void;
@@ -928,7 +929,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         logDeveloperDiagnostic('avatar-call:unplayed-reply-withdraw-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
         return '通话处境已更新，已取消本轮播报。未能同步撤回旧回复，请稍后刷新。';
       }
-      return '通话处境已更新，已取消本轮播报。请重新提问。';
+      return planned ? '' : '通话处境已更新，已取消本轮播报。请重新提问。';
     };
     try {
       const replyStartedAt = performance.now();
@@ -1034,16 +1035,29 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       };
       if (planned) {
         if (!await waitForPresentation()) return;
-        if (planned.stillRelevant?.() === false) return;
         ownSpeechClientKey = `call-speech-${active.id}-${++speechSequence.current}`;
-        await onCharacterSpeech(response, abort.signal, { id: active.id, startedAt }, ownSpeechClientKey);
+        const stillCurrent = () => session.current === active && readBranchName() === branchName &&
+          planned.stillRelevant?.(ownSpeechClientKey) !== false;
+        if (!stillCurrent()) return;
+        delivery = await onCharacterSpeech(response, abort.signal, { id: active.id, startedAt }, ownSpeechClientKey, stillCurrent);
+        if (!delivery) return;
         persisted = true;
         abort.signal.throwIfAborted();
       }
-      saveReplayAudio({ ...recording, pcm });
-      if (!await waitForPresentation()) return;
-      if (session.current !== active || readBranchName() !== branchName) return;
-      if (delivery?.stillCurrent() === false) throw new Error(await cancelStaleSpeech(delivery));
+      const replayDelivery = planned?.actionStillRelevant && delivery
+        ? { ...delivery, stillCurrent: () => session.current === active && readBranchName() === branchName &&
+          planned.actionStillRelevant?.(ownSpeechClientKey) !== false }
+        : delivery;
+      saveReplayAudio({ ...recording, pcm, delivery: replayDelivery });
+      if (!await waitForPresentation() || session.current !== active || readBranchName() !== branchName) {
+        if (planned && delivery) await cancelStaleSpeech(delivery);
+        return;
+      }
+      if (delivery?.stillCurrent() === false) {
+        const message = await cancelStaleSpeech(delivery);
+        if (message && session.current === active) setError(message);
+        return;
+      }
       setReplyStage('sending');
       const pcmReadyMs = performance.now() - replyStartedAt;
       let firstAudibleAt: number | undefined;
@@ -1222,6 +1236,12 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       if (playout === 'finished') saveReplayAudio(null);
       if (!planned && !existingReply) lastUserReplyAt.current = Date.now();
     } catch (failure) {
+      if (planned && persisted && playbackRequest.current?.controller !== abort && delivery &&
+        (abort.signal.aborted || !delivery.stillCurrent())) {
+        const message = await cancelStaleSpeech(delivery);
+        if (message && !abort.signal.aborted && session.current === active) setError(message);
+        return;
+      }
       if (!abort.signal.aborted) {
         if (persisted && playbackRequest.current?.controller !== abort && delivery?.stillCurrent() === false) {
           const message = await cancelStaleSpeech(delivery);

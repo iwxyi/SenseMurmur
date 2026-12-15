@@ -946,8 +946,10 @@ export const useMessageStore = create<MessageStore>()(
           priority: pendingMessageOperationPriority,
           batchSize: 3,
           updateOperation: (operationId, operation) => {
+            const { status, attemptCount, lastError, retryAt, lockedAt } = operation;
             set((current) => ({
-              pendingOperations: updatePendingMessageOperation(current.pendingOperations, operationId, operation),
+              pendingOperations: updatePendingMessageOperation(current.pendingOperations, operationId,
+                { status, attemptCount, lastError, retryAt, lockedAt }),
             }));
             markLocalOutboxWorkerOperation(operation);
           },
@@ -1000,7 +1002,18 @@ export const useMessageStore = create<MessageStore>()(
                 // operation key. The message clientKey still prevents duplicates.
                 savedMessage = await api.createMessage(localMessage.chatId, messagePayloadForCloud(localMessage, `${operation.id}:recovered`, operation.executionFence));
               }
-              const persistedMessage = mergeMessageServerConfirmation(localMessage, savedMessage);
+              if (accountId !== getLocalDataUserId()) throw new Error('同步期间账号已切换');
+              let persistedMessage = mergeMessageServerConfirmation(localMessage, savedMessage);
+              // A withdrawal can update the queued payload after the POST started.
+              const withdrawal = get().pendingOperations.find((item) => item.id === operation.id)?.payload?.metadata?.withdrawal;
+              if (withdrawal?.withdrawn) {
+                const saved = savedMessage as Partial<Message> | null;
+                if (saved?.metadata?.withdrawal?.withdrawn !== true) {
+                  await api.updateMessageMetadata(persistedMessage.serverId || persistedMessage.id, { withdrawal }, localMessage.chatId);
+                  if (accountId !== getLocalDataUserId()) throw new Error('同步期间账号已切换');
+                }
+                persistedMessage = { ...persistedMessage, metadata: { ...persistedMessage.metadata, withdrawal } };
+              }
               set((current) => ({
                 ...localUpsertMessage(current, persistedMessage),
                 pendingOperations: removePendingMessageOperation(current.pendingOperations, operation.id),
@@ -1709,10 +1722,11 @@ export const useMessageStore = create<MessageStore>()(
         const targetMessage = get().messages.find((message) => message.id === id)
           || Object.values(get().messageWindowsByChatId).flatMap((window) => window.messages).find((message) => message.id === id);
         if (!targetMessage) throw new Error('消息不存在');
+        const queued = hasPendingCreateOperation(get().pendingOperations, targetMessage);
         const withdrawal = {
           ...(targetMessage.metadata?.withdrawal || {}),
           withdrawn: true,
-          withdrawnAt: Date.now(),
+          withdrawnAt: targetMessage.metadata?.withdrawal?.withdrawnAt ?? Date.now(),
         };
         const nextMessage: Message = {
           ...targetMessage,
@@ -1727,10 +1741,12 @@ export const useMessageStore = create<MessageStore>()(
             chatId,
             { ...window, messages: window.messages.map((message) => message.id === id ? nextMessage : message) },
           ])),
+          pendingOperations: queued ? upsertPendingCreateOperation(state.pendingOperations, nextMessage) : state.pendingOperations,
         }));
         useFactArchiveStore.getState().invalidate([id, targetMessage.serverId || '', targetMessage.clientKey || '']);
         if (!shouldSkipCloudSync()) {
-          await api.updateMessageMetadata(targetMessage.serverId || targetMessage.id, { withdrawal }, targetMessage.chatId);
+          if (queued) messageSyncScheduler.schedule(flushPendingOperations, 0);
+          else await api.updateMessageMetadata(targetMessage.serverId || targetMessage.id, { withdrawal }, targetMessage.chatId);
         }
       },
 

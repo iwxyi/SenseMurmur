@@ -26,6 +26,7 @@ vi.mock('../services/api', () => ({
     getChat: getChatMock,
     getMessages: getMessagesMock,
     createMessage: vi.fn(),
+    updateMessageMetadata: vi.fn(),
     deleteMessage: vi.fn(),
     updateSettings: vi.fn().mockResolvedValue({}),
   },
@@ -144,6 +145,58 @@ describe('useMessageStore', () => {
     for (const saved of [state.messages[0], state.messageWindowsByChatId[message.chatId].messages[0], state.pendingOperations[0].payload]) {
       expect(saved?.metadata?.attachments?.map(attachment => attachment.id)).toEqual(['keep']);
     }
+  });
+
+  it.each(['queued', 'in flight', 'in flight with a retry'])('preserves a withdrawal when sync is %s', async (scenario) => {
+    const inFlight = scenario !== 'queued';
+    const needsRetry = scenario === 'in flight with a retry';
+    localStorage.setItem(storageKey('auth-mode'), 'cloud');
+    vi.stubGlobal('window', { setTimeout, clearTimeout, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    vi.stubGlobal('navigator', { onLine: true });
+    const { useAuthStore } = await import('./useAuthStore');
+    const { useMessageStore } = await import('./useMessageStore');
+    const { api } = await import('../services/api');
+    useAuthStore.setState({ authMode: 'cloud', isLoggedIn: true, token: 'token' });
+    const message = buildMessage(7, 'chat-withdraw-pending');
+    useMessageStore.setState({
+      activeChatId: message.chatId,
+      messages: [message],
+      pendingOperations: [{ id: 'pending-withdrawal', kind: 'create', chatId: message.chatId,
+        localMessageId: message.id, messageId: message.id, payload: message, createdAt: 1, attemptCount: 0, status: 'pending' }],
+    });
+    const create = vi.mocked(api.createMessage);
+    const patch = vi.mocked(api.updateMessageMetadata);
+    create.mockReset();
+    patch.mockReset().mockResolvedValue({});
+    if (needsRetry) patch.mockRejectedValueOnce(new MockApiError('连接暂时不可用', { status: 503 }));
+    let finishCreate: () => void = () => { throw new Error('Upload has not started'); };
+    create.mockResolvedValue({ id: 'cloud-message' });
+    create.mockImplementationOnce((_chatId, payload) => {
+      const saved = { id: 'cloud-message', metadata: payload.metadata };
+      if (!inFlight) return Promise.resolve(saved);
+      return new Promise((resolve) => {
+        finishCreate = () => resolve(saved);
+      });
+    });
+    const { flushPendingOperations, withdrawMessage } = useMessageStore.getState();
+    const uploading = inFlight ? flushPendingOperations() : undefined;
+    if (inFlight) await waitForAssertion(() => expect(create).toHaveBeenCalledOnce());
+    await withdrawMessage(message.id);
+    expect(patch).not.toHaveBeenCalled();
+    if (inFlight) finishCreate();
+    await (uploading ?? flushPendingOperations());
+    const withdrawal = expect.objectContaining({ withdrawn: true });
+    if (needsRetry) {
+      const [queued] = useMessageStore.getState().pendingOperations;
+      expect(queued).toMatchObject({ status: 'pending', payload: { metadata: { withdrawal } } });
+      useMessageStore.setState({ pendingOperations: [{ ...queued, retryAt: 0 }] });
+      await flushPendingOperations();
+      expect(patch).toHaveBeenCalledTimes(2);
+    }
+    if (inFlight) expect(patch).toHaveBeenCalledWith('cloud-message', { withdrawal }, message.chatId);
+    else expect(create).toHaveBeenCalledWith(message.chatId, expect.objectContaining({ metadata: { withdrawal } }));
+    expect(useMessageStore.getState().messages[0]).toMatchObject({ serverId: 'cloud-message', metadata: { withdrawal } });
+    expect(useMessageStore.getState().pendingOperations).toEqual([]);
   });
 
   it('keeps the parent edge when syncing after the active page has closed', async () => {
