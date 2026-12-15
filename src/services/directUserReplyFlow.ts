@@ -261,7 +261,7 @@ export async function runDirectUserReplyFlow(params: {
   const onAvatarPerformance = params.onAvatarPerformance;
   let reviewedDialogueKey = callSituation?.dialogueKey;
   let reviewedSharingBoundary = callSituation?.callerRelationshipNote;
-  let currentActivityStillSupported: NonNullable<Awaited<ReturnType<AvatarCallReplyReviewer>>>['currentActivityStillSupported'];
+  let reviewedEvidence: Awaited<ReturnType<AvatarCallReplyReviewer>>;
   logDeveloperDiagnostic('direct-reply:generation-start', {
     chatId: params.chatId,
     characterId: directCharacter.id,
@@ -292,7 +292,7 @@ export async function runDirectUserReplyFlow(params: {
         latest.dialogueKey === situation.dialogueKey) {
         reviewedDialogueKey = latest.dialogueKey;
         reviewedSharingBoundary = latest.callerRelationshipNote;
-        currentActivityStillSupported = revised?.currentActivityStillSupported;
+        reviewedEvidence = revised;
         return revised;
       }
       revised?.takeReviewedAction?.();
@@ -305,7 +305,7 @@ export async function runDirectUserReplyFlow(params: {
       }
       reviewedDialogueKey = verified.dialogueKey;
       reviewedSharingBoundary = verified.callerRelationshipNote;
-      currentActivityStillSupported = reviewed?.currentActivityStillSupported;
+      reviewedEvidence = reviewed;
       return reviewed;
     } : undefined,
     api: textApiConfig,
@@ -384,7 +384,9 @@ export async function runDirectUserReplyFlow(params: {
       stillCurrent: () => {
         const current = readCurrentCallSituation();
         return Boolean(current && current.dialogueKey === reviewedDialogueKey &&
-          current.callerRelationshipNote === reviewedSharingBoundary && currentActivityStillSupported?.(current) !== false);
+          current.callerRelationshipNote === reviewedSharingBoundary &&
+          reviewedEvidence?.currentActivityStillSupported?.(current) !== false &&
+          reviewedEvidence?.citedMemoryStillSupported?.(current) !== false);
       },
       voiceStillCurrent: sceneStillCurrent,
       withdrawUnplayedReply: async () => {

@@ -205,14 +205,15 @@ async function verifyAvatarCallHistory(
     logDeveloperDiagnostic('avatar-call:history-review-invalid-json', {
       errorType: error instanceof Error ? error.name : 'unknown',
     }, 'debug', 'avatar-call');
-    return false;
+    return;
   }
   const sources = [...dialogue.map(({ text }) => text), ...completed];
-  const validQuotes = (quotes: unknown, available: string[]) => Array.isArray(quotes) && quotes.length <= 8 &&
+  const validQuotes = (quotes: unknown, available: string[]): quotes is string[] => Array.isArray(quotes) && quotes.length <= 8 &&
     quotes.every((quote: unknown) => typeof quote === 'string' && quote.trim().length >= 2 && available.some((source) => source.includes(quote)));
-  return Boolean(result && typeof result === 'object' && 'supported' in result && result.supported === true &&
-    'quotes' in result && validQuotes(result.quotes, sources) &&
-    (!('memoryQuotes' in result) || validQuotes(result.memoryQuotes, situation.memoryEvidence)));
+  if (!result || typeof result !== 'object' || !('supported' in result) || result.supported !== true ||
+    !('quotes' in result) || !validQuotes(result.quotes, sources)) return;
+  const memoryQuotes = 'memoryQuotes' in result ? result.memoryQuotes : [];
+  if (validQuotes(memoryQuotes, situation.memoryEvidence)) return memoryQuotes;
 }
 
 async function verifyAvatarCallRevision(
@@ -367,9 +368,14 @@ export async function reviewAvatarCallReply(options: {
         hasGroundedActivityClaims(line, ongoing, collectActivityEvidence(current.scene, current.openingContext().recentDialogue));
     } };
   };
-  const revisedReply = (line: string, activityClaims: unknown[]) => ({
+  const retainCitedMemory = (memoryQuotes: string[]) => memoryQuotes.length ? {
+    citedMemoryStillSupported: (current: CallSituation) =>
+      memoryQuotes.every((quote) => current.memoryEvidence.some((source) => source.includes(quote))),
+  } : undefined;
+  const revisedReply = (line: string, activityClaims: unknown[], memoryQuotes: string[]) => ({
     line,
     ...retainActivityEvidence(line, activityClaims),
+    ...retainCitedMemory(memoryQuotes),
     ...(options.action && !rejectedAction ? reviewActionForLine(options.action, line) : {}),
   });
   let rejected: { line: string; unsupportedParts?: string[]; historyUnsupported?: true } | undefined;
@@ -447,20 +453,23 @@ export async function reviewAvatarCallReply(options: {
       continue;
     }
     needsHistoryReview ||= activityClaims.some((claim) => claim.status === 'completed' && claim.source === 'dialogue');
-    if (needsHistoryReview &&
-      !await verifyAvatarCallHistory(options.api, line, context.recentDialogue, activityEvidence.completed, options.situation, requestOptions)) {
+    const memoryQuotes = needsHistoryReview
+      ? await verifyAvatarCallHistory(options.api, line, context.recentDialogue, activityEvidence.completed, options.situation, requestOptions) : [];
+    if (!memoryQuotes) {
       rejected = { line, historyUnsupported: true };
       continue;
     }
-    if (adjusted) return revisedReply(adjusted, activityClaims);
+    if (adjusted) return revisedReply(adjusted, activityClaims, memoryQuotes);
     const activity = retainActivityEvidence(line, activityClaims);
-    if (!options.action) return activity;
-    if (!actionCandidate) return { ...activity, actionAllowed: false };
+    const memory = retainCitedMemory(memoryQuotes);
+    const evidenceGuard = memory ? { ...activity, ...memory } : activity;
+    if (!options.action) return evidenceGuard;
+    if (!actionCandidate) return { ...evidenceGuard, actionAllowed: false };
     if ('actionGrounded' in result && (result.actionGrounded === false || (result.actionGrounded === true &&
       'actionActivityClaims' in result && Array.isArray(result.actionActivityClaims)))) {
-      return { ...activity, actionAllowed: hasGroundedAvatarAction(options.action, result, activityEvidence) };
+      return { ...evidenceGuard, actionAllowed: hasGroundedAvatarAction(options.action, result, activityEvidence) };
     }
-    return { ...activity, ...reviewActionForLine(options.action, line) };
+    return { ...evidenceGuard, ...reviewActionForLine(options.action, line) };
   }
   if (rejected) {
     // A second edit can still inherit a false premise from the original draft.
@@ -481,9 +490,10 @@ export async function reviewAvatarCallReply(options: {
           unverifiedCompletion ??= { line, completions: unsupported };
           continue;
         }
-        if ((needsHistoryReview || proof.history || completions.length > 0) &&
-          !await verifyAvatarCallHistory(options.api, line, context.recentDialogue, activityEvidence.completed, options.situation, requestOptions)) continue;
-        return revisedReply(line, proof.activityClaims);
+        const memoryQuotes = needsHistoryReview || proof.history || completions.length > 0
+          ? await verifyAvatarCallHistory(options.api, line, context.recentDialogue, activityEvidence.completed, options.situation, requestOptions) : [];
+        if (!memoryQuotes) continue;
+        return revisedReply(line, proof.activityClaims, memoryQuotes);
       }
       if (!hasCaller || !unverifiedCompletion) break;
     }

@@ -12,6 +12,7 @@ export type AvatarCallReplyReviewer = (draft: string, api: APIConfig, signal?: A
     actionAllowed?: boolean;
     takeReviewedAction?: () => boolean;
     currentActivityStillSupported?: (situation: ReturnType<typeof buildAvatarCallSituation>) => boolean;
+    citedMemoryStillSupported?: (situation: ReturnType<typeof buildAvatarCallSituation>) => boolean;
   } | undefined>;
 export type AvatarCallVisualEffect = {
   shape: 'glow' | 'frame' | 'sparks';

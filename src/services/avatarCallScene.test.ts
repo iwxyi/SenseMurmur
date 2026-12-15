@@ -448,7 +448,10 @@ describe('avatar call reactions', () => {
     generate.mockResolvedValueOnce(decision).mockResolvedValueOnce(JSON.stringify({
       supported: true, quotes: [], memoryQuotes: [memory],
     }));
-    await expect(reviewAvatarCallReply(options)).resolves.toBeUndefined();
+    const accepted = await reviewAvatarCallReply(options);
+    expect(accepted?.citedMemoryStillSupported?.(situation)).toBe(true);
+    expect(accepted?.citedMemoryStillSupported?.(updatedSituation)).toBe(false);
+    expect(accepted?.citedMemoryStillSupported?.({ ...updatedSituation, memoryEvidence: [memory] })).toBe(true);
     expect(generate.mock.lastCall?.[3]?.aiUsage?.label).toBe('通话历史依据校验');
     expect(JSON.parse(generate.mock.lastCall![2][0].content).memoryEvidence).toEqual([memory]);
     const withStorageClaim = `${options.draft}我把它夹在记事本里了。`;
@@ -456,7 +459,9 @@ describe('avatar call reactions', () => {
       .mockResolvedValueOnce('{"supported":false,"quotes":[],"memoryQuotes":[]}')
       .mockResolvedValueOnce(JSON.stringify({ verdict: 'revise', history: true, line: options.draft, activityClaims: [] }))
       .mockResolvedValueOnce(JSON.stringify({ supported: true, quotes: [], memoryQuotes: [memory] }));
-    await expect(reviewAvatarCallReply({ ...options, draft: withStorageClaim })).resolves.toEqual({ line: options.draft });
+    const revised = await reviewAvatarCallReply({ ...options, draft: withStorageClaim });
+    expect(revised?.line).toBe(options.draft);
+    expect(revised?.citedMemoryStillSupported?.(updatedSituation)).toBe(false);
     generate.mockResolvedValueOnce(decision).mockResolvedValueOnce(JSON.stringify({
       supported: true, quotes: [], memoryQuotes: [secret],
     }));
