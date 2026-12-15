@@ -894,19 +894,33 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         const textProfile = avatarCallProfile(character, profiles, 'text');
         if (result.scene && sceneSignal && textProfile) {
           const selectionSignal = AbortSignal.any([sceneSignal, abort.signal]);
-          const isCurrent = () => !selectionSignal.aborted && epoch === interactionEpoch.current && visualStillCurrent?.() !== false;
+          const canSelect = () => !selectionSignal.aborted && epoch === interactionEpoch.current && readBranchName() === branchName &&
+            delivery?.stillCurrent() !== false;
           void (async () => {
             try {
               const { buildAvatarCallSituation } = await import('../../services/avatarCallSituation');
-              if (!isCurrent()) return;
-              const knownConversations = useChatStore.getState().chats;
-              const current = knownConversations.find((item) => item.id === chatId) || chat;
-              const characters = useCharacterStore.getState().characters;
-              const speaker = characters.find((item) => item.id === character.id) || character;
-              const recentMessages = currentMessages.current;
-              const situation = buildAvatarCallSituation({ chat: current, character: speaker, messages: recentMessages, characters, knownConversations,
-                knownMessageWindows: useMessageStore.getState().messageWindowsByChatId });
+              if (!canSelect()) return;
+              const readSituation = () => {
+                const knownConversations = useChatStore.getState().chats;
+                const current = knownConversations.find((item) => item.id === chatId) || chat;
+                const characters = useCharacterStore.getState().characters;
+                const speaker = characters.find((item) => item.id === character.id) || character;
+                return buildAvatarCallSituation({ chat: current, character: speaker, messages: currentMessages.current, characters, knownConversations,
+                  knownMessageWindows: useMessageStore.getState().messageWindowsByChatId });
+              };
+              const situation = readSituation();
+              const speaker = situation.generationInputs.speaker;
               const assets = collectAvatarSceneAssets(situation.sceneMessages, speaker.visualIdentity);
+              const assetsKey = JSON.stringify(assets);
+              // The draft is only a suggestion. Select using fresh evidence even
+              // if committing the reply changed the role's reaction state.
+              const isCurrent = () => {
+                if (!canSelect()) return false;
+                const current = readSituation();
+                return current.activityKey === situation.activityKey && current.dialogueKey === situation.dialogueKey &&
+                  current.callerRelationshipNote === situation.callerRelationshipNote &&
+                  JSON.stringify(collectAvatarSceneAssets(current.sceneMessages, current.generationInputs.speaker.visualIdentity)) === assetsKey;
+              };
               const canGenerate = allowSceneGeneration && Boolean(avatarCallProfile(speaker, profiles, 'image'));
               const selected = await selectAvatarCallReplyReference({ intent: result, profile: textProfile, assets, situation,
                 callerLine: prompt.trim(), allowBackgroundGeneration: canGenerate, signal: selectionSignal });
@@ -914,7 +928,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
               actionBackgroundKey = avatarCallBackgroundKey(selected, assets);
               await prepareBackground(selected, epoch, assets, isCurrent, true);
             } catch (failure) {
-              if (isCurrent()) logDeveloperDiagnostic('avatar-call:reply-reference-selection-failed', {
+              if (canSelect()) logDeveloperDiagnostic('avatar-call:reply-reference-selection-failed', {
                 errorType: failure instanceof Error ? failure.name : 'unknown',
               }, 'debug', 'avatar-call');
             }
