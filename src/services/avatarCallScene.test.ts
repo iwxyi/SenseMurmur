@@ -98,10 +98,10 @@ describe('avatar call reactions', () => {
   });
 
   it('offers labeled role reference images without repurposing the primary avatar', () => {
-    const primary = { id: 'portrait', url: '/fixture/portrait.jpg', label: '角色肖像', createdAt: 1 };
-    const coat = { id: 'coat', url: '/fixture/coat.jpg', label: '排练时穿的蓝外套', createdAt: 2 };
+    const primary = { id: 'portrait', assetId: 'portrait-asset', url: '/fixture/portrait.jpg', label: '角色肖像', createdAt: 1 };
+    const coat = { id: 'coat', assetId: 'coat-asset', url: '/fixture/coat.jpg', label: '排练时穿的蓝外套', createdAt: 2 };
     expect(collectAvatarSceneAssets([], { primaryReferenceImageId: primary.id, referenceImages: [primary, coat] }))
-      .toEqual([{ url: coat.url, description: coat.label, appearanceAssetId: coat.id }]);
+      .toEqual([{ url: coat.url, description: coat.label, appearanceAssetId: coat.assetId }]);
   });
 
   it('requires new evidence for the exact revised line when the reviewer still cites draft wording', async () => {
@@ -437,7 +437,7 @@ describe('avatar call reactions', () => {
     const messageWithAsset = (id: string, metadata: NonNullable<Message['metadata']> = {}): Message => ({
       id, chatId: 'call', type: 'ai', senderId: 'actor', senderName: '角色', timestamp: 1, content: id, emotion: 0,
       isDeleted: false, metadata: { ...metadata,
-        attachments: [{ id, kind: 'image', status: 'ready', url: `/fixture/${id}.jpg`, altText: id }] },
+        attachments: [{ id, kind: 'image', status: 'ready', url: `/fixture/${id}.jpg`, altText: id, createdAt: 1, updatedAt: 1 }] },
     });
     expect(collectAvatarSceneAssets([
       messageWithAsset('shared'),
