@@ -211,6 +211,7 @@ export function buildAvatarCallSituation(params: {
   const newestRoleDialogueAt = messages.reduce((mostRecent, message) =>
     message.type === 'ai' ? Math.max(mostRecent, message.timestamp) : mostRecent, 0);
   const observedPresenceAt = presence.locationHint || presence.activity ? presence.updatedAt : 0;
+  const recordedActivityAt = latestActivity?.recordedAt ?? 0;
   const groundingMessages = messages.map((message) => {
     const attachments = message.metadata?.attachments;
     if (!attachments?.some((attachment) => attachment.kind === 'image' || attachment.kind === 'video')) return message;
@@ -218,7 +219,9 @@ export function buildAvatarCallSituation(params: {
       attachments: attachments.filter((attachment) => attachment.kind !== 'image' && attachment.kind !== 'video'),
     } };
   });
-  const sceneKey = JSON.stringify([presence.locationHint, presence.activity, latestActivity?.title, latestActivity?.location, latestActivity?.summary]);
+  // Reconsider the scene when the more recent source changes, even if both descriptions stay the same.
+  const evidenceOrder = Math.sign(recordedActivityAt - observedPresenceAt);
+  const sceneKey = JSON.stringify([presence.locationHint, presence.activity, latestActivity?.title, latestActivity?.location, latestActivity?.summary, evidenceOrder]);
   const recentDialogue = messages.slice(-12).map(({ type, content, timestamp }) => ({
     who: type === 'user' ? '来电者' : '角色', text: content.slice(0, 600), timestamp,
   }));
@@ -237,7 +240,7 @@ export function buildAvatarCallSituation(params: {
     scene: {
       time: buildConversationTimeContext(messages, now),
       currentPresence: { location: presence.locationHint, activity: presence.activity, observedAt: presence.updatedAt },
-      currentActivityEvidenceAt: Math.max(observedPresenceAt, latestActivity?.recordedAt ?? 0),
+      currentActivityEvidenceAt: Math.max(observedPresenceAt, recordedActivityAt),
       latestRecordedActivity: latestActivity ? { ...latestActivity,
         newerThanPresenceAndRoleDialogue: latestActivity.recordedAt > Math.max(observedPresenceAt, newestRoleDialogueAt),
       } : undefined,

@@ -259,6 +259,28 @@ describe('call situation grounding', () => {
     expect(anotherLine.sceneKey).toBe(data.sceneKey);
   });
 
+  it('invalidates the scene when a newer observation changes which current location has priority', () => {
+    const character = createTestCharacter({ id: 'actor', presence: { status: 'online', locationHint: '厨房',
+      activity: '收拾灶台', updatedAt: now - 2_000 } });
+    const gallery = activity('gallery', '展厅', { createdAt: now - 3_000 });
+    const assemble = (events: RuntimeEventV2[]) => buildAvatarCallSituation({
+      chat: createTestChat({ id: 'call', type: 'direct', memberIds: [character.id], runtimeEventsV2: events }),
+      character, characters: [character], knownConversations: [], messages: [message], now,
+    });
+    const before = assemble([gallery]);
+    const refreshed = assemble([gallery, { ...gallery, id: 'gallery-refreshed', createdAt: now - 1_500 }]);
+    const confirmed = assemble([gallery, { ...gallery, id: 'gallery-confirmed', createdAt: now - 500 }]);
+
+    expect(before.scene.currentActivityEvidenceAt).toBe(now - 2_000);
+    expect(refreshed.scene.currentActivityEvidenceAt).toBe(now - 1_500);
+    expect(refreshed.scene.world).toBe(before.scene.world);
+    expect(refreshed.dialogueKey).toBe(before.dialogueKey);
+    expect(refreshed.sceneKey).not.toBe(before.sceneKey);
+    expect(refreshed.activityKey).not.toBe(before.activityKey);
+    expect(confirmed.sceneKey).toBe(refreshed.sceneKey);
+    expect(confirmed.activityKey).toBe(refreshed.activityKey);
+  });
+
   it('drops elapsed, future and left-early locations from current scene evidence', () => {
     const character = createTestCharacter({ presence: {
       status: 'online', locationHint: '旧展厅', activity: '收展签', updatedAt: now - 400,
