@@ -1,8 +1,10 @@
 import type { AICharacter } from '../types/character';
 import type { GroupChat } from '../types/chat';
 import type { Message } from '../types/message';
+import type { RuntimeEventV2 } from '../types/runtimeEvent';
 import { isSharedAvatarCallMessage } from './avatarCall';
 import { buildCharacterRelationshipStance } from './characterMindProjection';
+import { buildCompanionshipRelationshipDelta } from './companionshipLedgerBackflow';
 import { buildConversationTimeContext } from './conversationTimeContext';
 import { getEffectiveCharacterPresence } from './characterPresence';
 import { sanitizeUserFacingText } from './displayTextSanitizer';
@@ -32,6 +34,28 @@ function rejectCachedMessageEvidence(messages: Message[], rejected: Set<string>,
       ids.forEach((id) => rejected.add(id));
     }
   }
+}
+
+function hasVisibleEventEvidence(event: RuntimeEventV2, hidden: Set<string>, visible?: Set<string>) {
+  const payload = event.payload as Record<string, unknown> | undefined;
+  const itemSources = Array.isArray(payload?.items) ? payload.items.flatMap((item: unknown) =>
+    item && typeof item === 'object' && 'sourceMessageIds' in item && Array.isArray(item.sourceMessageIds) ? item.sourceMessageIds : []) : [];
+  const sources: unknown[] = [
+    ...event.evidenceMessageIds || [],
+    ...(Array.isArray(payload?.sourceMessageIds) ? payload.sourceMessageIds : []),
+    ...itemSources,
+  ];
+  return sources.every((id) => typeof id !== 'string' || !id.trim() || (!hidden.has(id) && (!visible || visible.has(id))));
+}
+
+function relationshipPairForEvent(event: RuntimeEventV2) {
+  const delta = buildCompanionshipRelationshipDelta(event);
+  if (delta) return `${delta.actorId}->${delta.targetId}`;
+  if (event.kind !== 'relationship_delta') return;
+  const payload = event.payload as Record<string, unknown> | undefined;
+  const actor = typeof payload?.actorId === 'string' ? payload.actorId : event.actorIds?.[0];
+  const target = typeof payload?.targetId === 'string' ? payload.targetId : event.targetIds?.[0];
+  if (actor && target) return `${actor}->${target}`;
 }
 
 function excludeDerivedMemoryEvidence(memories: MemoryItem[], rejected: Set<string>) {
@@ -89,23 +113,25 @@ export function buildAvatarCallSituation(params: {
     if (event.visibility === 'moderator_only' || event.visibleToRoles?.length ||
       (audience?.length && !(audience.includes(character.id) && audience.includes('user')))) return false;
     if ((event.visibility === 'pair_private' || event.visibility === 'role_private') && !audience?.length) return false;
-    return !event.evidenceMessageIds?.length || event.evidenceMessageIds.every((id) =>
-      !hiddenMessageIds.has(id) && (!branched || visibleMessageIds.has(id)));
+    return hasVisibleEventEvidence(event, hiddenMessageIds, branched ? visibleMessageIds : undefined);
   });
   const includedEventIds = new Set(runtimeEventsV2.map((event) => event.id));
-  const excludedEventIds = new Set(events.filter((event) => !includedEventIds.has(event.id)).map((event) => event.id));
+  const excludedEvents = events.filter((event) => !includedEventIds.has(event.id));
+  const excludedEventIds = new Set(excludedEvents.map((event) => event.id));
+  // A room's relationship scores still include events older than its recent list.
+  const excludedRelationshipPairs = new Set(excludedEvents.map(relationshipPairForEvent));
   const knownConversations = params.knownConversations
     .filter((item) => item.id !== params.chat.id && item.deletedAt == null && item.memberIds.includes(character.id))
     .map((item) => {
       const cached = params.knownMessageWindows?.[item.id]?.messages || [];
-      const evidence = isMessageBranchingEnabled(item) ? collectActiveBranchEvidence(item, cached, isSharedAvatarCallMessage) : null;
+      const evidence = isMessageBranchingEnabled(item) ? collectActiveBranchEvidence(item, cached, isSharedAvatarCallMessage) : undefined;
       const hidden = new Set<string>();
-      rejectCachedMessageEvidence(cached, hidden, evidence ?? undefined);
+      rejectCachedMessageEvidence(cached, hidden, evidence);
       hidden.forEach((id) => hiddenMessageIds.add(id));
       return { ...item, runtimeEventsV2: (item.runtimeEventsV2 || []).filter((event) => {
         const include = (!event.visibility || event.visibility === 'public' || event.visibility === 'derived_public')
           && !event.visibleToIds?.length && !event.visibleToRoles?.length
-          && (!event.evidenceMessageIds?.length || event.evidenceMessageIds.every((id) => !hidden.has(id) && (!evidence || evidence.has(id))));
+          && hasVisibleEventEvidence(event, hidden, evidence);
         if (!include) excludedEventIds.add(event.id);
         return include;
       }) };
@@ -119,7 +145,8 @@ export function buildAvatarCallSituation(params: {
     ...params.chat,
     runtimeEventsV2,
     relationshipLedger: params.chat.relationshipLedger?.filter((entry) =>
-      !entry.recentEvents.some((event) => excludedEventIds.has(event.id))),
+      !excludedRelationshipPairs.has(`${entry.actorId}->${entry.targetId}`) &&
+      !entry.recentEvents?.some((event) => excludedEventIds.has(event.id))),
     layeredMemories: params.chat.layeredMemories?.filter((memory) => !rejectedMemorySources.has(memory.id)),
   };
   const scopedCharacter: AICharacter = {

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createTestCharacter, createTestChat } from '../test/fixtures';
 import { DEFAULT_CHARACTER_MEMORY, DEFAULT_PERSONALITY } from '../types/character';
 import type { Message } from '../types/message';
-import type { RuntimeEventV2 } from '../types/runtimeEvent';
+import type { RelationshipLedgerEntry, RuntimeEventV2 } from '../types/runtimeEvent';
 import { buildAvatarCallSituation } from './avatarCallSituation';
 import type { MemoryItem } from './memoryTypes';
 
@@ -134,11 +134,12 @@ describe('call situation grounding', () => {
     const assemble = (trust: number) => buildAvatarCallSituation({
       chat: createTestChat({
         id: 'call', type: 'direct', memberIds: [character.id],
+        // The cloud response omits recentEvents when its list is empty.
         relationshipLedger: [{
           pairKey: 'actor->user', actorId: character.id, targetId: 'user',
           current: { warmth: 12, trust, threat: 0, competence: 32 },
-          trend: 'stable', recentEvents: [], lastUpdatedAt: now,
-        }],
+          trend: 'flat', lastUpdatedAt: now,
+        } as RelationshipLedgerEntry],
       }),
       character, characters: [character], messages: [message], knownConversations: [], now,
     });
@@ -174,16 +175,34 @@ describe('call situation grounding', () => {
     const privateEvent = activity('restricted', '仅管理员可见的密室', { visibility: 'moderator_only' });
     const otherBranch = activity('unselected', '其他分支的仓库', { evidenceMessageIds: ['other-turn'] });
     const visible = activity('visible', '正在使用的库房', { evidenceMessageIds: [message.id] });
+    const legacy = activity('old-format', '旁支旧约的书屋');
+    const oldEvidence: RuntimeEventV2 = { ...legacy, payload: { ...legacy.payload, sourceMessageIds: ['other-turn'] } };
+    const oldItemEvidence: RuntimeEventV2 = { ...legacy, id: 'old-item', payload: {
+      ...legacy.payload, items: [{ sourceMessageIds: ['other-turn'] }],
+    } };
+    const oldRelationship: RuntimeEventV2 = {
+      id: 'stale-trust', conversationId: 'call', kind: 'relationship_delta', createdAt: now - 36_000,
+      evidenceMessageIds: ['other-turn'], summary: '旁支改变了信任',
+      payload: { actorId: character.id, targetId: 'user', delta: { trust: -8 } },
+    };
     const chat = createTestChat({ id: 'call', type: 'direct', memberIds: [character.id],
-      runtimeEventsV2: [privateEvent, otherBranch, visible] });
+      runtimeEventsV2: [privateEvent, otherBranch, visible, oldEvidence, oldItemEvidence, oldRelationship],
+      relationshipLedger: [{
+        pairKey: `${character.id}->user`, actorId: character.id, targetId: 'user',
+        current: { warmth: 20, trust: -81, threat: 5, competence: 32 },
+        trend: 'flat', recentEvents: [], lastUpdatedAt: now,
+      }],
+    });
     chat.messageBranchState = { ...chat.messageBranchState, enabled: true };
     const data = buildAvatarCallSituation({ chat, character, characters: [character], knownConversations: [], messages: [
       message, { ...message, id: 'cross-chat', chatId: 'elsewhere', content: '另外一通电话的内容' },
     ], now });
     expect(data.scene.world).toContain('正在使用的库房');
     expect(data.generationInputs.chat.runtimeEventsV2?.map(({ id }) => id)).toEqual(['visible']);
+    expect(data.generationInputs.chat.relationshipLedger).toEqual([]);
+    expect(data.openingContext().continuity).not.toContain('信任 -81');
     expect(data.generationInputs.speaker.presence).toBeUndefined();
-    expect(JSON.stringify({ scene: data.scene, opening: data.openingContext() })).not.toMatch(/密室|其他分支的仓库|另外一通电话|另一分支的车站/);
+    expect(JSON.stringify({ scene: data.scene, opening: data.openingContext() })).not.toMatch(/密室|其他分支的仓库|另外一通电话|另一分支的车站|旁支旧约的书屋/);
     const later = buildAvatarCallSituation({ chat: { ...chat, runtimeEventsV2: [visible] }, character, characters: [character],
       knownConversations: [], messages: [message], now: now + 5_000 });
     expect(later.activityKey).toBe(data.activityKey);
@@ -367,6 +386,16 @@ describe('call situation grounding', () => {
     const cold = buildAvatarCallSituation(args);
     expect(cold.scene.world).toContain('独立日程地点');
     expect(cold.scene.world).not.toMatch(/正式场地|另一版本的地点/);
+    const [branchEvent] = outside.runtimeEventsV2!;
+    const olderOutside = { ...outside, runtimeEventsV2: [{
+      ...branchEvent, evidenceMessageIds: undefined, payload: { ...branchEvent.payload, sourceMessageIds: ['other-node'] },
+    }, {
+      ...branchEvent, id: 'legacy-visible', evidenceMessageIds: undefined,
+      payload: { ...branchEvent.payload, sourceMessageIds: ['selected-node'] },
+    }] };
+    const older = buildAvatarCallSituation({ ...args, knownConversations: [olderOutside],
+      knownMessageWindows: { [otherId]: { messages: [cached('selected-node'), cached('other-node')] } } });
+    expect(older.knownConversations[0].runtimeEventsV2?.map(({ id }) => id)).toEqual(['legacy-visible']);
   });
 
   it('keeps cached sibling evidence and memories distilled from it out of both call paths', () => {

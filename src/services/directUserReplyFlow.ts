@@ -215,7 +215,7 @@ export async function runDirectUserReplyFlow(params: {
     chatForEvidence = {
       ...chatForGeneration, runtimeEventsV2,
       relationshipLedger: chatForGeneration.relationshipLedger?.filter((entry) =>
-        !entry.recentEvents.some((event) => excluded.has(event.id))),
+        !entry.recentEvents?.some((event) => excluded.has(event.id))),
     };
   }
   const callContext = params.voiceCall ? await import('./avatarCallSituation') : undefined;
