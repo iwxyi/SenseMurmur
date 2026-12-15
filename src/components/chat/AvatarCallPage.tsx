@@ -284,7 +284,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
   const pendingBackground = useRef<(SceneRequest & (
     { image: string; kind?: 'garment' | 'object' } | { kind: 'appearance'; assetId: string; transitionAssetId?: string }
   )) | null>(null);
-  const transitionInFlight = useRef(false);
+  const appearanceInFlight = useRef<Session | null>(null);
   const transitionCompleted = useRef(false);
   const appliedReferences = useRef<Partial<Record<'garment' | 'object' | 'appearance', { key: string; description?: string }>>>({});
   const shownScene = useRef('');
@@ -522,7 +522,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     changingBackground.current = true;
     try {
       if (background.kind === 'appearance') {
-        transitionInFlight.current = Boolean(background.transitionAssetId);
+        appearanceInFlight.current = active;
         const result = await api.switchAvatarCallAppearance(active.id, background.assetId, signal, background.transitionAssetId);
         if (!signal.aborted && session.current === active) {
           transitionCompleted.current = result.playedTransition;
@@ -573,7 +573,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         logDeveloperDiagnostic('avatar-call:background-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
       }
     } finally {
-      transitionInFlight.current = false;
+      if (appearanceInFlight.current === active) appearanceInFlight.current = null;
       changingBackground.current = false;
       if (pendingBackground.current) void showPendingBackground();
     }
@@ -957,7 +957,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       const waitForPresentation = async () => {
         const deadline = performance.now() + AVATAR_CALL_REPLY_VIDEO_WAIT_MS;
         while (session.current === active && !abort.signal.aborted && readBranchName() === branchName &&
-          (transitionInFlight.current || !callVideoAvailable())) {
+          (appearanceInFlight.current === active || !callVideoAvailable())) {
           setReplyStage('waiting-video');
           if (performance.now() >= deadline) {
             throw new Error(persisted ? '画面暂未恢复。已保留回复，恢复后可重试播放。' : '画面暂未恢复，已取消这次主动发言。');
