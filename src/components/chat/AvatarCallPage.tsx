@@ -39,7 +39,7 @@ const idlePoseResetDelayMs = 1_200;
 type AudioSource = 'mic' | 'avatar';
 // A confirmed location can outlive a reply. Its relevance is checked against the branch and scene.
 type SceneRequest = { key: string; description?: string; epoch: number | undefined; stillRelevant?: () => boolean };
-type ReplayableAudio = Pick<AvatarCallPerformance, 'voiceDelivery'> & {
+type ReplayableAudio = Pick<AvatarCallPerformance, 'voiceStyle' | 'voiceDelivery'> & {
   sessionId: string;
   branchName: string;
   text: string;
@@ -924,7 +924,10 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     };
     try {
       const replyStartedAt = performance.now();
-      let expression: AvatarCallPerformance = planned?.reaction ?? { voiceDelivery: existingReply?.voiceDelivery };
+      let expression: AvatarCallPerformance = planned?.reaction ?? {
+        voiceStyle: existingReply?.voiceStyle,
+        voiceDelivery: existingReply?.voiceDelivery,
+      };
       let actionBackgroundKey = planned?.backgroundKey;
       let ownSpeechClientKey: string | undefined;
       let visualStillCurrent = planned ? () => planned.stillRelevant?.(ownSpeechClientKey) !== false : undefined;
@@ -1003,7 +1006,10 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       if (!response.trim()) throw new Error('角色没有生成可朗读的回复');
       if (readBranchName() !== branchName) return;
       if (delivery?.stillCurrent() === false) throw new Error(await cancelStaleSpeech(delivery));
-      const recording = { sessionId: active.id, branchName, text: response, voiceDelivery: expression.voiceDelivery, delivery };
+      const recording = {
+        sessionId: active.id, branchName, text: response,
+        voiceStyle: expression.voiceStyle, voiceDelivery: expression.voiceDelivery, delivery,
+      };
       if (persisted && !existingReply) saveReplayAudio(recording);
       const textReadyMs = performance.now() - replyStartedAt;
       setReplyStage('synthesizing');
