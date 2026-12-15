@@ -417,6 +417,12 @@ describe('avatar call reactions', () => {
     await expect(reviewAvatarCallReply(options)).resolves.toBeUndefined();
     expect(generate.mock.lastCall?.[3]?.aiUsage?.label).toBe('通话历史依据校验');
     expect(JSON.parse(generate.mock.lastCall![2][0].content).memoryEvidence).toEqual([memory]);
+    const withStorageClaim = `${options.draft}我把它夹在记事本里了。`;
+    generate.mockResolvedValueOnce(decision)
+      .mockResolvedValueOnce('{"supported":false,"quotes":[],"memoryQuotes":[]}')
+      .mockResolvedValueOnce(JSON.stringify({ verdict: 'revise', history: true, line: options.draft, activityClaims: [] }))
+      .mockResolvedValueOnce(JSON.stringify({ supported: true, quotes: [], memoryQuotes: [memory] }));
+    await expect(reviewAvatarCallReply({ ...options, draft: withStorageClaim })).resolves.toEqual({ line: options.draft });
     generate.mockResolvedValueOnce(decision).mockResolvedValueOnce(JSON.stringify({
       supported: true, quotes: [], memoryQuotes: [secret],
     }));
