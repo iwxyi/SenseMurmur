@@ -34,6 +34,7 @@ type Phase = 'preview' | 'connecting' | 'connected' | 'ended';
 const providerEndPending = '已退出网页通话，平台结束状态待核对';
 const audioTrackInterruptedNotice = '这一轮播放时音轨中断。声音恢复后可以重试播放。';
 const audioOutputStoppedNotice = '数字人声音播放已中断。可以重试播放上一轮回复。';
+const networkInterruptedNotice = '网络中断，上一轮语音可能没有播完。连接恢复后可以重试播放。';
 const idlePoseResetDelayMs = 1_200;
 type AudioSource = 'mic' | 'avatar';
 // A confirmed location can outlive a reply. Its relevance is checked against the branch and scene.
@@ -336,7 +337,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     audibleTrack?: IRemoteAudioTrack;
   } | null>(null);
   const pendingInterrupt = useRef(false);
-  const unconfirmedStop = useRef<{ sessionId: string; turnId: string } | null>(null);
+  const unconfirmedStop = useRef<{ sessionId: string; turnId: string; recoveryNotice?: string; waitingForNetwork: boolean } | null>(null);
   const [stopNeedsRetry, setStopNeedsRetry] = useState(false);
   const phaseRef = useRef<Phase>('preview');
   const removeAutoplayListener = useRef<(() => void) | undefined>(undefined);
@@ -483,17 +484,6 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       leavePage();
     };
   }, [closeTransport]);
-
-  useEffect(() => {
-    const updateConnectivity = () => setOnline(navigator.onLine);
-    window.addEventListener('online', updateConnectivity);
-    window.addEventListener('offline', updateConnectivity);
-    updateConnectivity();
-    return () => {
-      window.removeEventListener('online', updateConnectivity);
-      window.removeEventListener('offline', updateConnectivity);
-    };
-  }, []);
 
   const finish = useCallback(async (reason?: string) => {
     if (phaseRef.current !== 'connected' && phaseRef.current !== 'connecting') return;
@@ -852,10 +842,11 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
   }, [allowSceneGeneration, character, chat, chatId, profiles, showPendingBackground]);
 
   const selectedBranchName = chat.messageBranchState?.activeBranchName ?? 'main';
-  const confirmReplyStopped = async (active: Session, recoveryNotice?: string) => {
+  const confirmReplyStopped = useCallback(async (active: Session) => {
     const stop = unconfirmedStop.current;
     if (!stop) return true;
     if (stop.sessionId !== active.id || pendingInterrupt.current) return false;
+    stop.waitingForNetwork = false;
     pendingInterrupt.current = true;
     setInterrupting(true);
     try {
@@ -863,7 +854,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       if (session.current !== active || unconfirmedStop.current !== stop) return false;
       unconfirmedStop.current = null;
       setStopNeedsRetry(false);
-      setError(recoveryNotice || '');
+      setError(stop.recoveryNotice || '');
       return true;
     } catch (failure) {
       if (session.current === active) {
@@ -875,7 +866,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       pendingInterrupt.current = false;
       if (mounted.current) setInterrupting(false);
     }
-  };
+  }, []);
   const speak = async (prompt: string, existingReply?: ReplayableAudio, planned?: {
     reaction: AvatarCallReaction; pcm: string; backgroundKey?: string; stillRelevant?: ReactionValidity; actionStillRelevant?: ReactionValidity;
   }) => {
@@ -1266,7 +1257,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       void showPendingBackground();
     }
   };
-  const interruptReply = async (recoveryNotice?: string) => {
+  const interruptReply = useCallback(async (recoveryNotice?: string, waitingForNetwork = false) => {
     const reply = controller.current;
     const active = session.current;
     if (!reply || !active || pendingInterrupt.current) return false;
@@ -1285,13 +1276,44 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       window.clearInterval(replyAudioProbe.current);
       playbackSuppressed.current = true;
       audio.current?.stop();
-      unconfirmedStop.current = { sessionId: active.id, turnId: playback.turnId };
+      unconfirmedStop.current = { sessionId: active.id, turnId: playback.turnId, recoveryNotice, waitingForNetwork };
       setStopNeedsRetry(true);
     }
     reply.abort();
     if (!startedPlayback) return true;
-    return confirmReplyStopped(active, recoveryNotice);
-  };
+    if (waitingForNetwork) {
+      setError(recoveryNotice || '');
+      return true;
+    }
+    return confirmReplyStopped(active);
+  }, [confirmReplyStopped, saveReplayAudio]);
+
+  const updatePlaybackConnectivity = useCallback((available: boolean) => {
+    const active = session.current;
+    if (!active || phaseRef.current !== 'connected') return;
+    if (available) {
+      if (unconfirmedStop.current?.waitingForNetwork) void confirmReplyStopped(active);
+      return;
+    }
+    const playback = playbackRequest.current;
+    if (!playback || playback.controller !== controller.current || playback.controller.signal.aborted) return;
+    setSubtitle(playback.text);
+    void interruptReply(networkInterruptedNotice, true);
+  }, [confirmReplyStopped, interruptReply]);
+
+  useEffect(() => {
+    const updateConnectivity = () => {
+      setOnline(navigator.onLine);
+      updatePlaybackConnectivity(callTransportAvailable(rtc.current));
+    };
+    window.addEventListener('online', updateConnectivity);
+    window.addEventListener('offline', updateConnectivity);
+    updateConnectivity();
+    return () => {
+      window.removeEventListener('online', updateConnectivity);
+      window.removeEventListener('offline', updateConnectivity);
+    };
+  }, [updatePlaybackConnectivity]);
   const handleAudioTrackLoss = (track: IRemoteAudioTrack, unpublished: boolean) => {
     const playback = playbackRequest.current;
     if (!playback || !audioEnabled.current || playback.controller.signal.aborted) return;
@@ -1831,6 +1853,8 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       client.on('connection-state-change', (state, _previous, reason) => {
         if (rtc.current !== client) return;
         setReconnecting(state === 'RECONNECTING');
+        if (state === 'RECONNECTING') updatePlaybackConnectivity(false);
+        if (state === 'CONNECTED' && navigator.onLine) updatePlaybackConnectivity(true);
         if (state === 'DISCONNECTED' && reason !== 'LEAVE' && phaseRef.current === 'connected') {
           cancelRecording();
           void finish('数字人音视频已断开');
