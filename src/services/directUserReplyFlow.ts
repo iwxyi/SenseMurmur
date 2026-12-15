@@ -373,12 +373,14 @@ export async function runDirectUserReplyFlow(params: {
   const committedReplyId = committedTurn?.results?.at(-1)?.persistedMessage.id;
   if (params.onVoiceReply && committedTurn?.results?.length) {
     const committedMessages = committedTurn.results.map(({ persistedMessage }) => persistedMessage);
+    const voiceScene = readCurrentCallSituation?.()?.sceneKey;
     const delivery = readCurrentCallSituation && reviewedDialogueKey !== undefined ? {
       stillCurrent: () => {
         const current = readCurrentCallSituation();
         return Boolean(current && current.dialogueKey === reviewedDialogueKey &&
           current.callerRelationshipNote === reviewedSharingBoundary && currentActivityStillSupported?.(current) !== false);
       },
+      voiceStillCurrent: voiceScene === undefined ? undefined : () => readCurrentCallSituation()?.sceneKey === voiceScene,
       withdrawUnplayedReply: async () => {
         await Promise.all(committedMessages.map(({ id }) => useMessageStore.getState().withdrawMessage(id)));
       },

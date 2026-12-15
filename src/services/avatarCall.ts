@@ -40,6 +40,7 @@ export function isSharedAvatarCallMessage(message: Message) {
 
 export type AvatarCallReplyDelivery = {
   stillCurrent: () => boolean;
+  voiceStillCurrent?: () => boolean;
   withdrawUnplayedReply: () => Promise<void>;
 };
 

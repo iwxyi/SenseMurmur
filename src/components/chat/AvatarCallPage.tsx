@@ -45,6 +45,7 @@ type ReplayableAudio = Pick<AvatarCallPerformance, 'voiceStyle' | 'voiceDelivery
   text: string;
   pcm?: string;
   delivery?: AvatarCallReplyDelivery;
+  voiceStillCurrent?: () => boolean;
 };
 const emptyAudioLevels = Array<number>(21).fill(0);
 type CallAudioMeterHandle = {
@@ -1006,15 +1007,30 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       if (!response.trim()) throw new Error('角色没有生成可朗读的回复');
       if (readBranchName() !== branchName) return;
       if (delivery?.stillCurrent() === false) throw new Error(await cancelStaleSpeech(delivery));
-      const recording = {
+      const recording: ReplayableAudio = {
         sessionId: active.id, branchName, text: response,
         voiceStyle: expression.voiceStyle, voiceDelivery: expression.voiceDelivery, delivery,
+        voiceStillCurrent: existingReply ? existingReply.voiceStillCurrent : delivery?.voiceStillCurrent,
       };
-      if (persisted && !existingReply) saveReplayAudio(recording);
+      const discardStaleVoice = () => {
+        const { voiceStyle, voiceDelivery } = recording;
+        const hasDirection = voiceStyle || (voiceDelivery?.pace && voiceDelivery.pace !== 'normal') ||
+          (voiceDelivery?.loudness && voiceDelivery.loudness !== 'normal');
+        if (planned || !hasDirection || recording.voiceStillCurrent?.() !== false) return false;
+        recording.voiceStillCurrent = undefined;
+        recording.voiceStyle = expression.voiceStyle = undefined;
+        recording.voiceDelivery = expression.voiceDelivery = undefined;
+        return true;
+      };
+      const staleVoice = discardStaleVoice();
+      if (persisted && (!existingReply || staleVoice)) saveReplayAudio({ ...recording });
       const textReadyMs = performance.now() - replyStartedAt;
-      setReplyStage('synthesizing');
-      const pcm = planned?.pcm ?? existingReply?.pcm ?? await (await import('../../services/avatarCallAudio'))
-        .synthesizeAvatarPcm(tts, character, response, language, abort.signal, expression);
+      const synthesize = async () => {
+        setReplyStage('synthesizing');
+        const { synthesizeAvatarPcm } = await import('../../services/avatarCallAudio');
+        return synthesizeAvatarPcm(tts, character, response, language, abort.signal, recording);
+      };
+      let pcm = planned?.pcm ?? (staleVoice ? undefined : existingReply?.pcm) ?? await synthesize();
       abort.signal.throwIfAborted();
       if (readBranchName() !== branchName) return;
       const waitForPresentation = async () => {
@@ -1045,15 +1061,24 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         ? { ...delivery, stillCurrent: () => session.current === active && readBranchName() === branchName &&
           planned.actionStillRelevant?.(ownSpeechClientKey) !== false }
         : delivery;
-      saveReplayAudio({ ...recording, pcm, delivery: replayDelivery });
-      if (!await waitForPresentation() || session.current !== active || readBranchName() !== branchName) {
-        if (planned && delivery) await cancelStaleSpeech(delivery);
-        return;
-      }
-      if (delivery?.stillCurrent() === false) {
+      const waitForCurrentSpeech = async () => {
+        if (!await waitForPresentation() || session.current !== active || readBranchName() !== branchName) {
+          if (planned && delivery) await cancelStaleSpeech(delivery);
+          return false;
+        }
+        if (!delivery || delivery.stillCurrent()) return true;
         const message = await cancelStaleSpeech(delivery);
         if (message && session.current === active) setError(message);
-        return;
+        return false;
+      };
+      saveReplayAudio({ ...recording, pcm, delivery: replayDelivery });
+      if (!await waitForCurrentSpeech()) return;
+      if (discardStaleVoice()) {
+        saveReplayAudio({ ...recording, delivery: replayDelivery });
+        pcm = await synthesize();
+        abort.signal.throwIfAborted();
+        saveReplayAudio({ ...recording, pcm, delivery: replayDelivery });
+        if (!await waitForCurrentSpeech()) return;
       }
       setReplyStage('sending');
       const pcmReadyMs = performance.now() - replyStartedAt;
@@ -1163,6 +1188,8 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         stillRelevant: planned ? () => (planned.actionStillRelevant ?? planned.stillRelevant)?.(ownSpeechClientKey) !== false : visualStillCurrent,
       };
       const playback = { controller: abort, turnId, text: response, blocked: autoplayBlocked.current, trackLost: false };
+      // Once submitted, replay reproduces the same audio the caller heard.
+      if (recording.voiceStillCurrent) saveReplayAudio({ ...recording, pcm, delivery: replayDelivery, voiceStillCurrent: undefined });
       playbackRequest.current = playback;
       if (playbackSuppressed.current) {
         playbackSuppressed.current = false;

@@ -580,14 +580,18 @@ describe('runDirectUserReplyFlow', () => {
       const [text, delivery] = onVoiceReply.mock.calls[0];
       expect(text).toBe(line);
       expect(delivery.stillCurrent()).toBe(true);
+      expect(delivery.voiceStillCurrent()).toBe(true);
       useCharacterStore.setState({ characters: [{ ...actor, group: '工作' }] });
       expect(delivery.stillCurrent()).toBe(true);
+      expect(delivery.voiceStillCurrent()).toBe(true);
       useCharacterStore.setState({ characters: [{ ...actor, presence: { ...actor.presence, locationHint: '门厅', updatedAt: 20 } }] });
       expect(delivery.stillCurrent()).toBe(!activityClaim);
+      expect(delivery.voiceStillCurrent()).toBe(false);
       useCharacterStore.setState({ characters: [{ ...actor, presence: {
-        status: 'online', activity: '核对展品', locationHint: '展厅', updatedAt: 25,
+        ...actor.presence, activity: '核对展品', updatedAt: 25,
       } }] });
       expect(delivery.stillCurrent()).toBe(!activityClaim);
+      expect(delivery.voiceStillCurrent()).toBe(false);
       useCharacterStore.setState({ characters: [{ ...actor, relationships: [{
         characterId: 'user', warmth: 50, trust: 50, competence: 50, threat: 0, note: '先不和对方聊排练的事。',
       }] }] });
