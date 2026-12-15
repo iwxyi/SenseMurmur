@@ -1150,7 +1150,11 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
           return;
         }
         if (response && persisted) setSubtitle(response);
-        setError(failure instanceof Error ? failure.message : '这一轮通话失败');
+        const message = failure instanceof Error ? failure.message : '这一轮通话失败';
+        // A failed upload can still have delivered part of its audio. Stop that
+        // turn before allowing another reply to start on the same remote track.
+        if (playbackRequest.current?.controller === abort) await interruptReply(message);
+        else setError(message);
       }
     } finally {
       takeReviewedAction?.();
