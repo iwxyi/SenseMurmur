@@ -82,12 +82,14 @@ function audioAhead(sample: AvatarCallPlayoutSample) {
   if (audio !== undefined && video !== undefined && Number.isFinite(audio) && Number.isFinite(video)) return audio - video;
 }
 
-export function avatarCallVideoIsFarBehind(before: AvatarCallPlayoutSample, after: AvatarCallPlayoutSample) {
-  if (before.audio?.id !== after.audio?.id || before.video?.id !== after.video?.id) return false;
+export function avatarCallVideoBufferState(before: AvatarCallPlayoutSample, after: AvatarCallPlayoutSample) {
   const audioBuffer = bufferMs(before.audio, after.audio, 'jitterBufferDelay');
   const videoBuffer = bufferMs(before.video, after.video, 'jitterBufferDelay');
-  return (audioAhead(after) ?? 0) >= 2_000 && audioBuffer !== undefined && videoBuffer !== undefined &&
-    videoBuffer - audioBuffer >= 1_500;
+  const skew = audioAhead(after);
+  if (skew === undefined || audioBuffer === undefined || videoBuffer === undefined) return;
+  const extraVideoBuffer = videoBuffer - audioBuffer;
+  if (skew >= 2_000 && extraVideoBuffer >= 1_500) return 'lagging';
+  if (Math.abs(skew) <= 500 && Math.abs(extraVideoBuffer) <= 500) return 'aligned';
 }
 
 export function avatarCallPlayoutMetrics(before: AvatarCallPlayoutSample | undefined, after: AvatarCallPlayoutSample,

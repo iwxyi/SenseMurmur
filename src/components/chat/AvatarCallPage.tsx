@@ -1917,7 +1917,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       let videoPublication = 0;
       let pendingVideoPublisher: string | number | undefined;
       let videoPublisher: string | number | undefined;
-      let attemptedVideoRecovery = false;
+      const videoRecovery = { armed: true };
       const subscribePublished = async (user: IAgoraRTCRemoteUser, media: 'audio' | 'video' | 'datachannel', recovering = false) => {
         if (media !== 'audio' && media !== 'video') return;
         const publication = media === 'audio' ? ++audioPublication : ++videoPublication;
@@ -1988,26 +1988,23 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
                   cancelRecording();
                   void finish('数字人画面长时间停止更新，已结束通话。系统会核对本次费用。');
                 });
-                if (!attemptedVideoRecovery) {
-                  const currentVideo = () => rtc.current === client && latest() && videoTrack.current === track;
-                  const canRecover = () => currentVideo() && callVideoAvailable() && !changingBackground.current && !poseRestoration.current;
-                  stopWatchingLag = observeAvatarCallVideoLag(async () => {
-                    const source = audio.current;
-                    if (!source || !canRecover() || audioPublisher.current !== user.uid) return;
-                    try {
-                      const [audioStats, videoStats] = await Promise.all([inboundAvatarTrackStats(source), inboundAvatarTrackStats(track)]);
-                      if (canRecover() && audio.current === source) return { audio: audioStats, video: videoStats };
-                    } catch (failure) {
-                      if (currentVideo()) logDeveloperDiagnostic('avatar-call:rtp-stats-unavailable', { errorType: failure instanceof Error ? failure.name : 'unknown' });
-                    }
-                  }, () => {
-                    if (canRecover()) {
-                      attemptedVideoRecovery = true;
-                      updateVideoStalled(true);
-                      void subscribePublished(user, 'video', true);
-                    }
-                  });
-                }
+                const currentVideo = () => rtc.current === client && pendingVideoPublisher === undefined && videoTrack.current === track;
+                const canRecover = () => currentVideo() && callVideoAvailable() && !changingBackground.current && !poseRestoration.current;
+                stopWatchingLag = observeAvatarCallVideoLag(async () => {
+                  const source = audio.current;
+                  if (!source || !canRecover() || audioPublisher.current !== user.uid) return;
+                  try {
+                    const [audioStats, videoStats] = await Promise.all([inboundAvatarTrackStats(source), inboundAvatarTrackStats(track)]);
+                    if (canRecover() && audio.current === source) return { audio: audioStats, video: videoStats };
+                  } catch (failure) {
+                    if (currentVideo()) logDeveloperDiagnostic('avatar-call:rtp-stats-unavailable', { errorType: failure instanceof Error ? failure.name : 'unknown' });
+                  }
+                }, () => {
+                  if (canRecover()) {
+                    updateVideoStalled(true);
+                    void subscribePublished(user, 'video', true);
+                  }
+                }, videoRecovery);
               }
             };
             const onDecoded = () => { if (!video) showFrame(); };

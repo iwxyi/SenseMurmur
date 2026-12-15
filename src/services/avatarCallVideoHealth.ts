@@ -1,13 +1,18 @@
-import { avatarCallVideoIsFarBehind, type AvatarCallPlayoutSample } from './avatarCallPlayout';
+import { avatarCallVideoBufferState, type AvatarCallPlayoutSample } from './avatarCallPlayout';
 
 const watchIntervalMs = 1_000;
 const stallNoticeMs = 5_000;
 const stallTimeoutMs = 18_000;
 export const AVATAR_CALL_REPLY_VIDEO_WAIT_MS = 10_000;
 
-export function observeAvatarCallVideoLag(read: () => Promise<AvatarCallPlayoutSample | undefined>, recover: () => void) {
+export function observeAvatarCallVideoLag(
+  read: () => Promise<AvatarCallPlayoutSample | undefined>,
+  recover: () => void,
+  recovery = { armed: true },
+) {
   let previous: AvatarCallPlayoutSample | undefined;
   let laggingWindows = 0;
+  let alignedWindows = 0;
   let reading = false;
   let stopped = false;
   let visibilityEpoch = 0;
@@ -15,6 +20,7 @@ export function observeAvatarCallVideoLag(read: () => Promise<AvatarCallPlayoutS
     visibilityEpoch++;
     previous = undefined;
     laggingWindows = 0;
+    alignedWindows = 0;
   };
   const stop = () => {
     stopped = true;
@@ -28,10 +34,21 @@ export function observeAvatarCallVideoLag(read: () => Promise<AvatarCallPlayoutS
     try {
       const next = await read();
       if (stopped || document.hidden || epoch !== visibilityEpoch) return;
-      laggingWindows = previous && next && avatarCallVideoIsFarBehind(previous, next) ? laggingWindows + 1 : 0;
+      const state = previous && next ? avatarCallVideoBufferState(previous, next) : undefined;
       previous = next;
+      if (!recovery.armed) {
+        alignedWindows = state === 'aligned' ? alignedWindows + 1 : 0;
+        if (alignedWindows >= 3) {
+          recovery.armed = true;
+          alignedWindows = 0;
+        }
+        return;
+      }
+      laggingWindows = state === 'lagging' ? laggingWindows + 1 : 0;
       if (laggingWindows >= 2) {
-        stop();
+        // A replacement video track must first prove recovery from this episode.
+        recovery.armed = false;
+        laggingWindows = 0;
         recover();
       }
     } finally {

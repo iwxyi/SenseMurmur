@@ -142,4 +142,51 @@ describe('avatar call video progress', () => {
     await advance(8_000);
     expect(recovery).toHaveBeenCalledTimes(1);
   });
+
+  it('rearms after sustained alignment on the replacement track and recovers a second episode', async () => {
+    let tick = 0;
+    let delay = 0;
+    let track = 'video-1';
+    let skew = 3_500;
+    let videoBuffer = 4;
+    let available = true;
+    const read = async () => {
+      if (!available) return;
+      tick++;
+      delay += 25 * videoBuffer;
+      return {
+        audio: { id: 'audio', estimatedPlayoutTimestamp: tick * 1_000, jitterBufferDelay: tick * 4_800, jitterBufferEmittedCount: tick * 48_000 },
+        video: { id: track, estimatedPlayoutTimestamp: tick * 1_000 - skew, jitterBufferDelay: delay, jitterBufferEmittedCount: tick * 25 },
+      };
+    };
+    const recover = vi.fn();
+    const recovery = { armed: true };
+    const stopOriginal = observeAvatarCallVideoLag(read, recover, recovery);
+    await advance(3_000);
+    expect(recover).toHaveBeenCalledTimes(1);
+    stopOriginal();
+
+    track = 'video-2';
+    const stop = observeAvatarCallVideoLag(read, recover, recovery);
+    await advance(5_000);
+    expect(recover).toHaveBeenCalledTimes(1);
+    skew = 150;
+    videoBuffer = 0.2;
+    await advance(2_000);
+    available = false;
+    await advance(4_000);
+    available = true;
+    await advance(3_000);
+    expect(recovery.armed).toBe(false);
+    await advance(1_000);
+    expect(recovery.armed).toBe(true);
+
+    skew = 3_500;
+    videoBuffer = 4;
+    await advance(2_000);
+    expect(recover).toHaveBeenCalledTimes(2);
+    await advance(5_000);
+    expect(recover).toHaveBeenCalledTimes(2);
+    stop();
+  });
 });
