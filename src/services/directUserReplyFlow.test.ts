@@ -546,7 +546,7 @@ describe('runDirectUserReplyFlow', () => {
     }
   });
 
-  it.each([false, true])('rechecks only supported ongoing claims before playback (claims an activity: %s)', async (activityClaim) => {
+  it.each([false, true])('rechecks sharing boundaries and any ongoing claims before playback (claims an activity: %s)', async (activityClaim) => {
     const directChat = chat('direct');
     const userMessage = message('方便说话吗？');
     const actor = { ...character(), presence: { status: 'online' as const, activity: '收琴包', locationHint: '排练室', updatedAt: 10 } };
@@ -588,6 +588,10 @@ describe('runDirectUserReplyFlow', () => {
         status: 'online', activity: '核对展品', locationHint: '展厅', updatedAt: 25,
       } }] });
       expect(delivery.stillCurrent()).toBe(!activityClaim);
+      useCharacterStore.setState({ characters: [{ ...actor, relationships: [{
+        characterId: 'user', warmth: 50, trust: 50, competence: 50, threat: 0, note: '先不和对方聊排练的事。',
+      }] }] });
+      expect(delivery.stillCurrent()).toBe(false);
       expect(generateJsonResponseMock).toHaveBeenCalledTimes(1);
     } finally {
       useCharacterStore.setState({ characters: previous.characters });

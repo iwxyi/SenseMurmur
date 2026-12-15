@@ -253,6 +253,7 @@ export async function runDirectUserReplyFlow(params: {
     } : undefined;
   const onAvatarPerformance = params.onAvatarPerformance;
   let reviewedDialogueKey = callSituation?.dialogueKey;
+  let reviewedSharingBoundary = callSituation?.callerRelationshipNote;
   let currentActivityStillSupported: NonNullable<Awaited<ReturnType<AvatarCallReplyReviewer>>>['currentActivityStillSupported'];
   logDeveloperDiagnostic('direct-reply:generation-start', {
     chatId: params.chatId,
@@ -283,6 +284,7 @@ export async function runDirectUserReplyFlow(params: {
       if (latest.activityKey === situation.activityKey && latest.reactionKey === situation.reactionKey &&
         latest.dialogueKey === situation.dialogueKey) {
         reviewedDialogueKey = latest.dialogueKey;
+        reviewedSharingBoundary = latest.callerRelationshipNote;
         currentActivityStillSupported = revised?.currentActivityStillSupported;
         return revised;
       }
@@ -295,6 +297,7 @@ export async function runDirectUserReplyFlow(params: {
         throw new Error('角色处境在回复前再次发生变化，请再试一次。');
       }
       reviewedDialogueKey = verified.dialogueKey;
+      reviewedSharingBoundary = verified.callerRelationshipNote;
       currentActivityStillSupported = reviewed?.currentActivityStillSupported;
       return reviewed;
     } : undefined,
@@ -373,7 +376,8 @@ export async function runDirectUserReplyFlow(params: {
     const delivery = readCurrentCallSituation && reviewedDialogueKey !== undefined ? {
       stillCurrent: () => {
         const current = readCurrentCallSituation();
-        return Boolean(current && current.dialogueKey === reviewedDialogueKey && currentActivityStillSupported?.(current) !== false);
+        return Boolean(current && current.dialogueKey === reviewedDialogueKey &&
+          current.callerRelationshipNote === reviewedSharingBoundary && currentActivityStillSupported?.(current) !== false);
       },
       withdrawUnplayedReply: async () => {
         await Promise.all(committedMessages.map(({ id }) => useMessageStore.getState().withdrawMessage(id)));
