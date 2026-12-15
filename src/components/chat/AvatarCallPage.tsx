@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref, type RefObject } from 'react';
-import type { IAgoraRTCClient, IRemoteAudioTrack, IRemoteTrack, IRemoteVideoTrack } from 'agora-rtc-sdk-ng';
+import type { IAgoraRTCClient, IAgoraRTCRemoteUser, IRemoteAudioTrack, IRemoteTrack, IRemoteVideoTrack } from 'agora-rtc-sdk-ng';
 import { Alert, Box, Button, CircularProgress, Dialog, FormControlLabel, IconButton, Stack, Switch, TextField, Tooltip, Typography } from '@mui/material';
 import KeyboardRounded from '@mui/icons-material/KeyboardRounded';
 import SendRounded from '@mui/icons-material/SendRounded';
@@ -19,7 +19,7 @@ import { avatarCallBackgroundKey, avatarCallCamera, avatarCallPreview, avatarCal
 import type { AvatarCallReaction, AvatarSceneAsset } from '../../services/avatarCallScene';
 import { captureAvatarScene, coverAvatarPoseRestoration, observeAvatarScenePlayback } from '../../services/avatarCallScenePlayback';
 import { AVATAR_CALL_OUTPUT_STOP_GRACE_MS, AVATAR_CALL_PLAYBACK_GRACE_MS, avatarCallAudioMissingOpening, avatarCallAudioNeedsReplay, avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout, type AvatarCallPlayoutSample } from '../../services/avatarCallPlayout';
-import { AVATAR_CALL_REPLY_VIDEO_WAIT_MS, observeAvatarCallVideoProgress } from '../../services/avatarCallVideoHealth';
+import { AVATAR_CALL_REPLY_VIDEO_WAIT_MS, observeAvatarCallVideoLag, observeAvatarCallVideoProgress } from '../../services/avatarCallVideoHealth';
 import type { Message } from '../../types/message';
 import type { GroupChat } from '../../types/chat';
 import type { AICharacter } from '../../types/character';
@@ -1808,10 +1808,14 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       if (active.rtc.provider !== 'agora') throw new Error('当前通话返回了不受支持的音视频通道');
       const client = AgoraRTC.createClient({ mode: 'rtc', codec: 'vp8' });
       rtc.current = client;
-      const watchForVideo = () => {
+      const watchForVideo = (recovering = false) => {
         window.clearTimeout(firstFrameTimer.current);
         firstFrameTimer.current = window.setTimeout(() => {
           if (rtc.current !== client) return;
+          if (recovering) {
+            setError('数字人画面暂未恢复，仍可听当前回复。');
+            return;
+          }
           cancelRecording();
           void finish('等不到数字人画面，已结束通话。系统会核对本次费用。');
         }, 18_000);
@@ -1825,20 +1829,25 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       let videoPublication = 0;
       let pendingVideoPublisher: string | number | undefined;
       let videoPublisher: string | number | undefined;
-      client.on('user-published', async (user, media) => {
+      let attemptedVideoRecovery = false;
+      const subscribePublished = async (user: IAgoraRTCRemoteUser, media: 'audio' | 'video' | 'datachannel', recovering = false) => {
         if (media !== 'audio' && media !== 'video') return;
         const publication = media === 'audio' ? ++audioPublication : ++videoPublication;
         if (media === 'audio') pendingAudioPublisher = user.uid;
         else pendingVideoPublisher = user.uid;
         const latest = () => publication === (media === 'audio' ? audioPublication : videoPublication);
         try {
+          if (recovering) {
+            await client.unsubscribe(user, 'video');
+            if (rtc.current !== client || !mounted.current || !latest()) return;
+          }
           await client.subscribe(user, media);
           if (rtc.current !== client || !mounted.current || !latest()) return;
           if (media === 'video' && videoHost.current && user.videoTrack) {
             const host = videoHost.current;
             const track = user.videoTrack;
             pendingVideoPublisher = undefined;
-            if (videoTrack.current === track) return;
+            if (!recovering && videoTrack.current === track) return;
             poseRestoration.current?.cancel();
             removeVideoListener.current?.();
             videoTrack.current?.stop();
@@ -1848,8 +1857,9 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
             shownSceneKey.current = '';
             updateVideoReady(false);
             updateVideoStalled(false);
-            watchForVideo();
+            watchForVideo(recovering);
             let stopWatching: (() => void) | undefined;
+            let stopWatchingLag: (() => void) | undefined;
             let video: HTMLVideoElement | null = null;
             let playerObserver: MutationObserver | undefined;
             const showFrame = () => {
@@ -1874,6 +1884,25 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
                   cancelRecording();
                   void finish('数字人画面长时间停止更新，已结束通话。系统会核对本次费用。');
                 });
+                if (!attemptedVideoRecovery) {
+                  const currentVideo = () => rtc.current === client && latest() && videoTrack.current === track;
+                  stopWatchingLag = observeAvatarCallVideoLag(async () => {
+                    const source = audio.current;
+                    if (!source || !currentVideo() || audioPublisher.current !== user.uid || !callVideoAvailable()) return;
+                    try {
+                      const [audioStats, videoStats] = await Promise.all([inboundAvatarTrackStats(source), inboundAvatarTrackStats(track)]);
+                      if (currentVideo() && audio.current === source) return { audio: audioStats, video: videoStats };
+                    } catch (failure) {
+                      if (currentVideo()) logDeveloperDiagnostic('avatar-call:rtp-stats-unavailable', { errorType: failure instanceof Error ? failure.name : 'unknown' });
+                    }
+                  }, () => {
+                    if (currentVideo() && callVideoAvailable()) {
+                      attemptedVideoRecovery = true;
+                      updateVideoStalled(true);
+                      void subscribePublished(user, 'video', true);
+                    }
+                  });
+                }
               }
             };
             const onDecoded = () => { if (!video) showFrame(); };
@@ -1898,6 +1927,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
               if (!hasPlayer) track.off('first-frame-decoded', onDecoded);
               video?.removeEventListener('loadeddata', showFrame);
               stopWatching?.();
+              stopWatchingLag?.();
             };
           }
           if (media === 'audio' && user.audioTrack) {
@@ -1913,10 +1943,14 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
           }
         } catch {
           if (mounted.current && rtc.current === client && latest()) {
-            setError(media === 'audio' ? '未能接通数字人音轨，可以继续看字幕。' : '数字人画面播放失败');
+            if (recovering) {
+              removeVideoListener.current?.();
+              setError('数字人画面暂未恢复，仍可听当前回复。');
+            } else setError(media === 'audio' ? '未能接通数字人音轨，可以继续看字幕。' : '数字人画面播放失败');
           }
         }
-      });
+      };
+      client.on('user-published', (user, media) => void subscribePublished(user, media));
       client.on('user-unpublished', (user, media) => {
         if (media === 'audio' && pendingAudioPublisher === user.uid) {
           audioPublication++;

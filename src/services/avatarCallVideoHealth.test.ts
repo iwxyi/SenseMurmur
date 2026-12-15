@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { observeAvatarCallVideoProgress } from './avatarCallVideoHealth';
+import { observeAvatarCallVideoLag, observeAvatarCallVideoProgress } from './avatarCallVideoHealth';
 
 describe('avatar call video progress', () => {
   const visibility = Object.assign(new EventTarget(), { hidden: false });
@@ -106,5 +106,40 @@ describe('avatar call video progress', () => {
     await advance(1_000);
     expect(onStallChange.mock.calls).toEqual([[true], [false]]);
     stop();
+  });
+
+  it('requests one video recovery after two windows of sustained skew with a deeper video buffer', async () => {
+    let tick = 0;
+    let skew = 3_500;
+    let videoBuffer = 4;
+    const read = async () => {
+      tick++;
+      return {
+        audio: { id: 'audio', estimatedPlayoutTimestamp: tick * 1_000, jitterBufferDelay: tick * 4_800, jitterBufferEmittedCount: tick * 48_000 },
+        video: { id: 'video', estimatedPlayoutTimestamp: tick * 1_000 - skew, jitterBufferDelay: tick * 25 * videoBuffer, jitterBufferEmittedCount: tick * 25 },
+      };
+    };
+    const recovery = vi.fn();
+    observeAvatarCallVideoLag(read, recovery);
+    await advance(2_000);
+    expect(recovery).not.toHaveBeenCalled();
+    skew = 350;
+    await advance(1_000);
+    skew = 3_500;
+    await advance(1_000);
+    expect(recovery).not.toHaveBeenCalled();
+    visibility.hidden = true;
+    visibility.dispatchEvent(new Event('visibilitychange'));
+    await advance(4_000);
+    visibility.hidden = false;
+    visibility.dispatchEvent(new Event('visibilitychange'));
+    videoBuffer = 0.2;
+    await advance(3_000);
+    expect(recovery).not.toHaveBeenCalled();
+    videoBuffer = 4;
+    await advance(2_000);
+    expect(recovery).toHaveBeenCalledTimes(1);
+    await advance(8_000);
+    expect(recovery).toHaveBeenCalledTimes(1);
   });
 });

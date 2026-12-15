@@ -1,7 +1,46 @@
+import { avatarCallVideoIsFarBehind, type AvatarCallPlayoutSample } from './avatarCallPlayout';
+
 const watchIntervalMs = 1_000;
 const stallNoticeMs = 5_000;
 const stallTimeoutMs = 18_000;
 export const AVATAR_CALL_REPLY_VIDEO_WAIT_MS = 10_000;
+
+export function observeAvatarCallVideoLag(read: () => Promise<AvatarCallPlayoutSample | undefined>, recover: () => void) {
+  let previous: AvatarCallPlayoutSample | undefined;
+  let laggingWindows = 0;
+  let reading = false;
+  let stopped = false;
+  let visibilityEpoch = 0;
+  const reset = () => {
+    visibilityEpoch++;
+    previous = undefined;
+    laggingWindows = 0;
+  };
+  const stop = () => {
+    stopped = true;
+    window.clearInterval(timer);
+    document.removeEventListener('visibilitychange', reset);
+  };
+  const timer = window.setInterval(async () => {
+    if (document.hidden || reading) return;
+    reading = true;
+    const epoch = visibilityEpoch;
+    try {
+      const next = await read();
+      if (stopped || document.hidden || epoch !== visibilityEpoch) return;
+      laggingWindows = previous && next && avatarCallVideoIsFarBehind(previous, next) ? laggingWindows + 1 : 0;
+      previous = next;
+      if (laggingWindows >= 2) {
+        stop();
+        recover();
+      }
+    } finally {
+      reading = false;
+    }
+  }, watchIntervalMs);
+  document.addEventListener('visibilitychange', reset);
+  return stop;
+}
 
 export function observeAvatarCallVideoProgress(
   video: HTMLVideoElement,
