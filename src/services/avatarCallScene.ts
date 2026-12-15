@@ -178,13 +178,14 @@ async function verifyAvatarCallHistory(
   api: APIConfig,
   line: string,
   dialogue: CallDialogue,
-  completed: ActivityEvidence['completed'],
+  activityEvidence: ActivityEvidence,
   situation: Pick<CallSituation, 'memoryEvidence' | 'callerRelationshipNote'>,
   requestOptions: Parameters<typeof generateJsonResponse>[3],
 ) {
   const raw = await generateJsonResponse(api, [
     '核对通话回复对过去言行、已经完成的进度的归因，以及回复回忆问题时附带的具体事实。不要改写台词。正常的问句、感受和未来意图可以保留。',
-    '若来电者问的是某个过去时间或事件，就找能回答那个时间或事件的原话。更晚的一句话即使确实说过，也不能回答另一个时间的问题。角色说过什么只能引用角色自己的原话。若确实没有相关记录，允许自然承认记不清。',
+    '同一句可以回应过去的问题，也可以另说眼下的安排。只核对台词实际断言的往事。若台词只表达此刻的感受、略过往事，或安排接下来怎么做，无需为来电者提到的往事寻找引文。ongoing 供核对同一轮中的当前活动和安排，不能作为过去言行或已完成进展的引文。',
+    '台词若回答了某个过去时间或事件的具体经过，就找对应那个时间或事件的原话。更晚的一句话即使确实说过，也不能回答另一个时间的问题。角色说过什么只能引用角色自己的原话。若确实没有相关记录，允许自然承认记不清。',
     '一句话提到先后两件事，不能据此推断前一件已经完成。说正在做或原打算做，不能支持后来做完。原话是否确实支持完成状态，要检查所称完成的是同一件事。回忆过去当时在做什么可以照实保留。',
     '过去事件的次数和进度也需要直接依据。只知道角色做过某件事时，具体做了多少次、练到什么程度仍需分别确认。',
     'memoryEvidence 可支持双方共同经历、共同约定或已向该来电者分享过的事实。以回忆延续约定，例如说明仍留着共同约定的东西，可以在 memoryQuotes 引用对应原文。记忆不能替代角色说过的精确措辞，也不能把过去的状态或意图当成现在已完成的进展。来电者提问并未证实其中的假设。',
@@ -192,7 +193,8 @@ async function verifyAvatarCallHistory(
     '核对 callerRelationshipNote 是否限制分享。记忆里的私人细节只在记录表明来电者共同经历或已获分享，且当前关系没有明确限制时才能入台词。',
     '只返回 JSON {"supported":true,"quotes":[],"memoryQuotes":[]} 或 {"supported":false,"quotes":[],"memoryQuotes":[]}。quotes 只引用 dialogue 或 completed，memoryQuotes 只引用 memoryEvidence。若有历史事实，必须引用直接对应的证据。自然承认未知时可返回空数组。',
   ].join('\n'), [{ role: 'user', content: JSON.stringify({
-    line, dialogue, completed, memoryEvidence: situation.memoryEvidence, callerRelationshipNote: situation.callerRelationshipNote || undefined,
+    line, dialogue, completed: activityEvidence.completed, ongoing: activityEvidence.ongoing,
+    memoryEvidence: situation.memoryEvidence, callerRelationshipNote: situation.callerRelationshipNote || undefined,
   }) }], {
     ...requestOptions,
     maxTokens: 2048,
@@ -207,7 +209,7 @@ async function verifyAvatarCallHistory(
     }, 'debug', 'avatar-call');
     return;
   }
-  const sources = [...dialogue.map(({ text }) => text), ...completed];
+  const sources = [...dialogue.map(({ text }) => text), ...activityEvidence.completed];
   const validQuotes = (quotes: unknown, available: string[]): quotes is string[] => Array.isArray(quotes) && quotes.length <= 8 &&
     quotes.every((quote: unknown) => typeof quote === 'string' && quote.trim().length >= 2 && available.some((source) => source.includes(quote)));
   if (!result || typeof result !== 'object' || !('supported' in result) || result.supported !== true ||
@@ -454,7 +456,7 @@ export async function reviewAvatarCallReply(options: {
     }
     needsHistoryReview ||= activityClaims.some((claim) => claim.status === 'completed' && claim.source === 'dialogue');
     const memoryQuotes = needsHistoryReview
-      ? await verifyAvatarCallHistory(options.api, line, context.recentDialogue, activityEvidence.completed, options.situation, requestOptions) : [];
+      ? await verifyAvatarCallHistory(options.api, line, context.recentDialogue, activityEvidence, options.situation, requestOptions) : [];
     if (!memoryQuotes) {
       rejected = { line, historyUnsupported: true };
       continue;
@@ -491,7 +493,7 @@ export async function reviewAvatarCallReply(options: {
           continue;
         }
         const memoryQuotes = needsHistoryReview || proof.history || completions.length > 0
-          ? await verifyAvatarCallHistory(options.api, line, context.recentDialogue, activityEvidence.completed, options.situation, requestOptions) : [];
+          ? await verifyAvatarCallHistory(options.api, line, context.recentDialogue, activityEvidence, options.situation, requestOptions) : [];
         if (!memoryQuotes) continue;
         return revisedReply(line, proof.activityClaims, memoryQuotes);
       }

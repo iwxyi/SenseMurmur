@@ -383,7 +383,12 @@ describe('avatar call reactions', () => {
 
     await expect(reviewAvatarCallReply({ api: DEFAULT_API_CONFIG, situation, draft })).resolves.toEqual({ line: finalLine });
     const historyReviews = generate.mock.calls.slice(start).filter((call) => call[3]?.aiUsage?.label === '通话历史依据校验');
-    expect(historyReviews.map((call) => JSON.parse(call[2][0].content).line)).toEqual([unsupported, finalLine]);
+    const historyInputs = historyReviews.map((call) => JSON.parse(call[2][0].content));
+    expect(historyInputs.map(({ line }) => line)).toEqual([unsupported, finalLine]);
+    for (const input of historyInputs) {
+      expect(input.ongoing).toContain('核对清单');
+      expect(input.dialogue).toContainEqual(expect.objectContaining({ who: '角色', text: prior.content }));
+    }
   });
 
   it('speaks only the selected visible statement when answering a question about earlier dialogue', async () => {
