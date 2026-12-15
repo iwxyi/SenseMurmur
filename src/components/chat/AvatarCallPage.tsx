@@ -673,7 +673,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     return action.id;
   }, [showPendingBackground]);
 
-  const sendQuietAction = useCallback(async (active: Session, text: string, signal: AbortSignal, trigger: string, stillRelevant: () => boolean, id = crypto.randomUUID()) => {
+  const sendQuietAction = useCallback(async (active: Session, text: string, signal: AbortSignal, trigger: string, stillRelevant: () => boolean, id: string = crypto.randomUUID()) => {
     if (signal.aborted || session.current !== active || poseRestoration.current || !callVideoAvailable() || !stillRelevant()) return;
     const previousActionId = cancelCurrentAction(active, true);
     const action = { id, sessionId: active.id, text, activityKey: activityKey.current, branchName: readBranchName(), stillRelevant };
@@ -882,7 +882,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     }
   }, []);
   const speak = async (prompt: string, existingReply?: ReplayableAudio, planned?: {
-    reaction: AvatarCallReaction; pcm: string; backgroundKey?: string; stillRelevant?: ReactionValidity; actionStillRelevant?: ReactionValidity;
+    reaction: AvatarCallReaction; pcm: string; backgroundKey?: string; stillRelevant?: ReactionValidity; actionStillRelevant?: ReactionValidity; actionId?: string;
   }) => {
     const active = session.current;
     const startedAt = connectedAt.current;
@@ -915,14 +915,16 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       setUserSubtitle(prompt.trim());
       setSubtitle('');
     }
-    const previousActionId = cancelCurrentAction(active, Boolean(planned));
+    const pendingAction = activeAction.current;
+    const preparedAction = pendingAction?.id === planned?.actionId && pendingAction?.sessionId === active.id ? pendingAction : null;
+    const previousActionId = preparedAction ? undefined : cancelCurrentAction(active, Boolean(planned));
     if (planned) {
       setSubtitle('');
     }
     let response = existingReply?.text ?? (planned ? prompt : '');
     let persisted = !planned;
-    const turnId = crypto.randomUUID();
-    let earlyAction = false;
+    const turnId = preparedAction?.id ?? crypto.randomUUID();
+    let earlyAction = Boolean(preparedAction);
     let replyAccepted = false;
     let takeReviewedAction: AvatarCallPerformance['takeReviewedAction'];
     let delivery = existingReply?.delivery;
@@ -948,6 +950,9 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       let actionBackgroundKey = planned?.backgroundKey;
       let ownSpeechClientKey: string | undefined;
       let visualStillCurrent = planned ? () => planned.stillRelevant?.(ownSpeechClientKey) !== false : undefined;
+      if (preparedAction && planned) {
+        preparedAction.stillRelevant = () => (planned.actionStillRelevant ?? planned.stillRelevant)?.(ownSpeechClientKey) !== false;
+      }
       let replyBackgroundStillCurrent: (() => boolean) | undefined;
       if (!existingReply && !planned) {
         const { collectAvatarSceneAssets, selectAvatarCallReplyReference } = await import('../../services/avatarCallScene');
@@ -1428,16 +1433,21 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
   playReaction.current = async (reaction, backgroundKey, stillRelevant, actionStillRelevant) => {
     const sceneSignal = sceneController.current?.signal;
     if (!sceneSignal || pendingReaction.current) return;
+    const active = session.current;
+    if (!active) return;
     const preparation = new AbortController();
     const signal = AbortSignal.any([sceneSignal, preparation.signal]);
     const epoch = interactionEpoch.current;
     const voiceAt = lastVoiceSignal.current;
-    const valid = () => !signal?.aborted && !controller.current && !pendingInterrupt.current && !userInputPending.current &&
+    const valid = () => !signal.aborted && session.current === active && !controller.current && !pendingInterrupt.current &&
+      !unconfirmedStop.current && !userInputPending.current &&
       phaseRef.current === 'connected' && callVideoAvailable() && voiceAt === lastVoiceSignal.current &&
       epoch === interactionEpoch.current && stillRelevant?.() !== false;
     if (!valid()) return;
     pendingReaction.current = preparation;
     let approvedAction: string | undefined;
+    let actionId: string | undefined;
+    let handedOff = false;
     try {
       const review = await reaction.reviewPerformance?.(signal, {
         background: readPresentedBackground()?.description,
@@ -1452,14 +1462,43 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       if (!review?.speech || !tts || !response || awaitingReplay() || (reaction.transition && !transitionCompleted.current)) return { action: approvedAction };
       const { synthesizeAvatarPcm } = await import('../../services/avatarCallAudio');
       if (!valid()) return;
-      const pcm = await synthesizeAvatarPcm(tts, character, response, language, signal, reaction);
-      if (valid() && !awaitingReplay()) await speak(response, undefined, {
-        reaction: { ...reaction, action: approvedAction }, pcm, backgroundKey, stillRelevant, actionStillRelevant,
-      });
+      const pcmSource = synthesizeAvatarPcm(tts, character, response, language, signal, reaction);
+      let voiceReady = false;
+      const actionReady = () => valid() && !changingBackground.current && !pendingBackground.current &&
+        !poseRestoration.current && (!backgroundKey || presentedSceneKey.current === backgroundKey ||
+          appliedReferences.current.appearance?.key === backgroundKey);
+      const prepareAction = () => {
+        const lastAction = recentAction.current;
+        if (voiceReady || pendingReaction.current !== preparation || !approvedAction ||
+          (reaction.actionRequiresScene && !backgroundKey) || !actionReady() ||
+          !audioEnabled.current || autoplayBlocked.current || !audio.current ||
+          (lastAction?.text === approvedAction && Date.now() - lastAction.at < 5_000)) return;
+        const id = crypto.randomUUID();
+        actionId = id;
+        const actionSignal = AbortSignal.any([signal, AbortSignal.timeout(2_000)]);
+        void sendQuietAction(active, approvedAction, actionSignal, 'proactive-reply', actionReady, id).catch((failure: unknown) => {
+          if (session.current !== active || signal.aborted) return;
+          if (activeAction.current?.id === id) cancelCurrentAction(active);
+          logDeveloperDiagnostic('avatar-call:proactive-action-send-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
+        });
+      };
+      const backgroundInFlight = changingBackground.current;
+      // A late scene can still enable the gesture during synthesis without holding the speech.
+      if (backgroundInFlight) void backgroundInFlight.completed.then(prepareAction);
+      else prepareAction();
+      const pcm = await pcmSource;
+      voiceReady = true;
+      if (valid() && !awaitingReplay()) {
+        handedOff = true;
+        await speak(response, undefined, {
+          reaction: { ...reaction, action: approvedAction }, pcm, backgroundKey, stillRelevant, actionStillRelevant, actionId,
+        });
+      }
     } catch (failure) {
       if (!signal.aborted) logDeveloperDiagnostic('avatar-call:character-speech-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
-      return valid() ? { action: approvedAction } : undefined;
+      return valid() ? { action: actionId ? undefined : approvedAction } : undefined;
     } finally {
+      if (!handedOff && actionId && session.current === active && activeAction.current?.id === actionId) cancelCurrentAction(active);
       if (pendingReaction.current === preparation) pendingReaction.current = null;
     }
   };
