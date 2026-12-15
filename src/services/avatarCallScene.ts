@@ -64,7 +64,8 @@ function hasSupportedProgressPrecision(statement: string, quote: string) {
   const half = /一半|(?:[到过完成]|刚过)半|halfway/iu;
   const nearlyFinished = /(?:快|即将|差不多|将近|马上)[^。，；！？\n]{0,6}(?:完成|结束|完了|完)|(?:接近|临近)完成|(?:almost|nearly)\s+(?:done|finished)/iu;
   const littleRemaining = /(?:只剩(?:下)?|还差)\s*(?:一[点小]|些许|少量)|还有\s*(?:一点|少量)[^。，；！？\n]{0,8}(?:没|未)[^。，；！？\n]{0,6}(?:完|结束)/u;
-  const remaining = /(?:剩下?|剩余|还差|还要)\s*(?:最后\s*)?([零一二两三四五六七八九十百几\d]+\s*(?:分钟|小时|[个件页项步份]))/gu;
+  const remaining = /(?:剩下?|剩余|还差|还要)\s*(?:最后\s*)?([零一二两三四五六七八九十百几\d]+\s*(?:分钟|小时|[个件页项步份摞叠沓批组张段]))/gu;
+  const finalPortions = /最后\s*([零一二两三四五六七八九十百几\d]+\s*[摞叠沓份页项件批组张步段])/gu;
   const percentages = /\d+(?:\.\d+)?\s*[%％]|百分之[零一二两三四五六七八九十百]+|[一二两三四五六七八九十]\s*成/gu;
   const closeToCompletion = (text: string) => nearlyFinished.test(text) || littleRemaining.test(text);
   const remainingAmounts = (text: string) => Array.from(text.matchAll(remaining), (match) => match[1].replace(/\s/gu, ''));
@@ -73,6 +74,8 @@ function hasSupportedProgressPrecision(statement: string, quote: string) {
   return (!half.test(statement) || half.test(quote)) &&
     (!closeToCompletion(statement) || closeToCompletion(quote)) &&
     remainingAmounts(statement).every((amount) => recordedRemaining.includes(amount)) &&
+    [...statement.matchAll(finalPortions)].every(([phrase, amount]) =>
+      normalizedQuote.includes(phrase.replace(/\s/gu, '')) || recordedRemaining.includes(amount.replace(/\s/gu, ''))) &&
     (statement.match(percentages) || []).every((amount) => normalizedQuote.includes(amount.replace(/\s/gu, '')));
 }
 

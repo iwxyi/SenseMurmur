@@ -661,7 +661,7 @@ describe('avatar call reactions', () => {
     await expect(plan.reviewPerformance?.(signal)).resolves.toEqual({ speech: true, action: false });
   });
 
-  it.each(['刚核到一半', '还差最后一页', '还有一点没核完', '只剩一点没核完'])('requires a quote to support the claimed progress: %s', async (detail) => {
+  it.each(['刚核到一半', '还差最后一页', '还有一点没核完', '只剩一点没核完', '正在核对最后一摞'])('requires a quote to support the claimed progress: %s', async (detail) => {
     const character = createTestCharacter();
     const chat = createTestChat({ type: 'direct', memberIds: [character.id] });
     const signal = new AbortController().signal;
@@ -682,6 +682,24 @@ describe('avatar call reactions', () => {
         speech: quote === `观测记录${detail}`, action: false,
       });
     }
+  });
+
+  it('reviews a revised opening when the quoted activity omits that it is the final batch', async () => {
+    const activity = '核对材料清单';
+    const character = createTestCharacter({ presence: { status: 'online', activity, updatedAt: 1 } });
+    const chat = createTestChat({ type: 'direct', memberIds: [character.id] });
+    const situation = buildAvatarCallSituation({ chat, character, characters: [character], messages: [], knownConversations: [], now: 2 });
+    const unsupported = '我这边还在核对最后一摞材料';
+    const openingRevision = '哟，来啦？你先说，是到门口了，还是已经在往桥那边走了？';
+    const model = vi.mocked(generateJsonWithAdapter);
+    model.mockResolvedValueOnce(JSON.stringify({ utterance: `哟，来啦？${unsupported}，你先说，是到门口了，还是已经在往桥那边走了？` }));
+    const signal = new AbortController().signal;
+    const plan = await planAvatarScene({ situation, assets: [], profile: { ...imageProfile, type: 'text' }, signal, trigger: 'opening' });
+    model.mockResolvedValueOnce(JSON.stringify({ grounded: false, timely: true, openingRevision,
+      activityClaims: [{ text: unsupported, status: 'ongoing', source: 'ongoing', quote: activity }],
+    })).mockResolvedValueOnce('{"grounded":true,"timely":true,"activityClaims":[]}');
+    await expect(plan.reviewPerformance?.(signal)).resolves.toEqual({ speech: true, action: false, line: openingRevision });
+    expect(JSON.parse(model.mock.lastCall![0].messages[0].content).utterance).toBe(openingRevision);
   });
 
   it('checks progress in the spoken clause when the reviewer quotes only its activity name', async () => {
