@@ -3131,8 +3131,8 @@ function requiresOrdinaryGroupEnvelope(chat: Pick<GroupChat, 'type' | 'mode' | '
     && resolveSessionFamilyKey(chat) === 'conversation';
 }
 
-function shouldUseJsonResponseFormat(chat: Pick<GroupChat, 'type' | 'mode' | 'sessionKind'>, config: Pick<APIConfig, 'provider' | 'model'>) {
-  if (requiresOrdinaryGroupEnvelope(chat)) return true;
+function shouldUseJsonResponseFormat(chat: Pick<GroupChat, 'type' | 'mode' | 'sessionKind'>, config: Pick<APIConfig, 'provider' | 'model'>, avatarCall?: boolean) {
+  if (avatarCall || requiresOrdinaryGroupEnvelope(chat)) return true;
   if (isDeepSeekLikeConfig(config)) return false;
   return true;
 }
@@ -3165,6 +3165,7 @@ async function generateWithPrompt(params: {
   onChunk?: (content: string) => void;
   signal?: AbortSignal;
   allowNoSend?: boolean;
+  avatarCall?: boolean;
 }) {
   const streamBridge = createStreamingDisplayBridge(params.speaker, params.showRoleActions, params.onChunk);
   // Formatting is an application instruction, not a new turn from a person.
@@ -3178,7 +3179,7 @@ async function generateWithPrompt(params: {
     ? '\n顶层必须包含 conversationUpdate：先判断本轮是否改变已知公共事项；没有变化写 null，有变化按协议写 items 对象，不可省略，也不要为了填字段制造承诺。'
     : '';
   const jsonPrompt = `${params.systemPrompt}\n\n${protocolReminder}${continuityReminder}`;
-  const useJsonResponseFormat = shouldUseJsonResponseFormat(params.chat, params.resolvedApi);
+  const useJsonResponseFormat = shouldUseJsonResponseFormat(params.chat, params.resolvedApi, params.avatarCall);
   const requestMessages = params.chatMessages;
   const requestStartedAt = nowMs();
   let firstRawChunkLogged = false;
@@ -3399,6 +3400,7 @@ async function generateNonDuplicateResponse(params: {
   onLocalInterception?: (event: LocalInterceptionEvent) => void | Promise<void>;
   signal?: AbortSignal;
   allowNoSend?: boolean;
+  avatarCall?: boolean;
 }): Promise<GenerationWithGuidanceTrace> {
   const isStoryReader = params.chat.sessionKind?.scenarioId === 'story-reader';
   const narrativeRuntime = isStoryReader ? await loadNarrativeRuntime() : null;
@@ -3420,7 +3422,7 @@ async function generateNonDuplicateResponse(params: {
   let lastStreamedFallbackUsed = false;
   const rejectedReasons: GuidanceRejectionReason[] = [];
   let finalReason: GuidanceExecutionReason = params.guidance ? 'empty_content' : 'matched';
-  const requestUsesJsonResponseFormat = shouldUseJsonResponseFormat(params.chat, params.resolvedApi);
+  const requestUsesJsonResponseFormat = shouldUseJsonResponseFormat(params.chat, params.resolvedApi, params.avatarCall);
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const shouldStreamAttempt = (!requestUsesJsonResponseFormat || requiresOrdinaryGroupEnvelope(params.chat))
       && !isStoryReader && !params.guidance && attempt === 0;
@@ -4460,6 +4462,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     guidance: userGuidance,
     mediaCapabilities,
     onChunk: params.reviewAvatarSpeech ? undefined : params.onChunk,
+    avatarCall: Boolean(params.onAvatarPerformance),
     onLocalInterception: params.onLocalInterception,
     signal: params.signal,
     allowNoSend,

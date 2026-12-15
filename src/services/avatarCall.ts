@@ -24,7 +24,7 @@ export type AvatarCallVoiceDelivery = {
 
 export const avatarCallSpeakingBoundaryPrompt = '结合当前关系、共同经历和此刻的感受，判断角色愿意对来电者说到哪一步。人设和内心活动用来理解角色的反应，只有角色此刻愿意分享的部分才进入台词。已有文字说明角色愿意和谁分享某件事时，以该事项的具体相处经历和最近已经建立的变化为准。笼统的信任倾向和来电者表示愿意听，都不足以单独推翻角色对这件事的顾虑。角色仍可接住关心，说到自己愿意说的程度。';
 
-export const avatarCallVoiceDeliveryPrompt = '需要用语速或音量表达这一刻时，可以用 voiceDelivery。pace 为 slow、normal 或 fast，loudness 为 soft、normal 或 firm。根据此刻关系、情绪、性格和处境一起判断，可以只选一项。用角色平常的方式说话时省略。词句、停顿和声调仍以角色本来的表达习惯为准，不必念出这些标记。';
+export const avatarCallVoiceDeliveryPrompt = '根据关系、情绪、性格和处境，一起决定台词与实际的说话方式。需要调整语速或音量时，用 voiceDelivery 传给播放器：pace 为 slow、normal 或 fast，loudness 为 soft、normal 或 firm，可以只选一项。角色这句会压低声音时，填写 loudness: soft，不能只在台词里说自己会小声。保持平常语速与音量时省略。voiceStyle 可补充声调和语气，台词只写实际说出口的话。';
 
 export function avatarCallVoiceGain(delivery?: AvatarCallVoiceDelivery) {
   return delivery?.loudness === 'soft' ? 0.72 : delivery?.loudness === 'firm' ? 1.12 : 1;

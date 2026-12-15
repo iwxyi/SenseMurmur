@@ -4418,7 +4418,12 @@ describe('chatEngine streaming preview', () => {
     const reviewAvatarSpeech = vi.fn().mockResolvedValue({ actionAllowed: false });
     const message = await generateSpeakerMessage({ chat: buildChat({ type: 'direct', memberIds: [actor.id] }),
       speaker: actor, characters: [actor], messages: [buildUserMessage('要不要去桥边？', 2)],
-      apiConfig: buildProfiles(), onAvatarPerformance, reviewAvatarSpeech });
+      apiConfig: [{
+        id: 'call-text', name: 'DeepSeek', type: 'text', provider: 'official-deepseek',
+        apiKey: '', baseUrl: '/api/ai', model: 'deepseek-v4-flash', isDefault: true,
+      }], onAvatarPerformance, reviewAvatarSpeech });
+    expect(generateResponseMock.mock.calls[0]?.[4]).toMatchObject({ responseFormat: 'json' });
+    expect(generateResponseMock.mock.calls[0]?.[2]?.at(-1)).toMatchObject({ role: 'user', content: expect.stringContaining('要不要去桥边？') });
     expect(reviewAvatarSpeech.mock.calls[0]?.[3]).toBe(action);
     expect(message.content).toBe(draft);
     expect(onAvatarPerformance).toHaveBeenCalledWith(expect.objectContaining({ action: undefined, voiceDelivery: { loudness: 'soft' } }));
