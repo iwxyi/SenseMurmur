@@ -610,14 +610,15 @@ describe('avatar call reactions', () => {
     const rejection = { grounded: false, timely: false, openingRevision,
       activityClaims: [{ text: '快核对完了', status: 'ongoing', source: null, quote: null }],
       actionGrounded: true, actionActivityClaims: [] };
-    const approval = JSON.stringify({ grounded: true, timely: true, activityClaims: [] });
+    const approvedRevision = { grounded: true, timely: true, activityClaims: [] };
+    const approval = JSON.stringify({ ...approvedRevision, actionGrounded: true, actionActivityClaims: [] });
     model.mockResolvedValueOnce(JSON.stringify(rejection)).mockResolvedValueOnce(approval);
     await expect(opening.reviewPerformance?.(signal)).resolves.toEqual({ speech: true, action: true, line: openingRevision });
     const review = model.mock.lastCall![0];
     expect(review.aiUsage?.label).toBe('通话开场改稿复核');
     const input = JSON.parse(review.messages[0].content);
     expect(input).toMatchObject({ utterance: openingRevision, trigger: 'opening', activityEvidence: { ongoing: ['核对观测记录'] } });
-    expect(input).not.toHaveProperty('actionCandidate');
+    expect(input.actionCandidate).toBe('朝镜头轻轻点头');
     expect(review.messages[0].content).not.toContain('快核对完了');
 
     model.mockResolvedValueOnce(JSON.stringify({ grounded: true, timely: false,
@@ -625,6 +626,11 @@ describe('avatar call reactions', () => {
       actionGrounded: true, actionActivityClaims: [] })).mockResolvedValueOnce(approval);
     await expect(opening.reviewPerformance?.(signal)).resolves.toEqual({ speech: true, action: true, line: openingRevision });
     expect(JSON.parse(model.mock.lastCall![0].messages[0].content).utterance).toBe(openingRevision);
+
+    for (const verdict of [{ actionGrounded: false, actionActivityClaims: [] }, {}]) {
+      model.mockResolvedValueOnce(JSON.stringify(rejection)).mockResolvedValueOnce(JSON.stringify({ ...approvedRevision, ...verdict }));
+      await expect(opening.reviewPerformance?.(signal)).resolves.toEqual({ speech: true, action: false, line: openingRevision });
+    }
 
     model.mockResolvedValueOnce(JSON.stringify(rejection)).mockResolvedValueOnce('{"grounded":true,"timely":false,"activityClaims":[]}');
     await expect(opening.reviewPerformance?.(signal)).resolves.toEqual({ speech: false, action: true });
@@ -692,7 +698,7 @@ describe('avatar call reactions', () => {
       model.mockResolvedValueOnce(JSON.stringify({ grounded: true, timely: true, actionGrounded: true, actionActivityClaims: [],
         activityClaims: [{ text: '观测记录', status: 'ongoing', source: 'ongoing', quote: activity }],
       }));
-      if (!allowed) model.mockResolvedValueOnce('{"grounded":true,"timely":true,"activityClaims":[]}');
+      if (!allowed) model.mockResolvedValueOnce('{"grounded":true,"timely":true,"activityClaims":[],"actionGrounded":true,"actionActivityClaims":[]}');
       await expect(plan.reviewPerformance?.(signal)).resolves.toEqual(allowed
         ? { speech: true, action: true } : { speech: true, action: true, line: '喂，来得正好。' });
     }

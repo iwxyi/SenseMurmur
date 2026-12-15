@@ -782,7 +782,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     const signal = sceneController.current?.signal;
     const asset = plan.asset ? assets[plan.asset - 1] : undefined;
     const kind = plan.referenceKind === 'background' ? undefined : plan.referenceKind;
-    const description = kind ? asset?.description : plan.scene || asset?.description;
+    const description = asset?.description ?? (kind ? undefined : plan.scene);
     const key = avatarCallBackgroundKey(plan, assets);
     if (!signal || signal.aborted || !key || stillRelevant?.() === false) return false;
     if (kind && appliedReferences.current[kind]?.key === key) return kind === 'appearance';

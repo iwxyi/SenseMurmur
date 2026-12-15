@@ -737,12 +737,14 @@ export async function planAvatarScene(options: {
       try {
         const revision = parseSceneResponse(await generateJsonWithAdapter({
           ...reviewRequest,
-          systemPrompt: [...reviewPrompt, '只审核提供的这一句开场台词的事实和时机。此前候选与改写过程均不作为证据，不输出新台词。'].join('\n'),
-          messages: [{ role: 'user', content: JSON.stringify({ ...reviewContext, utterance: line }) }],
+          systemPrompt: [...reviewPrompt, '以最终开场台词审核事实和时机，不输出新台词。单独复核仍待执行的动作，以当前已确认的画面、活动和最终台词为准。动作若依赖已删去或从未确认的细节，例如物品摊在桌上的状态，actionGrounded 为 false。之前的候选和判断不能作证。'].join('\n'),
+          messages: [{ role: 'user', content: JSON.stringify({ ...reviewContext, utterance: line, actionCandidate: action ? performance.action : undefined }) }],
           aiUsage: { ...reviewRequest.aiUsage, label: '通话开场改稿复核' },
         }));
         if (!signal.aborted && isCurrent?.() !== false && revision.grounded === true && revision.timely === true &&
-          hasGroundedActivityClaims(line, revision.activityClaims, activityEvidence)) return { speech: true, action, line };
+          hasGroundedActivityClaims(line, revision.activityClaims, activityEvidence)) {
+          return { speech: true, action: action && hasGroundedAvatarAction(performance.action, revision, activityEvidence), line };
+        }
       } catch (failure) {
         if (!signal.aborted) logDeveloperDiagnostic('avatar-call:opening-revision-review-failed', {
           errorType: failure instanceof Error ? failure.name : 'unknown',
