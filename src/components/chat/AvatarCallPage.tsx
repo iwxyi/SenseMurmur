@@ -1422,6 +1422,12 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       window.clearInterval(replyAudioProbe.current);
       playbackSuppressed.current = true;
       audio.current?.stop();
+      const action = activeAction.current;
+      if (action?.sessionId === active.id && action.id === playback.turnId) {
+        activeAction.current = null;
+        if (recentAction.current?.text === action.text) recentAction.current = null;
+        deferredPose.current = { id: action.id, sessionId: active.id, branchName: action.branchName, sceneKey: shownSceneKey.current };
+      }
       unconfirmedStop.current = { sessionId: active.id, turnId: playback.turnId, recoveryNotice, waitingForNetwork };
       setStopNeedsRetry(true);
     }
