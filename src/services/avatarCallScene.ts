@@ -34,9 +34,9 @@ interface ActivityEvidence {
   ongoing: string[]; completed: string[]; currentDialogue: string[]; dialogue: string[];
 }
 
-interface UnverifiedCallCompletion {
+interface UnverifiedCallClaim {
   line: string;
-  completions: string[];
+  unsupportedParts: string[];
 }
 
 type CallSituation = ReturnType<typeof buildAvatarCallSituation>;
@@ -86,8 +86,11 @@ function activityClaimClauses(candidate: string, text: string) {
 }
 
 function statedMovementRestrictions(line: string) {
-  const statement = /(?:^|[，,。；;！!？?\n])\s*((?:我(?:这边)?|这边)?(?:现在|暂时|一时|这会儿|眼下|还|实在)*(走不开|出不去|不能离开)(?:这里|这儿|原地)?(?:啊|呢)?)(?=\s*(?:[，,。；;！!\n]|$))/gu;
-  return [...line.matchAll(statement)].map(([, clause, restriction]) => ({ clause, restriction }));
+  const statement = /(?:^|[，,。；;！!？?\n])\s*((?:我(?:这边)?|这边)?(?:现在|暂时|一时|这会儿|眼下|还|实在|先)*(走不开|抽不开身|出不去|(?:不能|没法|无法)(?:离开|走|出去|抽身))(?:这里|这儿|原地)?(?:啊|呢)?)(?=\s*(?:[，,。；;！!\n]|$))/gu;
+  return [...line.matchAll(statement)].map(([, clause, restriction]) => ({
+    clause,
+    restriction: restriction.includes('出去') || restriction === '出不去' ? 'exit' : 'leave',
+  }));
 }
 
 function unsupportedMovementRestrictions(candidate: string, evidence: ActivityEvidence) {
@@ -274,7 +277,7 @@ async function rewriteAvatarCallReplyFromEvidence(
   api: APIConfig,
   evidence: Parameters<typeof verifyAvatarCallRevision>[2],
   requestOptions: Parameters<typeof verifyAvatarCallRevision>[4],
-  unverifiedCompletion?: UnverifiedCallCompletion,
+  unverifiedClaim?: UnverifiedCallClaim,
 ) {
   const deadline = AbortSignal.timeout(12_000);
   const signal = requestOptions.signal ? AbortSignal.any([requestOptions.signal, deadline]) : deadline;
@@ -285,14 +288,14 @@ async function rewriteAvatarCallReplyFromEvidence(
       'activityEvidence.ongoing 中的活动记录为仍在做，尚未确认做完。回答「在忙什么」时直接按进行中表达，例如「我还在处理这件事」。不能改成「把它做完了」「快做完了」或推断「现在不忙」。旧活动、之前说过的计划和当前背景素材无法更新它的进度。',
       '对方同时问几件事时各自简短回答。共同记忆可以回答已经约好的对象或时间，无法确认的细节省略。只复述来电者真正询问的事，不接续对方没有问起的旧话题。',
       groundedRewriteCompletionPrompt,
-      ...(unverifiedCompletion ? [
-        'unverifiedCompletion 是上一版台词及未获原话支持的完成断言。保留仍有依据的回应，删去与来电者问题无关的完成说明。确实询问过去的事实时，沿用能直接回答的原话，不加「刚」之类原话没有的时间或进度限定。只返回 JSON {"line":"修改后可朗读的完整台词"}。',
+      ...(unverifiedClaim ? [
+        'unverifiedClaim 记录上一版台词及没有根据的片段。删去这些片段表达的意思，不能换一种说法继续断言。单有手头活动时可以说正在做，不能断言走不开。确实询问过去的事实时，沿用能直接回答的原话，不加原话没有的时间或进度限定。只返回 JSON {"line":"修改后可朗读的完整台词"}。',
       ] : [
         '只返回 JSON {"line":"直接且完整的可朗读台词","alternative":"逐一回答相同问题，只用最明确的记录"}。如果 line 含已经完成的往事，alternative 应省去问题不需要的往事。确实无法回答时自然说明不确定。',
       ]),
-    ].join('\n'), [{ role: 'user', content: JSON.stringify({ ...evidence, unverifiedCompletion }) }], {
+    ].join('\n'), [{ role: 'user', content: JSON.stringify({ ...evidence, unverifiedClaim }) }], {
       ...requestOptions, signal, maxTokens: 2048,
-      aiUsage: { ...requestOptions.aiUsage, type: 'direct_chat', label: unverifiedCompletion ? '通话改稿去除未证实进展' : '通话回复按证据重写' },
+      aiUsage: { ...requestOptions.aiUsage, type: 'direct_chat', label: unverifiedClaim ? '通话改稿去除未证实断言' : '通话回复按证据重写' },
     });
     const result: unknown = JSON.parse(raw);
     if (!result || typeof result !== 'object') return [];
@@ -495,19 +498,24 @@ export async function reviewAvatarCallReply(options: {
     // A second edit can still inherit a false premise from the original draft.
     // Generate from the scoped evidence alone, then check the exact new line.
     const checkedLines = new Set([rejected.line.trim(), options.draft.trim()]);
-    let unverifiedCompletion: UnverifiedCallCompletion | undefined;
+    let unverifiedClaim: UnverifiedCallClaim | undefined;
     const hasCaller = context.recentDialogue.some(({ who }) => who === '来电者');
     for (let pass = 0; pass < 2; pass++) {
-      const lines = await rewriteAvatarCallReplyFromEvidence(options.api, evidence, requestOptions, unverifiedCompletion);
+      const lines = await rewriteAvatarCallReplyFromEvidence(options.api, evidence, requestOptions, unverifiedClaim);
       for (const line of lines) {
         if (checkedLines.has(line)) continue;
         checkedLines.add(line);
+        const restrictions = unsupportedMovementRestrictions(line, activityEvidence);
+        if (restrictions.length) {
+          unverifiedClaim ??= { line, unsupportedParts: restrictions };
+          continue;
+        }
         const proof = await verifyAvatarCallRevision(options.api, line, evidence, [...instructions, groundedRewriteCompletionPrompt], requestOptions);
         if (!proof) continue;
         const completions = proof.activityClaims.filter((claim) => claim.status === 'completed' && claim.source === 'dialogue');
         const unsupported = completions.filter(({ text, quote }) => !quote.includes(text)).map(({ text }) => text);
         if (unsupported.length) {
-          unverifiedCompletion ??= { line, completions: unsupported };
+          unverifiedClaim ??= { line, unsupportedParts: unsupported };
           continue;
         }
         const memoryQuotes = needsHistoryReview || proof.history || completions.length > 0
@@ -515,7 +523,7 @@ export async function reviewAvatarCallReply(options: {
         if (!memoryQuotes) continue;
         return revisedReply(line, proof.activityClaims, memoryQuotes);
       }
-      if (!hasCaller || !unverifiedCompletion) break;
+      if (!hasCaller || !unverifiedClaim) break;
     }
   }
   throw new Error('这一轮通话回复未能完成事实校验，请再试一次。');

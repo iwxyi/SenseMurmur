@@ -164,6 +164,22 @@ describe('avatar call reactions', () => {
       generate.mockResolvedValueOnce('{"verdict":"keep","history":false,"activityClaims":[]}');
       await expect(reviewAvatarCallReply({ api: DEFAULT_API_CONFIG, situation: busyOnly, draft: expression })).resolves.toBeUndefined();
     }
+
+    const callFromDoor = { ...currentDialogue('我刚到门口，还是去东侧木桥等你吗？'), type: 'user' as const, senderId: 'user' };
+    const first = '我还在调整木制展架，先走不开。你先去东侧木桥等我吧。';
+    const alternative = '东侧木桥见，我这边还不能走。';
+    const start = generate.mock.calls.length;
+    generate.mockResolvedValueOnce(JSON.stringify({ verdict: 'revise', history: false, activityClaims: [oldClaim] }))
+      .mockResolvedValueOnce(JSON.stringify({ line: first, alternative }))
+      .mockResolvedValueOnce(JSON.stringify({ line: correction }))
+      .mockResolvedValueOnce(JSON.stringify({ grounded: true, history: false, activityClaims: [currentClaim] }));
+    await expect(reviewAvatarCallReply({ api: DEFAULT_API_CONFIG, situation: situation([callFromDoor]), draft }))
+      .resolves.toMatchObject({ line: correction });
+    const repairRequests = generate.mock.calls.slice(start);
+    expect(repairRequests.map(([, , , request]) => request?.aiUsage?.label)).toEqual([
+      '通话回复事实校验', '通话回复按证据重写', '通话改稿去除未证实断言', '通话改稿证据复核',
+    ]);
+    expect(JSON.parse(repairRequests[2][2][0].content).unverifiedClaim).toEqual({ line: first, unsupportedParts: ['先走不开'] });
   });
 
   it('can answer from current evidence after both edits repeat an unsupported assumption', async () => {
@@ -269,9 +285,9 @@ describe('avatar call reactions', () => {
     enqueue().mockResolvedValueOnce(JSON.stringify({ grounded: true, history: false, activityClaims: [ongoing] }));
     await expect(reviewAvatarCallReply(options)).resolves.toEqual({ line, currentActivityStillSupported: expect.any(Function) });
     const [, , , repair, proof] = generate.mock.calls.slice(start);
-    expect(repair[3]?.aiUsage?.label).toBe('通话改稿去除未证实进展');
+    expect(repair[3]?.aiUsage?.label).toBe('通话改稿去除未证实断言');
     const input = JSON.parse(repair[2][0].content);
-    expect(input).toMatchObject({ unverifiedCompletion: { line: firstRewrite, completions: [completion.text] },
+    expect(input).toMatchObject({ unverifiedClaim: { line: firstRewrite, unsupportedParts: [completion.text] },
       recentDialogue: [{ text: '下午排练结束了。我在收拾琴包。' }, { text: '你在那边忙什么呢？' }] });
     expect(input).not.toHaveProperty('draft');
     expect(proof[3]?.aiUsage?.label).toBe('通话改稿证据复核');
