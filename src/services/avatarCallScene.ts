@@ -396,12 +396,17 @@ export async function reviewAvatarCallReply(options: {
   let rejectedAction = false;
   const retainActivityEvidence = (line: string, claims: unknown[]) => {
     const ongoing = claims.filter((claim) => claim && typeof claim === 'object' && 'status' in claim && claim.status === 'ongoing');
-    if (!ongoing.length && !statedMovementRestrictions(line).length) return;
+    const assertsActivity = ongoing.length > 0 || statedMovementRestrictions(line).length > 0;
     const currentLocations = ({ latestRecordedActivity, currentPresence, currentActivityEvidenceAt }: CallSituation['scene']) => [
       latestRecordedActivity && latestRecordedActivity.recordedAt >= currentActivityEvidenceAt ? latestRecordedActivity.location : undefined,
       currentPresence.observedAt >= currentActivityEvidenceAt ? currentPresence.location : undefined,
     ].filter((location): location is string => Boolean(location));
-    const namedLocations = currentLocations(options.situation.scene).filter((location) => line.includes(location));
+    const namedLocations = currentLocations(options.situation.scene).filter((location) => assertsActivity ? line.includes(location)
+      : activityClaimClauses(line, location).some((clause) => {
+        const place = clause.trimStart().match(/^(?:(?:我(?:这边)?|这边)(?:(?:现在|目前|这会儿|还)?在|(?:刚|已经)到了?)|I(?: am|'m) (?:currently |still )?(?:at|in) )\s*(.+)/iu)?.[1];
+        return place?.startsWith(location) && !/^(?:的时候|时|那会儿)/u.test(place.slice(location.length));
+      }));
+    if (!assertsActivity && !namedLocations.length) return;
     return { currentActivityStillSupported: (current: CallSituation) => {
       const locations = currentLocations(current.scene);
       return namedLocations.every((location) => locations.includes(location)) &&

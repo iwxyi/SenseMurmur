@@ -281,6 +281,7 @@ export async function runDirectUserReplyFlow(params: {
       };
       const situation = readSpeechSituation();
       if (!action && !activityUpdate && !situation.callerRelationshipNote && !situation.scene.latestRecordedActivity && !situation.scene.currentPresence.activity &&
+        !situation.scene.currentPresence.location &&
         !situation.generationInputs.messages.some((message) => message.type === 'ai') &&
         situation.activityKey === callSituation.activityKey && sceneStillCurrent?.()) return;
       const { reviewAvatarCallReply } = await import('./avatarCallScene');

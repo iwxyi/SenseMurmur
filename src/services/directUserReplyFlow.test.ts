@@ -577,17 +577,18 @@ describe('runDirectUserReplyFlow', () => {
   });
 
   it.each([
-    { activityClaim: false, moveBeforeCommit: false },
-    { activityClaim: true, moveBeforeCommit: false },
-    { activityClaim: false, moveBeforeCommit: true },
-  ])('rechecks speech and expression before playback ($activityClaim, $moveBeforeCommit)', async ({ activityClaim, moveBeforeCommit }) => {
+    { activityClaim: false, locationOnly: false, moveBeforeCommit: false },
+    { activityClaim: true, locationOnly: false, moveBeforeCommit: false },
+    { activityClaim: false, locationOnly: true, moveBeforeCommit: false },
+    { activityClaim: false, locationOnly: false, moveBeforeCommit: true },
+  ])('rechecks speech and expression before playback ($activityClaim, $locationOnly, $moveBeforeCommit)', async ({ activityClaim, locationOnly, moveBeforeCommit }) => {
     const directChat = chat('direct');
     const userMessage = message('方便说话吗？');
     const actor = { ...character(),
       emotionalState: { irritation: 0, affection: 0, insecurity: 0, excitement: 32, embarrassment: 0 },
-      presence: { status: 'online' as const, activity: '收琴包', locationHint: '排练室', updatedAt: 10 },
+      presence: { status: 'online' as const, activity: locationOnly ? undefined : '收琴包', locationHint: '排练室', updatedAt: 10 },
     };
-    const line = activityClaim ? '我还在排练室收琴包。' : '你说，我听着。';
+    const line = activityClaim ? '我还在排练室收琴包。' : locationOnly ? '我现在在排练室。' : '你说，我听着。';
     const previous = {
       characters: useCharacterStore.getState().characters,
       chats: useChatStore.getState().chats,
@@ -645,7 +646,7 @@ describe('runDirectUserReplyFlow', () => {
       expect(delivery.stillCurrent()).toBe(true);
       expect(delivery.voiceStillCurrent()).toBe(false);
       useCharacterStore.setState({ characters: [{ ...actor, presence: { ...actor.presence, locationHint: '门厅', updatedAt: 20 } }] });
-      expect(delivery.stillCurrent()).toBe(!activityClaim);
+      expect(delivery.stillCurrent()).toBe(!activityClaim && !locationOnly);
       expect(delivery.voiceStillCurrent()).toBe(false);
       useCharacterStore.setState({ characters: [{ ...actor, presence: {
         ...actor.presence, activity: '核对展品', updatedAt: 25,

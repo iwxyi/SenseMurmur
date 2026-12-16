@@ -97,6 +97,14 @@ describe('avatar call reactions', () => {
     await expect(reviewAvatarCallReply({ ...options, draft: '进来看看吧。', action: '看向工具已收好的桌面' })).resolves.toEqual({ actionAllowed: false });
   });
 
+  it.each(['晚点在排练室见。', '我在排练室的时候听过这首曲子。'])('does not treat a place mentioned in a plan or memory as current: %s', async (draft) => {
+    const character = createTestCharacter({ presence: { status: 'online', locationHint: '排练室', updatedAt: 1 } });
+    const chat = createTestChat({ type: 'direct', memberIds: [character.id] });
+    const situation = buildAvatarCallSituation({ chat, character, characters: [character], messages: [], knownConversations: [], now: 2 });
+    vi.mocked(generateJsonResponse).mockResolvedValueOnce('{"verdict":"keep","history":false,"activityClaims":[]}');
+    await expect(reviewAvatarCallReply({ api: DEFAULT_API_CONFIG, situation, draft })).resolves.toBeUndefined();
+  });
+
   it('offers labeled role reference images without repurposing the primary avatar', () => {
     const primary = { id: 'portrait', assetId: 'portrait-asset', url: '/fixture/portrait.jpg', label: '角色肖像', createdAt: 1 };
     const coat = { id: 'coat', assetId: 'coat-asset', url: '/fixture/coat.jpg', label: '排练时穿的蓝外套', createdAt: 2 };
