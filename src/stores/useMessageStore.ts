@@ -453,12 +453,14 @@ function selectCloudMessageFetchStrategy(options: MessageLoadOptions | undefined
 function buildMessageFetchOptions(options: {
   limit: number;
   before?: number;
+  beforeId?: string;
   after?: number;
   aroundTimestamp?: number;
 }) {
   return {
     limit: options.limit,
     ...(options.before !== undefined ? { before: options.before } : {}),
+    ...(options.beforeId !== undefined ? { beforeId: options.beforeId } : {}),
     ...(options.after !== undefined ? { after: options.after } : {}),
     ...(options.aroundTimestamp !== undefined ? { aroundTimestamp: options.aroundTimestamp } : {}),
   };
@@ -1330,10 +1332,19 @@ export const useMessageStore = create<MessageStore>()(
             return;
           }
           const fetchedFromChanges = messagesFromWindowChanges(changeProbe?.changes, chatId);
+          const before = options?.before;
+          let beforeId: string | undefined;
+          if (isAppend && before !== undefined && !isAppendNewer && !isAroundWindow) {
+            for (const message of get().messages) {
+              if (message.chatId !== chatId || message.timestamp !== before || !message.serverId) continue;
+              if (beforeId === undefined || message.serverId < beforeId) beforeId = message.serverId;
+            }
+          }
           const fetched = fetchedFromChanges
             || await api.getMessages(chatId, buildMessageFetchOptions({
               limit,
-              before: options?.before,
+              before,
+              beforeId,
               after: options?.after,
               aroundTimestamp: options?.aroundTimestamp,
             })) as unknown as Message[];

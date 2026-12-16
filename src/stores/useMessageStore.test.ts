@@ -717,6 +717,31 @@ describe('useMessageStore', () => {
     expect(state.hasMore).toBe(true);
   });
 
+  it('loads earlier cloud messages at the same timestamp using the oldest active server ID', async () => {
+    localStorage.setItem(storageKey('auth-mode'), 'cloud');
+    const { useMessageStore } = await import('./useMessageStore');
+    const eventTime = 1000;
+    const cloudMessage = (id: string): Message => ({ ...buildMessage(1), id, serverId: id, timestamp: eventTime });
+    const active = [
+      { ...buildMessage(1), id: 'local-unsynced', timestamp: eventTime },
+      cloudMessage('cloud-041'), cloudMessage('cloud-040'),
+    ];
+    const older = Array.from({ length: 40 }, (_, index) => cloudMessage(`cloud-${String(index).padStart(3, '0')}`));
+    getMessagesMock.mockResolvedValueOnce(older);
+    useMessageStore.setState({
+      messages: active,
+      messageWindowsByChatId: { 'chat-1': { messages: [older[0], ...active], lastSyncedAt: 0, updatedAt: eventTime } },
+      pendingOperations: [], activeChatId: 'chat-1', hasMore: true,
+    });
+
+    await useMessageStore.getState().loadMessages('chat-1', { append: true, before: eventTime, limit: 40 });
+
+    expect(getMessagesMock).toHaveBeenCalledWith('chat-1', { limit: 40, before: eventTime, beforeId: 'cloud-040' });
+    const state = useMessageStore.getState();
+    expect(state.messages.map(({ id }) => id).sort()).toEqual([...older, ...active].map(({ id }) => id).sort());
+    expect(state.hasMore).toBe(true);
+  });
+
   it('uses paged message API when cloud window probe is modified without inline changes', async () => {
     localStorage.setItem(storageKey('auth-mode'), 'cloud');
     const { useMessageStore } = await import('./useMessageStore');
