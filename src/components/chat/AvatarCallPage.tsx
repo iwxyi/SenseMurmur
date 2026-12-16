@@ -1958,7 +1958,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
           if (rtc.current !== client) return;
           const previouslyConnected = connectedAt.current != null;
           logDeveloperDiagnostic('avatar-call:video-frame-timeout', { previouslyConnected, recovering, hasAudio: Boolean(audio.current) });
-          if (recovering || (previouslyConnected && audio.current)) {
+          if (previouslyConnected && audio.current) {
             setError(videoRecoveryNotice);
             return;
           }
