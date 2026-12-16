@@ -273,18 +273,18 @@ export async function runDirectUserReplyFlow(params: {
     directReplyToUserMessageId: params.userMessage.id,
     avatarCall: params.userMessage.metadata?.avatarCall,
     onAvatarPerformance: onAvatarPerformance ? (value) => onAvatarPerformance(value, sceneStillCurrent) : undefined,
-    reviewAvatarSpeech: callSituation && readCurrentCallSituation ? async (draft, api, signal, action) => {
+    reviewAvatarSpeech: callSituation && readCurrentCallSituation ? async (draft, api, signal, action, activityUpdate) => {
       const readSpeechSituation = () => {
         const current = readCurrentCallSituation();
         if (!current) throw new GenerationCancelledError('当前用户发言已不在通话分支');
         return current;
       };
       const situation = readSpeechSituation();
-      if (!action && !situation.callerRelationshipNote && !situation.scene.latestRecordedActivity && !situation.scene.currentPresence.activity &&
+      if (!action && !activityUpdate && !situation.callerRelationshipNote && !situation.scene.latestRecordedActivity && !situation.scene.currentPresence.activity &&
         !situation.generationInputs.messages.some((message) => message.type === 'ai') &&
         situation.activityKey === callSituation.activityKey && sceneStillCurrent?.()) return;
       const { reviewAvatarCallReply } = await import('./avatarCallScene');
-      const reviewOptions = { api, draft, signal, action, renderContext: params.avatarSceneContext,
+      const reviewOptions = { api, draft, signal, action, activityUpdate, renderContext: params.avatarSceneContext,
         language: useSettingsStore.getState().language, callerTurn: params.userMessage };
       const revised = await reviewAvatarCallReply({ ...reviewOptions, situation });
       const latest = readSpeechSituation();

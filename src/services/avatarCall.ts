@@ -6,10 +6,12 @@ import { sanitizeUserFacingText } from './displayTextSanitizer';
 import type { buildAvatarCallSituation } from './avatarCallSituation';
 
 export type AvatarCallReferenceKind = 'background' | 'garment' | 'object' | 'appearance';
-export type AvatarCallReplyReviewer = (draft: string, api: APIConfig, signal?: AbortSignal, action?: string) =>
+export type AvatarCallReplyReviewer = (draft: string, api: APIConfig, signal?: AbortSignal, action?: string,
+  activityUpdate?: NonNullable<Message['metadata']>['activityUpdate']) =>
   Promise<{
     line?: string;
     actionAllowed?: boolean;
+    activityUpdateAllowed?: boolean;
     takeReviewedAction?: () => boolean;
     currentActivityStillSupported?: (situation: ReturnType<typeof buildAvatarCallSituation>) => boolean;
     citedMemoryStillSupported?: (situation: ReturnType<typeof buildAvatarCallSituation>) => boolean;

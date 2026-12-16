@@ -4475,7 +4475,8 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
   let takeReviewedAction: (() => boolean) | undefined;
   if (generated.fullResponse && params.reviewAvatarSpeech) {
     const intent = readAvatarCallPerformance(generated.parsedEnvelope?.avatarPerformance);
-    const reviewed = await params.reviewAvatarSpeech(generated.fullResponse, resolvedApi, params.signal, intent.action);
+    const activityUpdate = generated.parsedEnvelope?.activityUpdate ?? undefined;
+    const reviewed = await params.reviewAvatarSpeech(generated.fullResponse, resolvedApi, params.signal, intent.action, activityUpdate);
     if (params.signal?.aborted) throw new GenerationCancelledError();
     actionAllowed = reviewed?.actionAllowed;
     takeReviewedAction = reviewed?.takeReviewedAction;
@@ -4494,6 +4495,8 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
       });
       generated = { parsedEnvelope: parseInlineInteractionEnvelope(rawResponse), rawResponse,
         finalResponse: revised, fullResponse: revised };
+    } else if (activityUpdate && reviewed?.activityUpdateAllowed !== true && generated.parsedEnvelope) {
+      generated.parsedEnvelope = { ...generated.parsedEnvelope, activityUpdate: null };
     }
   }
   const performance = generated.parsedEnvelope?.avatarPerformance;

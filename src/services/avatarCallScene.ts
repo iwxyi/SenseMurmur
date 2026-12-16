@@ -328,6 +328,7 @@ export async function reviewAvatarCallReply(options: {
   situation: ReturnType<typeof buildAvatarCallSituation>;
   draft: string;
   action?: string;
+  activityUpdate?: NonNullable<Message['metadata']>['activityUpdate'];
   renderContext?: string;
   language?: string;
   callerTurn?: Pick<Message, 'content' | 'timestamp'>;
@@ -335,6 +336,13 @@ export async function reviewAvatarCallReply(options: {
 }): ReturnType<AvatarCallReplyReviewer> {
   const context = options.situation.openingContext();
   const activityEvidence = collectActivityEvidence(options.situation.scene, context.recentDialogue);
+  const proposedActivity = options.activityUpdate;
+  const activityUpdateCandidate = proposedActivity ? {
+    title: proposedActivity.title, kind: proposedActivity.kind, status: proposedActivity.status,
+    evidenceText: proposedActivity.evidenceText, startsNow: proposedActivity.startsNow, startAt: proposedActivity.startAt,
+    durationMinutes: proposedActivity.durationMinutes, timeHint: proposedActivity.timeHint,
+    locationHint: proposedActivity.locationHint, availability: proposedActivity.availability,
+  } : undefined;
   const instructions = [
     '你在核对一轮视频通话的候选台词。用户已经发言，这一轮应自然回复。核对当前地点、活动进展、当事人实际看到的内容等事实，并核对是否违背角色对这位来电者已有的具体分享意愿。保留角色原有的语气、态度和自然的生活表达。',
     '以最新的有效活动、明确的角色在场记录、双方已经说出的事实和可知的共同记忆为证据。候选台词不能证明自己，来电者问到某个假设也不代表假设成立。',
@@ -417,14 +425,22 @@ export async function reviewAvatarCallReply(options: {
   let needsHistoryReview = false;
   for (let attempt = 0; attempt < 2; attempt++) {
     const actionCandidate = attempt === 0 ? options.action : undefined;
+    const reviewExample = { verdict: 'keep', history: false, activityClaims: [],
+      ...(options.activityUpdate ? { activityUpdateAllowed: false } : {}),
+      ...(actionCandidate ? { actionGrounded: false, actionActivityClaims: [] } : {}),
+    };
     const prompt = [
       ...instructions,
       '仅返回 JSON。verdict 为 keep 或 revise，改写时用 line 提供完整可朗读台词。按情况填写 history，仅列出最终台词的 activityClaims。不要输出分析、动作指令、旁白或引号包着的台词。',
+      ...(options.activityUpdate ? [
+        '独立判断 activityUpdateCandidate。只有台词可原样保留且 evidenceText 明确支持该活动的状态变化及其他字段，才返回 activityUpdateAllowed:true。可以保留台词的意图，同时拒绝对应的状态更新。说「一放下锅就过去」或「忙完就过去」不是已经完成或离开，不能记为 completed 或 away。正在发生、已经发生和未来安排分别核对。改写台词时填 false。',
+      ] : []),
       ...(actionCandidate ? [
         avatarActionReviewInstructions,
         '用 renderContext 核对当前取景。拒绝动作本身不需要改写正确的台词。',
-        '完整示例 {"verdict":"keep","history":false,"activityClaims":[],"actionGrounded":false,"actionActivityClaims":[]}。允许动作时 actionGrounded 为 true，有进度断言时填写 actionActivityClaims。',
-      ] : ['完整示例 {"verdict":"keep","history":false,"activityClaims":[]}。']),
+        '允许动作时 actionGrounded 为 true，有进度断言时填写 actionActivityClaims。',
+      ] : []),
+      `完整示例 ${JSON.stringify(reviewExample)}。`,
       ...(attempt === 0 ? [] : [
         '上次回答的台词与证据未通过核对。此轮只审核台词。若提供 rejected，保留其中有证据的内容，删掉 unsupportedParts 所列片段，也不要换一种说法重复它们。若来电者追问过去，找问题所指时间或话题在 recentDialogue 中最直接的角色原话，保留当时的进度，得不到后续进展就省略。',
         '只有可按原样朗读的原稿才返回 keep。选择 keep 时只为 draft 中逐字出现的进展主张填 activityClaims，处境里的其他活动不必列出来。选 revise 时须给出一条不同且完整的台词，并只为修改后的台词填写引文。',
@@ -432,7 +448,8 @@ export async function reviewAvatarCallReply(options: {
       ...(missingRevision ? ['上次返回了 revise 但缺少新的台词。先确定 draft 能否原样朗读。确需修改台词时，返回含完整新台词 line 的 revise。'] : []),
     ].join('\n');
     const request = [{ role: 'user' as const, content: JSON.stringify({
-      ...evidence, draft: options.draft, rejected, ...(actionCandidate ? { actionCandidate } : {}),
+      ...evidence, draft: options.draft, rejected, activityUpdateCandidate,
+      ...(actionCandidate ? { actionCandidate } : {}),
     }) }];
     const raw = await generateJsonResponse(options.api, prompt, request, requestOptions);
     let result: unknown;
@@ -494,7 +511,11 @@ export async function reviewAvatarCallReply(options: {
     if (adjusted) return revisedReply(adjusted, activityClaims, memoryQuotes);
     const activity = retainActivityEvidence(line, activityClaims);
     const memory = retainCitedMemory(memoryQuotes);
-    const evidenceGuard = memory ? { ...activity, ...memory } : activity;
+    const activityUpdateApproval = options.activityUpdate ? {
+      activityUpdateAllowed: 'activityUpdateAllowed' in result && result.activityUpdateAllowed === true &&
+        line.includes(options.activityUpdate.evidenceText),
+    } : undefined;
+    const evidenceGuard = memory || activityUpdateApproval ? { ...activity, ...memory, ...activityUpdateApproval } : activity;
     if (!options.action) return evidenceGuard;
     if (!actionCandidate) return { ...evidenceGuard, actionAllowed: false };
     if ('actionGrounded' in result && (result.actionGrounded === false || (result.actionGrounded === true &&

@@ -4432,6 +4432,24 @@ describe('chatEngine streaming preview', () => {
     expect(onAvatarPerformance).toHaveBeenCalledWith(expect.objectContaining({ action: undefined, voiceDelivery: { loudness: 'soft' } }));
   });
 
+  it.each([
+    ['汤一放我就过去。', false],
+    ['汤一放我就过去。', undefined],
+    ['汤已经温好了。', true],
+  ])('scopes call activity writes to the separately approved update for %s (%s)', async (draft, permitted) => {
+    generateResponseMock.mockReset();
+    const activityUpdate = { title: '温番茄汤', kind: 'activity', status: 'completed', evidenceText: draft };
+    generateResponseMock.mockResolvedValue(JSON.stringify({ delivery: 'send', messages: [{ content: draft }], activityUpdate }));
+    const speaker = buildCharacter('actor', '余夏');
+    const reviewAvatarSpeech = vi.fn().mockResolvedValue(permitted === undefined ? undefined : { activityUpdateAllowed: permitted });
+    const message = await generateSpeakerMessage({ chat: buildChat({ type: 'direct', memberIds: [speaker.id] }),
+      speaker, characters: [speaker], messages: [buildUserMessage('还是去木桥等你吗？', 2)], apiConfig: buildProfiles(), reviewAvatarSpeech });
+    expect(reviewAvatarSpeech.mock.calls[0]?.[4]).toMatchObject(activityUpdate);
+    expect(message.content).toBe(draft);
+    if (permitted) expect(message.metadata?.activityUpdate).toMatchObject(activityUpdate);
+    else expect(message.metadata?.activityUpdate).toBeUndefined();
+  });
+
   it('forwards the revised call reply with its pending action review and scene requirement', async () => {
     const action = '向镜头点头';
     generateResponseMock.mockResolvedValue(JSON.stringify({ delivery: 'send', messages: [{ content: '收完东西了。' }],

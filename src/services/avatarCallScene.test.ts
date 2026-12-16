@@ -128,6 +128,23 @@ describe('avatar call reactions', () => {
     await expect(reviewAvatarCallReply(options)).rejects.toThrow('未能完成事实校验');
   });
 
+  it('reviews what a call activity update asserts separately from permission to speak', async () => {
+    const actor = createTestCharacter();
+    const chat = createTestChat({ type: 'direct', memberIds: [actor.id] });
+    const situation = buildAvatarCallSituation({ chat, character: actor, characters: [actor], messages: [], knownConversations: [] });
+    const draft = '汤一放我就过去。';
+    const candidate = { title: '温番茄汤', kind: 'activity', status: 'completed', evidenceText: draft } as const;
+    const activityUpdate = { ...candidate, calendarItemId: 'fixture-calendar', participantIds: [actor.id] };
+    const generate = vi.mocked(generateJsonResponse);
+    generate.mockResolvedValueOnce('{"verdict":"keep","history":false,"activityClaims":[],"activityUpdateAllowed":false}');
+    await expect(reviewAvatarCallReply({ api: DEFAULT_API_CONFIG, situation, draft, activityUpdate }))
+      .resolves.toEqual({ activityUpdateAllowed: false });
+    const request = generate.mock.lastCall!;
+    expect(request[1]).toContain('不能记为 completed');
+    expect(request[1]).toContain('"activityUpdateAllowed":false');
+    expect(JSON.parse(request[2][0].content).activityUpdateCandidate).toEqual(candidate);
+  });
+
   it('rechecks an asserted movement restriction even when the revision review omits it', async () => {
     const actor = createTestCharacter({ id: 'actor', presence: { status: 'online', activity: '调整木制展架', updatedAt: 1 } });
     const chat = createTestChat({ id: 'call', type: 'direct', memberIds: [actor.id] });
