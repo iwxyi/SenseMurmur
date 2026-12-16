@@ -1520,11 +1520,14 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       if (!valid()) return;
       const pcmSource = synthesizeAvatarPcm(tts, character, response, language, signal, reaction);
       let voiceReady = false;
-      const actionReady = () => valid() && reviewedActionStillRelevant() && !changingBackground.current && !pendingBackground.current &&
-        !poseRestoration.current && (!backgroundKey || visualReferenceIsReady(backgroundKey));
+      const actionReady = () => valid() && reviewedActionStillRelevant() && !poseRestoration.current && (
+        independentOpeningAction
+          ? !changingBackground.current?.background.kind && !pendingBackground.current?.kind
+          : !changingBackground.current && !pendingBackground.current && (!backgroundKey || visualReferenceIsReady(backgroundKey))
+      );
       const prepareAction = () => {
         const lastAction = recentAction.current;
-        if (voiceReady || pendingReaction.current !== preparation || !approvedAction || !actionReady() ||
+        if (actionId || voiceReady || pendingReaction.current !== preparation || !approvedAction || !actionReady() ||
           !audioEnabled.current || autoplayBlocked.current || !audio.current ||
           (lastAction?.text === approvedAction && Date.now() - lastAction.at < 5_000)) return;
         const id = crypto.randomUUID();
@@ -1535,9 +1538,10 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
           logDeveloperDiagnostic('avatar-call:proactive-action-send-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
         });
       };
-      // A late scene can still enable the gesture during synthesis without holding the speech.
+      // An independent opening gesture can start while an ordinary background renders.
+      prepareAction();
+      // A scene-dependent gesture can still become eligible during synthesis.
       if (referenceReady) void referenceReady.then(prepareAction);
-      else prepareAction();
       const pcm = await pcmSource;
       voiceReady = true;
       // The approved opening gesture can share the audio when its requested background is nearly ready.
