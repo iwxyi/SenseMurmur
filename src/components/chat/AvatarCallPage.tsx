@@ -331,7 +331,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
   const actionCancellation = useRef<{ sessionId: string; actionId: string } | null>(null);
   const openingAction = useRef<{ text?: string; backgroundKey?: string; reaction?: AvatarCallReaction;
     effect?: AvatarCallVisualEffect; appearanceKey?: string; stillRelevant: ReactionValidity;
-    actionStillRelevant?: ReactionValidity }>(undefined);
+    independentOfBackground: boolean; actionStillRelevant?: ReactionValidity }>(undefined);
   const playReaction = useRef<(reaction: AvatarCallReaction, options: {
     backgroundKey?: string; stillRelevant: ReactionValidity; actionStillRelevant?: ReactionValidity;
     referencePreparation?: Promise<boolean>; opening?: boolean;
@@ -778,9 +778,11 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       return;
     }
     if (controller.current || pendingInterrupt.current || userInputPending.current || now - lastVoiceSignal.current < 1_200) return;
-    const requiredReference = action.appearanceKey ?? (action.reaction?.utterance ? undefined : action.backgroundKey);
+    const canOverlapBackground = action.independentOfBackground && !pendingBackground.current?.kind && !changingBackground.current?.background.kind;
+    const referenceInFlight = !canOverlapBackground && Boolean(preparingOpeningReference.current || pendingBackground.current || changingBackground.current);
+    const requiredReference = action.appearanceKey ?? (action.reaction?.utterance || action.independentOfBackground ? undefined : action.backgroundKey);
     if (requiredReference) {
-      if (preparingOpeningReference.current || pendingBackground.current || changingBackground.current) return;
+      if (referenceInFlight) return;
       if (!visualReferenceIsReady(requiredReference)) {
         openingAction.current = undefined;
         return;
@@ -798,7 +800,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       }
       return;
     }
-    if (action.reaction || preparingOpeningReference.current || pendingBackground.current || changingBackground.current) return;
+    if (action.reaction || referenceInFlight) return;
     openingAction.current = undefined;
     if (action.actionStillRelevant?.() === false) return;
     if (action.effect) setVisualEffect(action.effect);
@@ -1878,7 +1880,8 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         const reaction = (plan.utterance && tts) || action ? plan : undefined;
         const effect = !plan.actionRequiresScene || backgroundKey || appearanceKey ? plan.visualEffect : undefined;
         openingAction.current = action || reaction || effect
-          ? { text: action, backgroundKey, reaction, effect, appearanceKey, stillRelevant } : undefined;
+          ? { text: action, backgroundKey, reaction, effect, appearanceKey, stillRelevant, independentOfBackground: isBackground && !plan.actionRequiresScene }
+          : undefined;
         preparingOpeningReference.current = Boolean(backgroundKey || appearanceKey);
         if (!preparingOpeningReference.current) void showOpeningAction();
         try {
