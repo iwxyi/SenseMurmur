@@ -35,6 +35,7 @@ const providerEndPending = '已退出网页通话，平台结束状态待核对'
 const audioTrackInterruptedNotice = '这一轮播放时音轨中断。声音恢复后可以重试播放。';
 const audioOutputStoppedNotice = '数字人声音播放已中断。可以重试播放上一轮回复。';
 const networkInterruptedNotice = '网络中断，上一轮语音可能没有播完。连接恢复后可以重试播放。';
+const videoRecoveryNotice = '数字人画面暂未恢复，仍可听当前回复。';
 const idlePoseResetDelayMs = 1_200;
 const openingActionSceneWaitMs = 1_600;
 type AudioSource = 'mic' | 'avatar';
@@ -310,6 +311,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
   const shownScene = useRef('');
   const shownSceneKey = useRef('');
   const presentedSceneKey = useRef('');
+  const backgroundApplied = useRef(false);
   const visualReferenceIsReady = useCallback((key?: string) => Boolean(key && (
     presentedSceneKey.current === key || Object.values(appliedReferences.current).some((reference) => reference?.key === key)
   )), []);
@@ -563,6 +565,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
           transitionCompleted.current = result.playedTransition;
           logDeveloperDiagnostic('avatar-call:visual-acknowledged', { kind: 'appearance', playedTransition: result.playedTransition }, 'debug', 'avatar-call');
           appliedReferences.current = { appearance: { key: background.key, description: background.description } };
+          backgroundApplied.current = false;
           shownScene.current = '';
           shownSceneKey.current = '';
           presentedSceneKey.current = '';
@@ -592,6 +595,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
           appliedReferences.current[background.kind] = { key: background.key, description: background.description };
           return;
         }
+        backgroundApplied.current = true;
         shownScene.current = background.description || '';
         shownSceneKey.current = background.key;
         presentedSceneKey.current = '';
@@ -647,7 +651,8 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     } else {
       finishPose = false;
     }
-    finishPose = finishPose && (!sceneKey || Boolean(cover));
+    // Losing the video track clears the displayed scene, but does not undo Vidu's background change.
+    finishPose = finishPose && (!backgroundApplied.current || Boolean(cover));
     if (deferred && !finishPose) return;
     if (action?.finished && !finishPose) {
       deferredPose.current = { id: actionId, sessionId: active.id, branchName: action.branchName, sceneKey };
@@ -1773,6 +1778,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     sceneRequest.current = null;
     pendingBackground.current = null;
     shownScene.current = '';
+    backgroundApplied.current = false;
     appliedReferences.current = {};
     transitionCompleted.current = false;
     shownSceneKey.current = '';
@@ -1930,8 +1936,9 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         firstFrameTimer.current = window.setTimeout(() => {
           if (rtc.current !== client) return;
           const previouslyConnected = connectedAt.current != null;
+          logDeveloperDiagnostic('avatar-call:video-frame-timeout', { previouslyConnected, recovering, hasAudio: Boolean(audio.current) });
           if (recovering || (previouslyConnected && audio.current)) {
-            setError('数字人画面暂未恢复，仍可听当前回复。');
+            setError(videoRecoveryNotice);
             return;
           }
           cancelRecording();
@@ -2012,6 +2019,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
                   });
                 }
                 updateVideoReady(true);
+                setError((message) => message === videoRecoveryNotice ? '' : message);
                 logDeveloperDiagnostic('avatar-call:video-ready', { elapsedMs: Math.round(performance.now() - startedAt) });
               }
               if (video && !stopWatching) {
@@ -2085,7 +2093,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
                 setError('数字人画面仍可能延迟，可以继续通话。');
               } else {
                 removeVideoListener.current?.();
-                setError('数字人画面暂未恢复，仍可听当前回复。');
+                setError(videoRecoveryNotice);
               }
             } else setError(media === 'audio' ? '未能接通数字人音轨，可以继续看字幕。' : '数字人画面播放失败');
           }
@@ -2103,12 +2111,14 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
           audio.current = null;
           audioPublisher.current = undefined;
           setHasAudioTrack(false);
+          if (connectedAt.current != null && !currentVideoReady.current) watchForVideo();
         }
         if (media === 'video' && pendingVideoPublisher === user.uid) {
           videoPublication++;
           pendingVideoPublisher = undefined;
         }
         if (media === 'video' && videoPublisher === user.uid) {
+          logDeveloperDiagnostic('avatar-call:video-unpublished', { hasAudio: Boolean(audio.current) });
           removeVideoListener.current?.();
           removeVideoListener.current = undefined;
           videoTrack.current?.stop();
