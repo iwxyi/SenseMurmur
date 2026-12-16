@@ -1495,8 +1495,11 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     const pendingReference = referencePreparation ?? changingBackground.current?.completed;
     let referencePending = Boolean(pendingReference);
     const referenceReady = pendingReference?.then(() => { referencePending = false; });
+    const independentOpeningAction = opening === true && !reaction.actionRequiresScene &&
+      (!reaction.referenceKind || reaction.referenceKind === 'background');
     const reviewedActionStillRelevant: ReactionValidity = (ownSpeechClientKey) =>
-      !referencePending && referencesStillCurrent() && (!reaction.actionRequiresScene || visualReferenceIsReady(backgroundKey)) &&
+      (!referencePending || (independentOpeningAction && !changingBackground.current?.background.kind)) &&
+      referencesStillCurrent() && (!reaction.actionRequiresScene || visualReferenceIsReady(backgroundKey)) &&
       (actionStillRelevant ?? stillRelevant)?.(ownSpeechClientKey) !== false;
     try {
       const review = await reaction.reviewPerformance?.(signal, {
