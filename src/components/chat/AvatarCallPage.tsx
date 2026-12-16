@@ -764,7 +764,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     };
   }, [phase, recheckActiveAction]);
 
-  const showOpeningAction = useCallback(async () => {
+  const showOpeningAction = useCallback(async function submitOpeningAction(): Promise<void> {
     const active = session.current;
     const signal = sceneController.current?.signal;
     const action = openingAction.current;
@@ -795,8 +795,10 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         opening: true,
       });
       const approvedAction = action.text && outcome?.action;
-      if (outcome && (approvedAction || action.effect) && !signal.aborted && !hasSpoken.current && !openingAction.current && stillOpening()) {
+      if (outcome && (approvedAction || action.effect) && !signal.aborted && session.current === active &&
+        !hasSpoken.current && !openingAction.current && stillOpening()) {
         openingAction.current = { ...action, text: approvedAction, reaction: undefined, actionStillRelevant: outcome.actionStillRelevant };
+        await submitOpeningAction();
       }
       return;
     }
