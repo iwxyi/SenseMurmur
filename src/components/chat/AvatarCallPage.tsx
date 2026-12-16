@@ -2045,12 +2045,17 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
                 logDeveloperDiagnostic('avatar-call:video-ready', { elapsedMs: Math.round(performance.now() - startedAt) });
               }
               if (video && !stopWatching) {
+                const currentVideo = () => rtc.current === client && pendingVideoPublisher === undefined && videoTrack.current === track;
                 stopWatching = observeAvatarCallVideoProgress(video, updateVideoStalled, () => {
-                  if (rtc.current !== client || videoTrack.current !== track) return;
+                  if (!currentVideo()) return;
+                  if (audio.current && audioPublisher.current === user.uid) {
+                    updateVideoReady(false);
+                    void subscribePublished(user, 'video', true);
+                    return;
+                  }
                   cancelRecording();
                   void finish('数字人画面长时间停止更新，已结束通话。系统会核对本次费用。');
                 });
-                const currentVideo = () => rtc.current === client && pendingVideoPublisher === undefined && videoTrack.current === track;
                 const canRecover = () => currentVideo() && callVideoAvailable() && !changingBackground.current && !poseRestoration.current;
                 stopWatchingLag = observeAvatarCallVideoLag(async () => {
                   const source = audio.current;
@@ -2109,7 +2114,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
           if (mounted.current && rtc.current === client && latest()) {
             if (recovering) {
               pendingVideoPublisher = undefined;
-              if (!videoUnsubscribed && videoPublisher === user.uid && user.videoTrack && user.videoTrack === videoTrack.current) {
+              if (!videoUnsubscribed && currentVideoReady.current && videoPublisher === user.uid && user.videoTrack === videoTrack.current) {
                 // The old track is still attached. Keep its progress watcher and let it detect any subsequent freeze.
                 updateVideoStalled(false);
                 setError('数字人画面仍可能延迟，可以继续通话。');
