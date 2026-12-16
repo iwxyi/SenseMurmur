@@ -689,6 +689,37 @@ describe('avatar call reactions', () => {
       .resolves.toEqual({ speech: false, action: false });
   });
 
+  it('requires current evidence for continuing to hold an object while allowing new contact', async () => {
+    const character = createTestCharacter({ id: 'actor', presence: { status: 'online', activity: '调整木制展架', updatedAt: 100 } });
+    const chat = createTestChat({ id: 'call', type: 'direct', memberIds: [character.id] });
+    const dialogue = (id: string, content: string, type: 'ai' | 'user' = 'ai'): Message => ({
+      id, chatId: chat.id, senderId: type === 'ai' ? character.id : 'user', type, senderName: '', content,
+      timestamp: id === 'last' ? 300 : 200, emotion: 0, isDeleted: false,
+    });
+    const situation = (messages: Message[]) => buildAvatarCallSituation({ chat, character, characters: [character], messages, knownConversations: [], now: 400 });
+    const nearby = dialogue('nearby', '木楔在我手边。');
+    const holding = dialogue('last', '我正扶着桌面的木楔。');
+    const action = '抬眼看镜头，手仍扶着桌面的木楔。';
+    const signal = new AbortController().signal;
+    const model = vi.mocked(generateJsonWithAdapter);
+    for (const [messages, candidate, approved] of [
+      [[nearby], action, false],
+      [[nearby, dialogue('last', '你还扶着桌面的木楔吗？', 'user')], action, false],
+      [[nearby, dialogue('last', '我没有扶着桌面的木楔。')], action, false],
+      [[nearby, holding], action, true],
+      [[nearby], '伸手扶住桌面的木楔。', true],
+    ] as const) {
+      const context = situation([...messages]);
+      model.mockResolvedValueOnce(JSON.stringify({ utterance: '到了？', action: candidate }));
+      const reaction = await planAvatarScene({ situation: context, assets: [], profile: { ...imageProfile, type: 'text' }, signal, trigger: 'opening' });
+      model.mockResolvedValueOnce('{"grounded":true,"timely":true,"activityClaims":[],"actionGrounded":true,"actionActivityClaims":[]}');
+      await expect(reaction.reviewPerformance?.(signal)).resolves.toEqual({ speech: true, action: approved });
+    }
+    vi.mocked(generateJsonResponse).mockResolvedValueOnce('{"verdict":"keep","history":false,"activityClaims":[],"actionGrounded":true,"actionActivityClaims":[]}');
+    await expect(reviewAvatarCallReply({ api: DEFAULT_API_CONFIG, situation: situation([nearby]), draft: '到了？', action }))
+      .resolves.toEqual({ actionAllowed: false });
+  });
+
   it('rechecks the exact opening revision after removing an invented activity milestone', async () => {
     const character = createTestCharacter({ presence: { status: 'online', activity: '核对观测记录', locationHint: '观测舱', updatedAt: 1 } });
     const chat = createTestChat({ type: 'direct', memberIds: [character.id] });

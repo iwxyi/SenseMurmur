@@ -136,12 +136,21 @@ function unsupportedActivityClaimParts(candidate: string, claims: unknown[], evi
   return [...new Set([...restrictions, ...unsupportedClaims])];
 }
 
-const avatarActionReviewInstructions = '单独检查 actionCandidate。点头、微笑、看向镜头等能独立成立的动作可以保留。若动作需要未确认的物品、外观、状态或动作完成结果，或会展示角色明确不愿向来电者透露的细节，actionGrounded 为 false。候选台词和动作都不能给彼此作证。动作中关于已发生或正在发生的进度放进 actionActivityClaims，每项填写 {"text":"动作中的原样片段","status":"ongoing 或 completed","source":"ongoing、completed 或 dialogue","quote":"从 activityEvidence 原样引用的片段"}。ongoing 不能证明完成。没有依据的进度仍须列出并把 source 和 quote 填 null，actionGrounded 为 false。动作本身正在开始的新表达不属于已发生的进度，没有进度断言时返回空数组。需要手、腿或全身的动作须有对应取景依据；只看到脸或取景未知时只允许相应的小动作。';
+const avatarActionReviewInstructions = '单独检查 actionCandidate。点头、微笑、看向镜头等能独立成立的动作可以保留。若动作需要未确认的物品、外观、状态或动作完成结果，或会展示角色明确不愿向来电者透露的细节，actionGrounded 为 false。物品在手边只说明它在场。「仍扶着」或「继续拿着」需要当下确实已经接触该物品的证据；构图看得到手不能为接触作证。「伸手扶住」是此刻才开始的动作，只核对需要的物品和取景。候选台词和动作都不能给彼此作证。动作中关于已有状态、已发生或正在发生的进度放进 actionActivityClaims，每项填写 {"text":"动作中的原样片段","status":"ongoing 或 completed","source":"ongoing、completed 或 dialogue","quote":"从 activityEvidence 原样引用的片段"}。ongoing 不能证明完成。没有依据的断言仍须列出并把 source 和 quote 填 null，actionGrounded 为 false。动作本身正在开始的新表达不属于已发生的进度，没有断言时返回空数组。需要手、腿或全身的动作须有对应取景依据；只看到脸或取景未知时只允许相应的小动作。';
+
+function objectContactStates(line: string) {
+  const holding = /(?:^|[，,。；;！!\n])\s*(?:我(?:的)?(?:[左右]?手)?|[左右]?手)?(?:仍然?|依旧|依然|还|继续|保持|始终|一直|正在|正|现在|在)*((?:扶|握|拿|捏|托|攥|抓|捧|按|搭|抱|举)着[^，,。；;！？!?\n]+)(?=\s*(?:[，,。；;！!\n]|$))/gu;
+  return [...line.matchAll(holding)].map(([, state]) => state.trim());
+}
 
 function hasGroundedAvatarAction(action: string | undefined, decision: unknown, evidence: ActivityEvidence) {
-  return Boolean(action && decision && typeof decision === 'object' && 'actionGrounded' in decision &&
-    decision.actionGrounded === true && 'actionActivityClaims' in decision &&
-    hasGroundedActivityClaims(action, decision.actionActivityClaims, evidence));
+  if (!action || !decision || typeof decision !== 'object' || !('actionGrounded' in decision) ||
+    decision.actionGrounded !== true || !('actionActivityClaims' in decision) ||
+    !hasGroundedActivityClaims(action, decision.actionActivityClaims, evidence)) return false;
+  const contact = objectContactStates(action);
+  if (!contact.length) return true;
+  const confirmed = new Set([...evidence.ongoing, evidence.currentDialogue.at(-1) ?? ''].flatMap(objectContactStates));
+  return contact.every((state) => confirmed.has(state));
 }
 
 async function findAvatarCallSpokenRecall(
