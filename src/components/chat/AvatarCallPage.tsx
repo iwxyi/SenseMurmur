@@ -1504,10 +1504,11 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     const pendingReference = referencePreparation ?? changingBackground.current?.completed;
     let referencePending = Boolean(pendingReference);
     const referenceReady = pendingReference?.then(() => { referencePending = false; });
-    const independentOpeningAction = opening === true && !reaction.actionRequiresScene &&
+    const independentAction = !reaction.actionRequiresScene &&
       (!reaction.referenceKind || reaction.referenceKind === 'background');
+    const canOverlapBackground = () => independentAction && !changingBackground.current?.background.kind && !pendingBackground.current?.kind;
     const reviewedActionStillRelevant: ReactionValidity = (ownSpeechClientKey) =>
-      (!referencePending || (independentOpeningAction && !changingBackground.current?.background.kind)) &&
+      (!referencePending || canOverlapBackground()) &&
       referencesStillCurrent() && (!reaction.actionRequiresScene || visualReferenceIsReady(backgroundKey)) &&
       (actionStillRelevant ?? stillRelevant)?.(ownSpeechClientKey) !== false;
     try {
@@ -1531,9 +1532,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       const pcmSource = synthesizeAvatarPcm(tts, character, response, language, signal, reaction);
       let voiceReady = false;
       const actionReady = () => valid() && reviewedActionStillRelevant() && !poseRestoration.current && (
-        independentOpeningAction
-          ? !changingBackground.current?.background.kind && !pendingBackground.current?.kind
-          : !changingBackground.current && !pendingBackground.current && (!backgroundKey || visualReferenceIsReady(backgroundKey))
+        canOverlapBackground() || (!changingBackground.current && !pendingBackground.current && (!backgroundKey || visualReferenceIsReady(backgroundKey)))
       );
       const prepareAction = () => {
         const lastAction = recentAction.current;
@@ -1548,7 +1547,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
           logDeveloperDiagnostic('avatar-call:proactive-action-send-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
         });
       };
-      // An independent opening gesture can start while an ordinary background renders.
+      // An independent gesture can start while an ordinary background renders.
       prepareAction();
       // A scene-dependent gesture can still become eligible during synthesis.
       if (referenceReady) void referenceReady.then(prepareAction);
@@ -1723,14 +1722,19 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
           approvedAction = outcome.action;
           actionStillRelevant = outcome.actionStillRelevant;
         }
+        const actionIsCurrent = () => stillRelevant() && actionStillRelevant?.() !== false;
+        const sendApprovedAction = async () => {
+          if (!approvedAction || approvedAction === recentAction.current?.text || userInputPending.current ||
+            !quiet() || !actionIsCurrent()) return;
+          await sendQuietAction(active, approvedAction, signal, trigger, actionIsCurrent);
+          approvedAction = undefined;
+        };
+        if (waitForScene && isBackground && !plan.actionRequiresScene) await sendApprovedAction();
         if (waitForScene && !(await (background ?? prepareScene()))) return;
         if (!quiet() || !stillRelevant()) return;
-        const actionIsCurrent = () => stillRelevant() && actionStillRelevant?.() !== false;
         if (!userInputPending.current && actionIsCurrent()) {
           if (plan.visualEffect) setVisualEffect(plan.visualEffect);
-          if (approvedAction && approvedAction !== recentAction.current?.text) {
-            await sendQuietAction(active, approvedAction, signal, trigger, actionIsCurrent);
-          }
+          await sendApprovedAction();
         }
         if (!background && !waitForScene && quiet() && stillRelevant()) {
           await prepareScene();
