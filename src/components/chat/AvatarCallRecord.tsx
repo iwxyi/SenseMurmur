@@ -1,7 +1,7 @@
 import KeyboardArrowDownRounded from '@mui/icons-material/KeyboardArrowDownRounded';
 import VideocamOutlined from '@mui/icons-material/VideocamOutlined';
 import { Box, Stack, Typography } from '@mui/material';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { api } from '../../services/api';
 import { logDeveloperDiagnostic } from '../../services/developerDiagnostics';
 import type { Message } from '../../types/message';
@@ -13,46 +13,58 @@ type Props = {
   children: (history: Message[]) => ReactNode;
 };
 
-export default function AvatarCallRecord({ elapsedMs, estimated, historyRange, children }: Props) {
-  const [history, setHistory] = useState<Message[]>([]);
-  const [status, setStatus] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle');
-  const request = useRef<AbortController | null>(null);
-  useEffect(() => () => request.current?.abort(), []);
+type CallHistory = {
+  key: string;
+  status: 'loaded' | 'error';
+  messages?: Message[];
+};
 
-  const loadHistory = async () => {
-    if (!historyRange || request.current || status === 'loaded') return;
+export default function AvatarCallRecord({ elapsedMs, estimated, historyRange, children }: Props) {
+  const [open, setOpen] = useState(false);
+  const [history, setHistory] = useState<CallHistory>();
+  const { chatId, startedAt, before } = historyRange || {};
+  const key = historyRange ? `${chatId}:${startedAt}:${before}` : undefined;
+  const current = history?.key === key ? history : undefined;
+  const status = current?.status ?? (open && key ? 'loading' : 'idle');
+  const loaded = status === 'loaded';
+
+  useEffect(() => {
+    if (!open || loaded || !key || !chatId || startedAt === undefined || before === undefined) return;
     const controller = new AbortController();
-    request.current = controller;
-    setStatus('loading');
-    try {
-      const limit = 100;
-      const transcript: Message[] = [];
-      let before = historyRange.before;
-      while (before > historyRange.startedAt) {
-        const page = await api.getMessages(historyRange.chatId, { before, limit, signal: controller.signal });
-        controller.signal.throwIfAborted();
-        const oldest = page[0]?.timestamp;
-        if (oldest === undefined || oldest >= before) break;
-        transcript.push(...page.filter((message) => message.timestamp >= historyRange.startedAt));
-        if (page.length < limit) break;
-        before = oldest;
+    const loadHistory = async () => {
+      try {
+        const limit = 100;
+        const messages: Message[] = [];
+        let cursor = before;
+        while (cursor > startedAt) {
+          const page = await api.getMessages(chatId, { before: cursor, limit, signal: controller.signal });
+          controller.signal.throwIfAborted();
+          const oldest = page[0]?.timestamp;
+          if (oldest === undefined || oldest >= cursor) break;
+          messages.push(...page.filter((message) => message.timestamp >= startedAt));
+          if (page.length < limit) break;
+          cursor = oldest;
+        }
+        setHistory({ key, status: 'loaded', messages });
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        logDeveloperDiagnostic('avatar-call:history-load-failed', { errorType: error instanceof Error ? error.name : 'unknown' });
+        setHistory({ key, status: 'error' });
       }
-      setHistory(transcript);
-      setStatus('loaded');
-    } catch (error) {
-      if (controller.signal.aborted) return;
-      logDeveloperDiagnostic('avatar-call:history-load-failed', { errorType: error instanceof Error ? error.name : 'unknown' });
-      setStatus('error');
-    } finally {
-      request.current = null;
-    }
-  };
+    };
+    void loadHistory();
+    return () => controller.abort();
+  }, [before, chatId, key, loaded, open, startedAt]);
 
   const seconds = Math.max(0, Math.floor(elapsedMs / 1000));
   const duration = [Math.floor(seconds / 60), seconds % 60].map((part) => String(part).padStart(2, '0')).join(':');
-  const transcript = children(history);
+  const transcript = children(current?.messages ?? []);
   return (
-    <Box component="details" onToggle={(event) => { if (event.currentTarget.open) void loadHistory(); }}
+    <Box component="details" onToggle={(event) => {
+      const expanded = event.currentTarget.open;
+      if (expanded && status === 'error') setHistory(undefined);
+      setOpen(expanded);
+    }}
       sx={{ mx: 'auto', width: 'min(100%, 42rem)', '& > summary::-webkit-details-marker': { display: 'none' },
       '&[open] .call-record-chevron': { transform: 'rotate(180deg)' } }}>
       <Stack component="summary" direction="row" tabIndex={0} sx={{ listStyle: 'none', width: 'fit-content', maxWidth: '100%',
