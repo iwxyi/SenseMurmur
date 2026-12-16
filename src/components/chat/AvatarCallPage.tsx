@@ -1929,12 +1929,15 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         window.clearTimeout(firstFrameTimer.current);
         firstFrameTimer.current = window.setTimeout(() => {
           if (rtc.current !== client) return;
-          if (recovering) {
+          const previouslyConnected = connectedAt.current != null;
+          if (recovering || (previouslyConnected && audio.current)) {
             setError('数字人画面暂未恢复，仍可听当前回复。');
             return;
           }
           cancelRecording();
-          void finish('等不到数字人画面，已结束通话。系统会核对本次费用。');
+          void finish(previouslyConnected
+            ? '数字人音视频长时间未恢复，已结束通话。系统会核对本次费用。'
+            : '等不到数字人画面，已结束通话。系统会核对本次费用。');
         }, 18_000);
       };
       watchForVideo();
