@@ -2120,6 +2120,8 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
                 setError('数字人画面仍可能延迟，可以继续通话。');
               } else {
                 removeVideoListener.current?.();
+                updateVideoReady(false);
+                if (!audio.current) watchForVideo();
                 setError(videoRecoveryNotice);
               }
             } else setError(media === 'audio' ? '未能接通数字人音轨，可以继续看字幕。' : '数字人画面播放失败');
