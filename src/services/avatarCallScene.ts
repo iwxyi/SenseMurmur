@@ -85,34 +85,52 @@ function activityClaimClauses(candidate: string, text: string) {
   return candidate.split(/[,，。;；!?！？\n]|\.(?!\d)/u).filter((clause) => clause.includes(text));
 }
 
+function statedMovementRestrictions(line: string) {
+  const statement = /(?:^|[，,。；;！!？?\n])\s*((?:我(?:这边)?|这边)?(?:现在|暂时|一时|这会儿|眼下|还|实在)*(走不开|出不去|不能离开)(?:这里|这儿|原地)?(?:啊|呢)?)(?=\s*(?:[，,。；;！!\n]|$))/gu;
+  return [...line.matchAll(statement)].map(([, clause, restriction]) => ({ clause, restriction }));
+}
+
+function unsupportedMovementRestrictions(candidate: string, evidence: ActivityEvidence) {
+  const claims = statedMovementRestrictions(candidate);
+  if (!claims.length) return [];
+  const latestSpeech = evidence.currentDialogue.at(-1) ?? '';
+  const supported = new Set([...evidence.ongoing, latestSpeech]
+    .flatMap(statedMovementRestrictions).map(({ restriction }) => restriction));
+  return claims.filter(({ restriction }) => !supported.has(restriction)).map(({ clause }) => clause);
+}
+
+function hasGroundedActivityClaim(candidate: string, claim: unknown, evidence: ActivityEvidence) {
+  if (!claim || typeof claim !== 'object' || !('text' in claim) || typeof claim.text !== 'string' ||
+    !claim.text.trim() || !candidate.includes(claim.text) || !('status' in claim) || !('source' in claim) || !('quote' in claim)) return false;
+  const text = claim.text.trim();
+  if (claim.status === null) return claim.source === null && claim.quote === null && hasSupportedProgressPrecision(text, '');
+  if ((claim.status !== 'ongoing' && claim.status !== 'completed') || (claim.source !== 'dialogue' && claim.source !== claim.status) ||
+    typeof claim.quote !== 'string' || claim.quote.trim().length < 2) return false;
+  const quote = claim.quote;
+  const source = claim.source === 'dialogue'
+    ? (claim.status === 'ongoing' ? evidence.currentDialogue : evidence.dialogue)
+    : evidence[claim.status];
+  return hasSupportedProgressPrecision(text, quote) &&
+    activityClaimClauses(candidate, text).every((clause) => hasSupportedProgressPrecision(clause, quote)) &&
+    source.some((line) => line.includes(quote));
+}
+
 function hasGroundedActivityClaims(candidate: string, claims: unknown, evidence: ActivityEvidence) {
-  if (!Array.isArray(claims) || claims.length > 8) return false;
-  return claims.every((claim: unknown) => {
-    if (!claim || typeof claim !== 'object' || !('text' in claim) || typeof claim.text !== 'string' ||
-      !claim.text.trim() || !candidate.includes(claim.text) || !('status' in claim) || !('source' in claim) || !('quote' in claim)) return false;
-    const text = claim.text.trim();
-    if (claim.status === null) return claim.source === null && claim.quote === null && hasSupportedProgressPrecision(text, '');
-    if ((claim.status !== 'ongoing' && claim.status !== 'completed') || (claim.source !== 'dialogue' && claim.source !== claim.status) ||
-      typeof claim.quote !== 'string' || claim.quote.trim().length < 2) return false;
-    const quote = claim.quote;
-    const source = claim.source === 'dialogue'
-      ? (claim.status === 'ongoing' ? evidence.currentDialogue : evidence.dialogue)
-      : evidence[claim.status];
-    return hasSupportedProgressPrecision(text, quote) &&
-      activityClaimClauses(candidate, text).every((clause) => hasSupportedProgressPrecision(clause, quote)) &&
-      source.some((line) => line.includes(quote));
-  });
+  return Array.isArray(claims) && claims.length <= 8 && !unsupportedMovementRestrictions(candidate, evidence).length &&
+    claims.every((claim: unknown) => hasGroundedActivityClaim(candidate, claim, evidence));
 }
 
 function unsupportedActivityClaimParts(candidate: string, claims: unknown[], evidence: ActivityEvidence) {
-  return claims.slice(0, 8).flatMap((claim) => {
+  const restrictions = unsupportedMovementRestrictions(candidate, evidence);
+  const unsupportedClaims = claims.slice(0, 8).flatMap((claim) => {
     if (!claim || typeof claim !== 'object' || !('text' in claim) || typeof claim.text !== 'string' ||
-      !claim.text.trim() || !candidate.includes(claim.text) || hasGroundedActivityClaims(candidate, [claim], evidence)) return [];
+      !claim.text.trim() || !candidate.includes(claim.text) || hasGroundedActivityClaim(candidate, claim, evidence)) return [];
     const quote = 'quote' in claim && typeof claim.quote === 'string' ? claim.quote : '';
     const unsupportedClauses = activityClaimClauses(candidate, claim.text.trim())
       .filter((clause) => !hasSupportedProgressPrecision(clause, quote));
     return unsupportedClauses.length ? unsupportedClauses : [claim.text];
   });
+  return [...new Set([...restrictions, ...unsupportedClaims])];
 }
 
 const avatarActionReviewInstructions = '单独检查 actionCandidate。点头、微笑、看向镜头等能独立成立的动作可以保留。若动作需要未确认的物品、外观、状态或动作完成结果，或会展示角色明确不愿向来电者透露的细节，actionGrounded 为 false。候选台词和动作都不能给彼此作证。动作中关于已发生或正在发生的进度放进 actionActivityClaims，每项填写 {"text":"动作中的原样片段","status":"ongoing 或 completed","source":"ongoing、completed 或 dialogue","quote":"从 activityEvidence 原样引用的片段"}。ongoing 不能证明完成。没有依据的进度仍须列出并把 source 和 quote 填 null，actionGrounded 为 false。动作本身正在开始的新表达不属于已发生的进度，没有进度断言时返回空数组。需要手、腿或全身的动作须有对应取景依据；只看到脸或取景未知时只允许相应的小动作。';
@@ -358,7 +376,7 @@ export async function reviewAvatarCallReply(options: {
   let rejectedAction = false;
   const retainActivityEvidence = (line: string, claims: unknown[]) => {
     const ongoing = claims.filter((claim) => claim && typeof claim === 'object' && 'status' in claim && claim.status === 'ongoing');
-    if (!ongoing.length) return;
+    if (!ongoing.length && !statedMovementRestrictions(line).length) return;
     const currentLocations = ({ latestRecordedActivity, currentPresence, currentActivityEvidenceAt }: CallSituation['scene']) => [
       latestRecordedActivity && latestRecordedActivity.recordedAt >= currentActivityEvidenceAt ? latestRecordedActivity.location : undefined,
       currentPresence.observedAt >= currentActivityEvidenceAt ? currentPresence.location : undefined,

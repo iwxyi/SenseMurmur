@@ -128,6 +128,44 @@ describe('avatar call reactions', () => {
     await expect(reviewAvatarCallReply(options)).rejects.toThrow('未能完成事实校验');
   });
 
+  it('rechecks an asserted movement restriction even when the revision review omits it', async () => {
+    const actor = createTestCharacter({ id: 'actor', presence: { status: 'online', activity: '调整木制展架', updatedAt: 1 } });
+    const chat = createTestChat({ id: 'call', type: 'direct', memberIds: [actor.id] });
+    const currentDialogue = (content: string): Message => ({
+      id: 'role-line', chatId: chat.id, type: 'ai', senderId: actor.id, senderName: '', content, timestamp: 2, emotion: 0, isDeleted: false,
+    });
+    const situation = (messages: Message[] = []) => buildAvatarCallSituation({
+      chat, character: actor, characters: [actor], messages, knownConversations: [], now: 3,
+    });
+    const busyOnly = situation();
+    const cannotLeave = situation([currentDialogue('门锁住了，我现在走不开。')]);
+    const callerRestriction = situation([{ ...currentDialogue('你现在走不开？'), type: 'user', senderId: 'user' }]);
+    const draft = '展架已经快弄完了。';
+    const invention = '我还在调整木制展架，一时走不开。你先去东侧木桥等我吧。';
+    const correction = '我还在调整木制展架。你先去东侧木桥等我吧。';
+    const currentClaim = { text: '还在调整木制展架', status: 'ongoing', source: 'ongoing', quote: '调整木制展架' };
+    const oldClaim = { text: draft.slice(0, -1), status: 'ongoing', source: 'ongoing', quote: '调整木制展架' };
+    const generate = vi.mocked(generateJsonResponse);
+    for (const evidence of [busyOnly, callerRestriction]) {
+      generate.mockResolvedValueOnce(JSON.stringify({ verdict: 'revise', history: false, line: invention, activityClaims: [oldClaim] }))
+        .mockResolvedValueOnce(JSON.stringify({ grounded: true, history: false, activityClaims: [currentClaim] }))
+        .mockResolvedValueOnce(JSON.stringify({ verdict: 'revise', history: false, line: correction, activityClaims: [currentClaim] }));
+      await expect(reviewAvatarCallReply({ api: DEFAULT_API_CONFIG, situation: evidence, draft })).resolves.toMatchObject({ line: correction });
+      expect(JSON.parse(generate.mock.lastCall![2][0].content).rejected.unsupportedParts).toContain('一时走不开');
+    }
+
+    generate.mockResolvedValueOnce('{"verdict":"keep","history":false,"activityClaims":[]}');
+    const approved = await reviewAvatarCallReply({ api: DEFAULT_API_CONFIG, situation: cannotLeave, draft: '我暂时走不开。' });
+    expect(approved?.line).toBeUndefined();
+    expect(approved?.currentActivityStillSupported?.(cannotLeave)).toBe(true);
+    expect(approved?.currentActivityStillSupported?.(busyOnly)).toBe(false);
+
+    for (const expression of ['我还在忙，先等我一会儿。', '我一时走不开？', '我又不是走不开。']) {
+      generate.mockResolvedValueOnce('{"verdict":"keep","history":false,"activityClaims":[]}');
+      await expect(reviewAvatarCallReply({ api: DEFAULT_API_CONFIG, situation: busyOnly, draft: expression })).resolves.toBeUndefined();
+    }
+  });
+
   it('can answer from current evidence after both edits repeat an unsupported assumption', async () => {
     const actor = createTestCharacter({ id: 'actor', presence: { status: 'online', activity: '收拾琴包', updatedAt: 100 } });
     const chat = createTestChat({ id: 'call', type: 'direct', memberIds: [actor.id], runtimeEventsV2: [{
