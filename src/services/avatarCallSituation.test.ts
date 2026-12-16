@@ -420,6 +420,42 @@ describe('call situation grounding', () => {
     expect(older.knownConversations[0].runtimeEventsV2?.map(({ id }) => id)).toEqual(['legacy-visible']);
   });
 
+  it('keeps an observed location from another room only while its public source is on that room’s active branch', () => {
+    const character = createTestCharacter({ id: 'actor', presence: { status: 'online', updatedAt: now - 500,
+      locationHint: '车站门口', activity: '等人', sourceMessageId: 'room-source', calendarItemId: 'wait-at-station' } });
+    const chat = createTestChat({ id: 'call', type: 'direct', memberIds: [character.id] });
+    chat.messageBranchState = { ...chat.messageBranchState, enabled: true, activeLeafNodeId: message.id };
+    const entry = activity('wait-at-station', '车站门口', { conversationId: 'other', evidenceMessageIds: ['room-source'] });
+    const other = createTestChat({ id: 'other', memberIds: [character.id], runtimeEventsV2: [{ ...entry,
+      payload: { ...entry.payload, title: '等人', participantStates: { actor: 'going' },
+        startAt: now - 10_000, endAt: now + 20_000 },
+    }] });
+    const source: Message = { ...message, id: 'room-source', chatId: other.id, type: 'ai', senderId: character.id,
+      content: '我在车站门口等人。', metadata: { branching: { nodeId: 'room-source', parentNodeId: null } } };
+    const sibling: Message = { ...source, id: 'room-sibling', content: '我现在在阅览室。',
+      metadata: { branching: { nodeId: 'room-sibling', parentNodeId: null } } };
+    const assemble = (head: string, cached: Message[], at = now) => buildAvatarCallSituation({ chat, character,
+      characters: [character], messages: [message], now: at,
+      knownConversations: [{ ...other, messageBranchState: { ...other.messageBranchState, enabled: true, activeLeafNodeId: head } }],
+      knownMessageWindows: { [other.id]: { messages: cached } },
+    });
+
+    const visible = assemble(source.id, [source, sibling]);
+    expect(visible.scene.currentPresence.location).toBe('车站门口');
+    expect(visible.scene.latestRecordedActivity?.location).toBe('车站门口');
+    expect(visible.generationInputs.speaker.presence?.locationHint).toBe('车站门口');
+    expect(visible.generationInputs.messages).toEqual([message]);
+
+    for (const hidden of [assemble(sibling.id, [source, sibling]), assemble(source.id, []),
+      assemble(source.id, [source], now + 30_000),
+      assemble(source.id, [{ ...source, metadata: { ...source.metadata, visibility: 'private' } }])]) {
+      expect(hidden.scene.currentPresence.location).toBeUndefined();
+      expect(hidden.scene.latestRecordedActivity).toBeUndefined();
+      expect(hidden.generationInputs.speaker.presence).toBeUndefined();
+      expect(hidden.activityKey).not.toBe(visible.activityKey);
+    }
+  });
+
   it('keeps cached sibling evidence and memories distilled from it out of both call paths', () => {
     const chatId = 'call';
     const characterId = 'actor';

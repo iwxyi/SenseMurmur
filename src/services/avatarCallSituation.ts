@@ -120,6 +120,8 @@ export function buildAvatarCallSituation(params: {
   const excludedEventIds = new Set(excludedEvents.map((event) => event.id));
   // A room's relationship scores still include events older than its recent list.
   const excludedRelationshipPairs = new Set(excludedEvents.map(relationshipPairForEvent));
+  const presenceSource = character.presence?.sourceMessageId;
+  let presenceSourceVisibleElsewhere = false;
   const knownConversations = params.knownConversations
     .filter((item) => item.id !== params.chat.id && item.deletedAt == null && item.memberIds.includes(character.id))
     .map((item) => {
@@ -127,6 +129,10 @@ export function buildAvatarCallSituation(params: {
       const hidden = new Set<string>();
       const evidence = isMessageBranchingEnabled(item) ? collectActiveBranchEvidence(item, cached, isSharedAvatarCallMessage, hidden) : undefined;
       rejectCachedMessageEvidence(cached, hidden, evidence);
+      if (presenceSource && !hidden.has(presenceSource) && (evidence?.has(presenceSource) ?? true)) {
+        presenceSourceVisibleElsewhere ||= cached.some((message) => message.chatId === item.id && message.type === 'ai'
+          && message.senderId === character.id && isSharedAvatarCallMessage(message) && evidenceIds(message).includes(presenceSource));
+      }
       hidden.forEach((id) => hiddenMessageIds.add(id));
       return { ...item, runtimeEventsV2: (item.runtimeEventsV2 || []).filter((event) => {
         const include = (!event.visibility || event.visibility === 'public' || event.visibility === 'derived_public')
@@ -151,8 +157,8 @@ export function buildAvatarCallSituation(params: {
   };
   const scopedCharacter: AICharacter = {
     ...character,
-    presence: character.presence?.sourceMessageId && (hiddenMessageIds.has(character.presence.sourceMessageId)
-      || (branched && !visibleMessageIds.has(character.presence.sourceMessageId)))
+    presence: presenceSource && (hiddenMessageIds.has(presenceSource)
+      || (branched && !visibleMessageIds.has(presenceSource) && !presenceSourceVisibleElsewhere))
       ? undefined : character.presence,
     layeredMemories: character.layeredMemories?.filter((memory) => !rejectedMemorySources.has(memory.id)),
   };
