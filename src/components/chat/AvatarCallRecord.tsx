@@ -36,14 +36,16 @@ export default function AvatarCallRecord({ elapsedMs, estimated, historyRange, c
         const limit = 100;
         const messages: Message[] = [];
         let cursor = before;
-        while (cursor > startedAt) {
-          const page = await api.getMessages(chatId, { before: cursor, limit, signal: controller.signal });
+        let cursorId: string | undefined;
+        while (cursor >= startedAt) {
+          const page = await api.getMessages(chatId, { before: cursor, beforeId: cursorId, limit, signal: controller.signal });
           controller.signal.throwIfAborted();
-          const oldest = page[0]?.timestamp;
-          if (oldest === undefined || oldest >= cursor) break;
+          const oldest = page[0];
+          if (!oldest || oldest.timestamp > cursor || (oldest.timestamp === cursor && (!cursorId || oldest.id === cursorId))) break;
           messages.push(...page.filter((message) => message.timestamp >= startedAt));
           if (page.length < limit) break;
-          cursor = oldest;
+          cursor = oldest.timestamp;
+          cursorId = oldest.id;
         }
         setHistory({ key, status: 'loaded', messages });
       } catch (error) {

@@ -103,6 +103,22 @@ describe('avatar call reply interruption', () => {
   });
 });
 
+describe('message history pagination', () => {
+  beforeEach(() => { installLocalStorage(); });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('sends both parts of the cursor only when an older message ID is supplied', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse([]));
+    vi.stubGlobal('fetch', fetchMock);
+    await api.getMessages('chat-id', { before: 1000, limit: 100 });
+    await api.getMessages('chat-id', { before: 1000, beforeId: 'cursor-id', limit: 100 });
+    const urls = fetchMock.mock.calls.map(([url]) => new URL(String(url), 'http://localhost').searchParams);
+    expect(urls[0].get('beforeId')).toBeNull();
+    expect(urls[1].get('beforeId')).toBe('cursor-id');
+    expect(urls[1].get('before')).toBe('1000');
+  });
+});
+
 describe('avatar call hangup after losing connectivity', () => {
   beforeEach(() => { installLocalStorage(); });
   afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });

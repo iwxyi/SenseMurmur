@@ -1453,10 +1453,11 @@ class ApiClient {
     return this.request<{ group: number; direct: number; aiDirect: number; assistant: number }>('GET', '/chats/recycle-bin/stats');
   }
 
-  async getMessages(chatId: string, options?: { limit?: number; before?: number; after?: number; aroundTimestamp?: number; signal?: AbortSignal }) {
+  async getMessages(chatId: string, options?: { limit?: number; before?: number; beforeId?: string; after?: number; aroundTimestamp?: number; signal?: AbortSignal }) {
     const params = new URLSearchParams();
     if (options?.limit !== undefined) params.set('limit', String(options.limit));
     if (options?.before !== undefined) params.set('before', String(options.before));
+    if (options?.beforeId !== undefined) params.set('beforeId', options.beforeId);
     if (options?.after !== undefined) params.set('after', String(options.after));
     if (options?.aroundTimestamp !== undefined) params.set('aroundTimestamp', String(options.aroundTimestamp));
     const query = params.toString() ? `?${params.toString()}` : '';
