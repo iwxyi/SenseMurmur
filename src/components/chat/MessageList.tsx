@@ -588,12 +588,6 @@ export default function MessageList({
   const developerUI = useSettingsStore((state) => state.developerUI);
   const cloudAccountId = useAuthStore((state) => state.authMode === 'cloud' ? state.user?.id : undefined);
   const chatId = messages[0]?.chatId;
-  const earliestMessageTimestamp = messages[0]?.timestamp;
-  const latestMessageTimestamp = messages.at(-1)?.timestamp;
-  const loadedCallStarts = useMemo(() => new Set(messages.flatMap((message) => {
-    const call = message.metadata?.avatarCall;
-    return message.type === 'system' && call && call.endedAt === undefined ? [call.id] : [];
-  })), [messages]);
   const unfinishedCallIds = useMemo(() => getUnfinishedAvatarCallIds(messages).sort().join(','), [messages]);
   const [recoveredCalls, setRecoveredCalls] = useState<{ chatId: string; accountId: string; records: CompletedAvatarCall[] }>();
   useEffect(() => {
@@ -888,10 +882,8 @@ export default function MessageList({
     };
     if (item.renderKind === 'avatar-call') {
       const call = item.callRecord;
-      const missingStart = call && hasMore && !loadedCallStarts.has(call.id)
-        && earliestMessageTimestamp !== undefined && call.startedAt < earliestMessageTimestamp;
-      const missingEnd = call && hasMoreNewer && latestMessageTimestamp !== undefined && latestMessageTimestamp < call.endedAt;
-      const historyRange = call && loadCallRecords && cloudAccountId && chatId && callHistoryContext && (missingStart || missingEnd)
+      // A window can cover both ends of a call and still be missing a message inside it.
+      const historyRange = call && loadCallRecords && cloudAccountId && chatId && callHistoryContext
         ? { chatId, startedAt: call.startedAt, before: call.endedAt + 1 } : undefined;
       const branch = callHistoryContext?.chat.messageBranchState?.activeBranchName || 'main';
       const visible = item.callMessages || [];
@@ -993,7 +985,7 @@ export default function MessageList({
       );
     }
     return <Box key={item.key} {...anchorProps}>{renderBubble(item.sourceItem)}</Box>;
-  }, [callHistoryContext, characters, chatAppearance.storyReader.fontSize, chatAppearance.storyReader.lineHeight, chatId, cloudAccountId, contentMaxWidth, customBubbleStyles, developerMode, earliestMessageTimestamp, hasMore, hasMoreNewer, latestMessageTimestamp, loadCallRecords, loadedCallStarts, narrativeRevealMessageKeys, noticeActionFeedback, onCharacterAvatarClick, onChooseStoryChoice, onNarrativeRevealComplete, onNoticeAction, pendingNoticeActionRunId, renderBubble, storyChoiceOptions, storyChoiceSubmittingValue, storyReaderFontFamily, storyRevealMode]);
+  }, [callHistoryContext, characters, chatAppearance.storyReader.fontSize, chatAppearance.storyReader.lineHeight, chatId, cloudAccountId, contentMaxWidth, customBubbleStyles, developerMode, loadCallRecords, narrativeRevealMessageKeys, noticeActionFeedback, onCharacterAvatarClick, onChooseStoryChoice, onNarrativeRevealComplete, onNoticeAction, pendingNoticeActionRunId, renderBubble, storyChoiceOptions, storyChoiceSubmittingValue, storyReaderFontFamily, storyRevealMode]);
 
   const topStatusText = useMemo(() => {
     if (messages.length === 0) return null;
