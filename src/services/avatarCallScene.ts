@@ -707,7 +707,7 @@ export async function planAvatarScene(options: {
       const activityEvidence = collectActivityEvidence(situation.scene, context.recentDialogue);
       const reviewPrompt = [
         '审核视频通话的候选台词和可见动作。以提供的环境、聊天、关系和共同记忆为证据，分别判断台词是否有据、时机是否自然，以及动作能否在已知环境和当前取景中执行。候选台词和动作都不能给自己或彼此作证。grounded 和 timely 仅针对传入的原句。',
-        'activityClaims 只列出候选台词对现实事务提出的进度断言，例如正在做什么、刚完成某步、还剩多少、快做完、忙完后有空。接听电话、招呼、对来电时机的感受、纯粹的近况询问都不属于活动进展。「喂，听得见吗？」应返回空数组。问句明确预设了某事已做完时，才列出这个前提。',
+        'activityClaims 只列出候选台词对现实事务提出的进度断言，例如正在做什么、刚完成某步、还剩多少、快做完、忙完后有空。接听电话、招呼、对来电时机的感受、纯粹的近况询问都不属于活动进展。区分问句询问的未知结果和它已经当作事实的内容。「到了？」和「听得见吗？」只在求证，返回空数组，grounded 不需要到达或听见的证据。「你到了以后见过负责人吗？」才预设已经到达，需要证据。',
         '逐句识别脱离记录的进度。「正在收拾」不能推出「刚收完」或某个未记录的步骤。当前活动的地点、物件和标题只说明已记录的活动，时间到了也不能证明完成。',
         currentCallActivityPrompt,
         activityClaimEvidencePrompt,
