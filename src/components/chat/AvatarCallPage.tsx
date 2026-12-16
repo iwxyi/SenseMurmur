@@ -270,7 +270,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
   const [replayableAudio, setReplayableAudio] = useState<ReplayableAudio | null>(null);
   const mounted = useRef(true);
   const videoHost = useRef<HTMLDivElement>(null);
-  const initialScene = useRef<{ video: HTMLVideoElement; stream: HTMLVideoElement['srcObject']; sample: Uint8ClampedArray } | null>(null);
+  const initialScene = useRef<Uint8ClampedArray | undefined>(undefined);
   const poseRestoration = useRef<{ session: Session; cancel: () => void } | null>(null);
   const firstFrameTimer = useRef<number | undefined>(undefined);
   const removeVideoListener = useRef<(() => void) | undefined>(undefined);
@@ -454,7 +454,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     poseRestoration.current?.cancel();
     poseRestoration.current = null;
     deferredPose.current = null;
-    initialScene.current = null;
+    initialScene.current = undefined;
     saveReplayAudio(null);
     releasePreparedMicrophone();
     window.clearTimeout(firstFrameTimer.current);
@@ -574,8 +574,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       }
       const video = videoHost.current?.querySelector('video') ?? null;
       if (video && !background.kind && !initialScene.current && !shownSceneKey.current && !Object.keys(appliedReferences.current).length) {
-        const sample = captureAvatarScene(video);
-        if (sample) initialScene.current = { video, stream: video.srcObject, sample };
+        initialScene.current = captureAvatarScene(video);
       }
       const waitForPresentation = background.kind ? undefined : observeAvatarScenePlayback(video);
       const reference = background.kind ? { kind: background.kind, description: background.description } : undefined;
@@ -645,8 +644,8 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     const initial = initialScene.current;
     let cover: ReturnType<typeof coverAvatarPoseRestoration>;
     if (finishPose && video && !document.hidden && !changingBackground.current && !pendingBackground.current && !Object.keys(appliedReferences.current).length) {
-      if (host && initial?.video === video && initial.stream === video.srcObject && sceneKey && presentedSceneKey.current === sceneKey) {
-        cover = coverAvatarPoseRestoration(video, host, initial.sample);
+      if (host && initial && sceneKey && presentedSceneKey.current === sceneKey) {
+        cover = coverAvatarPoseRestoration(video, host, initial);
       }
     } else {
       finishPose = false;
@@ -1997,6 +1996,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
             videoTrack.current = track;
             // Renewing a subscription to the same publisher does not change its scene.
             if (!recovering || videoPublisher !== user.uid) {
+              initialScene.current = undefined;
               presentedSceneKey.current = '';
               shownSceneKey.current = '';
             }
@@ -2128,6 +2128,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
           videoTrack.current = null;
           poseRestoration.current?.cancel();
           videoPublisher = undefined;
+          initialScene.current = undefined;
           presentedSceneKey.current = '';
           shownSceneKey.current = '';
           updateVideoReady(false);
