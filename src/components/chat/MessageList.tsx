@@ -29,7 +29,10 @@ import type { MessageBranchVersionInfo } from '../../services/messageBranching';
 import type { AssistantHtmlInteractionPayload, AssistantHtmlRuntimeError } from '../../features/assistantHtml/AssistantHtmlFrame';
 import { buildBubblePreview, resolveCharacterBubbleStyle } from '../../utils/bubbleStyle';
 import { prefersReducedMotion } from '../../styles/motion';
-import { buildMessageListRenderItems, getUnfinishedAvatarCallIds, mergeAvatarCallHistory, type CompletedAvatarCall, type MessageListRenderItem } from './messageListRenderItems';
+import {
+  buildMessageListRenderItems, getAvatarCallBranchEvidence, getUnfinishedAvatarCallIds, isVerifiedAvatarCallMessage, mergeAvatarCallHistory,
+  type CompletedAvatarCall, type MessageListRenderItem,
+} from './messageListRenderItems';
 import { api } from '../../services/api';
 import { useAuthStore } from '../../stores/useAuthStore';
 import { extractMessageSelectionRange } from './messageListSelection';
@@ -588,6 +591,10 @@ export default function MessageList({
   const developerUI = useSettingsStore((state) => state.developerUI);
   const cloudAccountId = useAuthStore((state) => state.authMode === 'cloud' ? state.user?.id : undefined);
   const chatId = messages[0]?.chatId;
+  const historyChat = callHistoryContext?.chat;
+  const historyMessages = callHistoryContext?.messages;
+  const callBranchEvidence = useMemo(() => historyMessages && getAvatarCallBranchEvidence(historyChat, historyMessages),
+    [historyChat, historyMessages]);
   const unfinishedCallIds = useMemo(() => getUnfinishedAvatarCallIds(messages).sort().join(','), [messages]);
   const [recoveredCalls, setRecoveredCalls] = useState<{ chatId: string; accountId: string; records: CompletedAvatarCall[] }>();
   useEffect(() => {
@@ -893,7 +900,8 @@ export default function MessageList({
             elapsedMs={call ? call.endedAt - call.startedAt : 0} estimated={call?.estimated} historyRange={historyRange}>
             {(history) => {
               const entries = history.length && callHistoryContext && call
-                ? mergeAvatarCallHistory(call.id, history, callHistoryContext, visible) : visible;
+                ? mergeAvatarCallHistory(call.id, history, callHistoryContext, visible)
+                : visible.filter(({ message }) => isVerifiedAvatarCallMessage(message, callBranchEvidence));
               return entries.length ? entries.map((entry) => (
                 <Box key={entry.key} data-message-id={entry.message.id} data-scroll-timestamp={entry.message.timestamp}>
                   {renderBubble(entry, { historical: !visible.includes(entry) })}
@@ -985,7 +993,7 @@ export default function MessageList({
       );
     }
     return <Box key={item.key} {...anchorProps}>{renderBubble(item.sourceItem)}</Box>;
-  }, [callHistoryContext, characters, chatAppearance.storyReader.fontSize, chatAppearance.storyReader.lineHeight, chatId, cloudAccountId, contentMaxWidth, customBubbleStyles, developerMode, loadCallRecords, narrativeRevealMessageKeys, noticeActionFeedback, onCharacterAvatarClick, onChooseStoryChoice, onNarrativeRevealComplete, onNoticeAction, pendingNoticeActionRunId, renderBubble, storyChoiceOptions, storyChoiceSubmittingValue, storyReaderFontFamily, storyRevealMode]);
+  }, [callBranchEvidence, callHistoryContext, characters, chatAppearance.storyReader.fontSize, chatAppearance.storyReader.lineHeight, chatId, cloudAccountId, contentMaxWidth, customBubbleStyles, developerMode, loadCallRecords, narrativeRevealMessageKeys, noticeActionFeedback, onCharacterAvatarClick, onChooseStoryChoice, onNarrativeRevealComplete, onNoticeAction, pendingNoticeActionRunId, renderBubble, storyChoiceOptions, storyChoiceSubmittingValue, storyReaderFontFamily, storyRevealMode]);
 
   const topStatusText = useMemo(() => {
     if (messages.length === 0) return null;

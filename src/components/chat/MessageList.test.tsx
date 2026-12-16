@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { Message } from '../../types/message';
 import { buildChatRenderItems } from './chatRenderModel';
-import { buildMessageListRenderItems, getUnfinishedAvatarCallIds, mergeAvatarCallHistory } from './messageListRenderItems';
+import {
+  buildMessageListRenderItems, getAvatarCallBranchEvidence, getUnfinishedAvatarCallIds, isVerifiedAvatarCallMessage, mergeAvatarCallHistory,
+} from './messageListRenderItems';
 import { getContinuousAiMessageKeys } from './messageListPresentation';
 import { shouldMaintainTailAfterMutation } from './messageListTailOwnership';
 import { getVisibleNarrativeDisplayBlocks, isNarrativeRevealAllowed } from './messageListPresentation';
@@ -115,14 +117,21 @@ describe('video call timeline', () => {
     const alternative = node('side', 'local-visible', 1400);
     const unrelated = node('ordinary', 'later', 1500);
     unrelated.metadata = { branching: unrelated.metadata?.branching };
+    const chat = { messageBranchState: { enabled: true, activeBranchName: 'main', activeLeafNodeId: 'ordinary',
+      refs: { main: { headNodeId: 'ordinary' }, sibling: { headNodeId: 'side' } } } };
     const visibleItems = buildChatRenderItems([visible, later, alternative]);
     const result = mergeAvatarCallHistory(avatarCall.id, [earlier, serverCopy, missingReply, later, alternative, unrelated], {
-      chat: { messageBranchState: { enabled: true, activeLeafNodeId: 'ordinary' } },
-      messages: [visible, later],
+      chat, messages: [visible, later],
     }, visibleItems);
     expect(result.map(({ message }) => message.id)).toEqual(['earlier', 'local-visible', 'missing-reply', 'later']);
     expect(result[1]).toBe(visibleItems[0]);
     expect(result[3]).toBe(visibleItems[1]);
+    const partial = [earlier, visible, later, alternative, unrelated];
+    const evidence = getAvatarCallBranchEvidence(chat, partial);
+    expect([visible, later, alternative].filter((message) => isVerifiedAvatarCallMessage(message, evidence))).toEqual([later]);
+    expect(isVerifiedAvatarCallMessage({ ...visible, metadata: { avatarCall } }, evidence)).toBe(true);
+    expect(mergeAvatarCallHistory(avatarCall.id, partial, { chat, messages: partial }, visibleItems)
+      .map(({ message }) => message.id)).toEqual([later.id]);
   });
 });
 

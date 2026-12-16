@@ -1,6 +1,6 @@
 import type { Message, NarrativeBlock } from '../../types/message';
 import { buildMessageIdentityKeys } from '../../services/messageIdentity';
-import { projectActiveBranchMessages } from '../../services/messageBranching';
+import { collectActiveBranchEvidence, isMessageBranchingEnabled, projectActiveBranchMessages } from '../../services/messageBranching';
 import { mergeMessages } from '../../stores/messageStoreMerge';
 import { buildStoryNodeProgress } from '../../services/storyNodeProgress';
 import { buildChatRenderItems, type ChatRenderItem } from './chatRenderModel';
@@ -17,6 +17,24 @@ export type MessageListRenderKind =
 
 export type CompletedAvatarCall = { id: string; startedAt: number; endedAt: number; estimated?: boolean };
 
+export function getAvatarCallBranchEvidence(
+  chat: Parameters<typeof projectActiveBranchMessages>[0],
+  messages: Message[],
+) {
+  const state = chat?.messageBranchState;
+  const head = state?.refs?.[state.activeBranchName || 'main']?.headNodeId || state?.activeLeafNodeId;
+  if (!chat || !head || !isMessageBranchingEnabled(chat) ||
+    !Object.values(state?.refs || {}).some((ref) => ref.headNodeId && ref.headNodeId !== head) ||
+    !messages.some((message) => message.metadata?.avatarCall)) return undefined;
+  return collectActiveBranchEvidence(chat, messages, (message) => Boolean(message.metadata?.avatarCall));
+}
+
+export function isVerifiedAvatarCallMessage(message: Message, evidence?: ReadonlySet<string>) {
+  const node = message.metadata?.branching;
+  return !evidence || !node || [node.nodeId, message.id, message.clientKey, message.serverId]
+    .some((id) => id !== undefined && evidence.has(id));
+}
+
 export function mergeAvatarCallHistory(
   callId: string,
   history: Message[],
@@ -25,11 +43,13 @@ export function mergeAvatarCallHistory(
 ) {
   const merged = mergeMessages(history, context.messages);
   const projected = projectActiveBranchMessages(context.chat, merged);
+  const evidence = getAvatarCallBranchEvidence(context.chat, merged);
   const visibleByIdentity = new Map(visible.flatMap((entry) =>
     buildMessageIdentityKeys(entry.message).map((identity) => [identity, entry] as const),
   ));
   const transcript = projected.filter((message) =>
-    message.metadata?.avatarCall?.id === callId && (message.type === 'user' || message.type === 'ai')
+    message.metadata?.avatarCall?.id === callId && (message.type === 'user' || message.type === 'ai') &&
+    isVerifiedAvatarCallMessage(message, evidence)
   );
   return buildChatRenderItems(transcript).map((entry) =>
     buildMessageIdentityKeys(entry.message).map((identity) => visibleByIdentity.get(identity)).find(Boolean) ?? entry,
