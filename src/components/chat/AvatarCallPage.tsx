@@ -1380,8 +1380,9 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       if (playout === 'finished') saveReplayAudio(null);
       if (!planned && !existingReply) lastUserReplyAt.current = Date.now();
     } catch (failure) {
-      if (planned && persisted && playbackRequest.current?.controller !== abort && delivery &&
-        (abort.signal.aborted || !delivery.stillCurrent())) {
+      const closedDuringUserReply = isUserReply && abort.signal.aborted && session.current !== active;
+      if (persisted && playbackRequest.current?.controller !== abort && delivery &&
+        (closedDuringUserReply || (planned && (abort.signal.aborted || !delivery.stillCurrent())))) {
         const message = await cancelStaleSpeech(delivery);
         if (message && !abort.signal.aborted && session.current === active) setError(message);
         return;
