@@ -270,6 +270,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
   const [replayableAudio, setReplayableAudio] = useState<ReplayableAudio | null>(null);
   const mounted = useRef(true);
   const videoHost = useRef<HTMLDivElement>(null);
+  const heldVideoFrame = useRef<HTMLCanvasElement>(null);
   const initialScene = useRef<Uint8ClampedArray | undefined>(undefined);
   const poseRestoration = useRef<{ session: Session; cancel: () => void } | null>(null);
   const firstFrameTimer = useRef<number | undefined>(undefined);
@@ -462,6 +463,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     window.clearInterval(replyAudioProbe.current);
     removeVideoListener.current?.();
     removeVideoListener.current = undefined;
+    if (heldVideoFrame.current) heldVideoFrame.current.hidden = true;
     if (mounted.current) {
       updateVideoReady(false);
       updateVideoStalled(false);
@@ -636,7 +638,6 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       return actionCancellation.current?.sessionId === active.id ? actionCancellation.current.actionId : undefined;
     }
     activeAction.current = null;
-    deferredPose.current = null;
     window.clearTimeout(actionResetTimer.current);
     if (action && !keepRecentAction && recentAction.current?.text === action.text) recentAction.current = null;
     const host = videoHost.current;
@@ -653,9 +654,9 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     // Losing the video track clears the displayed scene, but does not undo Vidu's background change.
     finishPose = finishPose && (!backgroundApplied.current || Boolean(cover));
     if (deferred && !finishPose) return;
-    if (action?.finished && !finishPose) {
-      deferredPose.current = { id: actionId, sessionId: active.id, branchName: action.branchName, sceneKey };
-    }
+    deferredPose.current = action?.finished && !finishPose
+      ? { id: actionId, sessionId: active.id, branchName: action.branchName, sceneKey }
+      : null;
     const cancellation = { sessionId: active.id, actionId };
     actionCancellation.current = cancellation;
     const restoration = finishPose ? { session: active, cancel: () => cover?.cancel() } : null;
@@ -957,7 +958,8 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     }
     const pendingAction = activeAction.current;
     const preparedAction = pendingAction?.id === planned?.actionId && pendingAction?.sessionId === active.id ? pendingAction : null;
-    const previousActionId = preparedAction ? undefined : cancelCurrentAction(active, Boolean(planned));
+    const isUserReply = !planned && !existingReply;
+    let previousActionId = preparedAction || isUserReply ? undefined : cancelCurrentAction(active, Boolean(planned));
     if (planned) {
       setSubtitle('');
     }
@@ -994,7 +996,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         preparedAction.stillRelevant = () => (planned.actionStillRelevant ?? planned.stillRelevant)?.(ownSpeechClientKey) !== false;
       }
       let replyVisualStillCurrent: (() => boolean) | undefined;
-      if (!existingReply && !planned) {
+      if (isUserReply) {
         const { collectAvatarSceneAssets, selectAvatarCallReplyReference } = await import('../../services/avatarCallScene');
         const epoch = interactionEpoch.current;
         const { references: observedReferences, stillCurrent: referencesStillCurrent } = readAppliedReferences();
@@ -1012,6 +1014,8 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
           observedReferences.garment?.description ? `渲染服务最近确认的服装参考：${observedReferences.garment.description}` : '',
           observedReferences.object?.description ? `渲染服务最近确认的手持物参考：${observedReferences.object.description}` : '',
         ].filter(Boolean).join('\n');
+        // Keep the confirmed scene as context before restoration temporarily hides it from readers.
+        previousActionId = cancelCurrentAction(active, false, true);
         const result = await onSend(prompt.trim(), abort.signal, { id: active.id, startedAt }, context);
         abort.signal.throwIfAborted();
         visualStillCurrent = result.sceneStillCurrent;
@@ -1952,10 +1956,27 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       if (active.rtc.provider !== 'agora') throw new Error('当前通话返回了不受支持的音视频通道');
       const client = AgoraRTC.createClient({ mode: 'rtc', codec: 'vp8' });
       rtc.current = client;
+      const holdCurrentFrame = () => {
+        const canvas = heldVideoFrame.current;
+        const video = videoHost.current?.querySelector('video');
+        if (!canvas?.hidden || !video?.videoWidth || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+        const context = canvas.getContext('2d');
+        if (!context) return;
+        const scale = Math.min(1, 480 / Math.max(video.videoWidth, video.videoHeight));
+        canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+        canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+        try {
+          context.drawImage(video, 0, 0, canvas.width, canvas.height);
+          canvas.hidden = false;
+        } catch (failure) {
+          logDeveloperDiagnostic('avatar-call:frame-hold-unavailable', { errorType: failure instanceof Error ? failure.name : 'unknown' });
+        }
+      };
       const watchForVideo = (recovering = false) => {
         window.clearTimeout(firstFrameTimer.current);
         firstFrameTimer.current = window.setTimeout(() => {
           if (rtc.current !== client) return;
+          if (heldVideoFrame.current) heldVideoFrame.current.hidden = true;
           const previouslyConnected = connectedAt.current != null;
           logDeveloperDiagnostic('avatar-call:video-frame-timeout', { previouslyConnected, recovering, hasAudio: Boolean(audio.current) });
           if (previouslyConnected && audio.current) {
@@ -1988,6 +2009,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         let videoUnsubscribed = false;
         try {
           if (recovering) {
+            holdCurrentFrame();
             await client.unsubscribe(user, 'video');
             videoUnsubscribed = true;
             if (!stillCurrent()) return;
@@ -2009,6 +2031,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
             const track = user.videoTrack;
             pendingVideoPublisher = undefined;
             if (!recovering && videoTrack.current === track) return;
+            if (videoTrack.current) holdCurrentFrame();
             poseRestoration.current?.cancel();
             removeVideoListener.current?.();
             videoTrack.current?.stop();
@@ -2029,6 +2052,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
             let playerObserver: MutationObserver | undefined;
             const showFrame = () => {
               if (rtc.current !== client || videoTrack.current !== track || !mounted.current) return;
+              if (video && heldVideoFrame.current) heldVideoFrame.current.hidden = true;
               if (!currentVideoReady.current) {
                 window.clearTimeout(firstFrameTimer.current);
                 if (connectedAt.current == null) {
@@ -2074,7 +2098,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
                 }, videoRecovery);
               }
             };
-            const onDecoded = () => { if (!video) showFrame(); };
+            const onDecoded = () => { if (!video && heldVideoFrame.current?.hidden !== false) showFrame(); };
             const attachPlayer = () => {
               video = host.querySelector('video');
               if (!video) return false;
@@ -2116,12 +2140,13 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
               pendingVideoPublisher = undefined;
               if (!videoUnsubscribed && currentVideoReady.current && videoPublisher === user.uid && user.videoTrack === videoTrack.current) {
                 // The old track is still attached. Keep its progress watcher and let it detect any subsequent freeze.
+                if (heldVideoFrame.current) heldVideoFrame.current.hidden = true;
                 updateVideoStalled(false);
                 setError('数字人画面仍可能延迟，可以继续通话。');
               } else {
                 removeVideoListener.current?.();
                 updateVideoReady(false);
-                if (!audio.current) watchForVideo();
+                watchForVideo(true);
                 setError(videoRecoveryNotice);
               }
             } else setError(media === 'audio' ? '未能接通数字人音轨，可以继续看字幕。' : '数字人画面播放失败');
@@ -2148,6 +2173,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         }
         if (media === 'video' && videoPublisher === user.uid) {
           logDeveloperDiagnostic('avatar-call:video-unpublished', { hasAudio: Boolean(audio.current) });
+          holdCurrentFrame();
           removeVideoListener.current?.();
           removeVideoListener.current = undefined;
           videoTrack.current?.stop();
@@ -2303,6 +2329,8 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
                 objectPosition: 'center', opacity: loadedPreview === preview ? 1 : 0 }} /> : null}
             <Box ref={videoHost} sx={{ position: 'absolute', inset: 0, opacity: videoReady ? 1 : 0,
               '& > div': { backgroundColor: 'transparent !important' } }} />
+            <Box component="canvas" ref={heldVideoFrame} aria-hidden hidden sx={{ position: 'absolute', inset: 0,
+              width: '100%', height: '100%', objectFit: 'contain', pointerEvents: 'none' }} />
             {videoReady && visualEffect ? <CallVisualEffect effect={visualEffect} hostRef={videoHost} /> : null}
             {connected && (subtitle || liveTranscript || userSubtitle) ? (
               <Stack sx={{ position: 'absolute', bottom: { xs: 12, sm: 20 }, insetInline: 12, mx: 'auto',
