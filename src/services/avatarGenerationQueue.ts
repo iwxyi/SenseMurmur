@@ -1,5 +1,5 @@
 import type { AIModelProfile } from '../types/settings';
-import { generateImageWithAdapter } from './aiGenerationAdapter';
+import { generateImageWithAdapter, type ImageReferenceInput } from './aiGenerationAdapter';
 import { useCharacterStore } from '../stores/useCharacterStore';
 import { useAuthStore } from '../stores/useAuthStore';
 import { api } from './api';
@@ -16,6 +16,8 @@ export interface AvatarGenerationTaskState {
   status: AvatarGenerationStatus;
   error: string | null;
   imageDataUrl: string | null;
+  isVariation?: boolean;
+  generationPrompt?: string;
   characterId?: string | null;
   accountAvatar?: boolean;
   description?: string;
@@ -25,6 +27,7 @@ export interface AvatarGenerationTaskState {
 
 interface AvatarGenerationTask extends AvatarGenerationTaskState {
   errorReporting?: 'queue' | 'caller';
+  referenceImage?: ImageReferenceInput;
   prompt: string;
   profile: AIModelProfile;
   negativePrompt?: string;
@@ -61,8 +64,11 @@ class AvatarGenerationQueueService {
   private dismissedErrorIds = new Set<string>();
   private runningTaskId: string | null = null;
 
-  enqueue(profile: AIModelProfile, prompt: string, options: { targetKey: string; characterId?: string | null; accountAvatar?: boolean; negativePrompt?: string; seed?: string | number | null; description?: string; errorReporting?: 'queue' | 'caller' }) {
+  enqueue(profile: AIModelProfile, prompt: string, options: { targetKey: string; referenceImage?: ImageReferenceInput; characterId?: string | null; accountAvatar?: boolean; negativePrompt?: string; seed?: string | number | null; description?: string; errorReporting?: 'queue' | 'caller' }) {
     assertWorkspaceActive();
+    if (options.referenceImage && (!profile.imageCapabilities?.referenceImage || !options.referenceImage.url.trim())) {
+      throw new Error('A primary image and reference-image support are required.');
+    }
     const previous = this.getLatestTaskForTarget(options.targetKey);
     if (previous && (previous.status === 'queued' || previous.status === 'running')) {
       this.cancel(previous.id);
@@ -77,6 +83,8 @@ class AvatarGenerationQueueService {
       accountAvatar: options.accountAvatar === true,
       prompt,
       profile,
+      referenceImage: options.referenceImage,
+      isVariation: Boolean(options.referenceImage),
       negativePrompt: options.negativePrompt,
       seed: options.seed,
       status: 'queued',
@@ -98,6 +106,13 @@ class AvatarGenerationQueueService {
   getLatestTaskForTarget(targetKey: string) {
     const taskId = this.latestTaskIdByTarget.get(targetKey);
     return taskId ? this.toPublicState(this.tasks.get(taskId)) : null;
+  }
+
+  // A saved gallery result must not be uploaded again when the editor reopens.
+  acknowledgeGalleryImage(targetKey: string, taskId: string) {
+    if (this.latestTaskIdByTarget.get(targetKey) === taskId && this.tasks.get(taskId)?.status === 'succeeded') {
+      this.latestTaskIdByTarget.delete(targetKey);
+    }
   }
 
   subscribe(taskId: string, listener: TaskListener) {
@@ -252,6 +267,7 @@ class AvatarGenerationQueueService {
         profile: task.profile,
         prompt: task.prompt,
         count: 1,
+        referenceImages: task.referenceImage ? [task.referenceImage] : undefined,
         size: '1024x1024',
         intent: 'character-reference',
         negativePrompt: task.negativePrompt,
@@ -336,6 +352,9 @@ class AvatarGenerationQueueService {
       status: task.status,
       error: task.error,
       imageDataUrl: task.imageDataUrl,
+      isVariation: task.isVariation,
+      generationPrompt: task.status === 'succeeded' && 'prompt' in task && (task.targetKey.startsWith('character-visual:') || task.targetKey.startsWith('character-form:visual-draft:'))
+        ? task.prompt : undefined,
       characterId: task.characterId || null,
       description: task.description,
     };

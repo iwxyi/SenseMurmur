@@ -351,7 +351,6 @@ describe('runDirectUserReplyFlow', () => {
           transcript: JSON.parse(messages[0].content).recentTranscript,
         }))).toEqual([
           { label: '陪伴关系评估', transcript: expect.stringContaining(reply.content) },
-          { label: '陪伴仪式分析', transcript: expect.stringContaining(reply.content) },
         ]);
       });
       for (const [, , messages] of generateJsonResponseMock.mock.calls) {
@@ -367,7 +366,7 @@ describe('runDirectUserReplyFlow', () => {
     }
   });
 
-  it.each(['commit', 'assessment', 'ritual', 'withdrawal', 'unchanged'] as const)(
+  it.each(['commit', 'assessment', 'withdrawal', 'unchanged'] as const)(
     'only writes companionship results while their turn remains visible (%s)',
     async (changeAt) => {
       const direct = chat();
@@ -406,11 +405,9 @@ describe('runDirectUserReplyFlow', () => {
       });
       generateJsonResponseMock.mockImplementationOnce(async () => {
         if (changeAt === 'assessment') switchBranch();
-        return JSON.stringify({ relationship: { shouldCreate: true, confidence: .95, delta: { trust: 4 } } });
-      }).mockImplementationOnce(async () => {
-        if (changeAt === 'ritual') switchBranch();
         if (changeAt === 'withdrawal') useMessageStore.setState({ messages: [caller, { ...reply, isDeleted: true }, sibling] });
-        return JSON.stringify({ shouldCreate: true, kind: 'daily_greeting', confidence: .95, evidence: '晚安' });
+        return JSON.stringify({ relationship: { shouldCreate:true, confidence:.95, delta:{trust:4} },
+          greeting:{shouldCreate:true, kind:'daily_greeting',confidence:.95,evidence:'晚安'} });
       });
       try {
         await expect(runDirectUserReplyFlow({
@@ -423,7 +420,6 @@ describe('runDirectUserReplyFlow', () => {
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
         const requests = generateJsonResponseMock.mock.calls.map(([, , , options]) => options?.aiUsage?.type);
         const expected = changeAt === 'commit' ? [] : ['companionship_assessment'];
-        if (changeAt !== 'commit' && changeAt !== 'assessment') expected.push('companionship_ritual');
         expect(requests).toEqual(expected);
         if (changeAt === 'unchanged') {
           expect(updateChat).toHaveBeenCalledExactlyOnceWith(direct.id, expect.objectContaining({

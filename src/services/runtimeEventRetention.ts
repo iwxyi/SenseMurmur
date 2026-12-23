@@ -34,7 +34,9 @@ export function retainRuntimeEvents(events: RuntimeEventV2[], historyLimit: numb
     if (event.kind !== 'artifact' || !event.actorIds?.[0]) continue;
     if (payload.artifactType === 'daily_moment_processed') {
       const previous = latestMomentCursor.get(event.actorIds[0]);
-      if (!previous || (payload.processedThroughAt || 0) > ((previous.payload as { processedThroughAt?: number }).processedThroughAt || 0)) {
+      const previousThrough = (previous?.payload as { processedThroughAt?: number } | undefined)?.processedThroughAt || 0;
+      if (!previous || (payload.processedThroughAt || 0) > previousThrough
+        || (payload.processedThroughAt === previousThrough && event.createdAt >= previous.createdAt)) {
         latestMomentCursor.set(event.actorIds[0], event);
       }
     } else if (payload.artifactType === 'daily_moment_schedule') {
@@ -47,6 +49,8 @@ export function retainRuntimeEvents(events: RuntimeEventV2[], historyLimit: numb
   // Today's processed posts remain evidence for the daily limit and publishing cooldown.
   for (const event of events) {
     const payload = event.payload as { artifactType?: string; eventKind?: string; candidateId?: string; processedAt?: number };
+    if (event.kind === 'artifact' && payload.artifactType === 'life_step'
+      && event.createdAt >= today.getTime() - 14 * 86400000) stateIds.add(event.id);
     if (event.kind === 'artifact' && (payload.artifactType === 'daily_moment_skip' || payload.artifactType === 'daily_moment_schedule')
       && event.createdAt >= today.getTime()) stateIds.add(event.id);
     if (event.kind === 'artifact' && payload.artifactType === 'moment_text'

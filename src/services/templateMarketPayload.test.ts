@@ -97,3 +97,14 @@ describe('template market payload builders', () => {
     ]);
   });
 });
+
+it('keeps private generation prompts out of both market image lists', () => {
+  const character = characterFixture('test', 'Lin');
+  const image = { id: 'cover', assetId: 'cover', url: '/cover.png', createdAt: 123, generationPrompt: 'Private shot request' };
+  character.visualIdentity = { referenceImages: [image] };
+  character.visualReferenceImages = [image];
+  const payload = buildCharacterMarketPayload(character);
+  expect(JSON.stringify(payload)).not.toContain('Private shot request');
+  expect(payload.character.visualReferenceImages[0].url).toBe(image.url);
+  expect(image.generationPrompt).toBe('Private shot request');
+});

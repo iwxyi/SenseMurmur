@@ -257,6 +257,17 @@ describe('buildSystemPromptWithContext', () => {
     ]);
   });
 
+  it('includes visual grounding only for turns with user images in ordinary chat', () => {
+    const speaker = buildCharacter();
+    const render = (messages: Message[]) => buildSystemPromptWithContext(speaker, buildChat(), 0, messages,
+      new Map([[speaker.id, speaker]]));
+    expect(render([buildMessage({ type: 'user' })])).not.toContain('Visual Input Rules');
+    expect(render([buildMessage({ type: 'user', metadata: { attachments: [{
+      id: 'photo', kind: 'image', status: 'ready', url: 'data:image/png;base64,AA==',
+      mimeType: 'image/png', createdAt: 1, updatedAt: 1,
+    }] } })])).toContain('Visual Input Rules');
+  });
+
   it.each(['free', 'roleplay'] as const)('grounds group speaker identity and past accounts in %s style', (style) => {
     const speaker = buildCharacter();
     const prompt = buildSystemPromptWithContext(speaker, { ...buildChat(), style }, 0, [
@@ -447,8 +458,9 @@ describe('buildSystemPromptWithContext', () => {
     ], new Map([[character.id, character]]));
 
     expect(prompt).toContain('## Conversation Window');
-    expect(prompt).toContain('complete recent transcript is provided separately');
-    expect(prompt).toContain('Recent visible turns: 2');
+    expect(prompt).toContain('recent transcript is provided separately');
+    expect(prompt).not.toContain('Recent visible turns:');
+    expect(prompt).toContain('Earlier turns may be omitted');
     expect(prompt).not.toContain('这种违约金要怎么举证');
     expect(prompt).not.toContain('你这个问题问到了实务中的痛点');
   });
@@ -1958,4 +1970,38 @@ describe('buildSystemPromptWithContext', () => {
     expect(trace.recalledArchives[0].summary).not.toContain(leakyTargetId);
     expect(trace.recalledArchives[0].summary).not.toContain('status_shift');
   });
+});
+
+describe('private recall survives companionship deduplication', () => {
+  it.each(['bond', 'trait_evidence'] as const)('keeps a relevant %s beyond the fixed profile window exactly once', (kind) => {
+    const character = buildCharacter({ layeredMemories: Array.from({ length: 6 }, (_, i) => memory({
+      id: 'experience-' + i, kind, subjectIds: ['char-a', 'user'], archivedAt: null, relatedConversationId: 'other',
+      text: i === 5 ? '那天我俩没等到云海，后来一起给照片补了日出。' : '用户喜欢第' + i + '种烤面包。',
+    })) });
+    for (const content of ['这次总算看到云海了！', '你还记得那次云海吗？']) {
+      const result = buildPromptAssemblyWithContext(character, buildDirectChat(), 0,
+        [buildMessage({ senderId: 'user', type: 'user', content })], new Map([[character.id, character]]));
+      expect(result.memoryTrace.injectedIds).toContain('experience-5');
+      expect(result.systemPrompt.match(/补了日出/g)).toHaveLength(1);
+      expect(result.systemPrompt).not.toContain('experience-5');
+    }
+  });
+});
+
+it('only widens explicit direct recalls to eligible user impressions, without disclosing private or invalid items', async () => {
+  const { requestedUserMemories } = await import('./promptBuilder');
+  const character = buildCharacter({ layeredMemories: [
+    memory({ id: 'allowed', subjectIds: ['user'], text: '云海旁的石阶', archivedAt: null }),
+    memory({ id: 'hidden', subjectIds: ['user'], text: '云海旁的秘密', visibility: 'never_surface', archivedAt: null }),
+    memory({ id: 'other', subjectIds: ['char-b'], text: '云海旁的车票', archivedAt: null }),
+    memory({ id: 'old', subjectIds: ['user'], text: '云海旁的往事', archivedAt: 10 }),
+  ] });
+  const trace = { injectedIds: [] as string[], recalledArchives: [] };
+  const request = { terms: ['云海'], from: 0, before: 100 };
+  expect(requestedUserMemories(buildChat(), character, request, trace, [character])).toBe('');
+  const prompt = requestedUserMemories(buildDirectChat(), character, request, trace, [character]);
+  expect(prompt).toContain('石阶');
+  expect(prompt).not.toMatch(/秘密|车票|往事/);
+  expect(trace.injectedIds).toEqual(['allowed']);
+  expect(requestedUserMemories(buildDirectChat(), character, request, trace, [character])).toBe('');
 });

@@ -1,21 +1,19 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Box, Button, IconButton, Menu, MenuItem, Typography } from '@mui/material';
 import MoreVertIcon from '@mui/icons-material/MoreVert';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
-import { useLayoutHeaderActions } from '../components/layout/AppLayoutContext';
+import { AppContentScrollContext, useLayoutHeaderActions } from '../components/layout/AppLayoutContext';
 import { usePaneLayout } from '../components/layout/PaneLayoutContext';
 import { useCharacterStore } from '../stores/useCharacterStore';
 import { useChatStore } from '../stores/useChatStore';
-import { useSettingsStore } from '../stores/useSettingsStore';
 import { useAuthStore } from '../stores/useAuthStore';
 import { ensureCharacterArtifactStoreHydrated, useCharacterArtifactStore } from '../stores/useCharacterArtifactStore';
 import CharacterForm from '../components/character/CharacterForm';
 import ConfirmDialog from '../components/common/ConfirmDialog';
 import LoadingState from '../components/common/LoadingState';
 import MarketUploadDialog, { type MarketUploadDraft } from '../components/market/MarketUploadDialog';
-import { enqueueAvatarGenerationForCharacter } from '../services/avatarGeneration';
 import { marketApi } from '../services/marketApi';
 import { buildImportedCharacterDraft, getMarketImportDraftState } from '../services/marketImportDraft';
 import { buildCharacterMarketPayload, getMarketCoverForCharacter, getMarketSummaryForCharacter, getMarketTitleForCharacter } from '../services/templateMarketPayload';
@@ -27,21 +25,18 @@ export default function CharacterEditorPage() {
   const { id } = useParams<{ id?: string }>();
   const pane = usePaneLayout();
   const isSplitDetailPane = pane.role === 'detail';
+  const headerOffset = useContext(AppContentScrollContext)?.headerOffset ?? 0;
+  const headerHeight = typeof headerOffset === 'number' ? headerOffset + 'px' : headerOffset;
   const returnTo = new URLSearchParams(location.search).get('returnTo');
   const isCreate = location.pathname === '/characters/create';
   const marketImportDraft = isCreate ? getMarketImportDraftState(location.state) : null;
   const editId = isCreate ? null : (id || null);
-  const settings = useSettingsStore(useShallow((state) => ({
-    aiProfiles: state.aiProfiles,
-    avatarGeneration: state.avatarGeneration,
-  })));
   const { setHeaderActions, setHeaderTitle, setHeaderBackAction, setHideMobileBottomNav } = useLayoutHeaderActions();
-  const { characters, loadCharacter, addCharacter, updateCharacter, updateCharacters, applyLocalCharacterVisualAssets, deleteCharacter, initializePresets, remoteDeletedCharacterIds, markCharactersWarm, prefetchCharacters } = useCharacterStore(useShallow((state) => ({
+  const { characters, loadCharacter, addCharacter, updateCharacter, applyLocalCharacterVisualAssets, deleteCharacter, initializePresets, remoteDeletedCharacterIds, markCharactersWarm, prefetchCharacters } = useCharacterStore(useShallow((state) => ({
     characters: state.characters,
     loadCharacter: state.loadCharacter,
     addCharacter: state.addCharacter,
     updateCharacter: state.updateCharacter,
-    updateCharacters: state.updateCharacters,
     applyLocalCharacterVisualAssets: state.applyLocalCharacterVisualAssets,
     deleteCharacter: state.deleteCharacter,
     initializePresets: state.initializePresets,
@@ -210,7 +205,12 @@ export default function CharacterEditorPage() {
   }
 
   return (
-    <Box sx={{ p: 3, pt: { xs: 1, sm: 1, md: 3 }, width: '100%', maxWidth: 'none', mx: 'auto' }}>
+    <Box sx={{
+      p: 3, pt: { xs: 1, sm: 1, md: 3 }, width: '100%', maxWidth: 'none', mx: 'auto',
+      display: 'flex', flexDirection: 'column',
+      minHeight: isSplitDetailPane ? '100%' : `calc(100dvh - ${headerHeight})`,
+      pb: 'max(24px, env(safe-area-inset-bottom, 0px))',
+    }}>
       <CharacterForm
         key={editId || marketImportDraft?.item.id || 'create'}
         initial={editChar || importedCharacterInitial}
@@ -235,7 +235,7 @@ export default function CharacterEditorPage() {
             if (editId) {
               await updateCharacter(editId, data);
             } else {
-              const created = await addCharacter({
+              await addCharacter({
                 ...data,
                 sourceMarketItemId: importedCharacterInitial?.sourceMarketItemId,
                 sourceMarketItemVersion: importedCharacterInitial?.sourceMarketItemVersion,
@@ -245,13 +245,6 @@ export default function CharacterEditorPage() {
                 void marketApi.recordImported(marketImportDraft.item.id).catch((error) => {
                   console.warn('[market:record-imported:error]', error);
                 });
-              }
-              if (settings.avatarGeneration.autoGenerateCharacterAvatar && data.generatedByAI) {
-                try {
-                  await enqueueAvatarGenerationForCharacter(created, settings.aiProfiles, i18n.language.startsWith('zh') ? 'zh' : 'en', settings.avatarGeneration);
-                } catch (error) {
-                  console.error('[character-editor:auto-avatar:error]', error);
-                }
               }
             }
             // In the desktop master-detail layout, a successful edit should

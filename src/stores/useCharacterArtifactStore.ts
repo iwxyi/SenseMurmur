@@ -1,3 +1,7 @@
+import { currentActivityMessages } from '../services/factualMemory';
+import { diaryActivities } from '../services/personalActivity';
+import { diaryDecisions, publishedPosts } from '../services/publishedMomentMemory';
+import type { MemoryItem } from '../services/memoryTypes';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { AICharacter } from '../types/character';
@@ -337,7 +341,18 @@ export function collectCharacterDiarySnapshot(character: AICharacter, chats: Gro
       && item.scope !== 'system_runtime' && item.kind !== 'taboo' && item.visibility !== 'never_surface'
       && Boolean(item.text.trim()))
     .filter((item) => !existingIds.has(item.id));
-  return shared.length ? { ...character, layeredMemories: [...existing, ...shared] } : character;
+  // Ephemeral diary material only. Never reinsert posts into the character's
+  // persistent archive, where they could become future publication sources.
+  const posts = Array.from(publishedPosts(chats, character.id, Date.now() + 1), (post): MemoryItem => ({
+    id: 'published-' + post.id, ownerId: character.id, kind: 'artifact', scope: 'character_self',
+    layer: 'episodic', sourceTag: 'published_moment', sourceEventIds: [post.id], text: post.text,
+    salience: 0.5, confidence: 1, recency: 1, reinforcementCount: 1,
+    createdAt: post.timestamp, updatedAt: post.timestamp, visibility: 'private',
+  }));
+  const activities = [...diaryActivities(chats, character.id, Date.now(), currentActivityMessages),
+    ...diaryDecisions(chats, character.id, Date.now())];
+  return shared.length || posts.length || activities.length
+    ? { ...character, layeredMemories: [...existing, ...shared, ...posts, ...activities] } : character;
 }
 
 function buildDiaryJobKey(characterId: string, dateKey: string) {
@@ -952,7 +967,7 @@ export const useCharacterArtifactStore = create<CharacterArtifactStore>()(
             try {
               const recentDiaryTexts = nextJob.kind === 'diary'
                 ? get().items
-                    .filter((item) => item.kind === 'diary' && item.characterId === nextJob.characterId && item.dateKey !== nextJob.dateKey)
+                    .filter((item) => item.kind === 'diary' && item.characterId === nextJob.characterId && item.dateKey && nextJob.dateKey && item.dateKey < nextJob.dateKey)
                     .sort((a, b) => b.createdAt - a.createdAt)
                     .slice(0, 5)
                     .map((item) => item.text)

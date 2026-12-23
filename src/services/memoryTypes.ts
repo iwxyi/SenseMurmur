@@ -70,6 +70,8 @@ export interface MemoryItem {
 }
 
 export interface MemoryCandidate {
+  /** Transient binding from an analysis request. Not persisted on the memory. */
+  impression?: 'new' | { id: string; updatedAt: number };
   scope: MemoryScope;
   layerHint: MemoryLayer;
   kind: MemoryKind;

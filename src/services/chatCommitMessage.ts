@@ -2,7 +2,7 @@ import type { Message } from '../types/message';
 import { resolveCommittedStreamContent } from './streamingMessageLifecycle';
 import { useMessageStore } from '../stores/useMessageStore';
 import { compactMessageMetadata } from './messageMetadataCompaction';
-import { getNextStreamingDisplayContent, STREAMING_DISPLAY_TICK_MS } from './streamingDisplayBuffer';
+import { getNextStreamingDisplayContent, streamingDisplayTick, STREAMING_DISPLAY_TICK_MS } from './streamingDisplayBuffer';
 import { GenerationCancelledError } from './generationCancellation';
 
 interface PersistLocalFirstMessageParams {
@@ -80,14 +80,20 @@ async function revealLocalMessage(params: {
 }) {
   let displayed = params.initialContent || '';
   const wait = params.delay || delayMs;
-  params.upsertMessage({ ...params.message, content: displayed, isStreaming: Boolean(params.keepStreaming || displayed !== params.message.content) });
+  if (!params.keepStreaming) {
+    params.upsertMessage({ ...params.message, content: displayed, isStreaming: displayed !== params.message.content });
+  }
   if (displayed !== params.message.content && params.startDelayMs) await wait(params.startDelayMs);
+  const tick = params.tickMs ?? STREAMING_DISPLAY_TICK_MS;
+  let due = performance.now();
   while (displayed !== params.message.content) {
     if (params.shouldContinue?.() === false) throw new GenerationCancelledError();
-    displayed = getNextStreamingDisplayContent(displayed, params.message.content);
+    const { steps, next, delay } = streamingDisplayTick(due, tick);
+    due = next;
+    displayed = getNextStreamingDisplayContent(displayed, params.message.content, steps);
     params.upsertMessage({ ...params.message, content: displayed, isStreaming: Boolean(params.keepStreaming || displayed !== params.message.content) });
     if (displayed !== params.message.content) {
-      await wait(params.tickMs ?? STREAMING_DISPLAY_TICK_MS);
+      await wait(delay());
     }
   }
 }

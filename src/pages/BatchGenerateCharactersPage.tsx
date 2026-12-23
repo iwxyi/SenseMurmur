@@ -7,11 +7,12 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useShallow } from 'zustand/react/shallow';
 import { useTranslation } from 'react-i18next';
 import type { AIModelProfile } from '../types/settings';
-import type { AICharacter, CharacterBehaviorParams, PersonalityParams } from '../types/character';
+import type { AICharacter } from '../types/character';
 import { enqueueAvatarGenerationForCharacters } from '../services/avatarGeneration';
 import { buildDefaultRelationshipSuggestions, initializeDefaultRelationshipsForCreatedCharacters, planDefaultRelationshipPatchesFromSuggestions, type DefaultRelationshipSuggestion, type DefaultRelationshipSuggestionSkipReason } from '../services/defaultRelationshipInitializer';
 import { generateResponse } from '../services/aiClient';
 import { generateCharacterProfilesSafe } from '../services/characterGenerator';
+import { buildGeneratedCharacterDraft } from '../services/generatedCharacterDraft';
 import AppSnackbar from '../components/common/AppSnackbar';
 import FloatingSegmentedTabs from '../components/common/FloatingSegmentedTabs';
 import VipLimitDialog from '../components/common/VipLimitDialog';
@@ -21,10 +22,9 @@ import { BATCH_GENERATE_EXAMPLES } from '../constants/batchGenerateExamples';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { useCharacterStore } from '../stores/useCharacterStore';
 import { useAuthStore } from '../stores/useAuthStore';
-import { DEFAULT_CHARACTER_INTERVENTION, DEFAULT_CHARACTER_MEMORY } from '../types';
 import { getTopicDerivedCharacterGroup } from '../types/character';
 import { getPreferredAIProfile, isAIProfileUsable } from '../types/settings';
-import { chooseRandomBubbleStyleId, createCharacterBubbleStyleId } from '../utils/bubbleStyle';
+import { chooseRandomBubbleStyleId } from '../utils/bubbleStyle';
 import { api, type BillingMembershipResponse, type VipEntitlementInfo } from '../services/api';
 import { storageKey } from '../constants/brand';
 
@@ -155,39 +155,20 @@ function finishBatchProgress(
 
 function buildGeneratedCharacterPayload(params: {
   name: string;
-  generated: {
-    avatar: string;
-    personality: Record<string, number>;
-    behavior: CharacterBehaviorParams;
-    expertise: string[];
-    speakingStyle: string;
-    background: string;
-    speechProfile: NonNullable<AICharacter['speechProfile']>;
-    voiceConfig: NonNullable<AICharacter['voiceConfig']>;
-    coreProfile: NonNullable<AICharacter['coreProfile']>;
-    bubbleStyle: NonNullable<AICharacter['bubbleStyle']>;
-    visualIdentity: NonNullable<AICharacter['visualIdentity']>;
-  };
+  generated: Parameters<typeof buildGeneratedCharacterDraft>[1];
   generatedGroup: string | null;
   allCharacters: Array<Pick<AICharacter, 'name' | 'group' | 'bubbleStyleId'>>;
   customStyleIds: string[];
   profile: AIModelProfile;
 }): Omit<AICharacter, 'id' | 'createdAt' | 'updatedAt' | 'isPreset'> {
   return {
-    name: params.name,
-    ...params.generated,
-    personality: params.generated.personality as unknown as PersonalityParams,
+    ...buildGeneratedCharacterDraft(params.name, params.generated),
     group: params.generatedGroup,
-    bubbleStyle: { ...params.generated.bubbleStyle, id: createCharacterBubbleStyleId() },
     bubbleStyleId: chooseRandomBubbleStyleId({
       allCharacters: params.allCharacters,
       generatedGroup: params.generatedGroup,
       customStyleIds: params.customStyleIds,
     }),
-    behavior: params.generated.behavior,
-    relationships: [],
-    memory: DEFAULT_CHARACTER_MEMORY,
-    intervention: DEFAULT_CHARACTER_INTERVENTION,
     modelProfileId: params.profile.id,
     modelProfileIds: { text: params.profile.id, image: null, audio: null, document: null },
   };
@@ -253,19 +234,7 @@ async function processCharacterBatch(params: {
         name,
         payload: buildGeneratedCharacterPayload({
           name,
-          generated: {
-            avatar: profile.avatar,
-            personality: profile.personality as unknown as Record<string, number>,
-            behavior: profile.behavior,
-            expertise: profile.expertise,
-            speakingStyle: profile.speakingStyle,
-            background: profile.background,
-            speechProfile: profile.speechProfile,
-            voiceConfig: { ...(profile.voiceConfig || {}), enabled: Boolean(profile.voiceConfig && 'enabled' in profile.voiceConfig ? profile.voiceConfig.enabled : false), voiceProfile: profile.voiceProfile },
-            coreProfile: profile.coreProfile,
-            bubbleStyle: profile.bubbleStyle,
-            visualIdentity: profile.visualIdentity,
-          },
+          generated: profile,
           generatedGroup: params.generatedGroup,
           allCharacters: params.characters,
           customStyleIds: params.customStyleIds,
@@ -772,7 +741,7 @@ export default function BatchGenerateCharactersPage() {
   })));
   const initialParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
   const [topic, setTopic] = useState(() => initialParams.get('topic') || '');
-  const [description, setDescription] = useState(() => initialParams.get('description') || '');
+  const [description, setDescription] = useState(() => typeof location.state?.description === 'string' ? location.state.description : initialParams.get('description') || '');
   const [candidateCharacters, setCandidateCharacters] = useState<CandidateCharacter[]>([]);
   const [candidateRelationships, setCandidateRelationships] = useState<CandidateRelationship[]>([]);
   const [candidateCircles, setCandidateCircles] = useState<CandidateRelationshipCircle[]>([]);

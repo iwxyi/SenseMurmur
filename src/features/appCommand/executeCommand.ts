@@ -1,7 +1,9 @@
+import { mergeHistoryWindows } from '../../services/historySearch';
 import { api } from '../../services/api';
 import { generateResponse } from '../../services/aiClient';
 import { buildAssistantChatDraft, buildDirectChatDraft, buildGroupChatDraft } from '../../services/chatDraftBuilder';
 import { generateCharacterProfilesSafe } from '../../services/characterGenerator';
+import { buildGeneratedCharacterDraft } from '../../services/generatedCharacterDraft';
 import { resolveRoomTemplateCapabilityDefaults } from '../../services/conversationCapabilities';
 import { getRoomTemplate, ROOM_TEMPLATES, type RoomTemplateDefinition, type RoomTemplateKey } from '../../services/roomTemplates';
 import { useCharacterStore } from '../../stores/useCharacterStore';
@@ -31,22 +33,24 @@ function normalizeName(value?: string | null) {
 }
 
 function buildCharacterDraft(input: PlannedCharacter, profile?: Awaited<ReturnType<typeof generateCharacterProfilesSafe>>['success'][number]['profile']) {
+  if (profile) return {
+    ...buildGeneratedCharacterDraft(clean(input.name), profile),
+    background: profile.background || clean(input.roleHint),
+    group: clean(input.group) || null,
+  };
   return {
     name: clean(input.name),
-    avatar: profile?.avatar || '🤖',
-    personality: profile?.personality || DEFAULT_PERSONALITY,
-    behavior: profile?.behavior || DEFAULT_CHARACTER_BEHAVIOR,
-    expertise: profile?.expertise || [],
-    speakingStyle: profile?.speakingStyle || '',
-    background: profile?.background || clean(input.roleHint),
+    avatar: '🤖',
+    personality: DEFAULT_PERSONALITY,
+    behavior: DEFAULT_CHARACTER_BEHAVIOR,
+    expertise: [],
+    speakingStyle: '',
+    background: clean(input.roleHint),
     group: clean(input.group) || null,
     relationships: [],
     memory: DEFAULT_CHARACTER_MEMORY,
     intervention: DEFAULT_CHARACTER_INTERVENTION,
-    speechProfile: profile?.speechProfile,
-    coreProfile: profile?.coreProfile,
-    visualIdentity: profile?.visualIdentity,
-    bubbleStyle: profile?.bubbleStyle || null,
+    bubbleStyle: null,
   };
 }
 
@@ -231,19 +235,7 @@ function markdownCharacterLink(label: string, characterId: string) {
 }
 
 function getChatSearchMessagesByChatId() {
-  const state = useMessageStore.getState();
-  const messagesByChatId = Object.entries(state.messageWindowsByChatId).reduce<Record<string, typeof state.messages>>((acc, [chatId, window]) => {
-    acc[chatId] = [...(window.messages || [])];
-    return acc;
-  }, {});
-  state.messages.forEach((message) => {
-    const current = messagesByChatId[message.chatId] || [];
-    const existingIndex = current.findIndex((item) => item.id === message.id);
-    if (existingIndex >= 0) current[existingIndex] = message;
-    else current.push(message);
-    messagesByChatId[message.chatId] = current;
-  });
-  return messagesByChatId;
+  return mergeHistoryWindows(useMessageStore.getState());
 }
 
 function getChatSearchSpeakerCandidates(chats: GroupChat[]) {

@@ -1,3 +1,4 @@
+import { textUnits } from './chatContextBudget';
 import type { GroupChat } from '../types/chat';
 import { resolveSessionFamilyKey } from './sessionEngineKeys';
 
@@ -24,7 +25,9 @@ export interface PromptBlock {
   id: string;
   layer: PromptBlockLayer;
   priority: number;
-  content: string;
+  content: string | (() => string);
+  /** Higher values survive longer when optional presentation hints compete for space. */
+  retention?: number;
   applies?: boolean;
   conflictsWith?: string[];
 }
@@ -144,12 +147,12 @@ export function buildPromptPlayModeBlock(policy: PromptPlayModePolicy): PromptBl
   };
 }
 
-export function composePromptBlocks(blocks: PromptBlock[], policy: PromptPlayModePolicy): string {
+export function composePromptBlocks(blocks: PromptBlock[], policy: PromptPlayModePolicy, budget?: number): string {
   const disabled = new Set(policy.disabledBlocks);
-  const accepted = new Map<string, PromptBlock>();
+  const accepted = new Map<string, { text: string; retention?: number }>();
   const ordered = blocks
     .filter((block) => block.applies !== false)
-    .filter((block) => block.content.trim().length > 0)
+    .filter(block => !disabled.has(block.id))
     .sort((left, right) => {
       const layerDelta = LAYER_ORDER[left.layer] - LAYER_ORDER[right.layer];
       if (layerDelta !== 0) return layerDelta;
@@ -159,10 +162,20 @@ export function composePromptBlocks(blocks: PromptBlock[], policy: PromptPlayMod
     });
 
   for (const block of ordered) {
-    if (disabled.has(block.id)) continue;
     if (block.conflictsWith?.some((id) => accepted.has(id))) continue;
-    accepted.set(block.id, block);
+    const text = typeof block.content === 'function' ? block.content() : block.content;
+    if (text.trim()) accepted.set(block.id, { text, retention: block.retention });
   }
 
-  return Array.from(accepted.values()).map((block) => block.content).join('');
+  const items = [...accepted.values()];
+  if (budget === undefined) return items.map(block => block.text).join('');
+  const optional = items.filter(item => item.retention !== undefined).sort((a, b) => b.retention! - a.retention!);
+  let left = budget;
+  for (const item of items) if (item.retention === undefined) left -= textUnits(item.text);
+  for (const item of optional) {
+    const units = textUnits(item.text);
+    if (units > left) item.text = '';
+    else left -= units;
+  }
+  return items.map(item => item.text).join('');
 }

@@ -80,6 +80,8 @@ import { copyTextToClipboard } from '../utils/clipboard';
 import { getInputCapabilityWarning, getUsablePreferredAIProfile, resolveAIModelInputCapabilities } from '../types/settings';
 import { isDeveloperDiagnosticScopeEnabled, logDeveloperDiagnostic } from '../services/developerDiagnostics';
 import { isGenerationCancelledError } from '../services/generationCancellation';
+import { scheduleHistoryIdle } from '../services/historyIdle';
+import { warmPrivateHistory } from '../services/factualMemory';
 import { isCloudSyncEnabled } from '../services/cloudSyncPreference';
 import { getStoryChoiceGateState, resolveStoryReaderRole, sanitizeStoryChoicePrompt } from '../services/storyChoices';
 import { resolveSessionScrollCapabilities } from '../services/sessionScrollCapabilities';
@@ -2455,6 +2457,16 @@ export default function ChatDetailPage() {
     pause,
   });
   isManualInputPendingRef.current = isManualInputPending;
+
+  const warmRecall = useSettingsStore(({ chatMemory: m }) => m.aceSemanticRecall && m.enabled
+    && m.visibleRecallMode !== 'implicit' && m.maxCuesPerTurn > 0);
+  useEffect(() => {
+    if (!warmRecall || !chat || chat.type !== 'direct' || chatInteractionDisabled || !detailBootstrapComplete
+      || !isLoggedIn || authMode !== 'cloud' || !isCloudSyncEnabled() || isLoading || isRunning || isDirectReplyPending
+      || isDirectBackgroundActive(chat.id) || currentChatMessages.some(m => m.isStreaming)) return;
+    return scheduleHistoryIdle(signal => warmPrivateHistory(chat, signal));
+  }, [authMode, chat, chatInteractionDisabled, currentChatMessages, detailBootstrapComplete, directBackgroundRevision,
+    isDirectReplyPending, isLoading, isLoggedIn, isRunning, warmRecall]);
 
   const startInitialConversationOpening = useCallback(() => {
     // Do not infer an empty/new conversation while the detail bootstrap or

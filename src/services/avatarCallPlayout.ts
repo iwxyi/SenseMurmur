@@ -10,10 +10,42 @@ export interface AvatarCallPlayoutSample {
   player?: Pick<VideoPlaybackQuality, 'totalVideoFrames' | 'droppedVideoFrames'>;
 }
 
+// Detect the onset promptly, then return to the normal playback cadence.
+export const AVATAR_FIRST_AUDIO_PROBE_MS = 50;
+export const AVATAR_PLAYING_PROBE_MS = 100;
 const quietTailMs = 750;
 const minShortReplyLossMs = 200;
 export const AVATAR_CALL_PLAYBACK_GRACE_MS = 5_000;
 export const AVATAR_CALL_OUTPUT_STOP_GRACE_MS = 750;
+
+// A control acknowledgement can precede the last buffered RTC audio by seconds.
+// Keep the player stopped while measuring the incoming track, even across short pauses.
+export function monitorInterruptedAudioTail(level: () => number) {
+  let lastSound = performance.now();
+  const sample = () => {
+    if (level() > 0.012) lastSound = performance.now();
+  };
+  // Start during synthesis. Count only observed silence, not time since the stop request.
+  const timer = setInterval(sample, AVATAR_PLAYING_PROBE_MS);
+  const stop = () => clearInterval(timer);
+  return {
+    stop,
+    async wait(signal: AbortSignal) {
+      stop();
+      const start = performance.now();
+      for (;;) {
+        signal.throwIfAborted();
+        sample();
+        const now = performance.now();
+        if (now - lastSound >= quietTailMs) return;
+        if (now - start >= AVATAR_CALL_PLAYBACK_GRACE_MS) {
+          throw new Error('上一轮语音还未停止，请稍后重试播放。');
+        }
+        await new Promise<void>(resolve => setTimeout(resolve, AVATAR_PLAYING_PROBE_MS));
+      }
+    },
+  };
+}
 
 export function avatarCallPcmDurationMs(pcm: string) {
   const padding = pcm.endsWith('==') ? 2 : pcm.endsWith('=') ? 1 : 0;

@@ -1,5 +1,5 @@
 import type { Message } from '../types/message';
-import { getNextStreamingDisplayContent, STREAMING_DISPLAY_TICK_MS } from './streamingDisplayBuffer';
+import { getNextStreamingDisplayContent, streamingDisplayTick, STREAMING_DISPLAY_TICK_MS } from './streamingDisplayBuffer';
 
 export function createStreamingMessageDisplay(params: {
   upsertMessage: (message: Message) => void;
@@ -13,13 +13,14 @@ export function createStreamingMessageDisplay(params: {
     if (timer !== null) clearTimeout(timer);
     timer = null;
   };
-  const flush = () => {
+  const flush = (due = performance.now()) => {
     timer = null;
     if (!target) return;
-    const content = getNextStreamingDisplayContent(displayed?.content || '', target.content);
+    const { steps, next, delay } = streamingDisplayTick(due);
+    const content = getNextStreamingDisplayContent(displayed?.content || '', target.content, steps);
     displayed = { ...target, content };
+    if (content !== target.content) timer = setTimeout(() => flush(next), delay());
     params.upsertMessage(displayed);
-    if (content !== target.content) timer = setTimeout(flush, STREAMING_DISPLAY_TICK_MS);
   };
 
   return {
@@ -36,8 +37,21 @@ export function createStreamingMessageDisplay(params: {
         params.upsertMessage(message);
         return;
       }
-      if (displayed?.id !== message.id) displayed = { ...message, content: '' };
-      if (timer === null) timer = setTimeout(flush, STREAMING_DISPLAY_TICK_MS);
+      if (displayed?.id !== message.id) {
+        freeze();
+        displayed = { ...message, content: '' };
+      }
+      // Don't spend an animation interval on the empty typing placeholder.
+      if (!displayed.content && message.content.trim()) {
+        freeze();
+        flush();
+        return;
+      }
+      if (timer === null) {
+        // An idle network gap is not rendering debt.
+        const due = performance.now() + STREAMING_DISPLAY_TICK_MS;
+        timer = setTimeout(() => flush(due), STREAMING_DISPLAY_TICK_MS);
+      }
     },
     freeze,
     clear() {

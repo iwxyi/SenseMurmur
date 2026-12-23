@@ -51,6 +51,18 @@ export type AdminUserLoginRecord = {
   createdAt: number;
 };
 
+export type AdminUserListItem = {
+  id: string;
+  phone: string;
+  nickname: string;
+  avatar: string;
+  created_at: number;
+  updated_at: number;
+  aiBalanceAmount: number;
+  aiUsedAmount: number;
+  aiRequestCount: number;
+};
+
 export type AdminRole = {
   id: string;
   code: string;
@@ -326,8 +338,8 @@ class AdminApiClient {
     return this.request<{ result: Record<string, unknown>; status: AdminUsageMaintenanceStatus }>('POST', '/usage/maintenance/run', {});
   }
 
-  getUsers(search = '') {
-    return this.request<{ items: Array<{ id: string; phone: string; nickname: string; avatar: string; created_at: number; updated_at: number }> }>('GET', `/users${this.buildQuery({ search })}`);
+  getUsers(params: { search?: string; page?: number; limit?: number } = {}) {
+    return this.request<{ items: AdminUserListItem[]; page: number; limit: number; total: number; search: string }>('GET', `/users${this.buildQuery(params)}`);
   }
 
   getUser(userId: string) {

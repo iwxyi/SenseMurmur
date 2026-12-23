@@ -19,6 +19,7 @@ export interface FactMergeCandidate extends FactReference {
 }
 
 export interface FactEvidence {
+  outingReport?: import('../types/message').MessageMetadata['outingReport'];
   id: string;
   serverId?: string;
   nodeId: string;
@@ -52,6 +53,17 @@ export interface RecalledFact {
   mergedFrom?: FactReference[];
   retracted?: boolean;
   knownByIds?: string[];
+  // Computed from cited messages after access checks, never from the generated summary.
+  evidenceOrigin?: 'user' | 'role' | 'mixed';
+}
+
+export function factEvidenceLabel(fact: RecalledFact) {
+  switch (fact.evidenceOrigin) {
+    case 'user': return '仅引用户发言';
+    case 'role': return '仅引角色发言';
+    case 'mixed': return '混合来源';
+    default: return '来源未明';
+  }
 }
 
 export function collapseMergedFacts<T extends { id: string; chatId: string; mergedFrom?: FactReference[]; retracted?: boolean; userDeleted?: boolean }>(items: T[]): T[] {
@@ -74,7 +86,7 @@ export class FactExtractionValidationError extends Error {
   }
 }
 
-export function parseDetailedFacts(raw: string, allowedIds: Set<string>, anchorId: string,
+export function parseDetailedFacts(raw: string, allowedIds: Set<string>, anchorId: string | ReadonlySet<string>,
   onContextOnlyFact?: (error: FactExtractionValidationError) => void,
   mergeCandidates: Map<string, FactMergeCandidate> = new Map()): DetailedFact[] {
   let value: unknown;
@@ -112,7 +124,7 @@ export function parseDetailedFacts(raw: string, allowedIds: Set<string>, anchorI
       if (typeof id !== 'string' || !allowedIds.has(id)) throw new FactExtractionValidationError(
         `${path}.sourceIds[${sourceIndex}]`, 'expected an exact id from the supplied messages; names and invented ids are not allowed');
     });
-    if (!fact.sourceIds.includes(anchorId)) {
+    if (!fact.sourceIds.some((id: string) => typeof anchorId === 'string' ? id === anchorId : anchorId.has(id))) {
       const error = new FactExtractionValidationError(`${path}.sourceIds`, 'must include newMessageId; context-only fact excluded');
       if (!onContextOnlyFact) throw error;
       onContextOnlyFact(error);

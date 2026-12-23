@@ -58,6 +58,8 @@ describe('conversation continuity commit boundary', () => {
     const characters = [speaker, createTestCharacter({ id: 'b', name: '乙' })];
     const contract = buildInlineInteractionContract({ chat: current, speaker, characters, recentMessages: [] });
     expect(contract).toContain('[old-promise] commitment/established');
+    expect(contract).toContain('Reuse the known key');
+    expect(contract).not.toContain('No prior public items');
     expect(contract).not.toContain('[decision-0]');
     expect(projectNarrativeLines({ chat: current, messages: [] }).map((line) => line.id))
       .toContain('continuity:old-promise');

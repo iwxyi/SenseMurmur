@@ -373,6 +373,13 @@ export interface MessageMetadata {
   attachments?: MessageAttachment[];
   presenceUpdate?: MessagePresenceUpdate;
   activityUpdate?: MessageActivityUpdate;
+  outingReport?: {
+    key: string;
+    title: string;
+    quote: string;
+    invited: string[];
+    state: 'invited' | 'going' | 'declined' | 'withdrawn' | 'attended';
+  };
   generationDecision?: MediaGenerationDecision;
   generation?: {
     status?: 'queued' | 'generating' | 'ready' | 'failed';
@@ -606,6 +613,10 @@ export interface MessageMetadata {
   };
   visibility?: string;
   memoryAudience?: string[];
+  /** A new conversation started by this character after a quiet period. */
+  proactiveOpening?: boolean;
+  /** Distinguish an offered cue from a confirmed mention in a delivered bubble. */
+  careFollowUp?: { topicId: string; openedAt: number; asked: boolean | null };
   cachePolicy?: Record<string, unknown>;
 }
 

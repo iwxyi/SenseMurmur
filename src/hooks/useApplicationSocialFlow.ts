@@ -71,6 +71,26 @@ export function useApplicationSocialFlow() {
   const chats = useChatStore((state) => state.chats);
   const characters = useCharacterStore((state) => state.characters);
   const aiProfiles = useSettingsStore((state) => state.aiProfiles);
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = async () => {
+      try {
+        if (!document.hidden && useChatStore.getState().chats.some(c => c.type === 'direct' && !c.deletedAt)) {
+          const { runOpeningTick, runDirectLifeTick } = await import('../services/proactiveOpeningRuntime');
+          if (!controller.signal.aborted) await runOpeningTick(controller.signal);
+          if (!controller.signal.aborted) await runDirectLifeTick(controller.signal);
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) reportRecoverableError({ location: 'proactive-opening', error,
+          userMessage: '主动陪伴本次未完成，正常聊天仍可使用。' });
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(tick, 15 * 60000);
+      }
+    };
+    timer = setTimeout(tick, 60000);
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, []);
   const schedulerRef = useRef<ReturnType<typeof createApplicationSocialScheduler> | null>(null);
   useEffect(() => {
     const scheduler = createApplicationSocialScheduler();

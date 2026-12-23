@@ -102,6 +102,7 @@ function buildAvatarStyleDirectives(character: AvatarPromptCharacterInput, langu
   const nonPhotoreal = settings.preferNonPhotorealAvatar;
   if (language === 'zh') {
     return [
+      '从角色自己的视角选择愿意长期使用的社交头像。结合个人经历、兴趣和对外形象，选择一个有私人意义的物件、动物、风景意象、插画形象或本人。只画选定的主体。选择非本人时省略人物外貌，画风可独立于形象图。',
       nonPhotoreal
         ? '风格要求：优先非写实头像，并根据角色身份、兴趣、专长、气质选择最贴切的视觉表达，可以是插画、动漫、绘本、图形化、概念设定、卡通、物件象征、花卉、情侣头像感、风景化头像等；也允许脸模板、写真风或偏写实方案，但不要长期收敛成单一画风或几乎全都长得一样。风格必须服从角色特征，整体上保持丰富度与角色差异。'
         : '风格要求：头像应贴合角色人设，可以是写实或风格化，但要避免廉价模板感，并让视觉气质真正反映角色差异。',
@@ -117,6 +118,7 @@ function buildAvatarStyleDirectives(character: AvatarPromptCharacterInput, langu
     ].filter(Boolean).join('\n');
   }
   return [
+    'Choose a social avatar this character would personally keep, based on their history, interests and public persona. Pick one meaningful object, animal, landscape motif, illustrated persona or self-portrait. Only show that subject. Omit human features for nonportrait choices. Art direction can differ from the character image.',
     nonPhotoreal
       ? 'Style requirement: prefer non-photoreal avatars. Choose a character-appropriate visual expression based on identity, interests, expertise, and vibe. It may be illustration, anime, storybook, graphic, concept-art, stylized cartoon, symbolic object motif, floral imagery, matching-couple aesthetic, or scenic/iconic avatar language. Face-template, idol-photo, and more realistic portrait solutions are still allowed, but the overall output should not collapse into one repetitive look or make nearly everyone feel visually the same. The style must follow the character and preserve variety across roles.'
       : 'Style requirement: the avatar should fit the character and may be realistic or stylized, but should avoid generic template-like portraits and reflect clear differences between characters.',
@@ -136,7 +138,7 @@ export function buildAvatarPrompt(character: AvatarPromptCharacterInput, languag
   return [
     language === 'zh'
       ? `为角色“${character.name.trim() || '未命名角色'}”生成一张聊天头像。`
-      : `Generate a chat avatar portrait for the character "${character.name.trim() || 'Unnamed character'}".`,
+      : `Generate a chat avatar for the character "${character.name.trim() || 'Unnamed character'}".`,
     character.background?.trim() ? (language === 'zh' ? `背景设定：${character.background.trim()}` : `Background: ${character.background.trim()}`) : '',
     buildAvatarStyleDirectives(character, language, settings),
     language === 'zh'
@@ -182,8 +184,8 @@ export function buildFallbackAvatarGenerationPlan(character: AvatarPromptCharact
 export async function generateAvatarGenerationPlan(config: APIConfig, character: AvatarPromptCharacterInput, language: 'zh' | 'en', settings: AvatarGenerationSettings): Promise<AvatarGenerationPlan> {
   const source = avatarDirectorSource(character, language, settings);
   const system = language === 'zh'
-    ? `你是聊天头像的视觉导演。只返回严格 JSON：{"prompt":"...","negativePrompt":"..."}。prompt 必须是精简、可直接交给图片模型的中文提示词，约 120-260 字。头像的第一目标是缩小到 40px 后仍能识别：只选一个主体，使用面部或最具识别性的核心物件做近景/半身构图，主体占中心大面积；眼神、轮廓、主色块和主体与背景的明度分离必须清楚。先遵守稳定外观与全局非写实偏好，再从角色性格、兴趣和对外形象中选择一种风格、一处微表情和少量可识别细节。非写实不等于杂乱；不得使用远景、多人、复杂场景、大片暗部、泛滥特效或文字。`
-    : `You are a visual director for chat avatars. Return strict JSON only: {"prompt":"...","negativePrompt":"..."}. The prompt must be a compact image-ready English prompt, about 90-170 tokens. The primary goal is recognition at 40px: choose one subject, use a close or bust composition around the face or one unmistakable symbolic subject, and let it occupy most of the center. Eyes, silhouette, major color block, and value separation from the background must be clear. Follow stable appearance and the global non-photoreal preference first, then choose one style, micro-expression, and a few recognizable details from personality, interests, and public persona. Non-photoreal must not become cluttered. Never use distant shots, multiple people, busy scenery, large dark areas, excessive effects, or text.`;
+    ? `你是聊天头像的视觉导演。只返回严格 JSON：{"prompt":"...","negativePrompt":"..."}。prompt 必须是精简、可直接交给图片模型的中文提示词，约 120-260 字。头像的第一目标是缩小到 40px 后仍能识别：只选一个主体，使用面部或最具识别性的核心物件做近景/半身构图，主体占中心大面积；轮廓、主色块和主体与背景的明度分离必须清楚。先决定角色会用什么做头像，再遵守全局画风偏好设计轮廓和主色。仅在选择本人时参考稳定外貌、眼神和微表情。非写实不等于杂乱；不得使用远景、多人、复杂场景、大片暗部、泛滥特效或文字。`
+    : `You are a visual director for chat avatars. Return strict JSON only: {"prompt":"...","negativePrompt":"..."}. The prompt must be a compact image-ready English prompt, about 90-170 tokens. The primary goal is recognition at 40px: choose one subject, use a close or bust composition around the face or one unmistakable symbolic subject, and let it occupy most of the center. Silhouette, major color block, and value separation from the background must be clear. Choose the subject the character would use, then apply the global style preference. Use stable appearance, eyes and micro-expression only for self-portraits. Non-photoreal must not become cluttered. Never use distant shots, multiple people, busy scenery, large dark areas, excessive effects, or text.`;
   const request = async (repair = false) => {
     const content = await generateResponse(config, system, [{ role: 'user', content: repair
       ? `${source}\n\n上次输出不符合 JSON 或提示词长度。请重新输出仅含 prompt 和 negativePrompt 的合法 JSON。`
@@ -236,7 +238,7 @@ export async function enqueueAvatarGenerationForCharacter(
     plan.prompt,
     {
       targetKey: options?.targetKey || `character:${character.id}`,
-      characterId: options?.characterId ?? character.id,
+      characterId: options?.characterId === undefined ? character.id : options.characterId,
       description: `${character.name.trim() || '未命名角色'} · 头像${plan.fallbackUsed ? '（基础模板）' : ''}`,
       negativePrompt: plan.negativePrompt,
       errorReporting: options?.errorReporting,

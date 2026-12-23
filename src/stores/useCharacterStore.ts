@@ -153,6 +153,9 @@ function applyLocalEmptyDeletedCharacters(characters: AICharacter[]) {
 type CharacterCreatePayload = Omit<AICharacter, 'id' | 'createdAt' | 'updatedAt' | 'isPreset'> & { id?: string; operationId?: string };
 
 async function createCharacterRemote(charData: CharacterCreatePayload) {
+  const localImages = charData.visualIdentity?.referenceImages?.filter((image) =>
+    image.id.startsWith('local-visual-') && image.url.startsWith('data:image/')
+  ) || [];
   const result = await api.createCharacter({
     id: charData.id,
     operationId: charData.operationId,
@@ -168,7 +171,9 @@ async function createCharacterRemote(charData: CharacterCreatePayload) {
     emotionalState: charData.emotionalState,
     soulState: charData.soulState,
     coreProfile: charData.coreProfile,
-    visualIdentity: charData.visualIdentity,
+    visualIdentity: localImages.length
+      ? { ...charData.visualIdentity, referenceImages: [], primaryReferenceImageId: null }
+      : charData.visualIdentity,
     speechProfile: charData.speechProfile,
     voiceConfig: charData.voiceConfig,
     relationships: charData.relationships,
@@ -182,7 +187,18 @@ async function createCharacterRemote(charData: CharacterCreatePayload) {
     bubbleStyle: charData.bubbleStyle,
     bubbleStyleId: charData.bubbleStyleId,
   });
-  return normalizeCharacter(result as unknown as AICharacter);
+  const created = normalizeCharacter(result as unknown as AICharacter);
+  if (!localImages.length) return created;
+  // The visual asset API needs the server character ID. Let the existing
+  // create operation retry both steps if an upload fails.
+  const assets: CharacterVisualReferenceImage[] = [];
+  for (const image of localImages) {
+    const saved = await api.createCharacterVisualAsset(created.id, {
+      dataUrl: image.url, label: image.label, generationPrompt: image.generationPrompt, source: image.source, isPrimary: image.isPrimary,
+    });
+    assets.push({ ...saved, assetId: saved.assetId || saved.id, label: saved.label || undefined });
+  }
+  return projectLocalCharacterVisualAssets(created, assets, null);
 }
 
 function getGuestCharacterStorageKey() {
@@ -848,11 +864,15 @@ function importCharactersBatchLocally(state: CharacterStore, chars: AICharacter[
 
 async function executeCharacterOperation(operation: PendingCharacterOperation) {
   if (operation.kind === 'create') {
-    return createCharacterRemote({
+    const created = await createCharacterRemote({
       ...(operation.patch as CharacterCreatePayload),
       id: operation.entityId,
       operationId: operation.id,
     });
+    if (created.visualReferenceImages?.length) {
+      useCharacterStore.getState().applyLocalCharacterVisualAssets(created.id, created.visualReferenceImages, created.visualIdentity?.primaryReferenceImageId || null);
+    }
+    return created;
   }
   const character = useCharacterStore.getState().characters.find((item) => item.id === operation.entityId);
   if (character?.isPreset) {
@@ -1798,6 +1818,7 @@ bindSyncTaskCancellation(useCharacterStore, {
 });
 
 export const __characterRuntimePersistenceForTests = {
+  createCharacterRemote,
   compactCharacterPatchForCloud,
   buildPersistedCharacterState,
   isCharacterDetailLoaded,

@@ -21,7 +21,7 @@ function isDirectReplyInput(value: unknown): value is DirectReplyInput {
   return typeof input.chatId === 'string' && typeof input.userMessageId === 'string';
 }
 
-function messagesForDirectChat(chatId: string) {
+export function messagesForDirectChat(chatId: string) {
   const state = useMessageStore.getState();
   const chat = useChatStore.getState().chats.find((item) => item.id === chatId);
   if (!chat) throw new WorkflowPreflightError('单聊会话不存在');
@@ -43,6 +43,39 @@ function committedReply(chatId: string, userMessageId: string) {
   }).find((item) => item.type === 'ai' && !item.isDeleted && !item.isStreaming
     && item.metadata?.directReplyToUserMessageId === userMessageId
     && (!item.metadata?.turnSegment || item.metadata.turnSegment.index === item.metadata.turnSegment.count - 1));
+}
+
+type DirectOps = Parameters<typeof import('./directUserReplyFlow').runDirectUserReplyFlow>[0];
+
+export function directCommitOps(): Pick<DirectOps, 'updateCharacter' | 'updateCharacters' | 'upsertMessage'
+  | 'appendEventMessage' | 'appendEventMessages' | 'updateChat' | 'applyChatRuntimeDelta' | 'recordSpeak'> {
+  return {
+    updateCharacter: (id, patch) => useCharacterStore.getState().updateCharacter(id, patch),
+    updateCharacters: (patches) => useCharacterStore.getState().updateCharacters(patches),
+    upsertMessage: (message) => useMessageStore.getState().upsertMessage(message),
+    appendEventMessage: async (id, payload) => {
+      const target = useChatStore.getState().chats.find((item) => item.id === id);
+      const event = normalizeRuntimeEvent(target ? buildPrivateSessionEvent(target, payload) : payload);
+      await persistLocalFirstMessage({
+        message: { chatId: id, type: 'event', senderId: 'system', senderName: 'System', content: buildRuntimeEventMessageContent(event), emotion: 0 },
+        timestamp: event.createdAt,
+        upsertMessage: (message) => useMessageStore.getState().upsertMessage(message),
+      });
+    },
+    appendEventMessages: async (id, payloads) => {
+      const target = useChatStore.getState().chats.find((item) => item.id === id);
+      await persistLocalFirstMessages({
+        messages: payloads.map((payload) => {
+          const event = normalizeRuntimeEvent(target ? buildPrivateSessionEvent(target, payload) : payload);
+          return { message: { chatId: id, type: 'event' as const, senderId: 'system', senderName: 'System', content: buildRuntimeEventMessageContent(event), emotion: 0 }, timestamp: event.createdAt };
+        }),
+        upsertMessages: (messages) => useMessageStore.getState().upsertMessages(messages),
+      });
+    },
+    updateChat: (id, patch) => useChatStore.getState().updateChat(id, patch),
+    applyChatRuntimeDelta: (id, delta, patch) => useChatStore.getState().applyChatRuntimeDelta(id, delta, patch),
+    recordSpeak: (characterId) => useSchedulerStore.getState().recordSpeak(characterId),
+  };
 }
 
 async function executeDirectReply(task: WorkflowTask, signal: AbortSignal) {
@@ -72,31 +105,7 @@ async function executeDirectReply(task: WorkflowTask, signal: AbortSignal) {
       api: settings.api, aiProfiles: settings.aiProfiles, chatId, chat, userMessage,
       content: userMessage.content, characters: useCharacterStore.getState().characters,
       historyCutoffTimestamp: userMessage.timestamp,
-      updateCharacter: (id, patch) => useCharacterStore.getState().updateCharacter(id, patch),
-      updateCharacters: (patches) => useCharacterStore.getState().updateCharacters(patches),
-      upsertMessage: (message) => useMessageStore.getState().upsertMessage(message),
-      appendEventMessage: async (id, payload) => {
-        const target = useChatStore.getState().chats.find((item) => item.id === id);
-        const event = normalizeRuntimeEvent(target ? buildPrivateSessionEvent(target, payload) : payload);
-        await persistLocalFirstMessage({
-          message: { chatId: id, type: 'event', senderId: 'system', senderName: 'System', content: buildRuntimeEventMessageContent(event), emotion: 0 },
-          timestamp: event.createdAt,
-          upsertMessage: (message) => useMessageStore.getState().upsertMessage(message),
-        });
-      },
-      appendEventMessages: async (id, payloads) => {
-        const target = useChatStore.getState().chats.find((item) => item.id === id);
-        await persistLocalFirstMessages({
-          messages: payloads.map((payload) => {
-            const event = normalizeRuntimeEvent(target ? buildPrivateSessionEvent(target, payload) : payload);
-            return { message: { chatId: id, type: 'event' as const, senderId: 'system', senderName: 'System', content: buildRuntimeEventMessageContent(event), emotion: 0 }, timestamp: event.createdAt };
-          }),
-          upsertMessages: (messages) => useMessageStore.getState().upsertMessages(messages),
-        });
-      },
-      updateChat: (id, patch) => useChatStore.getState().updateChat(id, patch),
-      applyChatRuntimeDelta: (id, delta, patch) => useChatStore.getState().applyChatRuntimeDelta(id, delta, patch),
-      recordSpeak: (characterId) => useSchedulerStore.getState().recordSpeak(characterId),
+      ...directCommitOps(),
       signal,
       shouldContinue: () => !signal.aborted && useChatStore.getState().chats.some((item) => item.id === chatId && item.type === 'direct' && item.deletedAt == null),
     });

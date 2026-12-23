@@ -1,3 +1,4 @@
+import { characterVoiceStyle } from './characterVoiceStyle';
 import type { AICharacter } from '../types/character';
 import type { Message, MessageAttachment, MessageAttachmentKind, MessageMetadata } from '../types/message';
 import { isAIProfileUsable, type AIModelProfile } from '../types/settings';
@@ -893,7 +894,7 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
       || (profile.provider === 'microsoft' ? profile.model : undefined);
     const speechText = attachment.promptText || workingMessage.content;
     const localOnly = isLocalOnlyMediaMode();
-    const voiceStyle = [entry.character?.voiceConfig?.style, entry.character?.voiceConfig?.instructions].filter(Boolean).join('；') || undefined;
+    const voiceStyle = characterVoiceStyle(entry.character?.voiceConfig, attachment.ttsStyle);
     const voiceEmotion = deriveActiveVoiceEmotion(entry.character, speechText, entry.messages || [], workingMessage.id);
     const usesManagedSpeech = usesManagedSpeechProfile(profile);
     assertWorkflowBudgetChannel(workingMessage.metadata?.workflowUsage, !localOnly && usesManagedSpeech);
@@ -906,7 +907,7 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
           language: attachment.ttsLanguage,
           speed: attachment.ttsSpeed,
           pitch: attachment.ttsPitch,
-          style: attachment.ttsStyle || voiceStyle,
+          style: voiceStyle,
           emotion: voiceEmotion,
           chatId: workingMessage.chatId,
           messageId: workingMessage.serverId || workingMessage.id,
@@ -925,7 +926,7 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
       language: attachment.ttsLanguage,
       speed: attachment.ttsSpeed,
       pitch: attachment.ttsPitch,
-      style: attachment.ttsStyle,
+      style: voiceStyle,
       signal,
     })).blob);
     const durationMs = await getAudioDurationMs(dataUrl);

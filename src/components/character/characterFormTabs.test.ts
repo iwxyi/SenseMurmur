@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { buildCharacterFormTabs } from './characterFormTabs';
 
 describe('buildCharacterFormTabs', () => {
-  it('hides runtime, activities, and diary tabs while creating a character', () => {
+  it('starts with auto and keeps manual settings and persona while creating a character', () => {
     const tabs = buildCharacterFormTabs({ isEditingExistingCharacter: false, isZh: true });
 
-    expect(tabs.map((item) => item.label)).toEqual(['设定', '人格', '关系', '记忆']);
+    expect(tabs.map((item) => item.label)).toEqual(['自动', '设定', '人格']);
   });
 
   it('places activities inside the existing character editor before diary', () => {

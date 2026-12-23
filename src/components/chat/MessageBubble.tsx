@@ -1,3 +1,4 @@
+import { characterVoiceStyle } from '../../services/characterVoiceStyle';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Box, Typography, Avatar, Dialog, DialogContent, DialogTitle, DialogActions, Menu, MenuItem, Tooltip, Divider, Button, TextField, Stack, IconButton, ListItemIcon, CircularProgress } from '@mui/material';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
@@ -220,7 +221,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
             modelId: ttsModel.model,
             text: speechText,
             voice: character?.voiceConfig?.voiceName,
-            style: [character?.voiceConfig?.style, character?.voiceConfig?.instructions].filter(Boolean).join('；') || undefined,
+            style: characterVoiceStyle(character?.voiceConfig),
             emotion: character?.voiceConfig?.emotion,
             speed: character?.voiceConfig?.rate ? Number.parseFloat(character.voiceConfig.rate) || undefined : undefined,
             pitch: character?.voiceConfig?.pitch ? Number.parseFloat(character.voiceConfig.pitch) || undefined : undefined,
@@ -232,7 +233,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
           const url = cacheSpeechPlayback(voiceCacheKey, URL.createObjectURL(audioBlob), audioBlob.size, audioBlob);
           setVoiceUrl(url);
         } else if (ttsModel) {
-          const result = await synthesizeSpeechWithAdapter({ profile: ttsModel, input: speechText, voice: character?.voiceConfig?.voiceName, format: 'mp3', intent: 'chat-audio' });
+          const result = await synthesizeSpeechWithAdapter({ profile: ttsModel, input: speechText, voice: character?.voiceConfig?.voiceName, style: characterVoiceStyle(character?.voiceConfig), format: 'mp3', intent: 'chat-audio' });
           setVoiceGenerationStage('preparing');
           const url = cacheSpeechPlayback(voiceCacheKey, result.objectUrl, result.blob.size, result.blob);
           setVoiceUrl(url);

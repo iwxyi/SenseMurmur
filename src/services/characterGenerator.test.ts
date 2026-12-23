@@ -1,11 +1,116 @@
 import { describe, expect, it, vi } from 'vitest';
 import { generateResponse } from './aiClient';
-import { generateCharacterBasicProfileDraft, generateCharacterProfileDraft, parseGeneratedProfile, parseGeneratedProfileMap } from './characterGenerator';
+import { generateCharacterVoiceProfileDraft, buildFallbackCharacterVisualGenerationPlan, generateCharacterVisualGenerationPlan, generateCharacterVisualIdentityDraft, generateCharacterFromDescription, generateCharacterBasicProfileDraft, generateCharacterProfileDraft, parseGeneratedProfile, parseGeneratedProfileMap } from './characterGenerator';
 import { DEFAULT_CHARACTER_BEHAVIOR, DEFAULT_PERSONALITY } from '../types/character';
 
 vi.mock('./aiClient', () => ({ generateResponse: vi.fn() }));
 
 describe('characterGenerator', () => {
+  it('generates a named draft from an idea in one request without assigning voices', async () => {
+    const request = vi.mocked(generateResponse);
+    request.mockReset();
+    request.mockResolvedValueOnce(JSON.stringify({
+      name: ' 林晚 ', background: '夜班书店店主', speakingStyle: '轻声说短句', coreProfile: { coreFear: '离别' },
+    }));
+    const draft = await generateCharacterFromDescription({ provider: 'openai', apiKey: '', baseUrl: '', model: 'test' }, ' 深夜开书店的女生 ', 'zh');
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0][2]).toEqual([{ role: 'user', content: '深夜开书店的女生' }]);
+    expect(request.mock.calls[0][1]).toContain('70–120');
+    expect(request.mock.calls[0][1]).not.toContain('Include a distinctive visual scene');
+    expect(draft.name).toBe('林晚');
+    expect(draft.profile.coreProfile.coreFear).toBe('离别');
+    expect(draft.profile.voiceConfig).toBeUndefined();
+  });
+
+  it('uses appearance to generate the full voice profile without a voice provider', async () => {
+    const request = vi.mocked(generateResponse).mockReset();
+    const voiceProfile = { gender: 'female', age: 'senior', energy: 'low', language: 'zh-CN', traits: ['微哑', '柔和'] };
+    request.mockResolvedValueOnce(JSON.stringify({ voiceProfile }));
+    const draft = await generateCharacterVoiceProfileDraft(
+      { provider: 'openai', apiKey: '', baseUrl: '', model: 'test' }, { name: '林姨', appearance: '七十岁，银发' }, 'zh',
+    );
+    expect(request.mock.calls[0][2][0].content).toContain('七十岁，银发');
+    expect(draft).toMatchObject(voiceProfile);
+  });
+
+  it('keeps each generated voice profile in a batch and defaults missing language to the requested locale', () => {
+    const first = { age: 'young', gender: 'male', energy: 'high', traits: ['clear'] };
+    const second = { age: 'adult', gender: 'female', energy: 'low', traits: ['soft'], language: 'fr-FR' };
+    const results = parseGeneratedProfileMap(JSON.stringify([
+      { name: 'A', voiceProfile: first }, { name: 'B', voiceProfile: second },
+    ]), ['B', 'A'], 'en');
+    expect(results[0].profile.voiceProfile).toMatchObject(second);
+    expect(results[1].profile.voiceProfile).toMatchObject({ ...first, language: 'en-US' });
+  });
+
+  it('uses the existing appearance without sending image assets or resetting the seed', async () => {
+    const request = vi.mocked(generateResponse).mockReset();
+    const visualIdentity = { description: '左眉尾有缺口', seed: 42, referenceImages: ['private-asset'] };
+    request.mockResolvedValueOnce(JSON.stringify({ description: '左眉尾有缺口，眉峰与外眼角齐平。' }));
+    const draft = await generateCharacterVisualIdentityDraft(
+      { provider: 'openai', apiKey: '', baseUrl: '', model: 'test' }, { name: '林晚', visualIdentity }, 'zh',
+    );
+    expect(request.mock.calls[0][1]).toContain('70–120');
+    expect(request.mock.calls[0][2][0].content).toContain(visualIdentity.description);
+    expect(JSON.stringify(request.mock.calls[0])).not.toContain('private-asset');
+    expect(draft.seed).toBe(42);
+    expect(draft.description).toContain('外眼角');
+  });
+
+  it('uses the standalone director result without duplicating the identity', async () => {
+    const request = vi.mocked(generateResponse).mockReset();
+    const description = 'A narrow face, dark curls behind the ears and a copper stud on the left.';
+    const prompt = 'At the record counter, the owner listens with a slight smile, holding the sleeve by its edges in the light from a high window.';
+    request.mockResolvedValueOnce(JSON.stringify({ prompt, negativePrompt: 'sunglasses' }));
+    const plan = await generateCharacterVisualGenerationPlan(
+      { provider: 'openai', apiKey: '', baseUrl: '', model: 'test' },
+      { name: 'Lin', visualIdentity: { description, negativePrompt: 'hat' } }, 'en',
+    );
+    expect(request.mock.calls[0][2][0].content).toContain(description);
+    expect(request.mock.calls[0][2][0].content).toContain('Choose a moment');
+    expect(plan.prompt).toBe(prompt);
+    expect(plan.negativePrompt).toContain('hat');
+    expect(plan.negativePrompt).toContain('sunglasses');
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the appearance and style while changing only the requested shot', () => {
+    const plan = buildFallbackCharacterVisualGenerationPlan({
+      name: '林晚', direction: '转头 45°', variation: true,
+      visualIdentity: { description: '左眉尾有缺口', styleHint: '水彩', negativePrompt: '眼镜' },
+    }, 'zh');
+    expect(plan.prompt).toContain('主图');
+    expect(plan.prompt).toContain('左眉尾有缺口');
+    expect(plan.prompt).toContain('水彩');
+    expect(plan.prompt).toContain('转头 45°');
+    expect(plan.negativePrompt).toContain('眼镜');
+  });
+
+  it.each([
+    [false, '在店门口避雨', '在店门口避雨'],
+    [true, '抬眼微笑', '抬眼微笑'],
+    [true, '  ', '自行设计一个不同于主图'],
+  ] as const)('directs a temporary shot (variation=%s, request=%s)', async (variation, direction, expected) => {
+    const request = vi.mocked(generateResponse).mockReset();
+    const visualIdentity = { description: '栗色短发，方下巴，左眉尾有缺口。' };
+    const prompt = '栗色短发的店主左眉尾有一道缺口，方下巴微微抬起。店门外下着细雨，玻璃上的水珠映出街灯的暖色。她把唱片抱在胸前，抬眼微笑，指尖扣着封套磨白的边角。半身侧面构图，焦点落在眼睛上。';
+    request.mockResolvedValueOnce(JSON.stringify({ prompt }));
+    const plan = await generateCharacterVisualGenerationPlan(
+      { provider: 'openai', apiKey: '', baseUrl: '', model: 'test' }, { name: '林晚', visualIdentity, variation, direction }, 'zh',
+    );
+    const [, system, messages] = request.mock.calls[0];
+    expect(system).toContain('300–500');
+    expect(messages[0].content).toContain(expected);
+    expect(messages[0].content.includes('图片模型将收到主图')).toBe(variation);
+    expect(visualIdentity.description).toBe('栗色短发，方下巴，左眉尾有缺口。');
+    expect(plan.prompt).toBe(prompt);
+  });
+
+  it('rejects a missing name instead of treating the whole description as the name', async () => {
+    vi.mocked(generateResponse).mockResolvedValueOnce(JSON.stringify({ background: 'a baker', speakingStyle: 'direct' }));
+    await expect(generateCharacterFromDescription({ provider: 'openai', apiKey: '', baseUrl: '', model: 'test' }, 'a friendly baker', 'en')).rejects.toThrow('Incomplete character draft');
+  });
+
   it('retries missing behavior rather than silently accepting default social and discussion scores', async () => {
     const request = vi.mocked(generateResponse);
     request.mockReset();

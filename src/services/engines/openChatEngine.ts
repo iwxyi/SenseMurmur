@@ -766,7 +766,9 @@ function buildSocialOutingCandidateFromHint(params: {
   const participantStates = Object.fromEntries(
     participantIds.map((id) => [
       id,
-      hint.participantStates?.[id] || (id === params.message.senderId ? 'interested' : 'invited'),
+      id === params.message.senderId || id === 'user'
+        ? hint.participantStates?.[id] || (id === params.message.senderId ? 'interested' : 'invited')
+        : existingOuting?.participantStates?.[id] || (isExistingActivityUpdate ? 'mentioned' : 'invited'),
     ]),
   ) as SocialEventCandidatePayload['participantStates'];
   const fallbackTargetIds = isExistingActivityUpdate
@@ -896,6 +898,7 @@ function buildSemanticCandidateKey(payload: SocialEventCandidatePayload) {
 
 function areCandidatesSemanticallySimilar(left: SocialEventCandidatePayload, right: SocialEventCandidatePayload) {
   if (left.eventKind !== right.eventKind) return false;
+  if (left.eventKind === 'social_outing' && left.dedupeKey && right.dedupeKey && left.dedupeKey !== right.dedupeKey) return false;
   if (buildSemanticCandidateKey(left) === buildSemanticCandidateKey(right)) return true;
   if (left.eventKind === 'social_outing') {
     const sameParticipants = normalizeSemanticParticipantSet(left.participantIds) === normalizeSemanticParticipantSet(right.participantIds);
@@ -926,7 +929,8 @@ function mergeCandidatePayloads(existing: SocialEventCandidatePayload, incoming:
   return {
     ...existing,
     ...incoming,
-    ...(existing.eventKind === 'social_outing' ? { organizerId: existing.organizerId || existing.initiatorId } : {}),
+    ...(existing.eventKind === 'social_outing' ? { organizerId: existing.organizerId || existing.initiatorId,
+      participantStates: { ...existing.participantStates, ...incoming.participantStates } } : {}),
     dedupeKey: existing.dedupeKey || incoming.dedupeKey || fallbackKey,
     title: choosePreferredText(existing.title, incoming.title),
     activityType: choosePreferredText(existing.activityType, incoming.activityType),

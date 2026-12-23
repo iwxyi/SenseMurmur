@@ -450,3 +450,13 @@ describe('characterExperienceArtifacts', () => {
     expect(serialized + preview).not.toContain('episodic');
   });
 });
+
+it('removes invented diary scenes without accepting replacement prose from a reviewer', async () => {
+  generateResponseMock.mockResolvedValueOnce(JSON.stringify({ write: true, text: '半片叶脉真好看。我又试了三次。想换张纸。' }))
+    .mockResolvedValueOnce('{"remove":[1],"rewrite":"又印了一张。"}');
+  const args = { config: {} as APIConfigForDiary, character: buildCharacter(), dateKey: '2026-10-15' };
+  expect(await decideCharacterDailyDiaryArtifact(args)).toBe('半片叶脉真好看。想换张纸。');
+  generateResponseMock.mockResolvedValueOnce('{"write":true,"text":"我又试了三次。"}').mockResolvedValueOnce('{"remove":[5]}');
+  await expect(decideCharacterDailyDiaryArtifact(args)).rejects.toThrow('复核结果无效');
+});
+type APIConfigForDiary = Parameters<typeof decideCharacterDailyDiaryArtifact>[0]['config'];

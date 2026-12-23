@@ -139,3 +139,16 @@ describe('promptBlockComposer', () => {
     expect(block.content).toContain('not ordinary group chat');
   });
 });
+
+it('preserves required rules and skips disabled or conflicting builders before rendering', () => {
+  const fail = () => { throw new Error('unused block ran'); };
+  expect(composePromptBlocks([
+    { id: 'actor', layer: 'core', priority: 1, content: '角色' },
+    { id: 'task', layer: 'task', priority: 1, content: '请求' },
+    { id: 'expression', layer: 'style', priority: 1, retention: 1, content: '表情' },
+    { id: 'feedback', layer: 'runtime', priority: 1, retention: 2, content: '反馈' },
+    { id: 'response_surface', layer: 'style', priority: 2, content: fail },
+    { id: 'competing', layer: 'style', priority: 3, conflictsWith: ['actor'], content: fail },
+    { id: 'contract', layer: 'output', priority: 1, content: '协议' },
+  ], resolvePromptPlayMode(chat()), 8)).toBe('角色请求反馈协议');
+});

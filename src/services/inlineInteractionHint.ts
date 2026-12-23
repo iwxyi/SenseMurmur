@@ -1,3 +1,4 @@
+import { reportRecoverableWarning } from './diagnostics';
 import type { AICharacter } from '../types/character';
 import type { GroupChat } from '../types/chat';
 import type { MediaGenerationDecision, Message, MessageActivityUpdate, MessagePresenceUpdate, StudyTurnUpdate } from '../types/message';
@@ -9,10 +10,11 @@ import type { RichDeliveryPolicy } from './styleProfileRegistry';
 import { hasVisibleStoryEvents, normalizeStoryEvents, resolveStoryBeatPlan } from './narrativeRuntime';
 import { resolveStoryReaderRole } from './storyChoices';
 import { resolveSessionFamilyKey } from './sessionEngineKeys';
-import { getPromptSpeakerLabel, getPromptTurnTypeLabel, isHumanDirectedMessage } from './chatMessageSemantics';
+import { isHumanDirectedMessage } from './chatMessageSemantics';
 import { buildConversationContinuityContext, normalizeConversationUpdate, usesConversationContinuity } from './conversationContinuity';
 import type { ConversationUpdate } from '../types/conversationContinuity';
 import { sanitizeUserFacingText } from './displayTextSanitizer';
+import { currentGroupCalendar, dormantSoloActivity } from './worldEventPrompt';
 import { projectWorldCalendar } from './worldRuntimeProjection';
 import { buildPendingSocialIntentContext } from './socialIntentArtifact';
 import { avatarCallSpeakingBoundaryPrompt, avatarCallVisualEffectPrompt, avatarCallVoiceDeliveryPrompt } from './avatarCall';
@@ -97,6 +99,7 @@ export interface InlineDeliberationArtifacts {
 }
 
 export interface InlineInteractionEnvelope {
+  careFollowUpQuote?: string | null;
   avatarPerformance?: unknown;
   delivery?: 'send' | 'no_send';
   conversationUpdate?: ConversationUpdate | null;
@@ -118,6 +121,7 @@ export interface InlineInteractionEnvelope {
   addressedTargets?: AddressedTargetHintEnvelope | null;
   replyDebtTargets?: ReplyDebtTargetHintEnvelope | null;
   socialEventHints?: SocialEventHintEnvelope[] | null;
+  outingAttendance?: { key: string; evidenceText: string } | null;
   conflictFocus?: ConflictFocusPayload | null;
   mediaDecision?: MediaGenerationDecision | null;
   storyChoices?: InlineStoryChoice[] | null;
@@ -309,6 +313,9 @@ function sanitizeEnvelope(envelope: InlineInteractionEnvelope): InlineInteractio
     content: messages?.[0]?.content || (typeof envelope.content === 'string' ? envelope.content : ''),
     messages,
     socialEventHints: normalizeSocialEventHints(envelope.socialEventHints),
+    outingAttendance: typeof envelope.outingAttendance?.key === 'string' && typeof envelope.outingAttendance.evidenceText === 'string'
+      && envelope.outingAttendance.evidenceText.trim() && envelope.outingAttendance.key.trim()
+      ? { key: envelope.outingAttendance.key.trim(), evidenceText: envelope.outingAttendance.evidenceText.trim() } : null,
     conflictFocus: sanitizeConflictFocus(envelope.conflictFocus),
     conversationUpdate: normalizeConversationUpdate(envelope.conversationUpdate),
     storyEvents: normalizeStoryEvents(envelope.storyEvents),
@@ -328,20 +335,25 @@ function hasVisibleEnvelopeContent(envelope: InlineInteractionEnvelope) {
   return hasVisibleStoryEvents(envelope.storyEvents);
 }
 
-export function hasInvalidStateEvidence(envelope: InlineInteractionEnvelope) {
+export function invalidStateEvidenceField(envelope: InlineInteractionEnvelope) {
   const parts = envelope.messages?.length
-    ? envelope.messages.map((part) => part.content)
+    ? envelope.messages.map(part => part.content)
     : [envelope.content, ...(envelope.extraMessages || [])];
-  if (parts.length > 1 && envelope.socialEventHints?.some((hint) => !hint.evidenceText)) return true;
+  const missing = (quote?: string | null) => typeof quote === 'string' && quote.length > 0
+    && !parts.some(part => typeof part === 'string' && part.includes(quote));
   const update = envelope.conversationUpdate;
-  const evidence = [
-    ...(update?.items || []).map((item) => item.evidenceText),
-    update?.room?.evidenceText, update?.settled?.evidenceText,
-    envelope.activityUpdate?.evidenceText, envelope.presenceUpdate?.evidenceText,
-    envelope.conflictFocus?.evidenceText,
-    ...(envelope.socialEventHints || []).map((hint) => hint.evidenceText),
-  ].filter((quote): quote is string => typeof quote === 'string' && quote.length > 0);
-  return evidence.some((quote) => !parts.some((part) => typeof part === 'string' && part.includes(quote)));
+  if (update?.items?.some(item => missing(item.evidenceText))) return 'conversationUpdate.items';
+  if (missing(update?.room?.evidenceText)) return 'conversationUpdate.room';
+  if (missing(update?.settled?.evidenceText)) return 'conversationUpdate.settled';
+  for (const field of ['activityUpdate', 'presenceUpdate', 'outingAttendance', 'conflictFocus'] as const) {
+    if (missing(envelope[field]?.evidenceText)) return field;
+  }
+  if (envelope.socialEventHints?.some(hint => missing(hint.evidenceText)
+    || (parts.length > 1 && !hint.evidenceText))) return 'socialEventHints';
+}
+
+export function hasInvalidStateEvidence(envelope: InlineInteractionEnvelope) {
+  return Boolean(invalidStateEvidenceField(envelope));
 }
 
 /**
@@ -470,23 +482,6 @@ function buildRecentSocialEventContext(chat: GroupChat, limit = 4): RecentSocial
     .slice(0, limit);
 }
 
-function buildRecentTranscriptScope(messages: Message[]) {
-  const recent = messages
-    .filter((message) => !message.isDeleted && message.type !== 'system' && message.type !== 'event')
-    .slice(-8);
-  if (!recent.length) return '- No recent transcript turns are available.';
-  const humanCount = recent.filter(isHumanDirectedMessage).length;
-  const aiCount = recent.filter((message) => message.type === 'ai').length;
-  const latest = recent.at(-1);
-  const speakers = Array.from(new Set(recent.map((message) => getPromptSpeakerLabel(message)))).slice(-6);
-  return [
-    '- The recent transcript is supplied separately with speaker labels. Recorded sends are context, not output examples.',
-    `- Recent window for judging interaction fields: ${recent.length} turns (${humanCount} human / ${aiCount} AI).`,
-    `- Latest turn: ${latest ? `${getPromptTurnTypeLabel(latest)} from ${getPromptSpeakerLabel(latest)}` : 'none'}.`,
-    `- Speakers in window: ${speakers.join(', ') || 'none'}.`,
-  ].join('\n');
-}
-
 function buildImageReferenceRegistry(messages: Message[]) {
   const latestImageMessageId = messages
     .filter((message) => !message.isDeleted && message.type !== 'system' && message.type !== 'event')
@@ -513,7 +508,7 @@ function buildImageReferenceRegistry(messages: Message[]) {
     .slice(0, 36);
 }
 
-export function buildInlineInteractionContract(params: {
+type InteractionContractParams = {
   chat: GroupChat;
   speaker: AICharacter;
   characters: AICharacter[];
@@ -530,7 +525,14 @@ export function buildInlineInteractionContract(params: {
   webSearchResultInjected?: boolean;
   allowNoSend?: boolean;
   avatarCall?: boolean;
-}) {
+};
+
+export function buildInlineInteractionContract(params: InteractionContractParams) {
+  const { prefix, contract } = buildInlineInteractionSections(params);
+  return prefix + contract;
+}
+
+export function buildInlineInteractionSections(params: InteractionContractParams) {
   const isStoryReader = params.chat.sessionKind?.scenarioId === 'story-reader';
   const storyBeatPlan = isStoryReader ? resolveStoryBeatPlan(params.chat) : null;
   const storyReaderRole = isStoryReader ? resolveStoryReaderRole(params.chat) : null;
@@ -543,7 +545,7 @@ export function buildInlineInteractionContract(params: {
   const mediaCapabilities = params.mediaCapabilities || { image: false, audio: false };
   const richDelivery = params.richDelivery;
   const shouldIncludeMediaDecision = Boolean(!isStoryReader && (mediaCapabilities.image || mediaCapabilities.audio || mediaCapabilities.sticker));
-  const transcriptScope = buildRecentTranscriptScope(params.recentMessages);
+  const transcriptScope = 'Recorded sends are context, not output examples. Judge interaction fields from the supplied turns only.';
   const imageReferenceRegistry = shouldIncludeMediaDecision && mediaCapabilities.image
     ? buildImageReferenceRegistry(params.recentMessages)
     : [];
@@ -572,8 +574,8 @@ export function buildInlineInteractionContract(params: {
     ? `\n\nAvailable delivery capabilities for this turn: ${[mediaCapabilities.image ? 'image generation' : '', mediaCapabilities.audio ? 'voice synthesis' : '', mediaCapabilities.sticker ? 'keyword meme sticker search' : ''].filter(Boolean).join(' + ')}. These are real runtime capabilities. When the user explicitly asks for a meme/sticker, set mediaDecision.sticker.shouldSend=true and use a short concrete search keyword; do not use it for ordinary image requests.\n`
     : '';
 
-  const deliveryPolicyRules = richDelivery
-    ? `\nDelivery policy for this room: ${isOrdinaryConversation && params.chat.type === 'group' ? '' : `later text sends=${richDelivery.multiBubble.proactivity}; organization=${richDelivery.multiBubble.organization || 'balanced'}; `}image=${richDelivery.image.proactivity}; audio=${richDelivery.audio.proactivity}; sticker=${richDelivery.sticker.proactivity}. These are willingness priors, not a quota or target. “off” means do not initiate that form, but honor explicit requests when available; other levels adjust willingness only. Keep media relevant.`
+  const deliveryPolicyRules = richDelivery && (shouldIncludeMediaDecision || !isOrdinaryConversation || params.chat.type !== 'group')
+    ? `\nDelivery policy for this room: ${isOrdinaryConversation && params.chat.type === 'group' ? '' : `later text sends=${richDelivery.multiBubble.proactivity}; organization=${richDelivery.multiBubble.organization || 'balanced'}; `}${shouldIncludeMediaDecision ? `image=${richDelivery.image.proactivity}; audio=${richDelivery.audio.proactivity}; sticker=${richDelivery.sticker.proactivity}.` : ''} Willingness only, not a quota or target. “off” allows explicit requests only.`
     : '';
   const mediaRules = (shouldIncludeMediaDecision
     ? `\n\nRules for mediaDecision:\n1. Media is optional. Follow this room's delivery policy before deciding; never pretend media was sent when no task is queued.\n${mediaCapabilities.image ? `2. Use images for requested or genuinely useful visual content. Infer the user's actual image goal from the latest message plus recent conversation. images is an array of 1-9 distinct image tasks; use one entry per image, never repeat the same prompt. Each image prompt must be final model-ready text and altText must be concise and specific.\n3. imageReferenceRegistry below lists recent chat images. Use IDs only when the request clearly identifies a reference; never output URLs, base64, or markdown image links.\nImage reference registry:\n${JSON.stringify(imageReferenceRegistry)}\n` : ''}${mediaCapabilities.audio ? '4. Use audio when the user asks for a voice reply or when the delivery policy permits it and speaking is a natural expression of the character\'s current emotion and relationship context. audio.text is the exact spoken content and must not add facts beyond the visible reply. When audio is selected, keep visible text concise and semantically aligned with the spoken content; do not send a long essay followed by a short unrelated audio clip.\n' : ''}5. Text, audio, and images may be combined in one turn. Each messages[] item has content and its own optional mediaDecision. A voice item must be a standalone bubble; text and images may be combined or sent separately when there are distinct communicative acts.`
@@ -598,7 +600,7 @@ export function buildInlineInteractionContract(params: {
     ? '\n8. In AI direct chats, target the other participant when the turn clearly supports, challenges, probes, defends, mocks, or dismisses them; do not target the speaker or the user unless the user is an actual participant.'
     : '';
   const toolRule = params.webSearchEnabled && !params.webSearchResultInjected
-    ? 'toolRequest: null unless current external facts are genuinely required; then return a short in-character waiting line and {"type":"web_search","query":"specific query","reason":"why live facts are needed"}.'
+    ? 'toolRequest: always null when search results or a search failure are supplied. Otherwise null unless current external facts are genuinely required; then return a short in-character waiting line and {"type":"web_search","query":"specific query","reason":"why live facts are needed"}.'
     : params.webSearchResultInjected
       ? 'Search results are already supplied. Use them when relevant and keep toolRequest=null.'
       : '';
@@ -641,7 +643,7 @@ Short-term emotion is not a lasting relationship change. Set relationship=null u
 7. Do not output top-level storyChoices for the primary path. storyEvents.choice_point is the source of truth. If a legacy storyChoices field is emitted for compatibility, it must exactly mirror the choice_point options and will have lower priority than storyEvents.`
     : '';
   if (isStoryReader) {
-    return `\n\nOutput contract:
+    return { prefix: '', contract: `\n\nOutput contract:
 Return one valid JSON object only. This is the required shape for story-reader turns:
 {
       "storyEvents": [
@@ -677,7 +679,7 @@ Valid member ids:
 ${buildMemberReference({ chat: params.chat, characters: params.characters })}
 
 Recent transcript scope:
-${transcriptScope}${recentSocialEvents ? `\n\nRecent social events to avoid duplicating:\n${recentSocialEvents}` : ''}`;
+${transcriptScope}${recentSocialEvents ? `\n\nRecent social events to avoid duplicating:\n${recentSocialEvents}` : ''}` };
   }
   const deliberationRules = isAnalysisRoom
     ? `\n\nRules for deliberationArtifacts:
@@ -696,67 +698,134 @@ ${transcriptScope}${recentSocialEvents ? `\n\nRecent social events to avoid dupl
   const interactionKinds = 'support|challenge|mock|dismiss|defend|evade|probe|pile_on|redirect|apologize|concede|take_responsibility|include|exclude|boundary|side_comment';
   const continuityEnabled = usesConversationContinuity(params.chat);
   const continuityContext = continuityEnabled ? buildConversationContinuityContext(params.chat, params.characters) : '';
-  const continuityRule = continuityEnabled ? `\nconversationUpdate reports durable changes in this speaker's visible sends. With known items, this top-level field is required: check them, then return null for no change or {"items":[{"key":"short-stable-key","kind":"issue|commitment|decision|condition","status":"open|established|resolved|retracted","summary":"the actual issue, promise, decision or condition","participantIds":[],"evidenceText":"short exact quote from this turn"}],"room":null,"settled":null}. Omission is not a no-change judgement.
+  const updateShape = '{"items":[{"key":"short-stable-key","kind":"issue|commitment|decision|condition","status":"open|established|resolved|retracted","summary":"the actual issue, promise, decision or condition","participantIds":[],"evidenceText":"short exact quote from this turn"}],"room":null,"settled":null}';
+  const participantRule = 'include the speaker for their own promise. Every participantIds entry must be an exact id from Valid member ids below, never a display name, nickname or alias.';
+  const continuityRule = !continuityEnabled ? '' : (continuityContext ? `\nconversationUpdate reports durable changes in this speaker's visible sends. With known items, this top-level field is required: check them, then return null for no change or ${updateShape}. Omission is not a no-change judgement.
 Reuse the known key when updating an item. Omitted items remain unchanged. Record an issue or unmet condition as open; an explicitly accepted decision or promise as established. Resolve only the actual issue addressed, retract only a visibly withdrawn promise or decision. A role assignment is not permission to start a battle; agreement about one part does not settle unspoken prerequisites. Do not invent obstacles, deadlines, motives or conflict. Extract what is said, including a concrete unanswered point or commitment, without requiring one every turn. Empty participantIds means a roomwide issue. Never use hidden/private material as public evidence.
-Keep each item atomic: its exact quote must support the whole summary, not just one part. participantIds identifies the people responsible for or directly involved in that item; include the speaker for their own promise. Every participantIds entry must be an exact id from Valid member ids below, never a display name, nickname or alias. This also applies when known continuity context labels participants by name. Assigning a task to someone else is an open proposal until that person accepts it; the assignment alone cannot establish their commitment. A speaker's own explicit promise can be established immediately. Track a new concrete promise even if the same turn also confirms an older decision; reuse a key only for the same obligation. An open proposal may become an established decision under the same key, with an explicit kind/status update. A partial acceptance must preserve who has not yet accepted; it cannot establish everyone's commitment.
+Keep each item atomic: its exact quote must support the whole summary, not just one part. participantIds identifies the people responsible for or directly involved in that item; ${participantRule} This also applies when known continuity context labels participants by name. Assigning a task to someone else is an open proposal until that person accepts it; the assignment alone cannot establish their commitment. A speaker's own explicit promise can be established immediately. Track a new concrete promise even if the same turn also confirms an older decision; reuse a key only for the same obligation. An open proposal may become an established decision under the same key, with an explicit kind/status update. A partial acceptance must preserve who has not yet accepted; it cannot establish everyone's commitment.
 An established commitment means accepted, not completed. When this turn explicitly reports its fulfillment or confirms the actual result, update that same key to resolved with evidence supporting completion. Work in progress stays established; accepting a task or announcing a future action is not fulfillment. A withdrawn commitment is retracted. Keep any separate unanswered issue open; completing one obligation does not complete other obligations.
-room optionally reports explicit structural changes: {"addAlliances":[],"removeAlliances":[],"addConflictPairs":[],"removeConflictPairs":[],"pileOnTarget":null,"silencedActors":[],"evidenceText":"short exact quote from this turn"}. Pairs use two valid member ids. Omit unchanged fields; null pileOnTarget explicitly clears it. Agreement alone does not form an alliance; disagreement alone does not form a lasting opposition.
-settled={"scope":"room","evidenceText":"short exact quote from this turn"} stops ALL members, only for a visible ending or deferral of the whole room's conversation, with no answer still requested. Finishing an instruction, agreeing on one item or finishing your own turn is not a room ending: use null and let others speak or choose delivery=no_send. Do not manufacture farewells, reconfirm settled decisions or invent issues for airtime. Unfinished matters may remain for later. Protocol fields are never dialogue.
 Before choosing null, compare known open items with the newer visible exchange and this turn. If this speaker accepts a pending proposal or explicitly confirms that the involved people have accepted it, update that same key with the exact supporting quote. Keep partial acceptance open with an accurate summary of what remains. A recorded summary may lag behind the transcript; do not ask again merely because it still says open. Never fabricate a spoken confirmation just to update bookkeeping.
-Known public continuity (keys are only for writeback):\n${continuityContext || '(none recorded)'}` : '';
+Known public continuity (keys are only for writeback):\n${continuityContext}` : `
+No prior public items. For new durable changes use conversationUpdate=${updateShape}. Otherwise null.
+Record concrete unanswered issues, unmet conditions and proposals as open. An assignment needs the assignee's acceptance. Establish only the speaker's own promise or an explicitly accepted decision. Partial agreement leaves the rest open. Acceptance is not completion. Resolve only actual fulfillment, retract only a visible withdrawal. Use [] for roomwide; ${participantRule} Never infer private facts or invent tasks.`);
+  const roomRules = !continuityEnabled ? '' : `
+room optionally reports explicit structural changes: {"addAlliances":[],"removeAlliances":[],"addConflictPairs":[],"removeConflictPairs":[],"pileOnTarget":null,"silencedActors":[],"evidenceText":"short exact quote from this turn"}. Pairs use two valid member ids. Omit unchanged fields; null pileOnTarget explicitly clears it. Agreement alone does not form an alliance; disagreement alone does not form a lasting opposition.
+settled={"scope":"room","evidenceText":"short exact quote from this turn"} stops ALL members, only for a visible ending or deferral of the whole room's conversation, with no answer still requested. Finishing an instruction, agreeing on one item or finishing your own turn is not a room ending: use null and let others speak or choose delivery=no_send. Do not manufacture farewells, reconfirm settled decisions or invent issues for airtime. Unfinished matters may remain for later. Protocol fields are never dialogue.`;
   const interactionRule = isOrdinaryConversation
     ? `${compactInteractionRule}${aiDirectInteractionRules}`
     : `Before writing, appraise the latest visible human turn's immediate effect on the current speaker. If that latest turn is from the user or director and it clearly warms, needles, embarrasses, pressures, reassures, alarms, or excites this speaker, emit incomingImpact as {"kind":"${interactionKinds}","tone":"warm|annoyed|defensive|excited|sarcastic|cold","intensity":3,"confidence":0.86,"evidenceText":"exact short quote from the human turn","reason":"why that quote has this effect","immediateImpact":{"targetEmotionDelta":{"irritation":8,"insecurity":4}}}; otherwise incomingImpact is null. The incoming targetEmotionDelta is the immediate effect on the current speaker, not a relationship change. Write the visible reply from this person's reaction first, then classify only the effect actually visible in it. Never insert an agreement, concession, apology, or named preface just to make an interaction kind or evidenceText easy to report. interactionHints is the outgoing fast-affect channel: emit it whenever the speaker's own words clearly land on a particular member by warming them, needling them, embarrassing them, putting them on the spot, defending them, dismissing them, apologizing or conceding to them, taking responsibility toward them, including or excluding them, setting a boundary, making them wary, or making them excited. Do not omit a hint merely because the exchange is ordinary or because the slow relationship does not change. Use null only when no member-specific emotional effect is visible. When used, targetId must be a member id: {"primary":{"targetId":"member-id","kind":"${interactionKinds}","tone":"warm|annoyed|defensive|excited|sarcastic|cold","intensity":3,"confidence":0.86,"evidenceText":"exact short quote from this reply","reason":"why the quote has this effect","immediateImpact":{"speakerEmotionDelta":{"irritation":-8},"targetEmotionDelta":{"insecurity":12},"roomDelta":{"heat":5,"cohesion":-2,"topicDrift":0}},"relationship":null},"secondary":[]}. immediateImpact is your semantic judgement of this visible line, not a local keyword score: use signed integer deltas, emotion axes within -40..40 and room axes within -20..20. Positive raises an axis and negative releases it. Put the whole-turn speaker release and room effect on primary only; secondary hints contain only their own targetEmotionDelta so effects are not duplicated. Omit zero axes. evidenceText is required, must be a short exact substring of the visible source turn, and must support the chosen kind, tone, and impact by itself; never use the whole reply as evidence. Classify what the quoted words actually do, not their hoped-for outcome: admitting fault is apologize or take_responsibility, yielding a point is concede, and naming who was left out is exclude rather than support. intensity is the immediate spike (1-5), not a permanent score: one sharp line may be 4-5, a small sting or warmth 1-2. The interaction event may exist without any lasting relationship change. Include relationship only when this turn itself gives evidence for a slow relationship update: {"delta":{"warmth":0,"competence":0,"trust":0,"threat":0,"attachment":0,"deference":0},"labels":["meaning"],"stance":"stance"}. attachment and deference are especially slow axes: omit them or keep them within -2..2 unless this turn contains a real turning point. Omit uncertain hints.${aiDirectInteractionRules}`;
-  const addressedTargetRule = `Each messages[] item has its own addressedTargets and replyDebtTargets; use null when absent. addressedTargets records who this send is actually directed to, even without expecting an answer: {"targetIds":["member-id"],"primaryTargetId":"member-id","confidence":0.9,"reason":"why this send is directed to this member"}. If primaryTargetId is non-null, that exact id MUST also appear in targetIds; normally make it the first targetIds entry. Never set primaryTargetId to a person missing from targetIds. Merely mentioning or affecting someone is not addressing them. replyDebtTargets uses the same shape only when this send actually expects that member to answer next; agreement, a brief reaction, or a goodbye alone need not create a debt. Use valid member ids below, never the speaker. Personal expression may have both fields null. Top-level routing is legacy only: leave it null when providing item routing; it cannot supply targets for another send.`;
-  const ownActivityContext = projectWorldCalendar([params.chat], params.characters, { inferTemporalStatus: false, publicOnly: true }).items
+  const ordinaryDirect = isOrdinaryConversation && params.chat.type === 'direct';
+  const humanOnly = ordinaryDirect && params.chat.memberIds.every(id => id === params.speaker.id);
+  const addressedTargetRule = humanOnly
+    ? 'This is a direct exchange with the human. Leave addressedTargets, replyDebtTargets and outgoing interactionHints null. No other registered member is available for routing.'
+    : ordinaryDirect && params.chat.memberIds.includes('user')
+      ? 'Per send, addressedTargets and replyDebtTargets are null or {"targetIds":["user"],"primaryTargetId":"user","confidence":0.9,"reason":"why"}. Use addressedTargets for a direct address, replyDebtTargets only when expecting an answer. Leave both null for a personal aside.'
+      : `Each messages[] item has its own addressedTargets and replyDebtTargets; use null when absent. addressedTargets records who this send is actually directed to, even without expecting an answer: {"targetIds":["member-id"],"primaryTargetId":"member-id","confidence":0.9,"reason":"why this send is directed to this member"}. Include primaryTargetId in targetIds. Merely mentioning or affecting someone is not addressing them. replyDebtTargets uses the same shape only when this send actually expects that member to answer next; agreement, a brief reaction, or a goodbye alone need not create a debt. Use valid member ids below, never the speaker. Personal expression may have both fields null. Top-level routing is legacy only; leave null.`;
+  const speakerCalendar = currentGroupCalendar(projectWorldCalendar([params.chat], params.characters, { inferTemporalStatus: false, publicOnly: true }).items, Date.now())
     .filter((item) => !item.derivedFromItemId && item.participantIds.includes(params.speaker.id))
-    .slice(0, 8)
-    .map((item) => ({
+    .filter(item => !ordinaryDirect || !dormantSoloActivity(item, Date.now())
+      || item.id === params.speaker.presence?.calendarItemId
+      || params.recentMessages.at(-1)?.content.includes(item.title)
+      || /你.{0,10}那[个件幅本张首盆次场趟]|你.{0,6}(后来|进展|怎么样了|想不想)/.test(params.recentMessages.at(-1)?.content || ''))
+    .slice(0, 8);
+  const ownActivityContext = speakerCalendar.map((item) => ({
       calendarItemId: item.id,
       writebackChannel: canUpdateSpeakerActivity(params.chat, params.speaker, item.id) ? 'activityUpdate' : 'socialEventHints',
       title: item.title,
       kind: item.kind,
       status: item.status,
+      ...(isOrdinaryConversation && item.participantIds.length === 1 ? { lastReport: new Date(item.updatedAt).toLocaleDateString('zh-CN') } : {}),
       startAt: item.startAt ?? null,
       endAt: item.endAt ?? null,
       timeHint: item.timeHint ?? null,
       locationHint: item.locationHint ?? null,
       participantStates: item.participantStates,
     }));
+  const hasGroupPeers = isOrdinaryConversation && params.chat.type === 'group'
+    && params.chat.memberIds.some(id => id !== 'user' && id !== params.speaker.id);
+  const latestInvite = hasGroupPeers
+    ? params.recentMessages.findLast(m => {
+      const r = m.metadata?.outingReport;
+      return Array.isArray(r?.invited) && r.invited.length && typeof r.key === 'string' && r.key.length <= 128
+        && m.chatId === params.chat.id && m.timestamp <= Date.now() && Date.now() - m.timestamp < 14 * 86400000
+        && !m.isDeleted && !m.metadata?.withdrawal?.withdrawn && (!m.metadata?.visibility || m.metadata.visibility === 'public')
+        && (!m.metadata?.memoryAudience || ['user', ...params.chat.memberIds].every(id => m.metadata?.memoryAudience?.includes(id)))
+        && typeof r.quote === 'string' && !!r.quote && m.content.includes(r.quote)
+        && (m.senderId === params.speaker.id || r.invited.includes(params.speaker.id));
+    })?.metadata?.outingReport : undefined;
+  const attendanceKey = latestInvite?.key ?? (hasGroupPeers
+    ? speakerCalendar.find(item => item.participantIds.length > 1 && item.status !== 'cancelled'
+      && item.status !== 'completed' && Date.now() - item.updatedAt < 14 * 86400000)?.id : undefined);
   const pendingSocialIntents = isOrdinaryConversation ? buildPendingSocialIntentContext(params.chat, params.speaker.id) : '';
-  const socialRule = `socialEventHints reports either changes to a concrete shared social event OR the result of a known pending social intention below. Use null only when neither changes. Every hint needs evidenceText copied exactly from one visible send in this turn, so it takes effect only when that send is committed. For a shared outing, use [{"eventKind":"social_outing","evidenceText":"short exact quote from one visible send","title":"actual activity","activityType":"actual type","participantIds":["member-id"],"targetIds":["member-id"],"timeHint":"time as stated","locationHint":"place as stated","participantStates":{"member-id":"invited"},"dedupeKey":"stable-activity-key","confidence":0.9}]. eventKind is REQUIRED. Reuse the existing dedupeKey when updating. Participant states: mentioned, invited, interested, maybe, going, declined, withdrawn. Include "user" when invited or participating. For the speaker's own actual activity or departure use activityUpdate; never emit both channels for the same activity.
-${pendingSocialIntents ? `Your pending social intentions (optional attention, never a speech quota):\n${pendingSocialIntents}\nChoose dialogue freely. Then compare what you actually said with these intentions. When this turn delivers the intended expression, return [{"eventKind":"matching kind","intentId":"known intentId","outcome":"completed","evidenceText":"exact quote from this send"}]. For example, a pending check_in to ask about rest is completed by actually asking about rest; no recipient answer is needed. Explicit abandonment uses outcome="cancelled". Otherwise leave it pending. Completion means only the speaker's delivered expression or own visible report; it does not prove another person's acceptance, an external like/comment, or delivery of a private message. Do not recite these internal records or invent an action to clear them.` : ''}`;
-  const activityRule = `activityUpdate records an actual calendar arrangement, including solo activities: {"title":"actual activity","kind":"activity|travel|rest|preparation|blocked_time|reminder","status":"planned|in_progress|completed|cancelled","participantIds":["member-id"],"startsNow":true,"startAt":null,"durationMinutes":60,"timeHint":"time as spoken","locationHint":"place as spoken","availability":"away|online","calendarItemId":null,"evidenceText":"short exact quote from one visible send"}. Use null when nothing changes. Describe only what this turn actually establishes. Other participants are invited, never forced offline. availability changes ONLY this speaker and is optional: doing an activity may still allow chatting. Use away when actually leaving now; a goodbye may still address someone, but with no expected immediate reply it has replyDebtTargets=null. Do not keep saying goodbye to someone who has left. startsNow is true only for actually starting now; future plans are planned and never set current availability. startAt is Unix milliseconds only when an exact real-world time is known, otherwise omit it and keep timeHint; never convert a fictional historical date to today's date. Duration is minutes, 3..43200, default away duration 30 when unknown. A three-day report interval is not a three-day absence: set 4320 only if the absence itself lasts three days. For returning or cancelling use the known calendarItemId, completed/cancelled; presenceUpdate online also ends the linked absence. Current speaker activity key: ${params.speaker.presence?.calendarItemId || '(none)'}. Do not expose these internal fields in dialogue.`;
-  return `${mediaCapabilityInstruction}\n## Output Contract
-Return exactly one JSON object. It must be parseable. messages is the ordered list of this speaker's visible sends, including a single send; use null for absent fields and never expose protocol text.
-{"delivery":"send","messages":[{"content":"visible send","addressedTargets":null,"replyDebtTargets":null${mediaExample}}],"intentionalRepeat":false${deliberationExample}${studyUpdateExample},"presenceUpdate":null,"activityUpdate":null,"conflictFocus":null,"incomingImpact":null,"interactionHints":null,"socialEventHints":null${continuityEnabled ? ',"conversationUpdate":null' : ''}${toolRequestExample}${params.avatarCall ? ',"avatarPerformance":{"action":null,"actionRequiresScene":null,"voiceStyle":null,"voiceDelivery":null,"scene":null,"referenceKind":null,"visualEffect":null}' : ''}}
-
-${params.allowNoSend ? 'This is an autonomous opportunity to speak, not an obligation. If you have nothing you want to express now, return exactly {"delivery":"no_send","messages":[]}. This sends nothing and changes no state; it does not mean leaving or ending the room. Otherwise use delivery="send" and the contract below.' : 'This turn requires a delivered reply. Use delivery="send"; delivery="no_send" is not available.'}
-
-Each messages[] item has non-empty content and optional mediaDecision. No duplicate top-level content or extraMessages is needed. Audio must be the only media in its item. Write only this speaker. Unless a formal deliverable is requested, this is chat even when the topic is serious: punctuation follows the voice and moment, not a mandatory full stop on every bubble.${sendBoundaryRule}${deliveryPolicyRules}
-
-intentionalRepeat is false unless repeating wording, cadence, or a marker is the deliberate social move; do not use it to excuse template drift. presenceUpdate is null unless the speaker explicitly goes away, returns, or states an actual availability change. Its shape is {"status":"away|online","activity":"what the speaker does","reason":"visible grounds","durationMinutes":30,"evidenceText":"short exact quote from one visible send"}. Prefer activityUpdate when the activity has calendar details; do not duplicate presenceUpdate for that activity.
-${activityRule}
+  const outingRule = `socialEventHints reports either changes to a concrete shared social event OR the result of a known pending social intention below. Use null only when neither changes. Every hint needs evidenceText copied exactly from one visible send in this turn, so it takes effect only when that send is committed. For a shared outing, use [{"eventKind":"social_outing","evidenceText":"short exact quote from one visible send","title":"actual activity","activityType":"actual type","participantIds":["member-id"],"targetIds":["member-id"],"timeHint":"time as stated","locationHint":"place as stated","participantStates":{"member-id":"invited"},"dedupeKey":"stable-activity-key","confidence":0.9}]. eventKind is REQUIRED. Reuse the existing dedupeKey when updating. Participant states: mentioned, invited, interested, maybe, going, declined, withdrawn. Include "user" when invited or participating. For the speaker's own actual activity or departure use activityUpdate; never emit both channels for the same activity.`;
+  const pendingRule = pendingSocialIntents ? `Your pending social intentions (optional attention, never a speech quota):\n${pendingSocialIntents}\nChoose dialogue freely. Then compare what you actually said with these intentions. When this turn delivers the intended expression, return [{"eventKind":"matching kind","intentId":"known intentId","outcome":"completed","evidenceText":"exact quote from this send"}]. For example, a pending check_in to ask about rest is completed by actually asking about rest; no recipient answer is needed. Explicit abandonment uses outcome="cancelled". Otherwise leave it pending. Completion means only the speaker's delivered expression or own visible report; it does not prove another person's acceptance, an external like/comment, or delivery of a private message. Do not recite these internal records or invent an action to clear them.` : '';
+  const compactCalendar = !params.speaker.presence?.calendarItemId && (hasGroupPeers
+    || (ordinaryDirect && ownActivityContext.every(item => item.writebackChannel === 'activityUpdate' && item.lastReport)));
+  const lastTurn = params.recentMessages.at(-1);
+  const ongoing = ordinaryDirect && compactCalendar && ownActivityContext.length === 1 && lastTurn?.type === 'user'
+    && /你.{0,12}(打算|想不想|接下来|进展|后来|继续|怎么样了)/.test(lastTurn.content)
+    && ownActivityContext.find(item => item.status === 'in_progress' || item.status === 'planned');
+  const calendarGuide = `activityUpdate=null unless this send establishes an actual arrangement or ongoing activity. When making, changing or ending a personal plan, fill {"title":"short title","kind":"activity","status":"in_progress","evidenceText":"exact quote"}. kind=activity|travel|rest|preparation|blocked_time|reminder, status=planned|in_progress|completed|cancelled. Optional participantIds (solo [], only participants/invitees, never mere listeners), timeHint, locationHint, startAt (known Unix ms only), durationMinutes (remaining, 3..43200). Do not invent timing. startsNow=true only when starting now. Record ongoing activity even online. availability changes ONLY this speaker: away only when leaving now (unknown absence 30 min); future plans are planned and never set current availability. Do not duplicate presenceUpdate or socialEventHints.`;
+  const activityRule = compactCalendar
+    ? `Known speaker activity records: ${JSON.stringify(ownActivityContext)}. ${ownActivityContext.length ? 'Use the exact known calendarItemId for a new step. A choice stays planned. Starting now means in_progress and startsNow=true. Keep prior progress separate. Keep title and kind. Use null for unchanged facts or unrelated talk. Never infer completion from time.' : ''}${hasGroupPeers && ownActivityContext.length ? ' Follow writebackChannel. For socialEventHints use calendarItemId as dedupeKey. Only the organizer updates shared lifecycle. Keep individual decisions. Omit unchanged optional timing and participants. Even online, a visible report of a changed location, status or remaining duration updates that same activity.' : ''}`
+    : `activityUpdate records an actual calendar arrangement, including solo activities: {"title":"actual activity","kind":"activity|travel|rest|preparation|blocked_time|reminder","status":"planned|in_progress|completed|cancelled","participantIds":["member-id"],"startsNow":true,"startAt":null,"durationMinutes":60,"timeHint":"time as spoken","locationHint":"place as spoken","availability":"away|online","calendarItemId":null,"evidenceText":"short exact quote from one visible send"}. Use null when nothing changes. Describe only what this turn actually establishes. Other participants are invited, never forced offline. availability changes ONLY this speaker and is optional: doing an activity may still allow chatting. Use away when actually leaving now; a goodbye may still address someone, but with no expected immediate reply it has replyDebtTargets=null. Do not keep saying goodbye to someone who has left. startsNow is true only for actually starting now; future plans are planned and never set current availability. startAt is Unix milliseconds only when an exact real-world time is known, otherwise omit it and keep timeHint; never convert a fictional historical date to today's date. Duration is minutes, 3..43200, default away duration 30 when unknown. A three-day report interval is not a three-day absence: set 4320 only if the absence itself lasts three days. For returning or cancelling use the known calendarItemId, completed/cancelled; presenceUpdate online also ends the linked absence. Current speaker activity key: ${params.speaker.presence?.calendarItemId || '(none)'}. Do not expose these internal fields in dialogue.
 For activityUpdate, participantIds means people doing or explicitly invited to THIS activity, never the people receiving this message. Solo activity uses [] or only the speaker id. People staying behind, seeing the speaker off, waiting for a report, or merely addressed are not participants. Being in the same room is not participation. An activity already in progress uses status=in_progress even when its original start time is unknown; the runtime records it from now, without inventing elapsed time. First revealing a concrete ongoing activity in this turn is a calendar change even if the speaker can keep chatting; record it with availability=online when stated. Unknown time, duration or place may be omitted; do not invent them or require them before recording the activity. durationMinutes is the remaining planned duration, not how long the speaker has already been doing it. Use the exact known calendarItemId for updates, not a newly invented key. Known speaker activity records: ${JSON.stringify(ownActivityContext)}.
-Every non-null activityUpdate requires title, kind, status and evidenceText. Known activities are last recorded facts: a visible report of a changed location, status or remaining duration updates that same activity even when it is still in progress and the speaker stays online. Reuse calendarItemId and unchanged title/kind, with an exact quote supporting the change; null means this turn establishes no activity change. Follow explicit current circumstances and newer visible progress rather than restating an older record or inventing a different place. Use its writebackChannel; socialEventHints uses the calendarItemId as dedupeKey. Only the original organizer may use activityUpdate for a shared event's lifecycle; participation alone grants no such authority. Omit unchanged optional timing and participants; the runtime preserves them. The record-from-now rule and unknown-away default apply when first recording an activity or establishing an absence without a known end, not on every location or title update. Do not resend a default duration as though it were a newly stated remaining duration. Existing participants retain their individual accepted or declined states.
-${interactionRule}
-Use familiar names, nicknames or relationship-based forms of address when supported by the character and conversation; dialogue does not require a full display name or an @ mention. Do not invent familiarity. Resolve who is being addressed from meaning and context in the routing fields below, even without a spoken name; these fields do not require adding a name to content.
-${addressedTargetRule}
-${params.avatarCall ? avatarCallSpeakingBoundaryPrompt : ''}
-${params.avatarCall ? 'avatarPerformance is optional and independent of spoken words. When your character chooses a visible action, including an appropriate action directly requested by the caller, use action with one brief physical description. Saying or agreeing to do something does not perform it. Keep this field out of content and do not add an action just to fill the field. voiceStyle describes speech delivery. If a current activity or an explicit agreement makes a visible change appropriate, use scene for a short description of what to show and referenceKind for background, garment, object, or appearance. Use appearance only for a reason to change the same character’s full visual appearance. For an agreed introduction clip, describe it with the appearance intent. The application selects the files separately; do not output asset or transition numbers. If there is no reason to change what is shown, leave scene and referenceKind empty. Do not say a new image or clip is already visible. If the action needs the proposed image, set actionRequiresScene to true. All fields can be null. ' + avatarCallVoiceDeliveryPrompt + ' ' + avatarCallVisualEffectPrompt : ''}
-${continuityRule}
-${socialRule}
-${isStudyRoom ? 'studyUpdate is required for every learning-progress reply: this is the teacher\'s explicit judgement of the most recent learner turn, not optional bookkeeping. Return a non-null object with phase and knowledgeObservations. Record only knowledge actually introduced, practiced, demonstrated, corrected, or checked in the visible exchange. For the same underlying knowledge point already in the known learning map, copy its exact knowledgeItemId as one ID token even if you phrase its title differently; never shorten the ID or append the title to it. Use null only for a genuinely new point. Use exposed for newly introduced material, practicing when the learner attempts it, usable when they apply it successfully with some support, and verified only after clear independent evidence. If the learner gives no assessable answer, still return knowledgeObservations:[] with the phase; never use null merely because the turn is conversational. Never infer mastery from encouragement, topic mention, or one untested explanation. evidenceSummary must point to the exact learner attempt or the concrete material just taught.' : ''}
-Valid member ids:
-${buildMemberReference({ chat: params.chat, characters: params.characters, speakerId: params.speaker.id })}
-conflictFocus tracks the current live contradiction, not only brand-new conflicts. Use {"present":true,"conflictId":null,"type":"goal_conflict","severity":0.6,"stage":"open","summary":"concrete contradiction","participantIds":[],"primaryTargetIds":[],"nextPressure":"stabilize","developmentHooks":[],"why":"visible grounds","evidenceText":"short exact quote from one visible send"}. Valid stages: latent, emerging, open, escalating, fragmented, cooling, resolved. Use the existing conflictId to update, cool or resolve the same contradiction. Lower severity is allowed for an existing conflict; cooling is not resolution. Null means no update, never resolution. The quote must support the change in this contradiction, including any cooling or resolution; why explains the judgement and does not replace spoken evidence. Include only directly involved people, not everyone present. Do not invent a contradiction merely to add drama.
+Every non-null activityUpdate requires title, kind, status and evidenceText. Known activities are last recorded facts: a visible report of a changed location, status or remaining duration updates that same activity even when it is still in progress and the speaker stays online. Reuse calendarItemId and unchanged title/kind, with an exact quote supporting the change; null means this turn establishes no activity change. Follow explicit current circumstances and newer visible progress rather than restating an older record or inventing a different place. Use its writebackChannel; socialEventHints uses the calendarItemId as dedupeKey. Only the original organizer may use activityUpdate for a shared event's lifecycle; participation alone grants no such authority. Omit unchanged optional timing and participants; the runtime preserves them. The record-from-now rule and unknown-away default apply when first recording an activity or establishing an absence without a known end, not on every location or title update. Do not resend a default duration as though it were a newly stated remaining duration. Existing participants retain their individual accepted or declined states.`;
+  const conflicts = params.chat.worldState?.conflictState;
+  const compactConflict = isOrdinaryConversation && !conflicts?.primaryConflict && !conflicts?.activeConflicts?.length;
+  const conflictRule = compactConflict
+    ? `conflictFocus=null unless a concrete contradiction becomes live in this send. For a new dispute use {"present":true,"conflictId":null,"type":"goal_conflict","severity":0.6,"stage":"open","summary":"specific issue","participantIds":[],"primaryTargetIds":[],"nextPressure":"stabilize","developmentHooks":[],"why":"visible grounds","evidenceText":"exact quote from this send"}. Include only involved people.`
+    : `conflictFocus tracks the current live contradiction, not only brand-new conflicts. Use {"present":true,"conflictId":null,"type":"goal_conflict","severity":0.6,"stage":"open","summary":"concrete contradiction","participantIds":[],"primaryTargetIds":[],"nextPressure":"stabilize","developmentHooks":[],"why":"visible grounds","evidenceText":"short exact quote from one visible send"}. Valid stages: latent, emerging, open, escalating, fragmented, cooling, resolved. Use the existing conflictId to update, cool or resolve the same contradiction. Lower severity is allowed for an existing conflict; cooling is not resolution. Null means no update, never resolution. The quote must support the change in this contradiction, including any cooling or resolution; why explains the judgement and does not replace spoken evidence. Include only directly involved people, not everyone present. Do not invent a contradiction merely to add drama.
 Resolution concerns this specific contradiction, not a perfectly repaired relationship. When an apology or correction has been accepted and this turn acknowledges that the specific dispute is over, use resolved with a quote from this turn's acknowledgement. Residual personality differences, caution, or future boundaries do not by themselves keep that dispute cooling. Use cooling when this specific point remains contested despite reduced pressure. Prior transcript provides context, but its words cannot serve as this turn's evidenceText; do not invent fresh distrust or demand another acceptance to keep a resolved dispute alive.
 Known conflicts for writeback: ${JSON.stringify(Array.from(new Map([
     ...(params.chat.worldState?.conflictState?.primaryConflict ? [params.chat.worldState.conflictState.primaryConflict] : []),
     ...(params.chat.worldState?.conflictState?.activeConflicts || []),
-  ].map((conflict) => [conflict.id, conflict])).values()).map((conflict) => ({ conflictId: conflict.id, summary: sanitizeUserFacingText(conflict.summary, params.characters), stage: conflict.stage })))}.${mediaRules}${expressiveAudioOverride}${deliberationRules}
+  ].map((conflict) => [conflict.id, conflict])).values()).map((conflict) => ({ conflictId: conflict.id, summary: sanitizeUserFacingText(conflict.summary, params.characters), stage: conflict.stage })))}.`;
+  const presenceRule = `intentionalRepeat is false unless repeating wording, cadence, or a marker is the deliberate social move; do not use it to excuse template drift. presenceUpdate is null unless the speaker explicitly goes away, returns, or states an actual availability change. Its shape is {"status":"away|online","activity":"what the speaker does","reason":"visible grounds","durationMinutes":30,"evidenceText":"short exact quote from one visible send"}. Prefer activityUpdate when the activity has calendar details; do not duplicate presenceUpdate for that activity.`;
+  // Only reusable protocol rules precede the character. No member list,
+  // calendar record, pending intention or retrieved evidence is cached here.
+  const split = isOrdinaryConversation && (ordinaryDirect || params.chat.type === 'group');
+  const prefix = split ? [
+    '## Chat protocol',
+    humanOnly
+      ? 'incomingImpact=null unless the latest human turn clearly affects you. Use {"kind":"support|challenge|mock|dismiss|defend|evade|probe|pile_on|redirect|apologize|concede|take_responsibility|include|exclude|boundary","tone":"warm|annoyed|defensive|excited|sarcastic|cold","intensity":1,"confidence":0.8,"evidenceText":"exact short user quote","immediateImpact":{"targetEmotionDelta":{}}}. Intensity 1-5. Signed changes to irritation, affection, insecurity, excitement, embarrassment within -40..40. Omit zero axes.'
+      : interactionRule,
+    addressedTargetRule, presenceRule, outingRule,
+    compactCalendar ? calendarGuide : '',
+    compactConflict ? conflictRule : '',
+    roomRules,
+    continuityContext ? '' : continuityRule,
+  ].filter(Boolean).join('\n') + '\n\n' : '';
+  const sparseGroup = isOrdinaryConversation && params.chat.type === 'group' && !shouldIncludeMediaDecision && !params.avatarCall;
+  const contract = `${mediaCapabilityInstruction}\n## Output Contract
+Return exactly one JSON object. It must be parseable. messages is the ordered list of this speaker's visible sends, including a single send; ${sparseGroup ? 'omit unchanged optional top-level fields such as "presenceUpdate":null and "conflictFocus":null. Keep both per-send routing fields and never expose protocol text' : 'use null for absent fields and never expose protocol text'}.
+{"messages":[{"content":"visible send","addressedTargets":null,"replyDebtTargets":null${mediaExample}}],"delivery":"send"${sparseGroup ? '' : ',"intentionalRepeat":false'}${deliberationExample}${studyUpdateExample}${sparseGroup ? '' : ',"presenceUpdate":null'},${attendanceKey ? '"outingAttendance":null,' : ''}"activityUpdate":${ongoing ? JSON.stringify({ calendarItemId: ongoing.calendarItemId, title: ongoing.title, kind: ongoing.kind, status: 'planned', evidenceText: 'exact words establishing next step' }) : 'null'}${sparseGroup ? '' : ',"conflictFocus":null,"incomingImpact":null,"interactionHints":null'},"socialEventHints":null${continuityEnabled ? ',"conversationUpdate":null' : ''}${toolRequestExample}${params.avatarCall ? ',"avatarPerformance":{"action":null,"actionRequiresScene":null,"voiceStyle":null,"voiceDelivery":null,"scene":null,"referenceKind":null,"visualEffect":null}' : ''}}
+
+${params.allowNoSend ? 'This is an autonomous opportunity to speak, not an obligation. If you have nothing you want to express now, return exactly {"delivery":"no_send","messages":[]}. This sends nothing and changes no state; it does not mean leaving or ending the room. Otherwise use delivery="send" and the contract below.' : 'This turn requires a delivered reply. Use delivery="send"; delivery="no_send" is not available.'}
+
+One speaker. Each send needs non-empty content. No duplicate top-level content or extraMessages is needed. Audio must be the only media in its item. Unless a formal deliverable is requested, this is chat even when the topic is serious: punctuation follows the voice and moment.${sendBoundaryRule}${deliveryPolicyRules}
+
+${split ? '' : presenceRule}
+${activityRule}
+${isOrdinaryConversation ? '闲聊时可以有自己的兴趣和新打算。说出实际变化就填 activityUpdate。日历仅供核对，过期不代表现在。' : ''}
+${split ? '' : interactionRule}
+Address people naturally from context. No forced names, @ mentions or invented familiarity.
+${split ? '' : addressedTargetRule}
+${params.avatarCall ? avatarCallSpeakingBoundaryPrompt : ''}
+${params.avatarCall ? 'avatarPerformance is optional and independent of spoken words. When your character chooses a visible action, including an appropriate action directly requested by the caller, use action with one brief physical description. Saying or agreeing to do something does not perform it. Keep this field out of content and do not add an action just to fill the field. voiceStyle describes speech delivery. If a current activity or an explicit agreement makes a visible change appropriate, use scene for a short description of what to show and referenceKind for background, garment, object, or appearance. Use appearance only for a reason to change the same character’s full visual appearance. For an agreed introduction clip, describe it with the appearance intent. The application selects the files separately; do not output asset or transition numbers. If there is no reason to change what is shown, leave scene and referenceKind empty. Do not say a new image or clip is already visible. If the action needs the proposed image, set actionRequiresScene to true. All fields can be null. ' + avatarCallVoiceDeliveryPrompt + ' ' + avatarCallVisualEffectPrompt : ''}
+${split && !continuityContext ? '' : continuityRule}${split ? '' : roomRules}
+${split ? '' : outingRule}
+${pendingRule}
+${hasGroupPeers ? '普通群里可以自己约合得来的人做具体的事，也可以拒绝、退出，不替别人决定。每次新约用新的 dedupeKey，后续沿用同一个。邀请、答应、拒绝、退出分别在 social_outing 的 participantStates 记 invited（被邀者）、going、declined、withdrawn（本人）。不能替别人确认到场。' : ''}
+${latestInvite?.invited.includes(params.speaker.id) ? `你是受邀者。若本轮答应、婉拒或退出，socialEventHints 必须给出 eventKind="social_outing"、dedupeKey=${JSON.stringify(latestInvite.key)}、participantStates 中你自己的 going、declined 或 withdrawn，以及本轮单条发言里的原话 evidenceText。婉拒也是状态变化。未表态不填，不代答。` : ''}
+${attendanceKey ? `本轮到场时用 outingAttendance={"key":${JSON.stringify(attendanceKey)},"evidenceText":"本人本轮现场原话"}。把到场和亲手做的事放在同一条消息里，禁止复制上轮到场证据。只要你明确说自己已到场、正在参加或刚在现场做了什么，顶层 outingAttendance 必须填写原活动 key 和逐字摘自这条气泡的完整现场细节 evidenceText（直接复制单个 content 中连续的原话，不拼接、不改标点）。即使活动已经开始或日程未变也填。仅约定、拒绝、在路上、回忆旧事或无关就填 null。此字段独立于日历，不改动他人的安排。` : ''}
+${isStudyRoom ? 'studyUpdate is required for every learning-progress reply: this is the teacher\'s explicit judgement of the most recent learner turn, not optional bookkeeping. Return a non-null object with phase and knowledgeObservations. Record only knowledge actually introduced, practiced, demonstrated, corrected, or checked in the visible exchange. For the same underlying knowledge point already in the known learning map, copy its exact knowledgeItemId as one ID token even if you phrase its title differently; never shorten the ID or append the title to it. Use null only for a genuinely new point. Use exposed for newly introduced material, practicing when the learner attempts it, usable when they apply it successfully with some support, and verified only after clear independent evidence. If the learner gives no assessable answer, still return knowledgeObservations:[] with the phase; never use null merely because the turn is conversational. Never infer mastery from encouragement, topic mention, or one untested explanation. evidenceSummary must point to the exact learner attempt or the concrete material just taught.' : ''}
+Valid member ids:
+${buildMemberReference({ chat: params.chat, characters: params.characters, speakerId: params.speaker.id })}
+${split && compactConflict ? '' : conflictRule}${mediaRules}${expressiveAudioOverride}${deliberationRules}
 ${toolRule}
 Recent transcript scope: ${transcriptScope}${recentSocialEvents ? `\nRecent social events: ${recentSocialEvents}` : ''}`;
+  return { prefix, contract };
 }
 
 function activityUpdateInputFailure(update: InlineInteractionEnvelope['activityUpdate']): InlineEnvelopeParseFailure | null {
@@ -784,7 +853,7 @@ function activityUpdateInputFailure(update: InlineInteractionEnvelope['activityU
 }
 
 export interface InlineEnvelopeParseFailure {
-  stage: 'json_extraction' | 'json_parse' | 'delivery' | 'message_routing' | 'visible_content' | 'activity_update' | 'conversation_update' | 'normalization';
+  stage: 'json_extraction' | 'json_parse' | 'delivery' | 'message_routing' | 'visible_content' | 'activity_update' | 'conversation_update' | 'state_evidence' | 'normalization';
   message: string;
   field?: string;
   receivedKeys?: string[];
@@ -792,6 +861,7 @@ export interface InlineEnvelopeParseFailure {
 
 export function parseInlineInteractionEnvelope(raw: string, options: {
   allowContentSalvage?: boolean;
+  allowRedundantClosing?: boolean;
   requireConversationUpdate?: boolean;
   validateActivityUpdate?: boolean;
   allowNoSend?: boolean;
@@ -809,7 +879,18 @@ export function parseInlineInteractionEnvelope(raw: string, options: {
       ? 'No complete {...} JSON object found. The response may be prose or truncated.'
       : 'The model returned empty or whitespace-only text.' });
     stage = 'json_parse';
-    const parsed = JSON.parse(jsonMatch[0]) as InlineInteractionEnvelope;
+    const candidate = jsonMatch[0];
+    let parsed: InlineInteractionEnvelope;
+    try {
+      parsed = JSON.parse(candidate);
+    } catch (error) {
+      // Some group invitations end with a second array/object close. Only
+      // accept an already complete object, never reconstruct missing state.
+      if (!options.allowRedundantClosing || raw.trim() !== candidate || !(candidate.endsWith('}]}') || candidate.endsWith('}}'))) throw error;
+      const suffix = candidate.endsWith('}]}') ? 2 : 1;
+      parsed = JSON.parse(candidate.slice(0, -suffix));
+      reportRecoverableWarning({ location: 'chat:redundant-closing', message: '群聊回复末尾有多余括号，已重新解析完整对象。' });
+    }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return reject({ stage, message: 'Expected a JSON object.' });
     receivedKeys = Object.keys(parsed);
     stage = 'delivery';

@@ -183,3 +183,30 @@ describe('post moment backflow', () => {
     expect(patch.runtimeEventsV2?.filter((event) => event.kind === 'artifact')).toHaveLength(1);
   });
 });
+
+it('takes only a completed public post into its author’s diary and a relevant later exchange', async () => {
+  const { createTestCharacter } = await import('../test/fixtures');
+  const { collectCharacterDiarySnapshot } = await import('../stores/useCharacterArtifactStore');
+  const { buildCharacterDailyDiaryContext } = await import('./characterExperienceArtifacts');
+  const { publishedMomentCue } = await import('./publishedMomentMemory');
+  const actor = createTestCharacter({ id: 'a', layeredMemories: [] });
+  const chat = buildChat();
+  const text = '窗台上的茉莉花茶已经凉了。';
+  const now = new Date(2025,5,1,12).getTime();
+  const room = { ...chat, ...updateSourceChatAfterPostMoment(chat, buildPayload({ momentText: text }), '甲', { createdAt: now }) };
+  const day = collectCharacterDiarySnapshot(actor,[room]);
+  expect(actor.layeredMemories).toEqual([]);
+  expect(buildCharacterDailyDiaryContext(day, [], '2025-06-01').memories[0]).toMatchObject({ text });
+  expect(JSON.stringify(buildCharacterDailyDiaryContext(day, [], '2025-05-31'))).not.toContain(text);
+  const query = { from: 0, before: now + 10000, association: true, terms: ['窗台','茉莉花茶'] };
+  const cue = (source = room, id = 'a') => publishedMomentCue([source],id,query,'窗台上放着茉莉花茶',[]);
+  expect(cue()).toContain(text);
+  expect(cue()).not.toContain('火锅');
+  expect(cue(room, 'b')).toBe('');
+  expect(cue({ ...room, deletedAt: now })).toBe('');
+  expect(publishedMomentCue([room], 'a', {...query, before: now}, '你之前的朋友圈呢？', [])).toBe('');
+  expect(publishedMomentCue([room], 'a', query, '窗台上的茉莉花茶', [{ type:'ai', content:text } as import('../types/message').Message])).toBe('');
+  const events = room.runtimeEventsV2!;
+  expect(cue({ ...room, runtimeEventsV2: events.map(e => ({ ...e, visibility: 'pair_private' as const })) })).toBe('');
+  expect(cue({ ...room, runtimeEventsV2: events.map(e => ({ ...e, payload: { ...e.payload, status: 'tentative' } })) })).toBe('');
+});

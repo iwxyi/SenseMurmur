@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
   TextField,
@@ -17,6 +17,7 @@ import {
   CardContent,
   Stack,
   FormControlLabel,
+  Checkbox,
   Switch,
   Autocomplete,
   Collapse,
@@ -30,11 +31,7 @@ import AddIcon from '@mui/icons-material/Add';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import ExpandLessIcon from '@mui/icons-material/ExpandLess';
-import ImageIcon from '@mui/icons-material/Image';
-import UploadIcon from '@mui/icons-material/Upload';
-import DeleteIcon from '@mui/icons-material/Delete';
-import StarIcon from '@mui/icons-material/Star';
-import StarBorderIcon from '@mui/icons-material/StarBorder';
+import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import type { Theme } from '@mui/material/styles';
@@ -42,7 +39,11 @@ import type { AICharacter, PersonalityParams, CharacterBehaviorParams, Character
 import { getCharacterGroupList, normalizeCharacterGroup, normalizeCharacterModelProfileIds, getDuplicateCharacterNameKeys, getDuplicateCharacterWarningText, hasDuplicateCharacterName, normalizeLive2DModelUrl } from '../../types/character';
 import type { BubbleStyleDefinition } from '../../types/bubbleStyle';
 import { DEFAULT_PERSONALITY, DEFAULT_CHARACTER_BEHAVIOR, DEFAULT_CHARACTER_MEMORY, DEFAULT_CHARACTER_INTERVENTION, DEFAULT_CORE_PROFILE } from '../../types/character';
-import { buildFallbackCharacterVisualGenerationPlan, generateCharacterProfile, generateCharacterVisualGenerationPlan, generateCharacterVisualIdentityDraft, generateCharacterVoiceProfileDraft } from '../../services/characterGenerator';
+import VisualAssetGallery from './VisualAssetGallery';
+import { isLocalOnlyMode } from '../../stores/storeSyncHelpers';
+import VisualAssetActions from './VisualAssetActions';
+import { buildFallbackCharacterVisualGenerationPlan, generateCharacterFromDescription, generateCharacterProfileDraft, generateCharacterVisualGenerationPlan, generateCharacterVisualIdentityDraft, generateCharacterVoiceProfileDraft } from '../../services/characterGenerator';
+import { buildGeneratedCharacterDraft } from '../../services/generatedCharacterDraft';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 import { useCharacterStore } from '../../stores/useCharacterStore';
 import { useCharacterArtifactStore, type CharacterArtifactEntry } from '../../stores/useCharacterArtifactStore';
@@ -58,15 +59,32 @@ import { assignGeneratedVoiceProfile } from '../../services/speechVoiceAssignmen
 import PersonalitySliders from './PersonalitySliders';
 import NumericSliders from './NumericSliders';
 import RuntimeInsightsPanel, { CharacterMemoryInspector, CharacterRelationshipInspector } from './RuntimeInsightsPanel';
-import CollapsibleParamGroup from './CollapsibleParamGroup';
+import CollapsibleParamGroup, { CollapsibleCardHeader } from './CollapsibleParamGroup';
+import { buildSettingsPath } from '../../routes/settingsRoute';
+import { pickCharacterExamples } from '../../constants/characterCreationExamples';
+import { scopedStorageKey } from '../../constants/brand';
+import { getLocalDataUserId } from '../../services/authStorageScope';
 import { AVATAR_OPTIONS } from '../../constants/presets';
 import { DEFAULT_AI_BUBBLE_STYLE_ID } from '../../constants/bubbleStyles';
 import { buildBubblePreview, cloneBubbleStyle, createCharacterBubbleStyleId, resolveCharacterBubbleStyle } from '../../utils/bubbleStyle';
 import ArtifactCalendarReader from '../artifacts/ArtifactCalendarReader';
 import BubbleStylePickerDialog from '../bubble/BubbleStylePickerDialog';
+import ConfirmDialog from '../common/ConfirmDialog';
 import ExpandableFab from '../common/ExpandableFab';
 import WorldCalendarPanel from '../calendar/WorldCalendarPanel';
-import { buildCharacterFormTabs } from './characterFormTabs';
+import { AUTO_TAB, buildCharacterFormTabs } from './characterFormTabs';
+
+function useGenerationPreference(option: 'avatar' | 'voice' | 'image', defaultChecked = false) {
+  const key = scopedStorageKey(`character-generation-${option}-${getLocalDataUserId()}`);
+  const [checked, setChecked] = useState(() => {
+    const saved = localStorage.getItem(key);
+    return saved === null ? defaultChecked : saved === '1';
+  });
+  return [checked, (next: boolean) => {
+    setChecked(next);
+    localStorage.setItem(key, next ? '1' : '0');
+  }] as const;
+}
 
 function buildEditorCardSx() {
   return {
@@ -108,18 +126,6 @@ function buildAvatarOptionSx(selected: boolean) {
   };
 }
 
-function buildGeneratedVoiceInstructions(profile: NonNullable<CharacterVoiceConfig['voiceProfile']>, language: string) {
-  const zh = language.startsWith('zh');
-  const parts = [
-    profile.traits?.length ? `${zh ? '音色特征' : 'Timbre'}：${profile.traits.join(zh ? '、' : ', ')}` : '',
-    profile.styles?.length ? `${zh ? '表达风格' : 'Delivery'}：${profile.styles.join(zh ? '、' : ', ')}` : '',
-    profile.emotions?.length ? `${zh ? '情绪倾向' : 'Emotional tone'}：${profile.emotions.join(zh ? '、' : ', ')}` : '',
-    profile.energy ? `${zh ? '整体能量' : 'Energy'}：${profile.energy}` : '',
-    zh ? '保持自然口语感，避免播音腔。' : 'Keep it conversational and natural; avoid a broadcast-announcer voice.',
-  ];
-  return parts.filter(Boolean).join('；');
-}
-
 function buildGeneratedVoicePitch(profile: NonNullable<CharacterVoiceConfig['voiceProfile']>) {
   if (profile.gender === 'male' || profile.age === 'senior') return '-1';
   if (profile.gender === 'female' && (profile.age === 'child' || profile.age === 'young')) return '+1';
@@ -141,7 +147,7 @@ function getDiaryEntriesSorted<T extends { dateKey?: string | null; createdAt: n
 
 function getGenerateButtonLabel(language: string, generating: boolean) {
   if (generating) return language.startsWith('zh') ? '生成中' : 'Generating';
-  return language.startsWith('zh') ? '生成' : 'Generate';
+  return language.startsWith('zh') ? '生成角色' : 'Generate character';
 }
 function getGenerateError(language: string) {
   return language.startsWith('zh') ? '角色生成失败，请检查 AI 设置后重试' : 'Failed to generate character profile. Check AI settings and try again.';
@@ -184,6 +190,7 @@ function dedupeVisualAssets(assets: CharacterVisualReferenceImage[]) {
   });
 }
 
+const SHOW_LIVE2D_MODEL_FIELD = false;
 const MODEL_TYPE_ORDER: Array<Exclude<AIModelType, 'audio' | 'embedding'>> = ['text', 'image', 'video', 'call', 'tts', 'stt', 'document'];
 
 interface CharacterFormProps {
@@ -222,7 +229,6 @@ interface CharacterFormProps {
     bubbleStyle?: BubbleStyleDefinition | null;
     bubbleStyleId?: string | null;
     visualIdentity?: CharacterVisualIdentity | null;
-    generatedByAI?: boolean;
   }) => void;
   onCancel: () => void;
 }
@@ -311,7 +317,49 @@ function InlineTagEditor({ value, onChange, placeholder, addLabel }: InlineTagEd
   );
 }
 
+function CharacterExampleRow({ examples, isZh, disabled, onChoose }: {
+  examples: ReturnType<typeof pickCharacterExamples>;
+  isZh: boolean;
+  disabled: boolean;
+  onChoose: (idea: string) => void;
+}) {
+  const exampleRowRef = useRef<HTMLDivElement>(null);
+  const [visibleExampleCount, setVisibleExampleCount] = useState(examples.length);
+
+  useLayoutEffect(() => {
+    const row = exampleRowRef.current;
+    if (!row) return;
+    // Hidden chips keep their natural widths so they can reappear as the pane grows.
+    const chips = Array.from(row.children);
+    const measure = () => {
+      const right = row.getBoundingClientRect().right;
+      const overflow = chips.findIndex((chip) => chip.getBoundingClientRect().right > right + 0.5);
+      setVisibleExampleCount(overflow < 0 ? chips.length : overflow);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(row);
+    chips.forEach((chip) => observer.observe(chip));
+    return () => observer.disconnect();
+  }, [examples, isZh]);
+
+  return (
+    <Stack ref={exampleRowRef} direction="row" sx={{ minWidth: 0, gap: 1, overflow: 'clip' }}>
+      {examples.map((example, index) => {
+        const [label, idea] = isZh ? example.zh : example.en;
+        return (
+          <Chip key={label} variant="outlined" size="small" label={label} disabled={disabled}
+            sx={{ flexShrink: 0, maxWidth: 'none', visibility: index < visibleExampleCount ? 'visible' : 'hidden' }}
+            onClick={() => onChoose(idea)}
+          />
+        );
+      })}
+    </Stack>
+  );
+}
+
 export default function CharacterForm({ initial, existingNames = [], saveError = null, onDraftNameChange, onDelete, deleteLabel, calendarContext, onDiaryTabOpen, onVisualAssetsChange, onSave }: CharacterFormProps) {
+  const navigate = useNavigate();
   const modelLabelPrefix = useId();
   const { t, i18n } = useTranslation();
   const settings = useSettingsStore(useShallow((state) => ({
@@ -374,7 +422,16 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const [bubbleStyle, setBubbleStyle] = useState<BubbleStyleDefinition>(() => cloneBubbleStyle(initial?.bubbleStyle) || { ...resolveCharacterBubbleStyle({ bubbleStyleId: initial?.bubbleStyleId, customStyles: settings.customBubbleStyles || [] }) });
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
   const [bubblePickerOpen, setBubblePickerOpen] = useState(false);
-  const [configTab, setConfigTab] = useState(0);
+  const isZh = i18n.language.startsWith('zh');
+  const [configTab, setConfigTab] = useState(initial ? 0 : AUTO_TAB);
+  const [description, setDescription] = useState('');
+  const [examples, setExamples] = useState(() => pickCharacterExamples());
+  const lastExample = useRef('');
+  const [generateAvatar, setGenerateAvatar] = useGenerationPreference('avatar', settings.avatarGeneration.autoGenerateCharacterAvatar);
+  const [configureVoice, setConfigureVoice] = useGenerationPreference('voice');
+  const [generateImage, setGenerateImage] = useGenerationPreference('image');
+  const [confirmReplace, setConfirmReplace] = useState(false);
+  const [autoError, setAutoError] = useState<string | null>(null);
   const [tabTransitionDirection, setTabTransitionDirection] = useState<-1 | 1>(1);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const modelDefaultsAppliedRef = useRef(false);
@@ -383,12 +440,16 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const markArtifactRead = useCharacterArtifactStore((state) => state.markArtifactRead);
   const ensureArtifactDetail = useCharacterArtifactStore((state) => state.ensureArtifactDetail);
   const regenerateArtifact = useCharacterArtifactStore((state) => state.regenerateArtifact);
-  const [personalityExpanded, setPersonalityExpanded] = useState(true);
-  const [socialExpanded, setSocialExpanded] = useState(true);
-  const [discussionExpanded, setDiscussionExpanded] = useState(true);
+  const [personalityExpanded, setPersonalityExpanded] = useState(false);
+  const [socialExpanded, setSocialExpanded] = useState(false);
+  const [discussionExpanded, setDiscussionExpanded] = useState(false);
+  const [permissionsExpanded, setPermissionsExpanded] = useState(false);
   const [modelConfigExpanded, setModelConfigExpanded] = useState(false);
   const [coreProfileExpanded, setCoreProfileExpanded] = useState(false);
-  const [visualIdentityExpanded, setVisualIdentityExpanded] = useState(true);
+  const [visualAdvanced, setVisualAdvanced] = useState(false);
+  const [editingTraits, setEditingTraits] = useState<string | null>(null);
+  const [voiceAdvanced, setVoiceAdvanced] = useState(false);
+  const [visualIdentityExpanded, setVisualIdentityExpanded] = useState(false);
   const [voiceIdentityExpanded, setVoiceIdentityExpanded] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -408,8 +469,8 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const visualAssetsRef = useRef<CharacterVisualReferenceImage[]>(dedupeVisualAssets(initial?.visualIdentity?.referenceImages || initial?.visualReferenceImages || []));
   const loadedInitialSignatureRef = useRef<string | null>(initial ? `${initial.id || 'draft'}:${initial.updatedAt || 0}:${initial.characterDetailLoaded ? 'detail' : 'summary'}` : null);
   const processedVisualImageTaskIdsRef = useRef(new Set<string>());
-  const avatarTaskTargetKey = initial?.id ? `character:${initial.id}` : 'character-form:draft';
-  const visualImageTargetKey = initial?.id ? `character-visual:${initial.id}` : 'character-form:visual-draft';
+  const avatarTaskTargetKey = initial?.id ? `character:${initial.id}` : `character-form:draft:${modelLabelPrefix}`;
+  const visualImageTargetKey = initial?.id ? `character-visual:${initial.id}` : `character-form:visual-draft:${modelLabelPrefix}`;
 
   const modelTypeLabels: Record<AIModelType, string> = {
     embedding: i18n.language.startsWith('zh') ? '向量' : 'Embedding',
@@ -428,16 +489,8 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const bubblePreviewText = useMemo(() => (i18n.language.startsWith('zh') ? '这是角色气泡预览' : 'Bubble style preview'), [i18n.language]);
   const visualIdentityExamples = useMemo(() => ({
     description: i18n.language.startsWith('zh')
-      ? [
-          '二十多岁，短发，银色细框眼镜，干净利落的衬衫；深夜台灯下盯着代码，桌上散着写满批注的便签。',
-          '三十岁上下，皮肤偏白，眼神很稳，头发随手扎起，宽松但有质感的衣服；雨后站在旧书店门口，指尖夹着一页折角的诗稿。',
-          '神情放松却带疲惫，发型利落，衣着有生活气息；下班后的空地铁车厢里靠窗坐着，窗外霓虹从脸侧掠过。',
-        ]
-      : [
-          'Mid-20s, short hair, thin silver glasses, clean shirt; focused on code beneath a late-night desk lamp, annotated sticky notes scattered nearby.',
-          'Around 30, fair skin, calm eyes, casually tied hair, loose textured clothes; standing outside an old bookshop after rain, holding a folded page of poetry.',
-          'Relaxed but slightly tired, neat hair, lived-in outfit; seated by the window of an empty subway after work, neon light passing across the face.',
-        ],
+      ? '写下容易认出这个人的细节，例如窄长脸、眉尾微垂，笑时左脸颊有浅窝。深棕短卷发在耳后向外翘，常穿肘部磨亮的深蓝灯芯绒外套。'
+      : 'Describe recognizable features, such as a long narrow face, downturned brows, a left cheek dimple, short brown curls flicking out behind the ears and a navy corduroy jacket with worn elbows.',
     styleHint: i18n.language.startsWith('zh')
       ? [
           '电影感叙事构图，动作和光影服务于人物身份，主体清晰，不要普通摆拍。',
@@ -485,11 +538,30 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     stt: settings.aiProfiles.filter((profile) => profile.type === 'stt'),
     document: settings.aiProfiles.filter((profile) => profile.type === 'document'),
   }), [settings.aiProfiles]);
-  const selectedTtsProfile = profilesByType.tts.find((profile) => profile.id === modelProfileIds.tts) || getPreferredAIProfile(profilesByType.tts, 'tts');
+  const selectedProfileFor = (type: 'text' | 'image' | 'tts') => {
+    const profiles = profilesByType[type];
+    return profiles.find((profile) => profile.id === modelProfileIds[type])
+      || profiles.find((profile) => profile.isDefault) || profiles[0];
+  };
+  const selectedTextProfile = selectedProfileFor('text');
+  const selectedImageProfile = selectedProfileFor('image');
+  const selectedTtsProfile = selectedProfileFor('tts');
+  const canConfigureVoice = isAIProfileUsable(selectedTtsProfile) && Boolean(selectedTtsProfile.provider);
+  const canGenerateImage = isAIProfileUsable(selectedImageProfile) && selectedImageProfile.imageCapabilities?.textToImage !== false;
+  const avatarBusy = avatarTaskStatus === 'queued' || avatarTaskStatus === 'running';
+  const primaryVisual = visualAssets.find((asset) => asset.id === visualIdentity.primaryReferenceImageId)
+    || visualAssets.find((asset) => asset.isPrimary) || visualAssets[0];
+  const imageBusy = visualImageTaskStatus === 'queued' || visualImageTaskStatus === 'running';
+  const variationDisabledReason = !primaryVisual?.url
+    ? (isZh ? '请先上传或生成主图' : 'Upload or generate a primary image first')
+    : !isAIProfileUsable(selectedImageProfile) || !selectedImageProfile.imageCapabilities?.referenceImage
+      ? (isZh ? '请配置支持参考图的图片模型并启用参考图' : 'Enable reference images on a compatible model')
+      : imageBusy || generating || isSaving ? (isZh ? '请等待当前任务完成' : 'Wait for the current task') : '';
+  const avatarFailure = isZh ? '头像生成失败，请检查图片模型后重试。' : 'Avatar generation failed. Check the image model and retry.';
 
   useEffect(() => {
     let cancelled = false;
-    if (!selectedTtsProfile?.provider) { setSpeechVoices([]); return () => { cancelled = true; }; }
+    if (!voiceIdentityExpanded || !canConfigureVoice || !selectedTtsProfile?.provider) { setSpeechVoices([]); return () => { cancelled = true; }; }
     setSpeechVoicesLoading(true);
     void api.listSpeechVoices(selectedTtsProfile.provider, selectedTtsProfile.model).then((result) => {
       if (!cancelled) setSpeechVoices(result.voices || []);
@@ -499,17 +571,17 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       if (!cancelled) setSpeechVoicesLoading(false);
     });
     return () => { cancelled = true; };
-  }, [selectedTtsProfile?.provider, selectedTtsProfile?.model]);
+  }, [voiceIdentityExpanded, canConfigureVoice, selectedTtsProfile?.provider, selectedTtsProfile?.model]);
 
   useEffect(() => {
     onDraftNameChange?.(name);
   }, [name, onDraftNameChange]);
 
   useEffect(() => {
-    if (!isEditingExistingCharacter) {
+    if (!isEditingExistingCharacter && configTab === 0 && !nameInputRef.current?.value) {
       requestAnimationFrame(() => nameInputRef.current?.focus());
     }
-  }, [isEditingExistingCharacter]);
+  }, [configTab, isEditingExistingCharacter]);
 
   useEffect(() => {
     if (initial?.id || modelDefaultsAppliedRef.current) return;
@@ -517,7 +589,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       const next = { ...current };
       for (const type of MODEL_TYPE_ORDER) {
         if (next[type]) continue;
-        next[type] = getPreferredAIProfile(profilesByType[type], type)?.id || null;
+        next[type] = profilesByType[type].find((profile) => profile.isDefault)?.id || profilesByType[type][0]?.id || null;
       }
       return next;
     });
@@ -569,9 +641,9 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   useEffect(() => {
     const current = avatarGenerationQueue.getLatestTaskForTarget(avatarTaskTargetKey);
     if (current) {
-      setAvatarTaskId(current.id);
+      setAvatarTaskId(current.status === 'queued' || current.status === 'running' ? current.id : null);
       setAvatarTaskStatus(current.status);
-      setAvatarTaskError(current.error);
+      setAvatarTaskError(current.error ? avatarFailure : null);
       if (current.status === 'succeeded' && current.imageDataUrl) {
         setAvatar(current.imageDataUrl);
       }
@@ -579,31 +651,49 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
 
     return avatarGenerationQueue.subscribeTarget(avatarTaskTargetKey, (state) => {
       setAvatarTaskStatus(state.status);
-      setAvatarTaskError(state.error);
+      setAvatarTaskError(state.error ? avatarFailure : null);
       setAvatarTaskId(state.status === 'queued' || state.status === 'running' ? state.id : null);
       if (state.status === 'succeeded' && state.imageDataUrl) {
         setAvatar(state.imageDataUrl);
       }
     });
-  }, [avatarTaskTargetKey]);
+  }, [avatarTaskTargetKey, avatarFailure]);
+
+  const commitVisualAssets = useCallback((assets: CharacterVisualReferenceImage[], requestedPrimaryId?: string) => {
+    const dedupedAssets = dedupeVisualAssets(assets);
+    const primaryReferenceImageId = dedupedAssets.some((asset) => asset.id === requestedPrimaryId)
+      ? requestedPrimaryId!
+      : dedupedAssets.find((asset) => asset.isPrimary)?.id || dedupedAssets[0]?.id || null;
+    const normalizedAssets = dedupedAssets.map((asset) => ({ ...asset, isPrimary: asset.id === primaryReferenceImageId }));
+    visualAssetsRef.current = normalizedAssets;
+    setVisualAssets(normalizedAssets);
+    setVisualIdentity((prev) => ({
+      ...prev,
+      referenceImages: normalizedAssets,
+      primaryReferenceImageId,
+    }));
+    if (initial?.id) onVisualAssetsChange?.(normalizedAssets, primaryReferenceImageId);
+    return normalizedAssets;
+  }, [initial?.id, onVisualAssetsChange]);
 
   useEffect(() => {
     const current = avatarGenerationQueue.getLatestTaskForTarget(visualImageTargetKey);
     if (current) {
-      setVisualImageTaskId(current.id);
+      setVisualImageTaskId(current.status === 'queued' || current.status === 'running' ? current.id : null);
       setVisualImageTaskStatus(current.status);
-      setVisualImageTaskError(current.error);
     }
 
     return avatarGenerationQueue.subscribeTarget(visualImageTargetKey, async (state) => {
       setVisualImageTaskStatus(state.status);
-      setVisualImageTaskError(state.error);
+      setVisualImageTaskError(state.error ? (i18n.language.startsWith('zh') ? '形象图生成失败，请检查图片模型后重试。' : 'Portrait generation failed. Check the image model and retry.') : null);
       setVisualImageTaskId(state.status === 'queued' || state.status === 'running' ? state.id : null);
       if (state.status === 'succeeded' && state.imageDataUrl) {
         if (processedVisualImageTaskIdsRef.current.has(state.id)) return;
         processedVisualImageTaskIdsRef.current.add(state.id);
-        const shouldBePrimary = visualAssetsRef.current.length === 0;
+        const shouldBePrimary = !state.isVariation && visualAssetsRef.current.length === 0;
         const localAsset: CharacterVisualReferenceImage = {
+          label: state.description,
+          generationPrompt: state.generationPrompt,
           id: `local-visual-${Date.now()}`,
           assetId: `local-visual-${Date.now()}`,
           url: state.imageDataUrl,
@@ -612,12 +702,14 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
           isPrimary: shouldBePrimary,
           createdAt: Date.now(),
         };
-        if (initial?.id) {
+        if (initial?.id && !isLocalOnlyMode()) {
           try {
+            setVisualImageTaskStatus('running');
             const prepared = await prepareAvatarUploadDataUrl(state.imageDataUrl, { maxSize: 1024, quality: 0.9 });
             const saved = await api.createCharacterVisualAsset(initial.id, {
               dataUrl: prepared,
-              label: i18n.language.startsWith('zh') ? '形象图' : 'Visual identity',
+              generationPrompt: state.generationPrompt,
+              label: state.description || (i18n.language.startsWith('zh') ? '形象图' : 'Visual identity'),
               source: 'generated',
               isPrimary: shouldBePrimary,
             });
@@ -629,6 +721,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
               sizeBytes: saved.sizeBytes,
               checksum: saved.checksum,
               label: saved.label || undefined,
+              generationPrompt: saved.generationPrompt || state.generationPrompt,
               source: saved.source,
               isPrimary: saved.isPrimary,
               createdAt: saved.createdAt,
@@ -637,73 +730,85 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
             const nextAssets = savedAsset.isPrimary
               ? [...currentAssets.map((item) => ({ ...item, isPrimary: false })), savedAsset]
               : [...currentAssets, savedAsset];
+            avatarGenerationQueue.acknowledgeGalleryImage(visualImageTargetKey, state.id);
             commitVisualAssets(nextAssets, savedAsset.isPrimary ? savedAsset.id : undefined);
+            setVisualImageTaskStatus('succeeded');
             return;
           } catch (error) {
             setVisualImageTaskStatus('failed');
-            setVisualImageTaskError(error instanceof Error ? error.message : String(error));
+            console.warn('[visual-save]', error instanceof Error ? error.name : 'Upload failed');
+            setVisualImageTaskError(i18n.language.startsWith('zh') ? '形象图保存失败，请检查网络后重试。' : 'Could not save the image. Check your connection and retry.');
             return;
           }
         }
         commitVisualAssets([...visualAssetsRef.current, localAsset], localAsset.isPrimary ? localAsset.id : undefined);
       }
     });
-  }, [initial?.id, i18n.language, visualImageTargetKey]);
+  }, [initial?.id, i18n.language, visualImageTargetKey, commitVisualAssets]);
 
 
-  const handleGenerate = async () => {
-    if (!name.trim() || generating) return;
-    const textModelProfileId = modelProfileIds.text || null;
-    const selectedProfile = settings.aiProfiles.find((profile) => profile.id === textModelProfileId) || getPreferredAIProfile(settings.aiProfiles, 'text') || settings.aiProfiles[0];
-    if (!isAIProfileUsable(selectedProfile)) {
-      setGenerateError(getGenerateNoKeyError(i18n.language));
+  const handleGenerate = async (confirmed = false) => {
+    if (!description.trim() || generating || avatarBusy || imageBusy || isSaving) return;
+    if (!isAIProfileUsable(selectedTextProfile)) {
+      setAutoError(getGenerateNoKeyError(i18n.language));
+      return;
+    }
+    const hasDraft = generatedByAI || name.trim() || background.trim() || speakingStyle.trim() || expertise.length
+      || avatar !== '🤖' || personality !== DEFAULT_PERSONALITY || behavior !== DEFAULT_CHARACTER_BEHAVIOR
+      || visualIdentity.description || Object.values(coreProfile).some(value => Array.isArray(value) ? value.length : value);
+    if (hasDraft && !confirmed) {
+      setConfirmReplace(true);
       return;
     }
     setGenerating(true);
+    setAutoError(null);
     setGenerateError(null);
+    const language = isZh ? 'zh' : 'en';
     try {
-      const generated = await generateCharacterProfile(selectedProfile, name.trim(), i18n.language.startsWith('zh') ? 'zh' : 'en', normalizeCharacterGroup(group));
-      const generatedBubbleStyleId = createCharacterBubbleStyleId();
+      const { name: generatedName, profile } = await generateCharacterFromDescription(selectedTextProfile, description, language, group);
+      const generated = buildGeneratedCharacterDraft(generatedName, profile);
+      setName(generatedName);
       setAvatar(generated.avatar);
+      setAvatarTaskError(null);
       setPersonality(generated.personality);
       setBehavior(generated.behavior);
       setExpertise(generated.expertise);
       setSpeakingStyle(generated.speakingStyle);
       setBackground(generated.background);
       setSpeechProfile(generated.speechProfile);
-      const generatedVoiceProfile = generated.voiceProfile || {};
-      setVoiceConfig((prev) => ({
-        ...prev,
-        ...generated.voiceConfig,
-        voiceProfile: generatedVoiceProfile,
-        pitch: prev.pitch || buildGeneratedVoicePitch(generatedVoiceProfile),
-        instructions: prev.instructions || buildGeneratedVoiceInstructions(generatedVoiceProfile, i18n.language),
-      }));
-      setCoreProfile({
-        ...DEFAULT_CORE_PROFILE,
-        ...generated.coreProfile,
-        values: generated.coreProfile.values || generated.coreProfile.valuePriority || [],
-        valuePriority: generated.coreProfile.valuePriority || generated.coreProfile.values || [],
-        perceptionBiases: generated.coreProfile.perceptionBiases || generated.coreProfile.biases || [],
-        biases: generated.coreProfile.biases || generated.coreProfile.perceptionBiases || [],
-        sensitivities: generated.coreProfile.sensitivities || [],
-        interactionHabits: generated.coreProfile.interactionHabits || [],
-        unmetNeeds: generated.coreProfile.unmetNeeds || [],
-        hiddenSoftSpots: generated.coreProfile.hiddenSoftSpots || [],
-      });
-      setVisualIdentity((prev) => ({
-        ...prev,
-        description: generated.visualIdentity?.description || prev.description || '',
-        styleHint: generated.visualIdentity?.styleHint || prev.styleHint || '',
-        negativePrompt: generated.visualIdentity?.negativePrompt || prev.negativePrompt || '',
-        seed: generated.visualIdentity?.seed ?? prev.seed ?? null,
-      }));
-      setBubbleStyleId(generatedBubbleStyleId);
-      setBubbleStyle({ ...generated.bubbleStyle, id: generatedBubbleStyleId });
+      setVoiceAssignmentError(null);
+      const voiceDraft = {
+        enabled: false,
+        voiceProfile: generated.voiceConfig.voiceProfile,
+        pitch: buildGeneratedVoicePitch(profile.voiceProfile),
+        useVoiceTraitsAsInstructions: true,
+      };
+      if (configureVoice && canConfigureVoice) {
+        const used = characters.flatMap((item) => item.voiceConfig?.voiceName ? [item.voiceConfig.voiceName] : []);
+        const { voiceConfig: matched } = await assignGeneratedVoiceProfile(profile.voiceProfile, generatedName, used, selectedTtsProfile.provider, selectedTtsProfile.model);
+        setVoiceConfig({ ...voiceDraft, ...matched });
+        setVoiceIdentityExpanded(true);
+        if (!matched.enabled) setVoiceAssignmentError(isZh ? '未匹配到可用音色，请手动选择或重试。' : 'No matching voice. Select one manually or retry.');
+      } else {
+        setVoiceConfig(voiceDraft);
+      }
+      setCoreProfile(generated.coreProfile);
+      setVisualIdentity((prev) => ({ ...prev, ...generated.visualIdentity }));
+      setBubbleStyleId(generated.bubbleStyle.id);
+      setBubbleStyle(generated.bubbleStyle);
       setGeneratedByAI(true);
+      setTabTransitionDirection(1);
+      setConfigTab(0);
+      if (generateAvatar && canGenerateImage) {
+        await handleAvatarAutoGenerate(generated);
+      }
+      if (generateImage && canGenerateImage) {
+        setVisualIdentityExpanded(true);
+        await handleGenerateVisualImage({ name: generatedName, ...profile });
+      }
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      setGenerateError(detail && detail !== getGenerateError(i18n.language) ? `${getGenerateError(i18n.language)}：${detail}` : getGenerateError(i18n.language));
+      console.warn('[character-generation]', error instanceof Error ? error.name : 'Generation failed');
+      setAutoError(getGenerateError(i18n.language));
     } finally {
       setGenerating(false);
     }
@@ -718,7 +823,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         .filter((character) => character.id !== initial?.id)
         .map((character) => character.voiceConfig?.voiceName)
         .filter((voice): voice is string => Boolean(voice));
-      const result = await assignGeneratedVoiceProfile(profile, initial?.id || name || 'character', usedVoiceIds, selectedTtsProfile.provider);
+      const result = await assignGeneratedVoiceProfile(profile, initial?.id || name || 'character', usedVoiceIds, selectedTtsProfile.provider, selectedTtsProfile.model);
       if (!result.voiceConfig.voiceName) {
         setVoiceAssignmentError(i18n.language.startsWith('zh') ? '当前语音画像没有匹配到可用音色' : 'No available voice matches this profile');
         return false;
@@ -730,26 +835,23 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     }
   };
 
+  const matchProfile = voiceConfig.voiceProfile;
+  const hasVoiceCriteria = Boolean(
+    matchProfile?.traits?.some((trait) => trait.trim())
+    || (matchProfile?.gender && matchProfile.gender !== 'unknown')
+    || (matchProfile?.age && matchProfile.age !== 'unknown')
+    || matchProfile?.energy || matchProfile?.language?.trim(),
+  );
+  const canMatchVoice = canConfigureVoice && hasVoiceCriteria && !assigningVoice && !generatingVoiceProfile;
+
   const handleAutoAssignVoice = async () => {
-    if (!selectedTtsProfile?.provider || assigningVoice) return;
-    const profile = voiceConfig.voiceProfile || {
-      gender: 'unknown' as const,
-      age: 'unknown',
-      language: i18n.language.startsWith('zh') ? 'zh-CN' : 'en-US',
-      traits: [speakingStyle, background].filter(Boolean).slice(0, 2),
-      styles: [],
-      emotions: voiceConfig.emotion ? [voiceConfig.emotion] : [],
-      energy: 'medium',
-    };
-    await matchVoiceForProfile(profile);
+    if (!canMatchVoice || !matchProfile) return;
+    await matchVoiceForProfile({ ...matchProfile, language: matchProfile.language?.trim() || undefined });
   };
 
   const handleGenerateVoiceProfile = async () => {
-    if (generatingVoiceProfile) return;
-    const textModelProfileId = modelProfileIds.text || null;
-    const selectedProfile = settings.aiProfiles.find((profile) => profile.id === textModelProfileId)
-      || getPreferredAIProfile(settings.aiProfiles, 'text')
-      || settings.aiProfiles.find((profile) => isAIProfileUsable(profile));
+    if (generatingVoiceProfile || assigningVoice) return;
+    const selectedProfile = selectedTextProfile;
     if (!isAIProfileUsable(selectedProfile)) {
       setVoiceAssignmentError(getGenerateNoKeyError(i18n.language));
       return;
@@ -759,6 +861,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     try {
       const draft = await generateCharacterVoiceProfileDraft(selectedProfile, {
         name,
+        appearance: visualIdentity.description,
         background,
         speakingStyle,
         expertise,
@@ -766,16 +869,14 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         coreProfile,
         speechProfile,
       }, i18n.language.startsWith('zh') ? 'zh' : 'en');
-      const generatedInstructions = buildGeneratedVoiceInstructions(draft, i18n.language);
       const generatedPitch = buildGeneratedVoicePitch(draft);
       setVoiceConfig((prev) => ({
         ...prev,
         voiceProfile: draft,
-        style: prev.style || draft.styles?.join(i18n.language.startsWith('zh') ? '、' : ', '),
         pitch: prev.pitch || generatedPitch,
-        instructions: prev.instructions || generatedInstructions,
+        useVoiceTraitsAsInstructions: prev.useVoiceTraitsAsInstructions ?? !prev.instructions?.trim(),
       }));
-      if (selectedTtsProfile?.provider) {
+      if (canConfigureVoice) {
         await matchVoiceForProfile(draft);
       }
     } catch (error) {
@@ -787,10 +888,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
 
   const handleGenerateVisualDescription = async () => {
     if (generatingVisualDescription) return;
-    const textModelProfileId = modelProfileIds.text || null;
-    const selectedProfile = settings.aiProfiles.find((profile) => profile.id === textModelProfileId)
-      || getPreferredAIProfile(settings.aiProfiles, 'text')
-      || settings.aiProfiles.find((profile) => isAIProfileUsable(profile));
+    const selectedProfile = selectedTextProfile;
     if (!isAIProfileUsable(selectedProfile)) {
       setVisualImageTaskError(getGenerateNoKeyError(i18n.language));
       return;
@@ -804,6 +902,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         speakingStyle,
         expertise,
         group,
+        visualIdentity,
       }, i18n.language.startsWith('zh') ? 'zh' : 'en');
       setVisualIdentity((prev) => ({
         ...prev,
@@ -819,59 +918,32 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     }
   };
 
-  const handleAvatarAutoGenerate = async () => {
+  const handleAvatarAutoGenerate = async (draft?: ReturnType<typeof buildGeneratedCharacterDraft>) => {
     if (avatarTaskId) {
       avatarGenerationQueue.cancel(avatarTaskId);
       return;
     }
-
-    const imageProfile = getPreferredAIProfile(settings.aiProfiles, 'image');
-    if (!isAIProfileUsable(imageProfile)) {
+    if (!canGenerateImage || !selectedImageProfile) {
       setAvatarTaskStatus('failed');
-      setAvatarTaskError(i18n.language.startsWith('zh') ? '请先配置默认图片模型' : 'Configure a default image model first.');
+      setAvatarTaskError(isZh ? '请先配置文生图模型' : 'Configure a text-to-image model first.');
       return;
     }
-
     setAvatarTaskError(null);
     setAvatarTaskStatus('queued');
     try {
-      const taskId = await enqueueAvatarGenerationForCharacter({
-        id: initial?.id || 'draft-character',
-        name,
-        background,
-        speakingStyle,
-        expertise,
-        group,
-        personality,
-        speechProfile,
-        coreProfile,
-        visualIdentity,
-      }, settings.aiProfiles, i18n.language.startsWith('zh') ? 'zh' : 'en', settings.avatarGeneration, {
+      const source = draft || { name, background, speakingStyle, expertise, personality, speechProfile, coreProfile, visualIdentity };
+      await enqueueAvatarGenerationForCharacter({
+        ...source, id: initial?.id || 'draft-character', group,
+      }, selectedTextProfile ? [selectedImageProfile, selectedTextProfile] : [selectedImageProfile],
+      isZh ? 'zh' : 'en', settings.avatarGeneration, {
         targetKey: avatarTaskTargetKey,
         characterId: initial?.id || null,
       });
-      setAvatarTaskId(taskId);
     } catch (error) {
+      console.warn('[avatar-queue]', error instanceof Error ? error.name : 'Enqueue failed');
       setAvatarTaskStatus('failed');
-      setAvatarTaskError(error instanceof Error ? error.message : String(error));
+      setAvatarTaskError(avatarFailure);
     }
-  };
-
-  const commitVisualAssets = (assets: CharacterVisualReferenceImage[], requestedPrimaryId?: string) => {
-    const dedupedAssets = dedupeVisualAssets(assets);
-    const primaryReferenceImageId = dedupedAssets.some((asset) => asset.id === requestedPrimaryId)
-      ? requestedPrimaryId!
-      : dedupedAssets.find((asset) => asset.isPrimary)?.id || dedupedAssets[0]?.id || null;
-    const normalizedAssets = dedupedAssets.map((asset) => ({ ...asset, isPrimary: asset.id === primaryReferenceImageId }));
-    visualAssetsRef.current = normalizedAssets;
-    setVisualAssets(normalizedAssets);
-    setVisualIdentity((prev) => ({
-      ...prev,
-      referenceImages: normalizedAssets,
-      primaryReferenceImageId,
-    }));
-    if (initial?.id) onVisualAssetsChange?.(normalizedAssets, primaryReferenceImageId);
-    return normalizedAssets;
   };
 
   const handleVisualAssetUpload = async (file?: File | null) => {
@@ -883,7 +955,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         const dataUrl = String(reader.result || '');
         const prepared = await prepareAvatarUploadDataUrl(dataUrl, { maxSize: 1024, quality: 0.9 });
         const shouldBePrimary = visualAssets.length === 0;
-        if (initial?.id) {
+        if (initial?.id && !isLocalOnlyMode()) {
           const saved = await api.createCharacterVisualAsset(initial.id, {
             dataUrl: prepared,
             label: file.name,
@@ -932,7 +1004,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   };
 
   const handleSetPrimaryVisualAsset = async (assetId: string) => {
-    if (initial?.id && !assetId.startsWith('local-')) {
+    if (initial?.id && !isLocalOnlyMode() && !assetId.startsWith('local-')) {
       await api.updateCharacterVisualAsset(initial.id, assetId, { isPrimary: true });
     }
     const next = dedupeVisualAssets(visualAssets.map((asset) => ({ ...asset, isPrimary: asset.id === assetId })));
@@ -940,7 +1012,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   };
 
   const handleDeleteVisualAsset = async (assetId: string) => {
-    if (initial?.id && !assetId.startsWith('local-')) {
+    if (initial?.id && !isLocalOnlyMode() && !assetId.startsWith('local-')) {
       await api.deleteCharacterVisualAsset(initial.id, assetId);
       const next = visualAssets.filter((asset) => asset.id !== assetId);
       const nextPrimary = next.find((asset) => asset.isPrimary)?.id || next[0]?.id || null;
@@ -953,81 +1025,64 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     commitVisualAssets(normalized, nextPrimary || undefined);
   };
 
-  const handleGenerateVisualImage = async () => {
-    if (visualImageTaskId) {
-      avatarGenerationQueue.cancel(visualImageTaskId);
-      return;
-    }
-    const imageProfile = getPreferredAIProfile(settings.aiProfiles, 'image');
-    if (!isAIProfileUsable(imageProfile)) {
+  const handleGenerateVisualImage = async (
+    draft?: { name: string } & Awaited<ReturnType<typeof generateCharacterFromDescription>>['profile'],
+    direction = '',
+    variationLabel?: string,
+  ) => {
+    if (imageBusy || (variationLabel && variationDisabledReason)) return;
+    const imageProfile = selectedImageProfile;
+    if (!imageProfile || (!variationLabel && !canGenerateImage)) {
       setVisualImageTaskStatus('failed');
-      setVisualImageTaskError(i18n.language.startsWith('zh') ? '请先配置默认图片模型' : 'Configure a default image model first.');
+      setVisualImageTaskError(isZh ? '请先配置文生图模型' : 'Configure a text-to-image model first.');
       return;
     }
-    const language = i18n.language.startsWith('zh') ? 'zh' : 'en';
-    const textProfile = settings.aiProfiles.find((profile) => profile.id === modelProfileIds.text)
-      || getPreferredAIProfile(settings.aiProfiles, 'text')
-      || settings.aiProfiles.find((profile) => isAIProfileUsable(profile));
-    const fallbackReasons: string[] = [];
+    setVisualImageTaskStatus('queued');
+    const language = isZh ? 'zh' : 'en';
+    const textProfile = selectedTextProfile;
+    const source = draft || { name, background, speakingStyle, expertise, personality, coreProfile, visualIdentity };
     setVisualImageTaskError(null);
     setVisualImagePlanWarning(null);
-    let nextVisualIdentity = visualIdentity;
-    if (!visualAssets.length && (!visualIdentity.description?.trim() || !visualIdentity.styleHint?.trim() || !visualIdentity.negativePrompt?.trim())) {
-      if (!isAIProfileUsable(textProfile)) {
-        fallbackReasons.push(getGenerateNoKeyError(i18n.language));
-      } else try {
-        const draft = await generateCharacterVisualIdentityDraft(textProfile, {
-          name,
-          background,
-          speakingStyle,
-          expertise,
-          group,
-        }, i18n.language.startsWith('zh') ? 'zh' : 'en');
-        nextVisualIdentity = {
-          ...visualIdentity,
-          description: visualIdentity.description?.trim() || draft.description,
-          styleHint: visualIdentity.styleHint?.trim() || draft.styleHint,
-          negativePrompt: visualIdentity.negativePrompt?.trim() || draft.negativePrompt,
-          seed: visualIdentity.seed ?? draft.seed,
-        };
-        setVisualIdentity(nextVisualIdentity);
-      } catch (error) {
-        fallbackReasons.push(error instanceof Error ? error.message : String(error));
-      }
-    }
-    const directorInput = { name, background, speakingStyle, expertise, group, personality, coreProfile, visualIdentity: nextVisualIdentity };
+    const nextVisualIdentity = { ...visualIdentity, ...source.visualIdentity };
+    const directorInput = {
+      name: source.name, background: source.background, speakingStyle: source.speakingStyle, expertise: source.expertise,
+      group, personality: source.personality, coreProfile: source.coreProfile, visualIdentity: nextVisualIdentity,
+      direction, variation: Boolean(variationLabel),
+    };
     let visualPlan = buildFallbackCharacterVisualGenerationPlan(directorInput, language);
-    if (!isAIProfileUsable(textProfile)) {
-      fallbackReasons.push(getGenerateNoKeyError(i18n.language));
-    } else {
+    if (isAIProfileUsable(textProfile)) {
       try {
         visualPlan = await generateCharacterVisualGenerationPlan(textProfile, directorInput, language);
       } catch (error) {
-        fallbackReasons.push(error instanceof Error ? error.message : String(error));
+        console.warn('[visual-plan]', error instanceof Error ? error.name : 'Generation failed');
       }
     }
     if (visualPlan.fallbackUsed) {
-      const reason = [...new Set(fallbackReasons.filter(Boolean))].join('；');
-      setVisualImagePlanWarning(i18n.language.startsWith('zh')
-        ? `视觉方案生成失败，已使用基础模板继续生成。${reason ? `原因：${reason}` : ''}`
-        : `Visual-plan generation failed. Continuing with the base template.${reason ? ` Reason: ${reason}` : ''}`);
+      setVisualImagePlanWarning(isZh ? '未能生成视觉方案，已使用基础模板继续生成。' : 'Using a basic template because the visual plan was unavailable.');
     }
-    setVisualImageTaskStatus('queued');
-    setVisualImageTaskId(avatarGenerationQueue.enqueue(imageProfile, visualPlan.prompt, {
-      targetKey: visualImageTargetKey,
-      negativePrompt: visualPlan.negativePrompt,
-      seed: nextVisualIdentity.seed,
-    }) || null);
+    try {
+      avatarGenerationQueue.enqueue(imageProfile, visualPlan.prompt, {
+        targetKey: visualImageTargetKey,
+        negativePrompt: visualPlan.negativePrompt,
+        description: variationLabel,
+        referenceImage: variationLabel ? { url: primaryVisual.url, mimeType: primaryVisual.mimeType } : undefined,
+        seed: variationLabel ? undefined : nextVisualIdentity.seed,
+      });
+    } catch (error) {
+      console.warn('[visual-queue]', error instanceof Error ? error.name : 'Enqueue failed');
+      setVisualImageTaskStatus('failed');
+      setVisualImageTaskError(isZh ? '形象图任务未能启动，请重试。' : 'Could not start the portrait task. Please retry.');
+    }
   };
 
   const isImageAvatar = isImageAvatarValue(avatar);
   const inlineError = saveError || generateError;
   const normalizedLive2DModelUrl = normalizeLive2DModelUrl(visualIdentity.live2dModelUrl);
-  const invalidLive2DModelUrl = Boolean(visualIdentity.live2dModelUrl?.trim() && !normalizedLive2DModelUrl);
+  const invalidLive2DModelUrl = SHOW_LIVE2D_MODEL_FIELD && Boolean(visualIdentity.live2dModelUrl?.trim() && !normalizedLive2DModelUrl);
 
   const handleSubmit = async () => {
     const normalizedName = name.trim();
-    if (!normalizedName || generating || isSaving || invalidLive2DModelUrl) return;
+    if (!normalizedName || avatarBusy || imageBusy || generating || isSaving || invalidLive2DModelUrl) return;
     const isSameAsInitial = initial?.name?.trim().toLowerCase() === normalizedName.toLowerCase();
     const duplicated = !isSameAsInitial && existingNames.some((item) => item.trim().toLowerCase() === normalizedName.toLowerCase());
     if (duplicated) {
@@ -1047,9 +1102,17 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     };
     setIsSaving(true);
     try {
+      let preparedAvatar: string;
+      try {
+        preparedAvatar = await prepareAvatarUploadDataUrl(avatar);
+      } catch (error) {
+        console.warn('[avatar-prepare]', error instanceof Error ? error.name : 'Invalid image');
+        setAvatarTaskError(isZh ? '头像处理失败，请重新选择头像。' : 'Could not process the avatar. Choose another image.');
+        return;
+      }
       await onSave({
         name: normalizedName,
-        avatar,
+        avatar: preparedAvatar,
         personality,
         behavior,
         expertise,
@@ -1079,7 +1142,6 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         generationPreferences,
         bubbleStyle: { ...bubbleStyle, id: bubbleStyleId || bubbleStyle.id || DEFAULT_AI_BUBBLE_STYLE_ID },
         bubbleStyleId,
-        generatedByAI,
       });
     } finally {
       setIsSaving(false);
@@ -1166,40 +1228,38 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const coreProfileCard = (
     <Card variant="outlined" sx={buildEditorCardSx()}>
       <CardContent sx={{ display: 'grid', gap: 1.25 }}>
-        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, flexWrap: 'wrap' }}>
-          <Typography variant="body2" sx={{ fontWeight: 600, width: 'fit-content' }}>{i18n.language.startsWith('zh') ? '核心画像' : 'Core profile'}</Typography>
-          <Button size="small" onClick={() => setCoreProfileExpanded((prev) => !prev)} endIcon={coreProfileExpanded ? <ExpandLessIcon /> : <ExpandMoreIcon />}>
-            {coreProfileExpanded ? (i18n.language.startsWith('zh') ? '收起' : 'Collapse') : (i18n.language.startsWith('zh') ? '展开' : 'Expand')}
-          </Button>
+        <CollapsibleCardHeader title={isZh ? '核心画像' : 'Core profile'} open={coreProfileExpanded}
+          onToggle={() => setCoreProfileExpanded((prev) => !prev)} />
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' }, gap: 1 }}>
+          <TextField
+            size="small"
+            label={i18n.language.startsWith('zh') ? '核心欲望' : 'Core desire'}
+            value={coreProfile.coreDesire || ''}
+            onChange={(e) => setCoreProfile((prev) => ({ ...prev, coreDesire: e.target.value }))}
+            multiline
+            rows={2}
+          />
+          <TextField
+            size="small"
+            label={i18n.language.startsWith('zh') ? '核心恐惧' : 'Core fear'}
+            value={coreProfile.coreFear || ''}
+            onChange={(e) => setCoreProfile((prev) => ({ ...prev, coreFear: e.target.value }))}
+            multiline
+            rows={2}
+          />
+          <TextField
+            size="small"
+            label={i18n.language.startsWith('zh') ? '社交面具' : 'Social mask'}
+            value={coreProfile.socialMask || ''}
+            onChange={(e) => setCoreProfile((prev) => ({ ...prev, socialMask: e.target.value }))}
+            multiline
+            rows={2}
+            sx={{ gridColumn: { md: '1 / -1' } }}
+          />
         </Box>
         <Collapse in={coreProfileExpanded}>
           <Box sx={{ display: 'grid', gap: 1.25, pt: 0.5 }}>
             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' }, gap: 1 }}>
-              <TextField
-                size="small"
-                label={i18n.language.startsWith('zh') ? '核心欲望' : 'Core desire'}
-                value={coreProfile.coreDesire || ''}
-                onChange={(e) => setCoreProfile((prev) => ({ ...prev, coreDesire: e.target.value }))}
-                multiline
-                rows={2}
-              />
-              <TextField
-                size="small"
-                label={i18n.language.startsWith('zh') ? '核心恐惧' : 'Core fear'}
-                value={coreProfile.coreFear || ''}
-                onChange={(e) => setCoreProfile((prev) => ({ ...prev, coreFear: e.target.value }))}
-                multiline
-                rows={2}
-              />
-              <TextField
-                size="small"
-                label={i18n.language.startsWith('zh') ? '社交面具' : 'Social mask'}
-                value={coreProfile.socialMask || ''}
-                onChange={(e) => setCoreProfile((prev) => ({ ...prev, socialMask: e.target.value }))}
-                multiline
-                rows={2}
-                sx={{ gridColumn: { md: '1 / -1' } }}
-              />
               <TextField
                 size="small"
                 label={i18n.language.startsWith('zh') ? '依恋/关系倾向' : 'Attachment style'}
@@ -1260,9 +1320,34 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     setBubblePickerOpen(true);
   };
 
+  const identityHeader = (kind: 'visual' | 'voice') => {
+    const visual = kind === 'visual';
+    const expanded = visual ? visualIdentityExpanded : voiceIdentityExpanded;
+    const toggle = visual ? setVisualIdentityExpanded : setVoiceIdentityExpanded;
+    const pending = visual ? generatingVisualDescription : generatingVoiceProfile;
+    const generate = visual ? handleGenerateVisualDescription : handleGenerateVoiceProfile;
+    return (
+      <CollapsibleCardHeader
+        title={visual ? (isZh ? '视觉形象' : 'Visual identity') : (isZh ? '语音形象' : 'Voice identity')}
+        open={expanded}
+        onToggle={() => toggle((prev) => !prev)}
+        action={
+          <Button size="small" onClick={() => void generate()} disabled={pending || generating || (!visual && assigningVoice)}
+            startIcon={pending ? <CircularProgress size={14} /> : <AutoAwesomeIcon fontSize="small" />}>
+            {pending ? (isZh ? '生成中' : 'Generating') : (isZh ? '生成描述' : 'Generate description')}
+          </Button>
+        }
+      />
+    );
+  };
+
   const settingTab = (
     <Box sx={{ display: 'grid', gap: 1.5 }}>
       <Box sx={{ display: 'grid', gap: 1.5 }}>
+        {avatarBusy && <Alert severity="info" action={avatarTaskId ? (
+          <Button size="small" color="inherit" onClick={() => avatarGenerationQueue.cancel(avatarTaskId)}>{isZh ? '取消' : 'Cancel'}</Button>
+        ) : undefined}>{isZh ? '正在生成头像…' : 'Generating avatar…'}</Alert>}
+        {avatarTaskError && <Alert severity="error">{avatarTaskError}</Alert>}
         {duplicateNameWarning ? <Alert severity="warning">{duplicateNameWarning}</Alert> : null}
         <Box sx={{ display: 'grid', gridTemplateColumns: '84px minmax(0, 1fr)', gap: { xs: 1.25, sm: 1.5 }, alignItems: 'center' }}>
           <Box onClick={() => setAvatarPickerOpen(true)} sx={{ width: 84, height: 84, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '2.15rem', borderRadius: 1.25, cursor: 'pointer', position: 'relative', overflow: 'hidden', bgcolor: (theme) => theme.palette.mode === 'light' ? 'rgba(255,255,255,0.38)' : 'rgba(255,255,255,0.045)', transition: 'transform 160ms ease, background-color 160ms ease', '&::after': { content: '""', position: 'absolute', inset: 3, borderRadius: 1, border: '1px dashed', borderColor: 'primary.main', opacity: 0, pointerEvents: 'none', transition: 'opacity 160ms ease' }, '&::before': { content: '""', position: 'absolute', inset: 0, bgcolor: (theme) => theme.palette.mode === 'light' ? 'rgba(255,255,255,0.28)' : 'rgba(0,0,0,0.18)', opacity: 0, pointerEvents: 'none', transition: 'opacity 160ms ease' }, '&:hover': { transform: 'translateY(-1px)', bgcolor: (theme) => theme.palette.mode === 'light' ? 'rgba(255,255,255,0.58)' : 'rgba(255,255,255,0.07)' }, '&:hover::after, &:hover::before': { opacity: 1 } }}>
@@ -1313,9 +1398,6 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                   '& .MuiFormHelperText-root': { mx: 0, mt: 0.4 },
                 }}
               />
-              {!isEditingExistingCharacter ? (
-                <Button variant="outlined" onClick={handleGenerate} aria-label={generateAriaLabel} sx={{ flex: '0 0 auto', alignSelf: 'center', minWidth: { xs: 68, sm: 88 }, height: 40, whiteSpace: 'nowrap', px: { xs: 1.1, sm: 2 } }} disabled={!name.trim() || generating}>{generateLabel}</Button>
-              ) : null}
             </Box>
             <Autocomplete
               freeSolo
@@ -1396,25 +1478,11 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         </Box>
       </Box>
 
-      <Box sx={{ width: '100%' }}>
-        <Card variant="outlined" sx={{ ...buildEditorCardSx(), cursor: 'pointer' }} onClick={openBubblePicker}>
-          <CardContent sx={{ p: 1.5, display: 'grid', gap: 1.2, '&:last-child': { pb: 1.5 } }}>
-            <Typography variant="body2" sx={{ fontWeight: 700 }}>{i18n.language.startsWith('zh') ? '气泡样式' : 'Bubble style'}</Typography>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25 }}>
-              {renderAvatarPreview(avatar, isImageAvatar, 28)}
-              <Box sx={{ px: 1.5, py: 0.875, border: selectedBubblePreview.border, borderRadius: selectedBubblePreview.borderRadius, boxShadow: selectedBubblePreview.boxShadow, color: selectedBubblePreview.color, background: selectedBubblePreview.background, flex: 1, minWidth: 0 }}>
-                <Typography variant="caption" sx={{ display: 'block', fontWeight: 600, opacity: 0.9 }}>{selectedBubbleStyle.name}</Typography>
-                <Typography variant="body2" noWrap>{bubblePreviewText}</Typography>
-              </Box>
-              <IconButton size="small"><EditIcon fontSize="small" /></IconButton>
-            </Box>
-          </CardContent>
-        </Card>
-      </Box>
-
       <Card variant="outlined" sx={{ ...buildEditorCardSx(), width: '100%' }}>
         <CardContent sx={{ display: 'grid', gap: 1.5, '&:last-child': { pb: 2 } }}>
           <Typography variant="body2" sx={{ fontWeight: 700 }}>{i18n.language.startsWith('zh') ? '基本信息' : 'Basic info'}</Typography>
+          <TextField label={t('character.background')} placeholder={t('character.backgroundPlaceholder')} value={background} onChange={(e) => setBackground(e.target.value)} multiline rows={3} fullWidth />
+          <TextField label={t('character.speakingStyle')} placeholder={t('character.speakingStylePlaceholder')} value={speakingStyle} onChange={(e) => setSpeakingStyle(e.target.value)} multiline rows={2} fullWidth />
           <Box
             sx={{
               position: 'relative',
@@ -1450,7 +1518,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                 borderRadius: 0.5,
               }}
             >
-              {t('character.expertise')}
+              {t('character.expertise')}{isZh ? '（选填）' : ' (optional)'}
             </Typography>
             <InlineTagEditor
               value={expertise}
@@ -1459,72 +1527,38 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
               addLabel={i18n.language.startsWith('zh') ? '添加专业领域' : 'Add expertise'}
             />
           </Box>
-          <TextField label={t('character.speakingStyle')} placeholder={t('character.speakingStylePlaceholder')} value={speakingStyle} onChange={(e) => setSpeakingStyle(e.target.value)} multiline rows={2} fullWidth />
-          <TextField label={t('character.background')} placeholder={t('character.backgroundPlaceholder')} value={background} onChange={(e) => setBackground(e.target.value)} multiline rows={3} fullWidth />
         </CardContent>
       </Card>
 
       <Card variant="outlined" sx={buildEditorCardSx()}>
         <CardContent sx={{ display: 'grid', gap: 1.25 }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, flexWrap: 'wrap' }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-              <Typography variant="body2" sx={{ fontWeight: 600 }}>{i18n.language.startsWith('zh') ? '视觉形象' : 'Visual identity'}</Typography>
-            </Box>
-            <Button size="small" onClick={() => setVisualIdentityExpanded((prev) => !prev)} endIcon={visualIdentityExpanded ? <ExpandLessIcon /> : <ExpandMoreIcon />}>
-              {visualIdentityExpanded ? (i18n.language.startsWith('zh') ? '收起' : 'Collapse') : (i18n.language.startsWith('zh') ? '展开' : 'Expand')}
-            </Button>
-          </Box>
+          {identityHeader('visual')}
           <Collapse in={visualIdentityExpanded}>
             <Box sx={{ display: 'grid', gap: 1.25, pt: 0.5 }}>
-              <TextField
-                size="small"
-                label={i18n.language.startsWith('zh') ? '普通聊天 Live2D 模型' : 'Live2D model for chat'}
-                value={visualIdentity.live2dModelUrl || ''}
-                onChange={(event) => setVisualIdentity((prev) => ({ ...prev, live2dModelUrl: event.target.value }))}
-                error={invalidLive2DModelUrl}
-                helperText={i18n.language.startsWith('zh')
-                  ? '填写已部署的 .model3.json 入口。支持站内路径和 HTTPS 地址，留空使用头像。'
-                  : 'Use a deployed .model3.json entry with a site path or HTTPS URL. Leave empty to use the avatar.'}
-                fullWidth
-              />
+              {SHOW_LIVE2D_MODEL_FIELD && (
+                <TextField
+                  size="small"
+                  label={i18n.language.startsWith('zh') ? '普通聊天 Live2D 模型' : 'Live2D model for chat'}
+                  value={visualIdentity.live2dModelUrl || ''}
+                  onChange={(event) => setVisualIdentity((prev) => ({ ...prev, live2dModelUrl: event.target.value }))}
+                  error={invalidLive2DModelUrl}
+                  helperText={i18n.language.startsWith('zh')
+                    ? '填写已部署的 .model3.json 入口。支持站内路径和 HTTPS 地址，留空使用头像。'
+                    : 'Use a deployed .model3.json entry with a site path or HTTPS URL. Leave empty to use the avatar.'}
+                  fullWidth
+                />
+              )}
               <TextField
                 size="small"
                 label={i18n.language.startsWith('zh') ? '形象描述' : 'Visual description'}
-                placeholder={visualIdentityExamples.description[0]}
+                placeholder={visualIdentityExamples.description}
                 value={visualIdentity.description || ''}
                 onChange={(e) => setVisualIdentity((prev) => ({ ...prev, description: e.target.value }))}
                 multiline
-                rows={3}
+                minRows={3}
+                maxRows={8}
                 fullWidth
               />
-              <Box sx={{ display: 'flex', justifyContent: 'flex-start' }}>
-                <Button size="small" variant="outlined" startIcon={<AutoAwesomeIcon />} onClick={() => void handleGenerateVisualDescription()} disabled={generatingVisualDescription} sx={{ minWidth: 0, width: 'fit-content' }}>
-                  {generatingVisualDescription ? (i18n.language.startsWith('zh') ? '生成中' : 'Generating') : (i18n.language.startsWith('zh') ? '生成描述' : 'Generate description')}
-                </Button>
-              </Box>
-              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(3, minmax(0, 1fr))' }, gap: 1 }}>
-                <TextField
-                  size="small"
-                  label={i18n.language.startsWith('zh') ? '风格提示' : 'Style hint'}
-                  placeholder={pickRandomExample(visualIdentityExamples.styleHint)}
-                  value={visualIdentity.styleHint || ''}
-                  onChange={(e) => setVisualIdentity((prev) => ({ ...prev, styleHint: e.target.value }))}
-                />
-                <TextField
-                  size="small"
-                  label={i18n.language.startsWith('zh') ? '避免内容' : 'Negative prompt'}
-                  placeholder={pickRandomExample(visualIdentityExamples.negativePrompt)}
-                  value={visualIdentity.negativePrompt || ''}
-                  onChange={(e) => setVisualIdentity((prev) => ({ ...prev, negativePrompt: e.target.value }))}
-                />
-                <TextField
-                  size="small"
-                  label="Seed"
-                  placeholder={pickRandomExample(visualIdentityExamples.seed)}
-                  value={visualIdentity.seed ?? ''}
-                  onChange={(e) => setVisualIdentity((prev) => ({ ...prev, seed: e.target.value || null }))}
-                />
-              </Box>
               {visualImageTaskStatus === 'queued' || visualImageTaskStatus === 'running' ? (
                 <Alert severity="info">{i18n.language.startsWith('zh') ? '正在生成形象图...' : 'Generating visual identity image...'}</Alert>
               ) : null}
@@ -1532,53 +1566,59 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
               {visualImageTaskError ? <Alert severity="error">{visualImageTaskError}</Alert> : null}
 
               <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, flexWrap: 'wrap' }}>
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', minWidth: 0 }}>
-                  <input
-                    ref={visualAssetInputRef}
-                    type="file"
-                    accept="image/*"
-                    hidden
-                    onChange={(event) => void handleVisualAssetUpload(event.target.files?.[0] || null)}
-                  />
-                  <Button size="small" variant="outlined" startIcon={<ImageIcon />} onClick={handleGenerateVisualImage}>
-                    {visualImageTaskId ? (i18n.language.startsWith('zh') ? '取消生成' : 'Cancel') : (i18n.language.startsWith('zh') ? '生成形象图' : 'Generate')}
-                  </Button>
-                  <Button size="small" variant="outlined" startIcon={<UploadIcon />} onClick={() => visualAssetInputRef.current?.click()}>
-                    {i18n.language.startsWith('zh') ? '上传' : 'Upload'}
-                  </Button>
-                </Box>
-                <Tooltip title={i18n.language.startsWith('zh') ? '聊天图片需要角色出镜时优先使用参考图；只有当前图片模型在模型库启用并支持参考图功能时才会生效' : 'Prefer reference images when the character appears in chat images. This only works when the selected image model has reference-image capability enabled and supported.'}>
-                  <FormControlLabel
-                    control={<Switch checked={Boolean(visualIdentity.defaults?.useReferenceImages)} onChange={(e) => setVisualIdentity((prev) => ({ ...prev, defaults: { ...(prev.defaults || {}), useReferenceImages: e.target.checked } }))} />}
-                    label={i18n.language.startsWith('zh') ? '出镜' : 'Reference'}
-                    sx={{ mr: 0, flexShrink: 0 }}
-                  />
-                </Tooltip>
+                <input
+                  ref={visualAssetInputRef}
+                  type="file"
+                  accept="image/*"
+                  hidden
+                  onChange={(event) => void handleVisualAssetUpload(event.target.files?.[0] || null)}
+                />
+                <VisualAssetActions
+                  advancedOpen={visualAdvanced}
+                  onToggleAdvanced={() => setVisualAdvanced((prev) => !prev)}
+                  busy={generating || imageBusy || isSaving}
+                  canCancel={Boolean(visualImageTaskId)}
+                  onCancel={() => visualImageTaskId && avatarGenerationQueue.cancel(visualImageTaskId)}
+                  onUpload={() => visualAssetInputRef.current?.click()}
+                  primaryUrl={primaryVisual?.url}
+                  useReferences={Boolean(visualIdentity.defaults?.useReferenceImages)}
+                  onToggle={() => setVisualIdentity((prev) => ({
+                    ...prev,
+                    defaults: { ...prev.defaults, useReferenceImages: !prev.defaults?.useReferenceImages },
+                  }))}
+                  disabledReason={variationDisabledReason}
+                  onGenerate={(direction, label) => void handleGenerateVisualImage(undefined, direction, label)}
+                />
               </Box>
 
-              {visualAssets.length ? (
-                <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', sm: 'repeat(3, minmax(0, 1fr))' }, gap: 1 }}>
-                  {visualAssets.map((asset) => (
-                    <Card key={asset.id} variant="outlined" sx={{ overflow: 'hidden', borderColor: asset.isPrimary ? 'primary.main' : 'divider' }}>
-                      <Box component="img" src={asset.url} alt={asset.label || 'visual reference'} sx={{ width: '100%', aspectRatio: '1 / 1', objectFit: 'cover', display: 'block', bgcolor: 'action.hover' }} />
-                      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', px: 0.75, py: 0.5, gap: 0.5 }}>
-                        <Typography variant="caption" noWrap title={asset.label || asset.source || ''}>{asset.label || (asset.source === 'generated' ? (i18n.language.startsWith('zh') ? '生成图' : 'Generated') : (i18n.language.startsWith('zh') ? '参考图' : 'Reference'))}</Typography>
-                        <Box sx={{ display: 'flex', gap: 0.25 }}>
-                          <Tooltip title={asset.isPrimary ? (i18n.language.startsWith('zh') ? '主参考图' : 'Primary') : (i18n.language.startsWith('zh') ? '设为主图' : 'Set primary')}>
-                            <IconButton size="small" onClick={() => void handleSetPrimaryVisualAsset(asset.id)}>
-                              {asset.isPrimary ? <StarIcon fontSize="inherit" color="primary" /> : <StarBorderIcon fontSize="inherit" />}
-                            </IconButton>
-                          </Tooltip>
-                          <Tooltip title={i18n.language.startsWith('zh') ? '删除' : 'Delete'}>
-                            <IconButton size="small" color="error" onClick={() => void handleDeleteVisualAsset(asset.id)}>
-                              <DeleteIcon fontSize="inherit" />
-                            </IconButton>
-                          </Tooltip>
-                        </Box>
-                      </Box>
-                    </Card>
-                  ))}
+              <Collapse in={visualAdvanced} unmountOnExit>
+                <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(3, minmax(0, 1fr))' }, gap: 1, pt: 1 }}>
+                  <TextField
+                    size="small"
+                    label={i18n.language.startsWith('zh') ? '风格提示' : 'Style hint'}
+                    placeholder={pickRandomExample(visualIdentityExamples.styleHint)}
+                    value={visualIdentity.styleHint || ''}
+                    onChange={(e) => setVisualIdentity((prev) => ({ ...prev, styleHint: e.target.value }))}
+                  />
+                  <TextField
+                    size="small"
+                    label={i18n.language.startsWith('zh') ? '避免内容' : 'Negative prompt'}
+                    placeholder={pickRandomExample(visualIdentityExamples.negativePrompt)}
+                    value={visualIdentity.negativePrompt || ''}
+                    onChange={(e) => setVisualIdentity((prev) => ({ ...prev, negativePrompt: e.target.value }))}
+                  />
+                  <TextField
+                    size="small"
+                    label="Seed"
+                    placeholder={pickRandomExample(visualIdentityExamples.seed)}
+                    value={visualIdentity.seed ?? ''}
+                    onChange={(e) => setVisualIdentity((prev) => ({ ...prev, seed: e.target.value || null }))}
+                  />
                 </Box>
+              </Collapse>
+              {visualAssets.length ? (
+                <VisualAssetGallery assets={visualAssets} busy={imageBusy}
+                  onPrimary={handleSetPrimaryVisualAsset} onDelete={handleDeleteVisualAsset} />
               ) : null}
             </Box>
           </Collapse>
@@ -1587,69 +1627,97 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
 
       <Card variant="outlined" sx={buildEditorCardSx()}>
         <CardContent sx={{ display: 'grid', gap: 1.25 }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, flexWrap: 'wrap' }}>
-            <Box>
-              <Typography variant="body2" sx={{ fontWeight: 600 }}>{i18n.language.startsWith('zh') ? '语音形象' : 'Voice identity'}</Typography>
-            </Box>
-            <Button size="small" onClick={() => setVoiceIdentityExpanded((prev) => !prev)} endIcon={voiceIdentityExpanded ? <ExpandLessIcon /> : <ExpandMoreIcon />}>
-              {voiceIdentityExpanded ? (i18n.language.startsWith('zh') ? '收起' : 'Collapse') : (i18n.language.startsWith('zh') ? '展开' : 'Expand')}
-            </Button>
-          </Box>
+          {identityHeader('voice')}
           <Collapse in={voiceIdentityExpanded}>
-          <Box sx={{ display: 'grid', gap: 1.25, pt: 0.5 }}>
-          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', sm: 'repeat(4, minmax(0, 1fr))' }, gap: 0.75 }}>
-            <TextField select size="small" label={i18n.language.startsWith('zh') ? '性别' : 'Gender'} value={voiceConfig.voiceProfile?.gender || 'unknown'} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, voiceProfile: { ...(prev.voiceProfile || {}), gender: e.target.value as 'female' | 'male' | 'neutral' | 'unknown' } }))} sx={{ minWidth: 0 }}>
-              <MenuItem value="unknown">{i18n.language.startsWith('zh') ? '未指定' : 'Unspecified'}</MenuItem>
-              <MenuItem value="female">{i18n.language.startsWith('zh') ? '女声' : 'Female'}</MenuItem>
-              <MenuItem value="male">{i18n.language.startsWith('zh') ? '男声' : 'Male'}</MenuItem>
-              <MenuItem value="neutral">{i18n.language.startsWith('zh') ? '中性' : 'Neutral'}</MenuItem>
-            </TextField>
-            <TextField select size="small" label={i18n.language.startsWith('zh') ? '年龄' : 'Age'} value={voiceConfig.voiceProfile?.age || 'unknown'} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, voiceProfile: { ...(prev.voiceProfile || {}), age: e.target.value } }))} sx={{ minWidth: 0 }}>
-              {['unknown', 'child', 'young', 'adult', 'senior'].map((value) => <MenuItem key={value} value={value}>{i18n.language.startsWith('zh') ? ({ unknown: '未指定', child: '儿童', young: '年轻', adult: '成年', senior: '年长' } as Record<string, string>)[value] : value}</MenuItem>)}
-            </TextField>
-            <TextField select size="small" label={i18n.language.startsWith('zh') ? '能量' : 'Energy'} value={voiceConfig.voiceProfile?.energy || 'medium'} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, voiceProfile: { ...(prev.voiceProfile || {}), energy: e.target.value } }))} sx={{ minWidth: 0 }}>
-              <MenuItem value="low">{i18n.language.startsWith('zh') ? '低沉克制' : 'Low / calm'}</MenuItem>
-              <MenuItem value="medium">{i18n.language.startsWith('zh') ? '自然适中' : 'Medium / natural'}</MenuItem>
-              <MenuItem value="high">{i18n.language.startsWith('zh') ? '明亮有活力' : 'High / lively'}</MenuItem>
-            </TextField>
-            <TextField size="small" label={i18n.language.startsWith('zh') ? '语言' : 'Language'} value={voiceConfig.voiceProfile?.language || ''} placeholder="zh-CN" onChange={(e) => setVoiceConfig((prev) => ({ ...prev, voiceProfile: { ...(prev.voiceProfile || {}), language: e.target.value } }))} sx={{ minWidth: 0 }} />
-          </Box>
-          <TextField size="small" label={i18n.language.startsWith('zh') ? '音色特征' : 'Voice traits'} placeholder={i18n.language.startsWith('zh') ? '温柔、清冷、磁性，用逗号分隔' : 'warm, clear, husky, comma separated'} value={(voiceConfig.voiceProfile?.traits || []).join(i18n.language.startsWith('zh') ? '、' : ', ')} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, voiceProfile: { ...(prev.voiceProfile || {}), traits: e.target.value.split(/[,，、]/).map((item) => item.trim()).filter(Boolean).slice(0, 6) } }))} />
-          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'minmax(0, 1fr) auto' }, gap: 0.75, alignItems: 'start' }}>
-            <Autocomplete
-              freeSolo
-              options={speechVoices}
-              value={speechVoices.find((voice) => voice.id === voiceConfig.voiceName) || (voiceConfig.voiceName ? { id: voiceConfig.voiceName, name: voiceConfig.role || voiceConfig.voiceName } : null)}
-              getOptionLabel={(option) => typeof option === 'string' ? option : `${option.name}（${option.id}）`}
-              isOptionEqualToValue={(option, value) => option.id === (typeof value === 'string' ? value : value.id)}
-              onChange={(_event, value) => setVoiceConfig((prev) => ({ ...prev, voiceName: typeof value === 'string' ? value : value?.id || '', role: typeof value === 'string' ? prev.role : value?.name || '', voiceSource: typeof value === 'string' ? 'manual' : 'auto' }))}
-              onInputChange={(_event, value, reason) => { if (reason === 'input') setVoiceConfig((prev) => ({ ...prev, voiceName: value, voiceSource: 'manual' })); }}
-              loading={speechVoicesLoading}
-              disabled={!selectedTtsProfile}
-              renderInput={(params) => <TextField {...params} size="small" label={i18n.language.startsWith('zh') ? '发音人（可搜索或手动输入）' : 'Voice (search or enter ID)'} helperText={!selectedTtsProfile ? (i18n.language.startsWith('zh') ? '请先在 AI模型 中选择语音（TTS）模型' : 'Select a TTS model in AI Models first') : speechVoicesLoading ? (i18n.language.startsWith('zh') ? '正在读取当前平台音色…' : 'Loading voices…') : undefined} />}
-            />
-            <Button variant="outlined" sx={{ minWidth: 0, whiteSpace: 'nowrap', justifySelf: 'start' }} startIcon={assigningVoice ? <CircularProgress size={16} /> : <AutoAwesomeIcon />} onClick={() => void handleAutoAssignVoice()} disabled={!selectedTtsProfile || assigningVoice}>
-              {i18n.language.startsWith('zh') ? '自动匹配音色' : 'Match voice'}
-            </Button>
-          </Box>
-          <TextField size="small" label={i18n.language.startsWith('zh') ? '风格' : 'Style'} placeholder={i18n.language.startsWith('zh') ? '如 cheerful / sad' : 'e.g. cheerful / sad'} value={voiceConfig.style || ''} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, style: e.target.value }))} />
-          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'minmax(220px, 0.65fr) minmax(0, 1.35fr)' }, gap: 0.75, alignItems: 'start' }}>
-            <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 0.75 }}>
-              <TextField size="small" label={i18n.language.startsWith('zh') ? '语速' : 'Rate'} placeholder="+0%" value={voiceConfig.rate || ''} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, rate: e.target.value }))} />
-              <TextField size="small" label={i18n.language.startsWith('zh') ? '音调' : 'Pitch'} placeholder="0" helperText={i18n.language.startsWith('zh') ? '默认 0，常用 -2～+2' : 'Default 0, usually -2 to +2'} value={voiceConfig.pitch || ''} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, pitch: e.target.value }))} />
+            <Box sx={{ display: 'grid', gap: 1.25, pt: 0.5 }}>
+              <TextField size="small" label={isZh ? '音色特征' : 'Voice traits'}
+                placeholder={isZh ? '如：清亮、微哑、带气声' : 'e.g. clear, husky, breathy'}
+                value={editingTraits ?? (voiceConfig.voiceProfile?.traits || []).join(isZh ? '、' : ', ')}
+                onBlur={() => setEditingTraits(null)}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setEditingTraits(value);
+                  const traits = value.split(/[,，、]/).map((item) => item.trim()).filter(Boolean).slice(0, 6);
+                  setVoiceConfig((prev) => ({ ...prev, voiceProfile: { ...prev.voiceProfile, traits } }));
+                }}
+              />
+              <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', gap: 0.75, alignItems: 'start' }}>
+                <Autocomplete
+                  freeSolo
+                  options={speechVoices}
+                  value={speechVoices.find((voice) => voice.id === voiceConfig.voiceName) || (voiceConfig.voiceName ? { id: voiceConfig.voiceName, name: voiceConfig.role || voiceConfig.voiceName } : null)}
+                  getOptionLabel={(option) => typeof option === 'string' ? option : `${option.name}（${option.id}）`}
+                  isOptionEqualToValue={(option, value) => option.id === (typeof value === 'string' ? value : value.id)}
+                  onChange={(_event, value) => setVoiceConfig((prev) => ({ ...prev, voiceName: typeof value === 'string' ? value : value?.id || '', role: typeof value === 'string' ? prev.role : value?.name || '', voiceSource: typeof value === 'string' ? 'manual' : 'auto' }))}
+                  onInputChange={(_event, value, reason) => { if (reason === 'input') setVoiceConfig((prev) => ({ ...prev, voiceName: value, voiceSource: 'manual' })); }}
+                  loading={speechVoicesLoading}
+                  disabled={!selectedTtsProfile}
+                  renderInput={(params) => <TextField {...params} size="small" label={isZh ? '发音人' : 'Voice'} placeholder={isZh ? '搜索或手动输入' : 'Search or enter ID'} helperText={!selectedTtsProfile ? (i18n.language.startsWith('zh') ? '请先在 AI模型 中选择语音（TTS）模型' : 'Select a TTS model in AI Models first') : speechVoicesLoading ? (i18n.language.startsWith('zh') ? '正在读取当前平台音色…' : 'Loading voices…') : undefined} />}
+                />
+                <Button size="small" aria-expanded={voiceAdvanced} onClick={() => setVoiceAdvanced((prev) => !prev)}
+                  endIcon={voiceAdvanced ? <ExpandLessIcon /> : <ExpandMoreIcon />} sx={{ minHeight: 40 }}>
+                  {isZh ? '高级' : 'Advanced'}
+                </Button>
+              </Box>
+              <Collapse in={voiceAdvanced}>
+                <Box sx={{ display: 'grid', gap: 1.25, pt: 1 }}>
+                  <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', sm: 'repeat(4, minmax(0, 1fr))' }, gap: 0.75 }}>
+                    <TextField select size="small" label={i18n.language.startsWith('zh') ? '性别' : 'Gender'} value={voiceConfig.voiceProfile?.gender || 'unknown'} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, voiceProfile: { ...(prev.voiceProfile || {}), gender: e.target.value as 'female' | 'male' | 'neutral' | 'unknown' } }))} sx={{ minWidth: 0 }}>
+                      <MenuItem value="unknown">{i18n.language.startsWith('zh') ? '未指定' : 'Unspecified'}</MenuItem>
+                      <MenuItem value="female">{i18n.language.startsWith('zh') ? '女声' : 'Female'}</MenuItem>
+                      <MenuItem value="male">{i18n.language.startsWith('zh') ? '男声' : 'Male'}</MenuItem>
+                      <MenuItem value="neutral">{i18n.language.startsWith('zh') ? '中性' : 'Neutral'}</MenuItem>
+                    </TextField>
+                    <TextField select size="small" label={i18n.language.startsWith('zh') ? '年龄' : 'Age'} value={voiceConfig.voiceProfile?.age || 'unknown'} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, voiceProfile: { ...(prev.voiceProfile || {}), age: e.target.value } }))} sx={{ minWidth: 0 }}>
+                      {['unknown', 'child', 'young', 'adult', 'senior'].map((value) => <MenuItem key={value} value={value}>{i18n.language.startsWith('zh') ? ({ unknown: '未指定', child: '儿童', young: '年轻', adult: '成年', senior: '年长' } as Record<string, string>)[value] : value}</MenuItem>)}
+                    </TextField>
+                    <TextField select size="small" label={i18n.language.startsWith('zh') ? '能量' : 'Energy'} value={voiceConfig.voiceProfile?.energy || ''} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, voiceProfile: { ...(prev.voiceProfile || {}), energy: e.target.value } }))} sx={{ minWidth: 0 }}>
+                      <MenuItem value="">{isZh ? '未指定' : 'Unspecified'}</MenuItem>
+                      <MenuItem value="low">{i18n.language.startsWith('zh') ? '低沉克制' : 'Low / calm'}</MenuItem>
+                      <MenuItem value="medium">{i18n.language.startsWith('zh') ? '自然适中' : 'Medium / natural'}</MenuItem>
+                      <MenuItem value="high">{i18n.language.startsWith('zh') ? '明亮有活力' : 'High / lively'}</MenuItem>
+                    </TextField>
+                    <TextField size="small" label={i18n.language.startsWith('zh') ? '语言' : 'Language'} value={voiceConfig.voiceProfile?.language || ''} placeholder="zh-CN" onChange={(e) => setVoiceConfig((prev) => ({ ...prev, voiceProfile: { ...(prev.voiceProfile || {}), language: e.target.value } }))} sx={{ minWidth: 0 }} />
+                  </Box>
+                  <Button size="small" variant="outlined" sx={{ justifySelf: 'start' }}
+                    startIcon={assigningVoice ? <CircularProgress size={14} /> : <AutoAwesomeIcon fontSize="small" />}
+                    onClick={() => void handleAutoAssignVoice()} disabled={!canMatchVoice}>
+                    {isZh ? '自动匹配发音人' : 'Match voice'}
+                  </Button>
+                  <FormControlLabel sx={{ m: 0 }} label={isZh ? '将音色特征用作语音指令' : 'Use voice traits as speech instructions'}
+                    control={<Switch size="small" checked={Boolean(voiceConfig.useVoiceTraitsAsInstructions)}
+                      onChange={(_, checked) => setVoiceConfig((prev) => ({ ...prev, useVoiceTraitsAsInstructions: checked }))} />} />
+                  <TextField size="small" label={i18n.language.startsWith('zh') ? '风格' : 'Style'} placeholder={i18n.language.startsWith('zh') ? '如 cheerful / sad' : 'e.g. cheerful / sad'} value={voiceConfig.style || ''} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, style: e.target.value }))} />
+                    <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 0.75 }}>
+                      <TextField size="small" label={i18n.language.startsWith('zh') ? '语速' : 'Rate'} placeholder="+0%" value={voiceConfig.rate || ''} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, rate: e.target.value }))} />
+                      <TextField size="small" label={i18n.language.startsWith('zh') ? '音调' : 'Pitch'} placeholder="0" helperText={i18n.language.startsWith('zh') ? '默认 0，常用 -2～+2' : 'Default 0, usually -2 to +2'} value={voiceConfig.pitch || ''} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, pitch: e.target.value }))} />
+                    </Box>
+                  {!voiceConfig.useVoiceTraitsAsInstructions && (
+                    <TextField size="small" label={i18n.language.startsWith('zh') ? '自定义语音指令' : 'Custom instructions'} placeholder={i18n.language.startsWith('zh') ? '如：轻声说话，句尾稍作停顿' : 'e.g. natural and warm, avoid announcer voice'} helperText={i18n.language.startsWith('zh') ? '传给支持语音指令的 TTS，不支持的平台会忽略' : 'Used by TTS providers that support instructions'} value={voiceConfig.instructions || ''} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, instructions: e.target.value }))} />
+                  )}
+                </Box>
+              </Collapse>
+              {voiceAssignmentError ? <Typography variant="caption" color="warning.main">{voiceAssignmentError}</Typography> : null}
             </Box>
-            <TextField size="small" label={i18n.language.startsWith('zh') ? '语音指令' : 'Voice instructions'} placeholder={i18n.language.startsWith('zh') ? '如：自然、亲切，避免播音腔' : 'e.g. natural and warm, avoid announcer voice'} helperText={i18n.language.startsWith('zh') ? '传给支持语音指令的 TTS，不支持的平台会忽略' : 'Used by TTS providers that support instructions'} value={voiceConfig.instructions || ''} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, instructions: e.target.value }))} />
-          </Box>
-          {voiceAssignmentError ? <Typography variant="caption" color="warning.main">{voiceAssignmentError}</Typography> : null}
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
-            <Button size="small" variant="outlined" startIcon={generatingVoiceProfile ? <CircularProgress size={14} /> : <AutoAwesomeIcon fontSize="small" />} onClick={() => void handleGenerateVoiceProfile()} disabled={generatingVoiceProfile}>
-              {generatingVoiceProfile ? (i18n.language.startsWith('zh') ? '生成中' : 'Generating') : (i18n.language.startsWith('zh') ? '生成描述' : 'Generate description')}
-            </Button>
-          </Box>
-          </Box>
           </Collapse>
         </CardContent>
       </Card>
+
+      <Box sx={{ width: '100%' }}>
+        <Card variant="outlined" sx={{ ...buildEditorCardSx(), cursor: 'pointer' }} onClick={openBubblePicker}>
+          <CardContent sx={{ p: 1.5, display: 'grid', gap: 1.2, '&:last-child': { pb: 1.5 } }}>
+            <Typography variant="body2" sx={{ fontWeight: 700 }}>{i18n.language.startsWith('zh') ? '气泡样式' : 'Bubble style'}</Typography>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25 }}>
+              {renderAvatarPreview(avatar, isImageAvatar, 28)}
+              <Box sx={{ px: 1.5, py: 0.875, border: selectedBubblePreview.border, borderRadius: selectedBubblePreview.borderRadius, boxShadow: selectedBubblePreview.boxShadow, color: selectedBubblePreview.color, background: selectedBubblePreview.background, flex: 1, minWidth: 0 }}>
+                <Typography variant="caption" sx={{ display: 'block', fontWeight: 600, opacity: 0.9 }}>{selectedBubbleStyle.name}</Typography>
+                <Typography variant="body2" noWrap>{bubblePreviewText}</Typography>
+              </Box>
+              <IconButton size="small"><EditIcon fontSize="small" /></IconButton>
+            </Box>
+          </CardContent>
+        </Card>
+      </Box>
 
       {showSpeechStyle ? (
         <Card variant="outlined" sx={buildEditorCardSx()}>
@@ -1683,12 +1751,8 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       <Stack spacing={1.5}>
         <Card variant="outlined" sx={buildEditorCardSx()}>
           <CardContent sx={{ display: 'grid', gap: 1.25 }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
-              <Typography variant="body2" sx={{ fontWeight: 600 }}>{i18n.language.startsWith('zh') ? 'AI模型' : 'AI Models'}</Typography>
-              <Button size="small" onClick={() => setModelConfigExpanded((prev) => !prev)} endIcon={modelConfigExpanded ? <ExpandLessIcon /> : <ExpandMoreIcon />}>
-                {modelConfigExpanded ? (i18n.language.startsWith('zh') ? '收起' : 'Collapse') : (i18n.language.startsWith('zh') ? '展开' : 'Expand')}
-              </Button>
-            </Box>
+            <CollapsibleCardHeader title={isZh ? 'AI模型' : 'AI Models'} open={modelConfigExpanded}
+              onToggle={() => setModelConfigExpanded((prev) => !prev)} />
             <Collapse in={modelConfigExpanded}>
               <Box sx={{ display: 'grid', gap: 1, pt: 0.5 }}>
                 {MODEL_TYPE_ORDER.map((type) => (
@@ -1769,12 +1833,16 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         </Card>
         <Card variant="outlined" sx={buildEditorCardSx()}>
           <CardContent sx={{ display: 'grid', gap: 0.5, '&:last-child': { pb: 2 } }}>
-            <Typography variant="body2" sx={{ fontWeight: 700, mb: 0.25 }}>
-              {i18n.language.startsWith('zh') ? '交互权限' : 'Interaction permissions'}
-            </Typography>
-            <FormControlLabel control={<Switch checked={intervention.allowSpeakAs} onChange={(e) => setIntervention((prev) => ({ ...prev, allowSpeakAs: e.target.checked }))} />} label={i18n.language.startsWith('zh') ? '允许用户以该角色身份发言' : 'Allow speak as'} />
-            <FormControlLabel control={<Switch checked={intervention.allowDirectorPrompt} onChange={(e) => setIntervention((prev) => ({ ...prev, allowDirectorPrompt: e.target.checked }))} />} label={i18n.language.startsWith('zh') ? '允许导演强制干预' : 'Allow director prompts'} />
-            <FormControlLabel control={<Switch checked={intervention.allowPrivateThread} onChange={(e) => setIntervention((prev) => ({ ...prev, allowPrivateThread: e.target.checked }))} />} label={i18n.language.startsWith('zh') ? '允许参与角色私聊' : 'Allow character private chat'} />
+            <CollapsibleParamGroup
+              title={isZh ? '交互权限' : 'Interaction permissions'}
+              open={permissionsExpanded}
+              onToggle={() => setPermissionsExpanded((prev) => !prev)}
+              contentSx={{ display: 'grid', gap: 0.5, pl: 0, ml: 0, borderLeft: 'none' }}
+            >
+              <FormControlLabel control={<Switch checked={intervention.allowSpeakAs} onChange={(e) => setIntervention((prev) => ({ ...prev, allowSpeakAs: e.target.checked }))} />} label={i18n.language.startsWith('zh') ? '允许用户以该角色身份发言' : 'Allow speak as'} />
+              <FormControlLabel control={<Switch checked={intervention.allowDirectorPrompt} onChange={(e) => setIntervention((prev) => ({ ...prev, allowDirectorPrompt: e.target.checked }))} />} label={i18n.language.startsWith('zh') ? '允许导演强制干预' : 'Allow director prompts'} />
+              <FormControlLabel control={<Switch checked={intervention.allowPrivateThread} onChange={(e) => setIntervention((prev) => ({ ...prev, allowPrivateThread: e.target.checked }))} />} label={i18n.language.startsWith('zh') ? '允许参与角色私聊' : 'Allow character private chat'} />
+            </CollapsibleParamGroup>
           </CardContent>
         </Card>
       </Stack>
@@ -1850,7 +1918,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     setGenerating(true);
     setGenerateError(null);
     try {
-      const generated = await generateCharacterProfile(selectedProfile, name.trim(), i18n.language.startsWith('zh') ? 'zh' : 'en');
+      const generated = await generateCharacterProfileDraft(selectedProfile, name.trim(), i18n.language.startsWith('zh') ? 'zh' : 'en');
       const nextBubbleStyleId = createCharacterBubbleStyleId();
       const nextBubbleStyle = { ...generated.bubbleStyle, id: nextBubbleStyleId };
       return nextBubbleStyle;
@@ -1876,7 +1944,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const avatarGenerateDisabledReason = i18n.language.startsWith('zh') ? '要先设置角色' : 'Set the character first';
 
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.75, position: 'relative', pb: 10 }}>
+    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.75, position: 'relative', flex: '1 0 auto', pb: configTab === AUTO_TAB ? 0 : 10 }}>
       <Box
         sx={buildFloatingTabContainerSx()}
       >
@@ -1884,6 +1952,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
           value={configTab}
           scrollContentToTopOnChange
           onChange={(nextTab) => {
+            if (generating || isSaving) return;
             setTabTransitionDirection(resolveTabTransitionDirection(availableTabs.map((item) => item.value), configTab, nextTab));
             setConfigTab(nextTab);
           }}
@@ -1891,7 +1960,71 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         />
       </Box>
 
-      <AnimatedTabContent value={configTab} direction={tabTransitionDirection}>
+      <AnimatedTabContent
+        value={configTab}
+        direction={tabTransitionDirection}
+        sx={configTab === AUTO_TAB ? {
+          flex: '1 0 auto', display: 'grid',
+          '& > div, & > div > div': { display: 'grid' },
+        } : undefined}
+      >
+        {configTab === AUTO_TAB && (
+          <Card variant="outlined" sx={{ ...buildEditorCardSx(), display: 'flex', minWidth: 0 }}>
+            <CardContent sx={{ display: 'flex', flexDirection: 'column', flex: 1, gap: 1.5, minWidth: 0 }}>
+              <Typography component="label" htmlFor={modelLabelPrefix + '-request'} variant="h6" sx={{ fontWeight: 700 }}>
+                {isZh ? '你想创建一个怎样的角色？' : 'Who would you like to create?'}
+              </Typography>
+              <TextField
+                id={modelLabelPrefix + '-request'}
+                placeholder={isZh ? '输入名字，或描述性格、经历和你们的关系。' : 'Enter a name or describe their personality, background or relationship to you.'}
+                multiline fullWidth disabled={generating} value={description}
+                sx={{ flex: '1 0 auto', '& .MuiInputBase-root': { flex: '1 0 auto', alignItems: 'stretch' } }}
+                slotProps={{ input: { inputComponent: 'textarea' }, htmlInput: { rows: 5 } }}
+                onChange={(event) => { setDescription(event.target.value); setAutoError(null); }}
+              />
+              <Stack direction="row" sx={{ alignItems: 'center', minWidth: 0, gap: 1 }}>
+                <CharacterExampleRow examples={examples} isZh={isZh} disabled={generating}
+                  onChoose={(idea) => {
+                    const prefix = lastExample.current && description.endsWith(lastExample.current)
+                      ? description.slice(0, -lastExample.current.length) : description.trimEnd();
+                    setDescription(prefix ? prefix.trimEnd() + '\n' + idea : idea);
+                    lastExample.current = idea;
+                    setAutoError(null);
+                  }}
+                />
+                <Button size="small" sx={{ py: 0, minWidth: 0, flexShrink: 0, whiteSpace: 'nowrap' }} disabled={generating} onClick={() => setExamples(pickCharacterExamples(examples))}>
+                  {isZh ? '换一批' : 'Shuffle'}
+                </Button>
+              </Stack>
+              <Box>
+                <Stack direction="row" sx={{ flexWrap: 'wrap', columnGap: 2 }}>
+                  <FormControlLabel disabled={!canGenerateImage || generating} label={isZh ? '生成头像' : 'Generate avatar'}
+                    control={<Checkbox checked={canGenerateImage && generateAvatar} onChange={(_, checked) => setGenerateAvatar(checked)} />} />
+                  <FormControlLabel disabled={!canGenerateImage || generating} label={isZh ? '生成形象图' : 'Generate portrait'}
+                    control={<Checkbox checked={canGenerateImage && generateImage} onChange={(_, checked) => setGenerateImage(checked)} />} />
+                  <FormControlLabel disabled={!canConfigureVoice || generating} label={isZh ? '配置语音' : 'Configure voice'}
+                    control={<Checkbox checked={canConfigureVoice && configureVoice} onChange={(_, checked) => setConfigureVoice(checked)} />} />
+                </Stack>
+                {(!canConfigureVoice || !canGenerateImage) && (
+                  <Typography variant="caption" color="text.secondary">
+                    {isZh ? '在 AI 模型设置中配置对应的语音合成或文生图模型，即可启用灰色选项。' : 'Configure the corresponding TTS or text-to-image model in AI settings to enable unavailable options.'}
+                  </Typography>
+                )}
+              </Box>
+              {autoError && <Alert severity="error">{autoError}</Alert>}
+              {imageBusy && <Alert severity="info">{isZh ? '形象图正在生成，可在设定中查看或取消。' : 'Portrait in progress. View or cancel in Config.'}</Alert>}
+              {!isAIProfileUsable(selectedTextProfile) && (
+                <Button color="error" size="small" sx={{ alignSelf: 'center' }}
+                  onClick={() => navigate(buildSettingsPath({ tab: 'models', card: 'models' }))}>
+                  {isZh ? '文字 AI 模型未配置，点击去配置' : 'No text AI model configured. Open model settings'}
+                </Button>
+              )}
+              <Button variant="contained" size="large" onClick={() => void handleGenerate()} aria-label={generateAriaLabel}
+                startIcon={generating ? <CircularProgress size={16} color="inherit" /> : <AutoAwesomeIcon />}
+                disabled={!isAIProfileUsable(selectedTextProfile) || !description.trim() || generating || avatarBusy || imageBusy}>{generateLabel}</Button>
+            </CardContent>
+          </Card>
+        )}
         {configTab === 0 ? settingTab : null}
 
         {configTab === 1 ? behaviorTab : null}
@@ -1970,8 +2103,21 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
           </Box>
         ) : null}
       </AnimatedTabContent>
+      {configTab === AUTO_TAB && (
+        <Button size="small" sx={{ alignSelf: 'center' }} disabled={generating || avatarBusy || imageBusy}
+          onClick={() => navigate('/characters/batch-generate', { state: { description } })}>
+          {isZh ? '批量生成角色' : 'Generate multiple characters'}
+        </Button>
+      )}
 
 
+      <ConfirmDialog
+        open={confirmReplace}
+        title={isZh ? '替换当前角色草稿？' : 'Replace this draft?'}
+        message={isZh ? '生成后会替换角色名、基本资料、人格、气泡和形象描述。已添加的参考图会保留。' : 'Generation replaces the name, profile, persona, bubble style and appearance description. Reference images are kept.'}
+        onCancel={() => setConfirmReplace(false)}
+        onConfirm={() => { setConfirmReplace(false); return handleGenerate(true); }}
+      />
       <Dialog open={avatarPickerOpen} onClose={() => setAvatarPickerOpen(false)} maxWidth="xs" fullWidth>
         <DialogTitle sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
           <Box component="span">{t('character.avatar')}</Box>
@@ -1980,8 +2126,8 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
               <Button
                 variant="outlined"
                 startIcon={<AutoAwesomeIcon />}
-                onClick={handleAvatarAutoGenerate}
-                disabled={avatarPlanResolving || (!avatarTaskId && !canGenerateAvatar)}
+                onClick={() => void handleAvatarAutoGenerate()}
+                disabled={avatarPlanResolving || (!avatarTaskId && (!canGenerateAvatar || generating))}
                 sx={{ whiteSpace: 'nowrap' }}
               >
                 {avatarGenerateLabel}
@@ -2016,7 +2162,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
           ) : null}
           <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 1 }}>
             {AVATAR_OPTIONS.map((emoji) => (
-              <Box key={emoji} onClick={() => { setAvatar(emoji); setAvatarPickerOpen(false); }} sx={buildAvatarOptionSx(avatar === emoji)}>{emoji}</Box>
+              <Box key={emoji} onClick={() => { if (avatarBusy) return; setAvatar(emoji); setAvatarTaskError(null); setAvatarPickerOpen(false); }} sx={buildAvatarOptionSx(avatar === emoji)}>{emoji}</Box>
             ))}
           </Box>
         </DialogContent>
@@ -2045,15 +2191,15 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         onCustomStylesChange={settings.setCustomBubbleStyles}
       />
 
-      <ExpandableFab
+      {configTab !== AUTO_TAB && <ExpandableFab
         icon={isSaving ? <CircularProgress size={20} color="inherit" /> : <SaveIcon fontSize="small" />}
         label={t('character.save')}
         ariaLabel={t('character.save')}
         onClick={handleSubmit}
-        disabled={!name.trim() || generating || isSaving || invalidLive2DModelUrl}
+        disabled={!name.trim() || avatarBusy || imageBusy || generating || isSaving || invalidLive2DModelUrl}
         sx={{ position: 'fixed', right: { xs: 24, sm: 32, md: 36 }, bottom: { xs: 24, sm: 32, md: 36 } }}
         expandedWidth={132}
-      />
+      />}
     </Box>
   );
 }

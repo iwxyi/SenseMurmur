@@ -125,9 +125,9 @@ describe('generateAndCommitAiMessage', () => {
     await generateAndCommitAiMessage(buildParams({ upsertMessage, onChunk }));
 
     const writtenContents = upsertMessage.mock.calls.map((call) => (call[0] as Message).content);
-    expect(writtenContents).toEqual(['']);
+    expect(writtenContents).toEqual(['', '有']);
     expect(commitMocks.commitGeneratedMessageTurn).toHaveBeenCalledWith(expect.objectContaining({
-      streamingMessage: expect.objectContaining({ content: '' }),
+      streamingMessage: expect.objectContaining({ content: '有' }),
     }));
     expect(onChunk).toHaveBeenCalledTimes(1);
     expect(onChunk).toHaveBeenCalledWith('有效内容');

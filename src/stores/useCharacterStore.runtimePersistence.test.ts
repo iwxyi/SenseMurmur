@@ -82,6 +82,28 @@ describe('character runtime persistence', () => {
     localStorage.setItem(storageKey('token'), 'test-token');
   });
 
+  it('uploads local draft portraits after creation and replaces their temporary IDs', async () => {
+    const { api } = await import('../services/api');
+    const { __characterRuntimePersistenceForTests } = await import('./useCharacterStore');
+    const draft = { id: 'local-visual-1', assetId: 'local-visual-1', url: 'data:image/png;base64,AA==', isPrimary: true, createdAt: 1 };
+    const create = vi.spyOn(api, 'createCharacter').mockResolvedValue({ ...character() });
+    const upload = vi.spyOn(api, 'createCharacterVisualAsset').mockResolvedValue({
+      id: 'asset-1', characterId: 'character-1', url: '/portrait.png', source: 'generated', isPrimary: true, createdAt: 2, mimeType: 'image/png', sizeBytes: 1,
+    });
+    try {
+      const result = await __characterRuntimePersistenceForTests.createCharacterRemote(character({
+        visualIdentity: { referenceImages: [draft], primaryReferenceImageId: draft.id },
+      }));
+      expect(create.mock.calls[0][0].visualIdentity?.referenceImages).toEqual([]);
+      expect(upload).toHaveBeenCalledWith('character-1', expect.objectContaining({ dataUrl: draft.url, isPrimary: true }));
+      expect(result.visualIdentity?.primaryReferenceImageId).toBe('asset-1');
+      expect(result.visualReferenceImages?.[0].url).toBe('/portrait.png');
+    } finally {
+      create.mockRestore();
+      upload.mockRestore();
+    }
+  });
+
   it('keeps bounded runtime fields and soul state in cloud patches', async () => {
     const { __characterRuntimePersistenceForTests } = await import('./useCharacterStore');
     const { compactCharacterPatchForCloud, limits } = __characterRuntimePersistenceForTests;

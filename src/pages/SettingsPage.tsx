@@ -2740,6 +2740,31 @@ export default function SettingsPage() {
                   <ToggleButton value="direct">{i18n.language.startsWith('zh') ? '更愿意明说' : 'Direct'}</ToggleButton>
                 </ToggleButtonGroup>
               </Box>
+              <Box>
+                <FormControlLabel
+                  control={<Switch checked={settings.chatMemory.aceSemanticRecall}
+                    disabled={!settings.chatMemory.aceSemanticRecall && (authMode !== 'cloud' || !settings.chatMemory.enabled
+                      || settings.chatMemory.visibleRecallMode === 'implicit' || !settings.chatMemory.maxCuesPerTurn)}
+                    onChange={(_, eventChecked) => settings.setChatMemory({ aceSemanticRecall: eventChecked })} />}
+                  label={i18n.language.startsWith('zh') ? '私聊时按意思联想旧事（ACE）' : 'Semantic callbacks in private chats (ACE)'}
+                />
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                  {i18n.language.startsWith('zh')
+                    ? '仅在云端同步开启时生效。私聊页面空闲时，每次最多将 16 条角色可见的历史用户短句发给 ACE 建索引。聊天时仅发送未缓存的当前发言，可能消耗积分。向量在本机按账号缓存，有效期 30 天。'
+                    : 'Requires cloud sync. While this private chat is idle, ACE may index up to 16 visible user excerpts per pass. During chat only uncached current messages are sent. May use credits. Vectors are cached locally per account for 30 days.'}
+                </Typography>
+                <FormControlLabel
+                  control={<Switch checked={settings.chatMemory.aceAgentSearch}
+                    disabled={!settings.chatMemory.aceAgentSearch && authMode !== 'cloud'}
+                    onChange={(_, checked) => settings.setChatMemory({ aceAgentSearch: checked })} />}
+                  label={i18n.language.startsWith('zh') ? 'Agent 按意思搜索聊天记录（ACE）' : 'Semantic Agent history search (ACE)'}
+                />
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                  {i18n.language.startsWith('zh')
+                    ? '需要云端同步、跨会话搜索和联网权限。仅将未缓存的查询和最多 16 条本机已加载的历史用户短句发给 ACE，可能消耗积分。与角色共用本机向量缓存，有效期 30 天。'
+                    : 'Requires cloud sync, cross-chat search and network access. ACE receives uncached queries and up to 16 loaded user excerpts. May use credits. Shares the local 30-day vector cache with character recall.'}
+                </Typography>
+              </Box>
               <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 1, opacity: settings.chatMemory.enabled ? 1 : 0.55 }}>
                 <TextField
                   type="number"

@@ -85,6 +85,7 @@ export interface CharacterVoiceConfig {
   stability?: number;
   similarity?: number;
   instructions?: string;
+  useVoiceTraitsAsInstructions?: boolean;
 }
 
 export interface CharacterCoreProfile {
@@ -113,6 +114,7 @@ export interface CharacterVisualReferenceImage {
   sizeBytes?: number;
   checksum?: string;
   label?: string;
+  generationPrompt?: string;
   source?: 'uploaded' | 'generated';
   isPrimary?: boolean;
   createdAt: number;
@@ -166,6 +168,7 @@ export function normalizeCharacterVisualIdentity(input?: CharacterVisualIdentity
         sizeBytes: image.sizeBytes,
         checksum: image.checksum,
         label: image.label,
+        generationPrompt: image.generationPrompt,
         source: image.source === 'generated' ? 'generated' : 'uploaded',
         isPrimary: Boolean(image.isPrimary),
         createdAt: Number(image.createdAt || Date.now()),

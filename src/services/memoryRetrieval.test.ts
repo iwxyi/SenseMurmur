@@ -49,6 +49,7 @@ describe('retrieveRelevantMemories', () => {
 
   it('recalls archived memories when the current cue matches the old event', () => {
     const result = retrieveRelevantMemories([
+      { ...memory({ id: 'retracted', archivedAt: 10, text: '甲记得乙曾在雨夜失约。' }), validity: 'stale' },
       memory({ id: 'archived', archivedAt: 10, text: '甲记得乙曾在雨夜失约。' }),
       memory({ id: 'active', text: '甲最近对乙保持礼貌距离。', recency: 1 }),
     ], {
@@ -60,6 +61,7 @@ describe('retrieveRelevantMemories', () => {
       includeArchivedRecall: true,
     });
 
+    expect(result.some((item) => item.id === 'retracted')).toBe(false);
     expect(result.some((item) => item.id === 'archived')).toBe(true);
     expect(result.find((item) => item.id === 'archived')?.recallReason).toContain('线索唤醒');
     expect(result.find((item) => item.id === 'archived')?.recallTokens).toContain('失约');
@@ -165,4 +167,16 @@ describe('retrieveRelevantMemories', () => {
     expect(result[0]?.id).toBe('low-sweet');
     expect(result[0]?.recallTokens).toContain('奶茶');
   });
+});
+
+it('keeps stable ties, filters sources before ranking and enforces the archive quota', () => {
+  const items = ['hidden', 'old1', 'old2', 'a', 'b'].map(id => memory({
+    id, archivedAt: id.startsWith('old') ? 1 : null, sourceTag: id === 'hidden' ? 'private' : 'shared',
+    salience: id.startsWith('old') || id === 'hidden' ? 1 : 0.2, semanticTags: ['摄影'],
+  }));
+  const result = retrieveRelevantMemories(items, { speakerId: 'char-a', conversationId: 'chat-1',
+    maxItems: 4, allowedSourceTags: ['shared'], cueText: '摄影', includeArchivedRecall: true, maxArchivedItems: 1 });
+  expect(result.map(item => item.id)).toEqual(['old1', 'a', 'b']);
+  expect(result[0].recallTokens).toEqual(['摄影']);
+  expect(items[1].lastActivatedAt).toBeNull();
 });

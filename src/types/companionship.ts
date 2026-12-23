@@ -61,7 +61,14 @@ export interface IntimateConflictHistoryEntry {
   occurredAt: number;
 }
 
-export interface PendingCareTopic {
+export interface CareContinuity {
+  ongoing?: boolean;
+  feedback?: 'welcome' | 'space';
+  reception?: number;
+}
+
+export interface PendingCareTopic extends CareContinuity {
+  dueAt?: number;
   id: string;
   text: string;
   source: 'memory' | 'recent_message' | 'runtime_event' | 'manual';
@@ -298,7 +305,7 @@ export interface CompanionshipRelationshipAssessmentEventPayload {
   decisionSource: 'model';
 }
 
-export interface CompanionshipCareTopicEventPayload {
+export interface CompanionshipCareTopicEventPayload extends CareContinuity {
   eventType: 'companionship_care_topic';
   characterId: string;
   userId?: string;

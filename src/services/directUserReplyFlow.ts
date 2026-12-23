@@ -2,7 +2,6 @@ import type { APIConfig, AIModelProfile } from '../types/settings';
 import type { AICharacter } from '../types/character';
 import type { DriverMessageCommitResult, GroupChat } from '../types/chat';
 import type { Message } from '../types/message';
-import type { RuntimeEventV2 } from '../types/runtimeEvent';
 import type { AvatarCallReplyDelivery, AvatarCallReplyReviewer } from './avatarCall';
 import { decayEmotionalState, getEmotionalBaseline } from './personalityDrift';
 import { retainRuntimeEvents } from './runtimeEventRetention';
@@ -18,7 +17,6 @@ import { useCharacterStore } from '../stores/useCharacterStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import type { LocalInterceptionEvent } from './chatEngine';
 import { resolveDirectCompanionshipAssessmentEvents } from './directCompanionshipAssessment';
-import { resolveCompanionshipRitualEventsFromDirectUserMessage } from './directCompanionshipRitual';
 import { buildSharedPhraseEventsFromCompanionshipEvents } from './companionshipSharedPhraseBackflow';
 import { reportRecoverableError } from './diagnostics';
 import { GenerationCancelledError } from './generationCancellation';
@@ -108,7 +106,7 @@ export async function runDirectUserReplyFlow(params: {
     void (async () => {
       if (!readAssessmentChat()) return;
       const latestCharacter = useCharacterStore.getState().characters.find((item) => item.id === directCharacter.id) || directCharacter;
-      const assessmentEvents = await resolveDirectCompanionshipAssessmentEvents({
+      const baseCompanionshipEvents = await resolveDirectCompanionshipAssessmentEvents({
         chat: turnChat,
         character: latestCharacter,
         message: params.userMessage,
@@ -116,14 +114,6 @@ export async function runDirectUserReplyFlow(params: {
         recentMessages,
       });
       if (!readAssessmentChat()) return;
-      const ritualEvents = await resolveCompanionshipRitualEventsFromDirectUserMessage({
-        chat: turnChat,
-        character: latestCharacter,
-        message: params.userMessage,
-        textApiConfig,
-        recentMessages,
-      });
-      const baseCompanionshipEvents = [...assessmentEvents, ...ritualEvents].filter((event): event is RuntimeEventV2 => Boolean(event));
       const sharedPhraseEvents = buildSharedPhraseEventsFromCompanionshipEvents({
         chat: turnChat,
         character: latestCharacter,
@@ -259,6 +249,11 @@ export async function runDirectUserReplyFlow(params: {
           current.reactionKey === spokenReactionKey));
     } : undefined;
   const onAvatarPerformance = params.onAvatarPerformance;
+  let readRecalled: (() => string[]) | undefined;
+  const withHistory = (situation: NonNullable<typeof callSituation>) => {
+    const recalled = readRecalled?.() || [];
+    return recalled.length ? { ...situation, memoryEvidence: [...situation.memoryEvidence, ...recalled] } : situation;
+  };
   let reviewedDialogueKey = callSituation?.dialogueKey;
   let reviewedSharingBoundary = callSituation?.callerRelationshipNote;
   let reviewedEvidence: Awaited<ReturnType<AvatarCallReplyReviewer>>;
@@ -273,14 +268,15 @@ export async function runDirectUserReplyFlow(params: {
     directReplyToUserMessageId: params.userMessage.id,
     avatarCall: params.userMessage.metadata?.avatarCall,
     onAvatarPerformance: onAvatarPerformance ? (value) => onAvatarPerformance(value, sceneStillCurrent) : undefined,
-    reviewAvatarSpeech: callSituation && readCurrentCallSituation ? async (draft, api, signal, action, activityUpdate) => {
+    reviewAvatarSpeech: callSituation && readCurrentCallSituation ? async (draft, api, signal, action, activityUpdate, recalled) => {
+      readRecalled = recalled;
       const readSpeechSituation = () => {
         const current = readCurrentCallSituation();
         if (!current) throw new GenerationCancelledError('当前用户发言已不在通话分支');
-        return current;
+        return withHistory(current);
       };
       const situation = readSpeechSituation();
-      if (!action && !activityUpdate && !situation.callerRelationshipNote && !situation.scene.latestRecordedActivity && !situation.scene.currentPresence.activity &&
+      if (!action && !activityUpdate && !situation.memoryEvidence.length && !situation.callerRelationshipNote && !situation.scene.latestRecordedActivity && !situation.scene.currentPresence.activity &&
         !situation.scene.currentPresence.location &&
         !situation.generationInputs.messages.some((message) => message.type === 'ai') &&
         situation.activityKey === callSituation.activityKey && sceneStillCurrent?.()) return;
@@ -290,7 +286,7 @@ export async function runDirectUserReplyFlow(params: {
       const revised = await reviewAvatarCallReply({ ...reviewOptions, situation });
       const latest = readSpeechSituation();
       if (latest.activityKey === situation.activityKey && latest.reactionKey === situation.reactionKey &&
-        latest.dialogueKey === situation.dialogueKey) {
+        latest.dialogueKey === situation.dialogueKey && revised?.citedMemoryStillSupported?.(latest) !== false) {
         reviewedDialogueKey = latest.dialogueKey;
         reviewedSharingBoundary = latest.callerRelationshipNote;
         reviewedEvidence = revised;
@@ -301,7 +297,7 @@ export async function runDirectUserReplyFlow(params: {
       const reviewed = await reviewAvatarCallReply({ ...reviewOptions, situation: latest });
       const verified = readSpeechSituation();
       if (verified.activityKey !== latest.activityKey || verified.reactionKey !== latest.reactionKey ||
-        verified.dialogueKey !== latest.dialogueKey) {
+        verified.dialogueKey !== latest.dialogueKey || reviewed?.citedMemoryStillSupported?.(verified) === false) {
         throw new Error('角色处境在回复前再次发生变化，请再试一次。');
       }
       reviewedDialogueKey = verified.dialogueKey;
@@ -387,7 +383,7 @@ export async function runDirectUserReplyFlow(params: {
         return Boolean(current && current.dialogueKey === reviewedDialogueKey &&
           current.callerRelationshipNote === reviewedSharingBoundary &&
           reviewedEvidence?.currentActivityStillSupported?.(current) !== false &&
-          reviewedEvidence?.citedMemoryStillSupported?.(current) !== false);
+          reviewedEvidence?.citedMemoryStillSupported?.(withHistory(current)) !== false);
       },
       voiceStillCurrent: sceneStillCurrent,
       withdrawUnplayedReply: async () => {

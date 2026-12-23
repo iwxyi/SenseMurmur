@@ -101,6 +101,7 @@ export function splitGeneratedRoundMessage(message: GeneratedRoundMessage) {
       replyDebtTargetIds: hasPartRouting ? part.replyDebtTargetIds ?? null : index === 0 ? message.replyDebtTargetIds : null,
       primaryReplyDebtTargetId: hasPartRouting ? part.primaryReplyDebtTargetId ?? null : index === 0 ? message.primaryReplyDebtTargetId : null,
       socialEventHints: socialEventsForSegment(message.socialEventHints, parts.map((item) => item.content), index),
+      outingAttendance: stateUpdateForSegment(message.outingAttendance ?? undefined, parts.map((item) => item.content), index),
       conflictFocus: stateUpdateForSegment(message.conflictFocus || undefined, parts.map((item) => item.content), index) || null,
     }));
   }
@@ -150,6 +151,7 @@ export function splitGeneratedRoundMessage(message: GeneratedRoundMessage) {
     replyDebtTargetIds: index === 0 ? message.replyDebtTargetIds : null,
     primaryReplyDebtTargetId: index === 0 ? message.primaryReplyDebtTargetId : null,
     socialEventHints: socialEventsForSegment(message.socialEventHints, parts, index),
+    outingAttendance: stateUpdateForSegment(message.outingAttendance ?? undefined, parts, index),
     conflictFocus: stateUpdateForSegment(message.conflictFocus || undefined, parts, index) || null,
   }));
 }

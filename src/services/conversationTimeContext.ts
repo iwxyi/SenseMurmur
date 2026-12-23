@@ -13,5 +13,5 @@ export function buildConversationTimeContext(messages: Message[], now = Date.now
   }, null);
   const gap = lastVisibleAt == null ? ''
     : ` Last visible send was ${Math.floor((now - lastVisibleAt) / 1000)} seconds ago.`;
-  return `## Time context\nCurrent device-local time: ${local}.${gap}\nTime is a light situational cue: let the character, current activity and exchange determine alertness, attention and willingness to talk. Late hours do not imply fatigue, and a daytime worker may be lively tonight. Do not invent work, sleep or read receipts, or mention the clock merely because it is supplied. Elapsed time is not evidence that anyone deliberately ignored someone. In a fictional scene, follow established scene time; this device clock is not the story clock.`;
+  return `## Time context\nCurrent device-local time: ${local}.${gap}\nTime is context. Late hours do not imply fatigue. Do not invent work, sleep, read receipts, intent, current locations or outcomes from elapsed time. Avoid gratuitous clock mentions. Follow established fictional time; this device clock is not the story clock.`;
 }

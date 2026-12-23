@@ -148,3 +148,19 @@ describe('mode prompt adapters memory context', () => {
     expect(prompt).toContain('Check that your examples and explanation support the same conclusion');
   });
 });
+
+it.each([
+  ['interview', interviewPromptAdapter],
+  ['werewolf', werewolfPromptAdapter],
+  ['classroom', studyPromptAdapter],
+] as const)('reuses the selected memory and projected transcript in %s', (mode, adapter) => {
+  const speaker = character([memory('不应绕过筛选的旧事')]);
+  const prompt = adapter.buildSystemPrompt({
+    character: speaker, chat: chat(mode), emotion: 0, characters: new Map([[speaker.id, speaker]]),
+    messages: [{ ...message('仅出现在聊天记录中'), type: 'user', senderId: 'user' }],
+    memoryPrompt: '本轮授权线索',
+  });
+  expect(prompt.split('本轮授权线索')).toHaveLength(2);
+  expect(prompt).not.toContain('不应绕过筛选的旧事');
+  expect(prompt).not.toContain('仅出现在聊天记录中');
+});

@@ -1,3 +1,9 @@
+import { buildCompanionshipRitualEventsFromDecision, normalizeModelRitualDecision } from './directCompanionshipRitual';
+import { getCompanionshipRuntimeConfig } from './companionshipRuntimeConfig';
+import { careAssessmentContext, CARE_TIMING } from './careFollowUp';
+import { RECALL_ASSESSMENT } from './recallOpportunity';
+import { getWorkspaceSignal } from './workspaceLifecycle';
+import { rememberRecallHold } from './recentRecallHold';
 import type { AICharacter } from '../types/character';
 import type { GroupChat } from '../types/chat';
 import type { CompanionshipAddressingEventPayload, CompanionshipAttachmentProfileEventPayload, CompanionshipIntimateConflictEventPayload, CompanionshipPromiseEventPayload, CompanionshipRelationshipAssessmentEventPayload, CompanionshipSharedAnchorEventPayload, CompanionshipSharedPhraseEventPayload, CompanionshipSharedSecretEventPayload, CompanionshipStyle, IntimateConflictKind, PendingPromise, SharedMemoryAnchor, SharedPhrase, SharedSecret, UserAttachmentProfile, UserProfileMemoryEventItem, UserProfileMemoryKind } from '../types/companionship';
@@ -8,6 +14,8 @@ import { generateJsonResponse } from './aiClient';
 import {
   buildCompanionshipCareTopicEventsFromDecision,
   readActiveCompanionshipCareTopicsFromEvents,
+  normalizeModelCareDecision,
+  parseCompanionshipDecision,
   type CompanionshipCareTopicDecision,
 } from './directCompanionshipCare';
 import {
@@ -56,21 +64,13 @@ function stableEventSeed(parts: Array<string | number | undefined>) {
   return hash.toString(36);
 }
 
-function cleanJsonCandidate(raw: string) {
-  const text = raw.trim();
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenced?.[1]) return fenced[1].trim();
-  const object = text.match(/\{[\s\S]*\}/);
-  return object?.[0] || text;
-}
-
 function normalizeConfidence(value: unknown) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
   return Math.max(0, Math.min(1, value > 1 ? value / 100 : value));
 }
 
 function isDirectUserMessage(chat: GroupChat, message: Message) {
-  return chat.type === 'direct' && !message.isDeleted && (message.senderId === USER_ACTOR_ID || message.type === 'user' || message.type === 'god');
+  return chat.type === 'direct' && !message.isDeleted && !message.metadata?.withdrawal?.withdrawn && (message.senderId === USER_ACTOR_ID || message.type === 'user' || message.type === 'god');
 }
 
 function isPhase(value: unknown): value is CompanionshipPhaseDecision['phase'] {
@@ -81,13 +81,6 @@ function isStyle(value: unknown): value is CompanionshipStyle {
   return typeof value === 'string' && STYLES.includes(value as CompanionshipStyle);
 }
 
-function isCareAction(value: unknown): value is CompanionshipCareTopicDecision['action'] {
-  return value === 'opened' || value === 'closed' || value === 'blocked';
-}
-
-function isUrgency(value: unknown): value is CompanionshipCareTopicDecision['urgency'] {
-  return value === 'low' || value === 'medium' || value === 'high';
-}
 
 function isMemoryKind(value: unknown): value is UserProfileMemoryKind {
   return typeof value === 'string' && MEMORY_KINDS.includes(value as UserProfileMemoryKind);
@@ -123,7 +116,7 @@ function isPromiseKind(value: unknown): value is PendingPromise['kind'] {
 
 function buildRecentTranscript(messages: Message[]) {
   return messages
-    .filter((item) => !item.isDeleted && item.type !== 'system' && item.type !== 'event')
+    .filter((item) => !item.isDeleted && !item.metadata?.withdrawal?.withdrawn && item.type !== 'system' && item.type !== 'event')
     .slice(-8)
     .map((item) => `${item.senderName || item.senderId}: ${compactText(item.content, 160)}`)
     .join('\n');
@@ -151,29 +144,7 @@ function normalizePhase(raw: unknown, userContent: string): CompanionshipPhaseDe
 function normalizeCare(raw: unknown, userContent: string, createdAt: number): CompanionshipCareTopicDecision[] {
   const source = Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? [raw] : [];
   return source
-    .map((item): CompanionshipCareTopicDecision | null => {
-      if (!item || typeof item !== 'object') return null;
-      const value = item as Record<string, unknown>;
-      if (value.shouldCreate !== true || !isCareAction(value.action)) return null;
-      const confidence = normalizeConfidence(value.confidence);
-      if (confidence < 0.68) return null;
-      const topicText = compactText(typeof value.topicText === 'string' ? value.topicText : userContent, 140);
-      if (!topicText) return null;
-      const dueInHours = typeof value.dueInHours === 'number' && Number.isFinite(value.dueInHours)
-        ? Math.max(1, Math.min(24 * 30, value.dueInHours))
-        : null;
-      return {
-        action: value.action,
-        topicText,
-        topicId: typeof value.existingTopicId === 'string' && value.existingTopicId.trim() ? value.existingTopicId.trim() : undefined,
-        urgency: isUrgency(value.urgency) ? value.urgency : 'low',
-        reason: compactText(typeof value.reason === 'string' ? value.reason : '模型判断用户消息形成了关心事项事件。', 160),
-        evidence: compactText(typeof value.evidence === 'string' ? value.evidence : userContent, 160),
-        confidence,
-        dueAt: value.action === 'opened' && dueInHours ? createdAt + dueInHours * 60 * 60_000 : undefined,
-        decisionSource: 'model',
-      };
-    })
+    .map(item => normalizeModelCareDecision(item, userContent, createdAt))
     .filter((item): item is CompanionshipCareTopicDecision => Boolean(item))
     .slice(0, 3);
 }
@@ -899,49 +870,40 @@ async function runModelAssessment(params: {
 }) {
   const activeTopics = readActiveCompanionshipCareTopicsFromEvents(params.chat, params.character.id, params.message.timestamp || Date.now());
   const systemPrompt = [
-    '你是亲密陪伴 direct runtime 的合并评估器。',
-    '任务：只评估用户这一条新消息对十个运行时模块的结构化影响：关系阶段、关心事项、用户画像记忆、正式称呼、未完成约定、共同记忆锚点、小秘密、共同话语、亲密冲突/修复、互动节奏适配。',
-    '必须保守：玩笑、比喻、角色扮演台词、影视/游戏/别人经历、含糊猜测、临时口嗨，不要创建长期事件。',
-    'phase 只在用户明确把自己和当前角色的关系推进、降级、修复或确认时创建。',
-    '关系方向必须根据角色设定、最近对话、用户行为和角色回应共同判断，不要用单个词或单个动作代替关系判断。角色拒绝、角色自己设边界、用户尊重边界、用户在被拒后继续推进，分别是不同事件：不要把角色能清楚表达边界误判成对用户好感上升；也不要把任何成人亲密话题自动判成负面，只有结合上下文和回应才能判断。',
-    '若用户只是提出亲密或性话题，而上下文没有明确的双方意愿、角色回应或关系变化证据，phase、sharedAnchors、intimateConflict、attachmentProfile 都应 shouldCreate=false；不要猜测“开始在意”“邀请”“确认关系”等阶段。若角色明确拒绝且用户继续推进，应依据互动历史判断是否形成 cooling/crisis 或边界记忆；若用户停止、道歉并尊重边界，才可在有充分证据时记录 repair 或 trust 恢复。',
-    'careTopics 只在用户明确提到自己的计划、重要日期、健康/情绪压力、未完成约定，或明确关闭/拒绝已有关心事项时创建。',
-    'userProfile 只记录适合未来自然照顾用户的事实、偏好、边界、日期、计划或稳定压力来源。',
-    'addressing 只在用户明确要求当前角色如何称呼用户、私下怎么叫、公开怎么叫、不要再叫某个称呼、解除禁用或撤回称呼偏好时创建；不要从普通自我介绍或第三人称描述里猜。',
-    'promises 只在用户和当前角色之间形成、完成、取消、落空或关闭一个明确约定时创建，例如一起做某事、等用户回来说结果、情感承诺、关系边界、修复约定、关系仪式。不要把普通计划或单方面待办都当成两人约定。',
-    'promises 可选 relationshipEffects={fulfilled:{亲密轴:变化量},missed:{亲密轴:变化量}}，仅在有具体关系影响证据时提供；亲密轴为 attraction/intimacy/attachment/longing/exclusivity/security，变化量 -100 到 100，通常应很小。无依据时省略，不按 promiseKind 自动加减分。',
-    'sharedAnchors 只在用户明确把某件事标记为当前角色和用户之间的重要共同经历时创建，例如第一次、确认心意、冲突/修复节点、共同梗、小秘密、约定、里程碑。不要把普通聊天摘要、普通计划或角色扮演剧情当共同锚点。',
-    'sharedSecrets 只在用户明确说这是只属于用户和当前角色的小秘密、要求保密、只告诉当前角色，或明确更新/坦白/泄露这个小秘密时创建。必须同时给出私密原文 privateText 和可公开遮罩 publicMask；不要把普通隐私倾诉自动变成“小秘密”。',
-    'sharedPhrases 只在用户明确创造、复用或拒绝一条“我们之间的话”时创建，例如专属称呼、暗号、约定原话、安慰语、心意话语、秘密暗号；不要把普通聊天句子当口头禅。',
-    'intimateConflict 只在用户明确表达和当前角色之间的关系受伤、冷战、指责、退缩、修复尝试、和好或误判撤回时创建；不要把工作、剧情、游戏、别人经历或普通心情不好当成两人冲突。',
-    'attachmentProfile 只在用户明确表达互动节奏偏好或稳定关系模式时创建，例如需要更多确认、需要空间、不希望追问、忽近忽远但希望对方稳住、或明确喜欢稳定互相回应。不要根据单句普通情绪猜测敏感标签。',
-    'relationship 只在这一轮确实改变了角色对用户的关系判断时创建。delta 由模型直接给出四轴变化（warmth=亲和、trust=信任、competence=能力判断、threat=威胁/防备），每轴范围 -8 到 8；没有足够证据就 shouldCreate=false。不要因为消息存在、回复礼貌、角色完成任务或角色自己守住边界就自动增加亲和/信任。labels、stance 必须描述这轮关系语义，而不是把固定阈值翻译成标签。',
-    '不要写可见回复内容。只输出 JSON，不要 markdown。',
-    '输出结构：{"relationship":{"shouldCreate":boolean,"delta":{"warmth":number,"trust":number,"competence":number,"threat":number},"labels":["关系语义"],"stance":"这一轮的关系立场","confidence":number,"reason":"...","evidence":["..."]},"phase":{"shouldCreate":boolean,"phase":"confessing|confirmed|passionate|deep|cooling|crisis|reconciling|none","style":"romantic|ambiguous|friend|family|mentor|custom|null","confidence":number,"reason":"...","evidence":["..."]},"careTopics":[{"shouldCreate":boolean,"action":"opened|closed|blocked|none","existingTopicId":"可选","topicText":"...","urgency":"low|medium|high","dueInHours":number|null,"confidence":number,"reason":"...","evidence":"..."}],"userProfile":{"shouldCreate":boolean,"items":[{"kind":"display_name|address_preference|schedule_hint|pressure_source|preference|dislike|boundary|important_date|recent_plan|emotional_pattern","text":"第三人称可记忆事实","evidence":"原文证据","confidence":number,"sensitive":boolean}],"reason":"..."},"addressing":{"shouldCreate":boolean,"action":"set_current|set_private|set_public|forbid|unforbid|revoke|none","currentAddress":"可选","privateAddress":"可选","publicAddress":"可选","forbiddenAddresses":["可选"],"confidence":number,"reason":"...","evidence":"..."},"promises":[{"shouldCreate":boolean,"action":"opened|fulfilled|blocked|stale|revoked|none","promiseText":"约定内容","promiseKind":"shared_activity|user_followup|emotional_commitment|boundary_agreement|repair_agreement|ritual|other","dueInHours":number|null,"confidence":number,"reason":"...","evidence":"..."}],"sharedAnchors":[{"shouldCreate":boolean,"kind":"first_time|confession|conflict|repair|inside_joke|shared_secret|promise|milestone","title":"短标题","text":"共同经历内容","salience":number,"confidence":number,"reason":"...","evidence":"..."}],"sharedSecrets":[{"shouldCreate":boolean,"privateText":"只允许私域使用的秘密原文","publicMask":"公开场景可用的含糊遮罩","consequenceKind":"none|misunderstanding|accidental_leak|intentional_breach|protective_confession|voluntary_confession","emotionalWeight":number,"confidence":number,"reason":"...","evidence":"..."}],"sharedPhrases":[{"shouldCreate":boolean,"action":"upsert|reused|suppressed|none","text":"共同话语原文","kind":"pet_name|inside_joke|promise_line|comfort_line|confession_line|secret_code|other","visibility":"private|between_actors|public_hint","firstSaidBy":"user|character|mutual|null","emotionalWeight":number,"reuseCount":number,"confidence":number,"reason":"...","evidence":"..."}],"intimateConflict":{"shouldCreate":boolean,"action":"opened|updated|repair_attempted|resolved|reopened|dismissed|none","kind":"cold_war|silent_treatment|testing|accusation|withdrawal|vulnerability_burst|repair_attempt|reconciliation","severity":number,"repairReadiness":number,"summary":"...","confidence":number,"evidence":["..."]},"attachmentProfile":{"shouldCreate":boolean,"inferredStyle":"secure|anxious|avoidant|disorganized|none","confidence":number,"reason":"...","evidence":["..."],"adaptations":["..."]}}',
+    CARE_TIMING,
+    '评估本轮用户新消息，仅输出 JSON。结合角色设定、最近对话及双方回应，不凭单词或动作推断。玩笑、比喻、临时口嗨、假设、剧情、转述及他人经历不建长期事件。',
+    '关系变化须有证据。phase 仅双方明确推进、确认、降级或修复。单方提出亲密话题、角色拒绝或设界限不能推断双方意愿、关系升级、共同经历、冲突或依恋。',
+    'relationship.delta 仅在角色对用户的判断变化时填写，warmth亲和、trust信任、competence能力、threat威胁，每轴-8到8。礼貌回复、完成任务或角色设边界不自动加分。',
+    'careTopics 仅需后续关心的明确计划、重要日期、压力、健康问题、约定或对已有关注的反馈。普通分享只保留在聊天历史。仅分享过去经历不建事项，不推断长期目标。同一条还说了下次安排或关心偏好时，须更新 careTopics。userProfile 只记适合未来照顾的稳定事实、偏好、边界或计划，不将一次经历推为习惯。addressing 仅明确要求当前角色怎样称呼、禁用、解除或撤回，不从自我介绍推断。',
+    'promises 只记双方明确约定及履约变化。有具体证据才附 relationshipEffects={fulfilled:{轴:变化量},missed:{轴:变化量}}，轴 attraction/intimacy/attachment/longing/exclusivity/security，-100到100，通常微调。',
+    'sharedAnchors 仅双方重要经历被明确标记。sharedSecrets 须明确私密、坦白、泄露或更新，publicMask 不可泄密。sharedPhrases 仅明确专属话语的创设、复用或拒绝。',
+    'intimateConflict 仅用户与本角色间的受伤、冲突、退缩、修复或误判撤回。attachmentProfile 仅明确互动节奏偏好或稳定模式，不能凭一时情绪断定。',
+    RECALL_ASSESSMENT,
+    getCompanionshipRuntimeConfig().enableRelationshipRituals
+      ? '仅用户本人直接道早晚安、告别入睡时，附 greeting:{"kind":"daily_greeting","shouldCreate":true,"confidence":0.95,"evidence":"用户原话","reason":"简短依据"}。排除转述、玩笑、假设、拒绝及普通时间描述。'
+      : '',
+    '每个变化的模块（数组逐项）须另带 shouldCreate:true、confidence 数值、reason 简述及 evidence 用户原话（relationship/phase/intimateConflict/attachmentProfile 用字符串数组，userProfile 证据在 items 内）。其余字段：{"holdRecall":boolean,"relationship":{"delta":{"warmth":number,"trust":number,"competence":number,"threat":number},"labels":["关系语义"],"stance":"这一轮的关系立场"},"phase":{"phase":"confessing|confirmed|passionate|deep|cooling|crisis|reconciling|none","style":"romantic|ambiguous|friend|family|mentor|custom|null"},"careTopics":[{"shouldCreate":true,"confidence":number,"evidence":"仅一段本轮用户原话","action":"opened|closed|blocked|none","existingTopicId":"可选","topicText":"...","urgency":"low|medium|high","ongoing":boolean,"reaction":"engaged|deferred"|null,"feedback":"welcome|space"|null,"followUpLocal":"YYYY-MM-DD HH:mm"|null,"dueInHours":number|null}],"userProfile":{"items":[{"kind":"display_name|address_preference|schedule_hint|pressure_source|preference|dislike|boundary|important_date|recent_plan|emotional_pattern","text":"第三人称可记忆事实","evidence":"原文证据","confidence":number,"sensitive":boolean}],"reason":"..."},"addressing":{"action":"set_current|set_private|set_public|forbid|unforbid|revoke|none","currentAddress":"可选","privateAddress":"可选","publicAddress":"可选","forbiddenAddresses":["可选"]},"promises":[{"action":"opened|fulfilled|blocked|stale|revoked|none","promiseText":"约定内容","promiseKind":"shared_activity|user_followup|emotional_commitment|boundary_agreement|repair_agreement|ritual|other","dueInHours":number|null}],"sharedAnchors":[{"kind":"first_time|confession|conflict|repair|inside_joke|shared_secret|promise|milestone","title":"短标题","text":"共同经历内容","salience":number}],"sharedSecrets":[{"privateText":"只允许私域使用的秘密原文","publicMask":"公开场景可用的含糊遮罩","consequenceKind":"none|misunderstanding|accidental_leak|intentional_breach|protective_confession|voluntary_confession","emotionalWeight":number}],"sharedPhrases":[{"action":"upsert|reused|suppressed|none","text":"共同话语原文","kind":"pet_name|inside_joke|promise_line|comfort_line|confession_line|secret_code|other","visibility":"private|between_actors|public_hint","firstSaidBy":"user|character|mutual|null","emotionalWeight":number,"reuseCount":number}],"intimateConflict":{"action":"opened|updated|repair_attempted|resolved|reopened|dismissed|none","kind":"cold_war|silent_treatment|testing|accusation|withdrawal|vulnerability_burst|repair_attempt|reconciliation","severity":number,"repairReadiness":number,"summary":"...","confidence":number,"evidence":["..."]},"attachmentProfile":{"inferredStyle":"secure|anxious|avoidant|disorganized|none","adaptations":["..."]}}',
     'confidence 取 0-1；拿不准必须 shouldCreate=false 或 confidence 低于对应阈值。',
+    '上面是可选字段说明。只返回 holdRecall 和本轮确实发生变化的模块，省略未变化的模块、shouldCreate=false 的条目、空数组和空对象。没有变化时只返回 {"holdRecall":false}，需要暂缓回忆时改为 true。',
   ].join('\n');
   const payload = {
     chatName: params.chat.name,
     character: {
-      id: params.character.id,
       name: params.character.name,
-      background: params.character.background || '',
-      speakingStyle: params.character.speakingStyle || '',
+      background: compactText(params.character.background, 480),
+      speakingStyle: compactText(params.character.speakingStyle, 240),
     },
-    activeCareTopics: activeTopics.map((topic) => ({
-      id: topic.id,
-      text: topic.text,
-      urgency: topic.urgency,
-      evidence: topic.evidence || '',
-    })),
+    ...careAssessmentContext(activeTopics, params.recentMessages || [], params.message, params.character.id),
     recentTranscript: buildRecentTranscript(params.recentMessages || []),
     userMessage: params.message.content,
   };
   const raw = await generateJsonResponse(params.config, systemPrompt, [{ role: 'user', content: JSON.stringify(payload) }], {
     aiUsage: { type: 'companionship_assessment', label: '陪伴关系评估', scope: 'chat', resourceId: params.chat.id },
   });
-  const parsed = JSON.parse(cleanJsonCandidate(raw)) as Record<string, unknown>;
+  const parsed = parseCompanionshipDecision(raw);
   return {
+    greeting: normalizeModelRitualDecision(parsed.greeting, params.message.content),
+    holdRecall: parsed.holdRecall === true,
     relationship: normalizeRelationshipAssessment(parsed.relationship, params.message.content),
     phase: normalizePhase(parsed.phase, params.message.content),
     care: normalizeCare(parsed.careTopics, params.message.content, params.message.timestamp || Date.now()),
@@ -968,6 +930,7 @@ export async function resolveDirectCompanionshipAssessmentEvents(params: {
   if (!isDirectUserMessage(params.chat, params.message)) return [];
   if (!params.textApiConfig) return [];
   try {
+    const workspace = getWorkspaceSignal();
     const assessment = await runModelAssessment({
       config: params.textApiConfig,
       chat: params.chat,
@@ -975,7 +938,11 @@ export async function resolveDirectCompanionshipAssessmentEvents(params: {
       message: params.message,
       recentMessages: params.recentMessages,
     });
+    rememberRecallHold(params.character.id, params.message, assessment.holdRecall, workspace);
     return [
+      ...(assessment.greeting ? buildCompanionshipRitualEventsFromDecision({
+        ...params, decision: assessment.greeting,
+      }) : []),
       assessment.relationship ? createRelationshipAssessmentRuntimeEvent({ ...params, decision: assessment.relationship }) : null,
       assessment.phase ? buildCompanionshipPhaseEventFromDecision({ ...params, decision: assessment.phase }) : null,
       ...assessment.care.flatMap((decision) => buildCompanionshipCareTopicEventsFromDecision({
@@ -983,7 +950,7 @@ export async function resolveDirectCompanionshipAssessmentEvents(params: {
         character: params.character,
         message: params.message,
         decision,
-        activeTopics: assessment.activeTopics,
+        activeTopics: assessment.activeTopics, recentMessages: params.recentMessages,
       })),
       assessment.profileItems.length ? createUserProfileMemoryEvent({
         chat: params.chat,

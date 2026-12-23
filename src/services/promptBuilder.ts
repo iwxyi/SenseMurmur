@@ -9,7 +9,7 @@ import { normalizeRelationshipLedgerEntry } from './relationshipLedger';
 import { getExperienceLensLabel } from './experienceChangePresentation';
 import { sanitizeUserFacingText, type DisplayTextMember } from './displayTextSanitizer';
 import { getGuidanceMemoryTargetActorIds, readStoredUserGuidanceIntent, type UserGuidanceIntent } from './userGuidanceIntent';
-import { buildCompanionshipPromptBlock, buildSharedMemoryAnchors, buildSharedSecrets } from './companionshipProjection';
+import { eligibleUserRecallCues, buildUserCompanionshipProjection, buildCompanionshipPromptBlock, buildSharedMemoryAnchors, buildSharedSecrets } from './companionshipProjection';
 import { projectConversationForModel, type ConversationProjectionOptions } from './conversationProjection';
 import { resolvePersonaActivation, type PersonaActivation } from './personaActivation';
 import { selectConstrainedMemoryCues, type ConstrainedMemoryCue } from './memoryCueSelection';
@@ -21,7 +21,7 @@ import { getCurrentRetentionLimits } from './retentionLimits';
 import type { SharedMemoryAnchor, UserProfileMemoryEventItem, UserProfileMemoryKind } from '../types/companionship';
 import type { RuntimeEventV2 } from '../types/runtimeEvent';
 import { CHAT_STYLE_PROMPT_DESCRIPTIONS } from '../constants/chatStyles';
-import { getPromptSpeakerLabel, getPromptTurnTypeLabel, isHumanDirectedMessage } from './chatMessageSemantics';
+import { isHumanDirectedMessage } from './chatMessageSemantics';
 import { resolveSessionFamilyKey } from './sessionEngineKeys';
 
 const COMPANIONSHIP_SHARED_ANCHOR_SOURCE_TAG = 'companionship_shared_anchor';
@@ -79,6 +79,8 @@ export interface PromptCharacterMindTrace {
 }
 
 export interface PromptAssemblyWithContext {
+  personaActivation: PersonaActivation;
+  companionship: ReturnType<typeof buildUserCompanionshipProjection>;
   systemPrompt: string;
   memoryTrace: PromptMemoryTrace;
   characterMindTrace: PromptCharacterMindTrace;
@@ -425,9 +427,12 @@ function buildPromptMemoryPolicies(chat: GroupChat) {
 }
 
 function buildMergedMemories(items: MemoryItem[]) {
-  return items.filter((item, index, array) => {
+  const seen = new Set<string>();
+  return items.filter(item => {
     const key = `${item.scope}:${item.kind}:${item.layer}:${item.text}`;
-    return array.findIndex((candidate) => `${candidate.scope}:${candidate.kind}:${candidate.layer}:${candidate.text}` === key) === index;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
   });
 }
 
@@ -435,8 +440,7 @@ function buildPromptMemoryTitle(chat: GroupChat) {
   return chat.type === 'direct' ? 'Private-Channel Memories' : chat.type === 'ai_direct' ? 'Pair-Thread Memories' : 'Group-Influenced Memories';
 }
 
-function buildPromptMemoryBundle(chat: GroupChat, conversationMemories: MemoryItem[], characterMemories: MemoryItem[], targetedCharacterMemories: MemoryItem[], members: DisplayTextMember[], cues: ConstrainedMemoryCue[]) {
-  const merged = buildMergedMemories([...targetedCharacterMemories, ...characterMemories, ...conversationMemories]);
+function buildPromptMemoryBundle(chat: GroupChat, merged: MemoryItem[], members: DisplayTextMember[], cues: ConstrainedMemoryCue[]) {
   if (!cues.length) {
     return merged.length
       ? `\n## ${buildPromptMemoryTitle(chat)}\n- Candidate memories exist, but none are relevant or safe enough to surface this turn. Do not invent prior user facts or quote memory contents.`
@@ -516,6 +520,7 @@ function buildActiveContinuityPull(params: {
     .map((cue) => cleanPromptText(cue, members, 120))
     .filter(Boolean) || [];
   const memoryHooks = (mindRecallHooks.length ? mindRecallHooks : (params.memoryCues || [])
+    .filter(cue => cue.mode !== 'implicit_only')
     .map((cue) => cleanPromptText(cue.text, members, 120)))
     .filter(Boolean);
   const relationPull = buildRelationshipAxisPull(params.relationshipSnapshot);
@@ -552,7 +557,7 @@ ${relationPull ? `- Relationship pull: ${relationPull}.` : ''}
 ${memoryHooks.length ? `- Active memory hooks: ${memoryHooks.join(' / ')}.` : ''}
 ${influenceHooks.length ? `- Current bias hooks: ${influenceHooks.join(' / ')}.` : ''}
 ${params.hasCompanionshipContext ? '- Companionship context is active. Let it alter tone, timing, omissions, care, address, or repair posture when relevant.' : ''}
-- When the current line touches an active hook, the reply should visibly change stance, attention, wording, or omission because of it.
+- Use relevant continuity only within its visibility rules. Respect the current mood and boundaries. Silence about a memory is often enough.
 ${privacyLine}
 ${groupUserBoundaryLine}
 - Do not announce memory retrieval, relationship scores, phases, policies, or internal systems.`;
@@ -737,22 +742,14 @@ function buildPromptCharacterMindTraceFromOutput(
   };
 }
 
-function buildPromptMemorySection(chat: GroupChat, character: AICharacter, conversationMemories: MemoryItem[], characterMemories: MemoryItem[], targetedCharacterMemories: MemoryItem[], target: AICharacter | undefined, relationshipSnapshot: AICharacter['relationships'][number] | null, characters: Map<string, AICharacter>, cueText = '', hasCompanionshipContext = false, recentMemoryUseIds: string[] = [], mind: ReturnType<typeof buildCharacterMindAdapterOutput> | null = null) {
-  const merged = buildMergedMemories([...targetedCharacterMemories, ...characterMemories, ...conversationMemories]);
-  const members = buildPromptDisplayMembers(character, characters);
-  const chatMemoryConfig = getChatMemoryRuntimeConfig();
-  const memoryCues = chatMemoryConfig.enabled ? selectConstrainedMemoryCues(merged, {
-    cueText,
-    isPublicChannel: chat.type === 'group',
-    maxCues: chatMemoryConfig.maxCuesPerTurn,
-    recentMemoryUseIds: recentMemoryUseIds.slice(0, chatMemoryConfig.cueCooldownTurns),
-    visibleRecallMode: chatMemoryConfig.visibleRecallMode,
-    targetActorIds: target ? [target.id] : [],
-  }) : [];
+function buildPromptMemorySection(chat: GroupChat, character: AICharacter, characters: Map<string, AICharacter>,
+  context: ReturnType<typeof resolvePromptMemoryContext>, hasCompanionshipContext: boolean,
+  mind: ReturnType<typeof buildCharacterMindAdapterOutput>, crossMode: boolean) {
+  const { target, relationshipSnapshot, memoryCues, mergedMemories, members } = context;
   const memoryBundle = usesMindOwnedConversationContract(chat)
     ? ''
-    : buildPromptMemoryBundle(chat, conversationMemories, characterMemories, targetedCharacterMemories, members, memoryCues);
-  return `${buildManualMemorySeedPrompt(character, members, chat)}${memoryBundle}${buildPromptInfluenceContext(chat, character, target, characters)}${buildSharedSecretPromptBlock(chat, character, target, characters)}${buildActiveContinuityPull({ chat, character, target, relationshipSnapshot, memoryCues, characters, hasCompanionshipContext, mind })}${buildPromptReasoningSummary(chat)}${buildMemoryPriorityPrompt(chat)}`;
+    : buildPromptMemoryBundle(chat, mergedMemories, members, memoryCues);
+  return `${buildManualMemorySeedPrompt(character, members, chat)}${memoryBundle}${buildPromptInfluenceContext(chat, character, target, characters)}${buildSharedSecretPromptBlock(chat, character, target, characters)}${buildActiveContinuityPull({ chat, character, target, relationshipSnapshot, memoryCues, characters, hasCompanionshipContext, mind })}${crossMode ? '' : buildPromptReasoningSummary(chat) + buildMemoryPriorityPrompt(chat)}`;
 }
 
 function buildResponseRulesPrompt(chat: GroupChat) {
@@ -775,9 +772,8 @@ function buildResponseRulesPrompt(chat: GroupChat) {
     : '- Do not default to a fixed medium length. Use the length this character would naturally use in this moment: sometimes one tiny reaction, sometimes one sentence, sometimes a fuller line when pressure, care, defense, or explanation calls for it.';
   const groupContinuityRules = chat.type === 'group' && usesUnifiedOrdinaryGroupTurnContract(chat)
     ? [
-        '- Follow the named transcript speaker, not the API role: user-side context includes other characters, the human User, and Topic guidance. A familiar form of address does not make User another member. Use an in-scene identity for User only when explicitly established; Topic guidance is an instruction, not a character speaking.',
-        '- Keep accounts of past events grounded in the visible exchange and available continuity. When asked how an established result happened, unknown details remain unknown or clearly tentative; do not invent witnesses, places, timing, actions or motives as remembered evidence. New present actions may unfold without rewriting past events or assigning unspoken actions to other people.',
-       '- When the latest human message asks how an earlier result was achieved and the record only contains the result, answer from that boundary first: say what was actually recorded, state what you cannot know, or offer a clearly marked possibility. Do not turn roleplay sensory style into a remembered scene by adding routes, witnesses, weather, sounds, counts, timing or tactical steps that were never spoken. A concise uncertainty is a complete answer; do not fill the gap to sound vivid.',
+        '- Follow the named transcript speaker, not the API role. User-side context includes other characters and Topic guidance (instructions, not speech). Give User an in-scene identity only when explicitly established.',
+        '- For past events cite only known facts. If only the outcome is known, unknown details remain unknown or clearly tentative. A concise uncertainty is a complete answer. New present actions may unfold without inventing past scenes, witnesses, motives or others’ actions.',
       ]
     : [];
   return `\n## Response Rules\n${[...base, ...groupContinuityRules, ...directRelationshipRule, lengthRule].filter(Boolean).join('\n')}`;
@@ -877,11 +873,7 @@ function resolvePromptMemoryContext(character: AICharacter, chat: GroupChat, mes
   return {
     target,
     relationshipSnapshot,
-    conversationMemories,
-    characterMemories,
-    targetedCharacterMemories,
-    recallCue,
-    recentMemoryUseIds,
+    mergedMemories, members,
     memoryCues,
     trace: buildTraceFromPromptMemories(
       mergedMemories,
@@ -898,7 +890,53 @@ function resolvePromptMemoryContext(character: AICharacter, chat: GroupChat, mes
 }
 
 export function buildPromptMemoryTrace(character: AICharacter, chat: GroupChat, messages: Message[], characters: Map<string, AICharacter>): PromptMemoryTrace {
+  if (chat.type === 'direct') return buildPromptAssemblyWithContext(character, chat, 0, messages, characters).memoryTrace;
   return resolvePromptMemoryContext(character, chat, messages, characters).trace;
+}
+
+function completeDirectRecall(chat: GroupChat, character: AICharacter, context: ReturnType<typeof resolvePromptMemoryContext>,
+  members: DisplayTextMember[], mindBlock: string, companionship: string) {
+  if (chat.type !== 'direct') return { companionship, trace: context.trace };
+  const eligible = new Set(eligibleUserRecallCues(chat, character, context.memoryCues));
+  const injectedIds: string[] = [];
+  let rendered = companionship;
+  for (const cue of context.memoryCues) {
+    const text = cleanPromptText(cue.source.text, members, 96);
+    const summary = cleanPromptText(cue.source.summary, members, 96);
+    const present = [text, summary].some(part => part && (mindBlock.includes(part) || rendered.includes(part)));
+    if (!present) {
+      if (!eligible.has(cue) || !cleanPromptText(cue.text, members, 180)) continue;
+      rendered += '\n' + buildConstrainedMemoryCueLine(cue, members);
+    }
+    injectedIds.push(cue.id);
+  }
+  return { companionship: rendered, trace: { ...context.trace, injectedIds } };
+}
+
+// Only an explicit recall or model-issued lookup can widen the ordinary selection.
+// Keep subject, scope, disclosure and revocation checks even on an explicit ask.
+export function requestedUserMemories(chat: GroupChat, speaker: AICharacter, request: import('./memoryHistory').HistoryRequest,
+  trace: PromptMemoryTrace, characters: AICharacter[]) {
+  const config = getChatMemoryRuntimeConfig();
+  if (chat.type !== 'direct' || !config.enabled || !config.maxCuesPerTurn) return '';
+  const policy = buildPromptMemoryPolicies(chat).character;
+  const candidates = (speaker.layeredMemories || []).filter(item =>
+    item.ownerId === speaker.id && item.subjectIds?.includes(USER_ACTOR_ID)
+    && !trace.injectedIds.includes(item.id) && !item.archivedAt && item.createdAt >= request.from && item.createdAt < request.before
+    && item.subjectOwner !== 'third_party' && item.visibility !== 'private'
+    && (!request.terms.length || request.terms.some(term => (item.summary || item.text).toLowerCase().includes(term))));
+  const ranked = getMemoryContext(candidates, speaker.id, USER_ACTOR_ID, chat.id, policy.preferred, policy.allowed,
+    policy.blocked, buildRetrievalBoosts(chat), request.terms.join(' '));
+  const cues = eligibleUserRecallCues(chat, speaker, selectConstrainedMemoryCues(ranked, {
+    cueText: request.terms.join(' '), explicitRecallRequested: true, targetActorIds: [USER_ACTOR_ID],
+    visibleRecallMode: config.visibleRecallMode, maxCues: config.maxCuesPerTurn,
+  }));
+  const members = characters.map(({ id, name }) => ({ id, name }));
+  const lines = cues.filter(cue => cleanPromptText(cue.text, members)).map(cue => {
+    trace.injectedIds.push(cue.id);
+    return buildConstrainedMemoryCueLine(cue, members);
+  });
+  return lines.length ? '\n相关印象（不能当成原话）：\n' + lines.join('\n') : '';
 }
 
 function buildVisibleMindRecallCuesForPrompt(chat: GroupChat, character: AICharacter, characters: Map<string, AICharacter>, memoryCues: ConstrainedMemoryCue[]) {
@@ -908,47 +946,20 @@ function buildVisibleMindRecallCuesForPrompt(chat: GroupChat, character: AIChara
 
 export function buildPromptCharacterMindTrace(character: AICharacter, chat: GroupChat, messages: Message[], characters: Map<string, AICharacter>): PromptCharacterMindTrace {
   const memoryContext = resolvePromptMemoryContext(character, chat, messages, characters);
-  const memoryCandidates = buildMergedMemories([
-    ...memoryContext.targetedCharacterMemories,
-    ...memoryContext.characterMemories,
-    ...memoryContext.conversationMemories,
-  ]);
   const { projection, adapter } = buildCharacterMindAdapterOutput(
     character,
     chat,
     messages,
     characters,
     memoryContext.target,
-    memoryCandidates,
+    memoryContext.mergedMemories,
     buildVisibleMindRecallCuesForPrompt(chat, character, characters, memoryContext.memoryCues),
   );
   return buildPromptCharacterMindTraceFromOutput(projection, adapter);
 }
 
 export function buildCrossModeMemoryPrompt(character: AICharacter, chat: GroupChat, messages: Message[], characters: Map<string, AICharacter>) {
-  const memoryContext = resolvePromptMemoryContext(character, chat, messages, characters);
-  const merged = buildMergedMemories([
-    ...memoryContext.targetedCharacterMemories,
-    ...memoryContext.characterMemories,
-    ...memoryContext.conversationMemories,
-  ]);
-  const members = buildPromptDisplayMembers(character, characters);
-  const companionshipPrompt = buildCompanionshipPromptBlock({ chat, character, messages });
-  const renderedCompanionshipPrompt = chat.type === 'group' ? '' : companionshipPrompt;
-  const mind = buildCharacterMindAdapterOutput(
-    character,
-    chat,
-    messages,
-    characters,
-    memoryContext.target,
-    merged,
-    buildVisibleMindRecallCuesForPrompt(chat, character, characters, memoryContext.memoryCues),
-    { summarizeUserContinuity: chat.type === 'direct' && Boolean(companionshipPrompt) },
-  );
-  const memoryBundle = usesMindOwnedConversationContract(chat)
-    ? ''
-    : buildPromptMemoryBundle(chat, memoryContext.conversationMemories, memoryContext.characterMemories, memoryContext.targetedCharacterMemories, members, memoryContext.memoryCues);
-  return `${buildManualMemorySeedPrompt(character, members, chat)}${memoryBundle}${buildPromptInfluenceContext(chat, character, memoryContext.target, characters)}${buildSharedSecretPromptBlock(chat, character, memoryContext.target, characters)}${buildActiveContinuityPull({ chat, character, target: memoryContext.target, relationshipSnapshot: memoryContext.relationshipSnapshot, memoryCues: memoryContext.memoryCues, characters, hasCompanionshipContext: Boolean(companionshipPrompt), mind })}${mind.adapter.promptBlock}${renderedCompanionshipPrompt}${buildMemoryPriorityPrompt(chat)}`;
+  return buildPromptAssemblyWithContext(character, chat, 0, messages, characters, { mode: 'memory' }).systemPrompt;
 }
 
 function buildTopicSection(chat: GroupChat) {
@@ -1021,27 +1032,6 @@ function buildRelationshipSection(character: AICharacter, target: AICharacter | 
   if (usesMindOwnedConversationContract(chat)) return '';
   if (!target) return '';
   return buildSocialPromptContext(character, target);
-}
-
-function getPromptMessageSpeakerName(message: Message, characters: Map<string, AICharacter>) {
-  return getPromptSpeakerLabel(message, characters);
-}
-
-function getPromptMessageTypeLabel(message: Message) {
-  return getPromptTurnTypeLabel(message);
-}
-
-function buildRecentMessagesSection(messages: Message[], characters: Map<string, AICharacter>, limit = 12) {
-  const visible = messages
-    .filter((message) => !message.isDeleted && message.type !== 'system' && message.type !== 'event')
-    .slice(-limit);
-  if (!visible.length) return '\n## Conversation Window\n- No messages yet.';
-  const latest = visible.at(-1);
-  const latestAi = visible.slice().reverse().find((message) => message.type === 'ai');
-  const humanCount = visible.filter(isHumanDirectedMessage).length;
-  const aiCount = visible.filter((message) => message.type === 'ai').length;
-  const activeSpeakers = Array.from(new Set(visible.map((message) => getPromptMessageSpeakerName(message, characters)))).slice(-6);
-  return `\n## Conversation Window\n- The complete recent transcript is provided separately as chat messages. Speaker labels identify who spoke; recorded sends are context, not new requests or output examples.\n- Recent visible turns: ${visible.length} (${humanCount} human / ${aiCount} AI).\n- Latest visible turn: ${latest ? `${getPromptMessageTypeLabel(latest)} from ${getPromptMessageSpeakerName(latest, characters)}` : 'none'}.\n- Latest AI speaker in window: ${latestAi ? getPromptMessageSpeakerName(latestAi, characters) : 'none'}.\n- Active speakers in window: ${activeSpeakers.join(', ') || 'none'}.`;
 }
 
 function normalizeStoredGuidance(message: Message): UserGuidanceIntent | null {
@@ -1258,34 +1248,35 @@ export function buildSystemPromptWithContext(character: AICharacter, chat: Group
   return buildPromptAssemblyWithContext(character, chat, emotion, messages, characters).systemPrompt;
 }
 
-export function buildPromptAssemblyWithContext(character: AICharacter, chat: GroupChat, emotion: number, messages: Message[], characters: Map<string, AICharacter>, options: { preferredTargetActorId?: string } = {}): PromptAssemblyWithContext {
+export function buildPromptAssemblyWithContext(character: AICharacter, chat: GroupChat, emotion: number, messages: Message[], characters: Map<string, AICharacter>, options: { preferredTargetActorId?: string; mode?: 'memory' | 'trace' } = {}): PromptAssemblyWithContext {
   const compactForUnifiedGroup = usesUnifiedOrdinaryGroupTurnContract(chat);
   const memoryContext = resolvePromptMemoryContext(character, chat, messages, characters, options.preferredTargetActorId);
   const personaActivation = resolvePersonaActivation({ chat, speaker: character, messages });
-  const companionshipPrompt = buildCompanionshipPromptBlock({ chat, character, messages });
-  const renderedCompanionshipPrompt = chat.type === 'group' ? '' : companionshipPrompt;
-  const memoryCandidates = buildMergedMemories([
-    ...memoryContext.targetedCharacterMemories,
-    ...memoryContext.characterMemories,
-    ...memoryContext.conversationMemories,
-  ]);
+  const companionship = buildUserCompanionshipProjection({ chat, character, messages });
+  const companionshipPrompt = buildCompanionshipPromptBlock({ chat, character, messages, projection: companionship });
   const mind = buildCharacterMindAdapterOutput(
     character,
     chat,
     messages,
     characters,
     memoryContext.target,
-    memoryCandidates,
+    memoryContext.mergedMemories,
     buildVisibleMindRecallCuesForPrompt(chat, character, characters, memoryContext.memoryCues),
     { summarizeUserContinuity: chat.type === 'direct' && Boolean(companionshipPrompt) },
   );
+  const { companionship: renderedCompanionshipPrompt, trace } = completeDirectRecall(chat, character, memoryContext,
+    memoryContext.members, mind.adapter.promptBlock, chat.type === 'group' ? '' : companionshipPrompt);
   const projectedMindValues = new Set(mind.adapter.renderedIdentityValues);
 
-  const systemPrompt = [
+  const memorySection = options.mode === 'trace' ? '' : buildPromptMemorySection(chat, character, characters,
+    memoryContext, Boolean(companionshipPrompt), mind, options.mode === 'memory');
+  const systemPrompt = options.mode === 'trace' ? '' : options.mode === 'memory'
+    ? memorySection + mind.adapter.promptBlock + renderedCompanionshipPrompt + buildMemoryPriorityPrompt(chat)
+    : [
     buildCharacterSection(character, emotion, personaActivation, compactForUnifiedGroup, projectedMindValues),
     buildTopicSection(chat),
     buildRelationshipSection(character, memoryContext.target, chat),
-    buildPromptMemorySection(chat, character, memoryContext.conversationMemories, memoryContext.characterMemories, memoryContext.targetedCharacterMemories, memoryContext.target, memoryContext.relationshipSnapshot, characters, memoryContext.recallCue, Boolean(companionshipPrompt), memoryContext.recentMemoryUseIds, mind),
+    memorySection,
     mind.adapter.promptBlock,
     buildRelationalConsequencePrompt({
       chat,
@@ -1297,13 +1288,14 @@ export function buildPromptAssemblyWithContext(character: AICharacter, chat: Gro
     }),
     renderedCompanionshipPrompt,
     buildMessageStyleRules(character, { includeGeneralNaturalness: !usesUnifiedOrdinaryGroupTurnContract(chat) }),
-    buildRecentMessagesSection(messages, characters),
+    '\n## Conversation Window\n- The recent transcript is provided separately as chat messages. Use speaker labels for attribution. Earlier turns may be omitted.',
     buildResponseRulesPrompt(chat),
-    '\n## Visual Input Rules\n- If the latest user message includes image attachments and asks you to inspect, explain, read, or comment on them, answer from what is actually visible in the image.\n- If the image is too small, blurry, cropped, or unreadable, say that clearly and ask for a clearer image or the original text. Do not invent specific contents that you cannot verify.',
+    (!compactForUnifiedGroup || messages.some(m => m.type === 'user' && m.metadata?.attachments?.some(a => a.kind === 'image')))
+      ? '\n## Visual Input Rules\n- If the latest user message includes image attachments and asks you to inspect, explain, read, or comment on them, answer from what is actually visible in the image.\n- If the image is too small, blurry, cropped, or unreadable, say that clearly and ask for a clearer image or the original text. Do not invent specific contents that you cannot verify.' : '',
   ].filter(Boolean).join('\n\n');
   return {
-    systemPrompt,
-    memoryTrace: memoryContext.trace,
+    systemPrompt, companionship, personaActivation,
+    memoryTrace: trace,
     characterMindTrace: buildPromptCharacterMindTraceFromOutput(mind.projection, mind.adapter),
   };
 }

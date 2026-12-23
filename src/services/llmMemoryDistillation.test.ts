@@ -3,7 +3,7 @@ import type { AICharacter } from '../types/character';
 import { normalizeConversation, type GroupChat } from '../types/chat';
 import { DEFAULT_API_CONFIG } from '../types/settings';
 import type { MemoryItem } from './memoryTypes';
-import { buildLlmDistillationSource, distillChatMemoriesWithLlm, mergeCoreProfilePatch, shouldRunLlmCharacterDistillation, shouldRunLlmChatDistillation } from './llmMemoryDistillation';
+import { buildLlmDistillationSource, distillCharacterMemoriesWithLlm, distillChatMemoriesWithLlm, mergeCoreProfilePatch, shouldRunLlmCharacterDistillation, shouldRunLlmChatDistillation } from './llmMemoryDistillation';
 
 const generateJsonResponseMock = vi.fn();
 
@@ -123,6 +123,14 @@ describe('llmMemoryDistillation', () => {
     vi.clearAllMocks();
   });
 
+  it('does not promote repeated uncertain impressions to long-term evidence', async () => {
+    const source = buildRuntimeBatch({ prefix: 'uncertain', eventStart: 1, count: 18, updatedAt: 200, eventsPerItem: 1 });
+    expect(await distillChatMemoriesWithLlm(DEFAULT_API_CONFIG, buildChat(source.map(item => ({
+      ...item, validity: 'uncertain' as const,
+    }))))).toEqual([]);
+    expect(generateJsonResponseMock).not.toHaveBeenCalled();
+  });
+
   it('tracks the full source event coverage in chat LLM distillation candidates', async () => {
     generateJsonResponseMock.mockResolvedValue(JSON.stringify({
       items: [
@@ -170,7 +178,7 @@ describe('llmMemoryDistillation', () => {
     expect(buildLlmDistillationSource({ layeredMemories: selfItems }, 'chat')).toEqual([]);
   });
 
-  it('allows real character self sources through the character distillation thresholds', () => {
+  it('allows real character self sources through the character distillation thresholds', async () => {
     const selfItems = buildRuntimeBatch({ prefix: 'self-source', eventStart: 700, count: 8, updatedAt: 800, eventsPerItem: 2 })
       .map((item) => ({
         ...item,
@@ -182,6 +190,11 @@ describe('llmMemoryDistillation', () => {
       }));
     expect(shouldRunLlmCharacterDistillation({ id: 'char-a', layeredMemories: selfItems } as AICharacter, 0)).toBe(true);
     expect(shouldRunLlmChatDistillation(buildChat(selfItems), 0)).toBe(false);
+    generateJsonResponseMock.mockResolvedValueOnce('{"items":[]}');
+    await distillCharacterMemoriesWithLlm(DEFAULT_API_CONFIG, { id: 'char-a', layeredMemories: selfItems } as AICharacter);
+    const evidence = generateJsonResponseMock.mock.calls[0][2][0].content;
+    expect(evidence).toContain('角色自身的表达，不能证明他人经历');
+    expect(evidence).not.toContain('原始证据：');
   });
 
   it('accepts multi-lens experience analysis results as memory candidates', async () => {
@@ -407,4 +420,47 @@ describe('llmMemoryDistillation', () => {
     expect(merged.hiddenSoftSpots?.some((item) => item.includes('真诚维护'))).toBe(true);
     expect(merged.expressionHabits).toEqual(['熟人面前会把犹豫拆成两句补发', '被逼问时先停半句再回答']);
   });
+});
+
+it('unites evidence from all outputs of the latest distillation batch independent of ordering', () => {
+  const rows = buildRuntimeBatch({ prefix: 'reused', eventStart: 1, count: 18, updatedAt: 3200, eventsPerItem: 2 });
+  const a = buildLlmMemoryItem(['earlier-event'], 3000, ['a']);
+  const b = { ...buildLlmMemoryItem(rows.flatMap(m => m.sourceEventIds), 3000, ['b']), id: 'llm-2' };
+  expect(shouldRunLlmChatDistillation(buildChat([a,b,...rows]), 100)).toBe(false);
+  expect(shouldRunLlmChatDistillation(buildChat([b,a,...rows]), 100)).toBe(false);
+});
+
+it('binds a correction to the offered prior, never to a different impression or stale version', async () => {
+  const { distillCharacterMemoriesWithLlm } = await import('./llmMemoryDistillation');
+  const { consolidateMemoryCandidates } = await import('./memoryConsolidation');
+  const inputs = buildRuntimeBatch({ prefix: 'self', eventStart: 700, count: 8, updatedAt: 800, eventsPerItem: 2 })
+    .map(item => ({ ...item, ownerId: 'char-a', scope: 'character_self' as const, kind: 'trait_evidence' as const,
+      sourceTag: 'self_expression', subjectIds: ['char-a'] }));
+  const prior: MemoryItem = { ...buildLlmMemoryItem(['earlier'], 500, []), ownerId: 'char-a', subjectIds: ['char-a'],
+    kind: 'trait_evidence', scope: 'character_self', text: '以前我总是抢着给建议', summary: '总给建议',
+    semanticTags: ['建议'], visibility: 'private', validity: 'uncertain', sourceTag: 'llm_memory_growth_signal' };
+  const other = { ...prior, id: 'other', text: '我会认真记住朋友的生日', updatedAt: 499 };
+  const actor = { id: 'char-a', layeredMemories: [other,prior,...inputs] } as AICharacter;
+  const item = { scope: prior.scope, kind: prior.kind, subjectIds: prior.subjectIds, decision: 'revise', evidenceRefs: [1, 2],
+    text: '我开始愿意先听对方说完', visibility: 'public_safe', validity: 'active', semanticTags: ['倾听'] };
+  generateJsonResponseMock.mockResolvedValueOnce(JSON.stringify({ growthSignals: [
+    { ...item, priorRef: 2, evidenceRefs: [2, 2] }, { ...item, priorRef: 2, evidenceRefs: [1, 99] },
+    { ...item, priorRef: 1 }, { ...item, priorRef: 9 }, { ...item, priorRef: 2, subjectIds: ['stranger'] },
+    { ...item, text: '我开始学摄影', decision: 'create' },
+  ] }));
+  const candidates = await distillCharacterMemoriesWithLlm(DEFAULT_API_CONFIG, actor, { now: 1000 });
+  expect(generateJsonResponseMock.mock.calls.at(-1)?.[2][0].content).toContain(prior.text);
+  const result = consolidateMemoryCandidates([prior,other], candidates, { now: 1000 });
+  expect(result).toHaveLength(3);
+  const corrected = result.find(m => m.id === prior.id)!;
+  expect(corrected).toMatchObject({ text: item.text, validity: 'active', visibility: 'private', semanticTags: ['倾听'] });
+  expect(corrected.summary).toBeUndefined();
+  expect(candidates[0].distilledFromIds).toHaveLength(2);
+  const unrelated = { ...candidates[0], impression: undefined, origin: 'runtime' as const, text: '我开始在阳台种花了' };
+  expect(consolidateMemoryCandidates([corrected], [unrelated]).find(m => m.id === prior.id)?.text).toBe(item.text);
+  const archived = consolidateMemoryCandidates([prior, other], [{ ...candidates[0], decision: 'archive' }], { now: 1100 });
+  expect(archived.find(m => m.id === prior.id)).toMatchObject({ archivedAt: 1100, validity: 'stale', text: prior.text });
+  expect(archived.find(m => m.id === other.id)?.archivedAt).toBeFalsy();
+  expect(result.find(m => m.id === other.id)?.text).toBe(other.text);
+  expect(consolidateMemoryCandidates([{ ...prior, updatedAt: 900 }], [candidates[0]])[0].text).toBe(prior.text);
 });

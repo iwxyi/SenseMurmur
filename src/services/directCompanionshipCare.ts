@@ -1,3 +1,4 @@
+import { answeringCare, careAssessmentContext, CARE_TIMING, careDueAt, isCareWindow } from './careFollowUp';
 import type { AICharacter } from '../types/character';
 import type { GroupChat } from '../types/chat';
 import type { CompanionshipCareTopicEventPayload, PendingCareTopic } from '../types/companionship';
@@ -29,6 +30,22 @@ function cleanJsonCandidate(raw: string) {
   if (fenced?.[1]) return fenced[1].trim();
   const object = text.match(/\{[\s\S]*\}/);
   return object?.[0] || text;
+}
+
+export function parseCompanionshipDecision(raw: string): Record<string, unknown> {
+  const candidate = cleanJsonCandidate(raw);
+  let result: unknown;
+  try {
+    result = JSON.parse(candidate);
+  } catch (error) {
+    // Some providers append a second closing brace. Accept only if dropping
+    // exactly that one character yields one complete, strictly valid object.
+    if (!candidate.endsWith('}')) throw error;
+    result = JSON.parse(candidate.slice(0, -1));
+    reportRecoverableWarning({ location: 'companionship:trailing-brace', message: '陪伴评估末尾有一个多余的右括号，已重新校验。' });
+  }
+  if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('INVALID_COMPANIONSHIP_DECISION');
+  return result as Record<string, unknown>;
 }
 
 function createCareTopicRuntimeEvent(params: {
@@ -64,7 +81,7 @@ function createCareTopicRuntimeEvent(params: {
 }
 
 function isDirectUserMessage(chat: GroupChat, message: Message) {
-  return chat.type === 'direct' && !message.isDeleted && (message.senderId === USER_ACTOR_ID || message.type === 'user' || message.type === 'god');
+  return chat.type === 'direct' && !message.isDeleted && !message.metadata?.withdrawal?.withdrawn && (message.senderId === USER_ACTOR_ID || message.type === 'user' || message.type === 'god');
 }
 
 function detectCareDomain(text: string) {
@@ -85,22 +102,8 @@ function topicIdFor(characterId: string, text: string) {
   return `care-${characterId}-${domain}-${stableEventSeed([normalized])}`;
 }
 
-function urgencyFor(text: string): PendingCareTopic['urgency'] {
-  if (/(生病|不舒服|难受|失眠|压力|焦虑|紧张|委屈|低落)/.test(text)) return 'high';
-  if (/(明天|今晚|后天|面试|考试|ddl|截止|生日|纪念日|约定)/.test(text)) return 'medium';
-  return 'low';
-}
-
 function isCareUrgency(value: unknown): value is PendingCareTopic['urgency'] {
   return value === 'low' || value === 'medium' || value === 'high';
-}
-
-function dueAtFor(text: string, createdAt: number) {
-  if (/今晚/.test(text)) return createdAt + 12 * 60 * 60_000;
-  if (/明天|面试|考试|ddl|截止/.test(text)) return createdAt + 48 * 60 * 60_000;
-  if (/后天|周末|生日|纪念日|约定/.test(text)) return createdAt + 96 * 60 * 60_000;
-  if (/(生病|不舒服|难受|压力|焦虑|紧张)/.test(text)) return createdAt + 72 * 60 * 60_000;
-  return createdAt + 14 * 24 * 60 * 60_000;
 }
 
 function carePayloadOf(event: RuntimeEventV2): CompanionshipCareTopicEventPayload | null {
@@ -109,15 +112,10 @@ function carePayloadOf(event: RuntimeEventV2): CompanionshipCareTopicEventPayloa
   return payload as CompanionshipCareTopicEventPayload;
 }
 
-function isSameCareDomain(topicText: string, closureText: string) {
-  const topicDomain = detectCareDomain(topicText);
-  const closureDomain = detectCareDomain(closureText);
-  if (closureDomain === 'general') return true;
-  return topicDomain === closureDomain || topicDomain === 'general';
-}
-
 type CareTopicDecisionSource = 'model';
-export type CompanionshipCareTopicDecision = {
+export type CompanionshipCareTopicDecision = Pick<PendingCareTopic, 'ongoing' | 'feedback'> & {
+  reaction?: 'engaged' | 'deferred';
+  welcomeQuote?: string;
   action: 'opened' | 'closed' | 'blocked';
   topicText: string;
   topicId?: string;
@@ -129,7 +127,7 @@ export type CompanionshipCareTopicDecision = {
   decisionSource: CareTopicDecisionSource;
 };
 
-function normalizeModelCareDecision(raw: unknown, userContent: string, createdAt: number): CompanionshipCareTopicDecision | null {
+export function normalizeModelCareDecision(raw: unknown, userContent: string, createdAt: number): CompanionshipCareTopicDecision | null {
   if (!raw || typeof raw !== 'object') return null;
   const value = raw as Record<string, unknown>;
   const shouldCreate = value.shouldCreate === true;
@@ -142,9 +140,10 @@ function normalizeModelCareDecision(raw: unknown, userContent: string, createdAt
   if (confidence < 0.68) return null;
   const topicText = compactText(typeof value.topicText === 'string' ? value.topicText : userContent, 140);
   if (!topicText) return null;
-  const dueInHours = typeof value.dueInHours === 'number' && Number.isFinite(value.dueInHours)
-    ? Math.max(1, Math.min(24 * 30, value.dueInHours))
-    : null;
+  const grounded = typeof value.evidence === 'string' && value.evidence.trim().length >= 2
+    && userContent.includes(value.evidence.trim());
+  if (action === 'opened' && value.ongoing === true && value.existingTopicId && !grounded) return null;
+  const quoted = confidence >= 0.8 && grounded;
   return {
     action,
     topicText,
@@ -153,17 +152,20 @@ function normalizeModelCareDecision(raw: unknown, userContent: string, createdAt
     reason: compactText(typeof value.reason === 'string' ? value.reason : '模型判断用户消息形成了关心事项事件。', 160),
     evidence: compactText(typeof value.evidence === 'string' ? value.evidence : userContent, 160),
     confidence,
-    dueAt: action === 'opened' && dueInHours ? createdAt + dueInHours * 60 * 60_000 : undefined,
+    ongoing: value.ongoing === true || undefined,
+    welcomeQuote: quoted && value.feedback === 'welcome' && typeof value.welcomeQuote === 'string'
+      && value.welcomeQuote.trim().length >= 2 && userContent.includes(value.welcomeQuote.trim()) ? value.welcomeQuote.trim() : undefined,
+    feedback: quoted && (value.feedback === 'space' || value.feedback === 'welcome') ? value.feedback : undefined,
+    reaction: quoted && (value.reaction === 'engaged' || value.reaction === 'deferred') ? value.reaction : undefined,
+    dueAt: careDueAt(value, createdAt),
     decisionSource: 'model',
   };
 }
 
 function findMatchingActiveTopic(activeTopics: PendingCareTopic[], decision: Pick<CompanionshipCareTopicDecision, 'topicId' | 'topicText'>) {
-  if (decision.topicId) {
-    const byId = activeTopics.find((topic) => topic.id === decision.topicId);
-    if (byId) return byId;
-  }
-  return activeTopics.find((topic) => isSameCareDomain(topic.text, decision.topicText)) || activeTopics[0] || null;
+  if (decision.topicId && /^c\d+$/.test(decision.topicId)) return activeTopics[Number(decision.topicId.slice(1))];
+  if (decision.topicId) return activeTopics.find(topic => topic.id === decision.topicId);
+  return activeTopics.find(topic => topic.text === decision.topicText);
 }
 
 export function buildCompanionshipCareTopicEventsFromDecision(params: {
@@ -172,10 +174,25 @@ export function buildCompanionshipCareTopicEventsFromDecision(params: {
   message: Message;
   decision: CompanionshipCareTopicDecision;
   activeTopics: PendingCareTopic[];
+  recentMessages?: Message[];
 }): RuntimeEventV2[] {
   if (params.decision.action === 'opened') {
-    const topicId = topicIdFor(params.character.id, params.decision.topicText);
-    if (params.activeTopics.some((topic) => topic.id === topicId)) return [];
+    const existing = findMatchingActiveTopic(params.activeTopics, params.decision);
+    if (params.decision.topicId && !existing) return [];
+    const ongoing = params.decision.ongoing || existing?.ongoing;
+    // A report of progress can update the plan without withdrawing a
+    // previous boundary. Reopening questions needs its own quoted invitation.
+    const reopening = existing?.feedback === 'space' && params.decision.feedback === 'welcome';
+    const feedback = reopening && !params.decision.welcomeQuote ? 'space' : params.decision.feedback || existing?.feedback;
+    const previous = answeringCare(params.recentMessages || [], params.message, params.character.id);
+    const reaction = previous && previous.topicId === existing?.id && previous.openedAt === existing.updatedAt
+      ? params.decision.reaction : undefined;
+    const reception = reaction ? Math.max(-2, Math.min(2, (existing?.reception || 0) + (reaction === 'engaged' ? 1 : -1))) : existing?.reception;
+    const dueAt = params.decision.dueAt ?? (existing?.dueAt && existing.dueAt > params.message.timestamp
+      && (params.decision.feedback || reaction) ? existing.dueAt : undefined);
+    const topicId = existing?.id || topicIdFor(params.character.id, params.decision.topicText);
+    if (existing ? existing.text === params.decision.topicText && existing.dueAt === dueAt && existing.feedback === feedback && existing.ongoing === ongoing && existing.reception === reception
+      : params.activeTopics.some(topic => topic.id === topicId)) return [];
     return [createCareTopicRuntimeEvent({
       chat: params.chat,
       character: params.character,
@@ -192,7 +209,7 @@ export function buildCompanionshipCareTopicEventsFromDecision(params: {
         reason: params.decision.reason,
         evidence: params.decision.evidence,
         sourceMessageIds: params.message.id ? [params.message.id] : [],
-        dueAt: params.decision.dueAt,
+        dueAt, ongoing, feedback, reception,
         confidence: params.decision.confidence,
         decisionSource: params.decision.decisionSource,
       },
@@ -233,145 +250,102 @@ async function judgeCareTopicWithModel(params: {
   recentMessages?: Message[];
 }): Promise<CompanionshipCareTopicDecision | null> {
   const recentTranscript = (params.recentMessages || [])
-    .filter((item) => !item.isDeleted && item.type !== 'system' && item.type !== 'event')
+    .filter((item) => !item.isDeleted && !item.metadata?.withdrawal?.withdrawn && item.type !== 'system' && item.type !== 'event')
     .slice(-8)
     .map((item) => `${item.senderName || item.senderId}: ${compactText(item.content, 160)}`)
     .join('\n');
   const systemPrompt = [
+    CARE_TIMING,
     '你是亲密陪伴运行时的关心事项裁决器。',
     '任务：只判断“用户这一条新消息”是否应该创建或关闭一个后续关心事项。',
     'opened：用户明确提到自己的计划、重要日期、健康/情绪压力、未完成约定，并且之后适合低压力地关心后续。低压力只约束语气和时机，不代表必须短回复。',
     'closed：用户明确说某个已有事项结束、搞定、好多了、已经完成。',
-    'blocked：用户明确表示不想被提醒、别问、别追问、不要关心这个事项。',
+    'blocked：用户明确永久禁止再问此事。',
     'none：玩笑、比喻、泛泛表达、影视/游戏/别人经历、压力锅/紧张刺激等非用户真实后续事项，或信息不足。',
     '必须保守：拿不准就 none 或 confidence<0.68。',
-    '返回 JSON: {"shouldCreate":boolean,"action":"opened|closed|blocked|none","existingTopicId":"可选，关闭已有事项时使用","topicText":"...","urgency":"low|medium|high","dueInHours":number|null,"confidence":number,"reason":"...","evidence":"..."}',
+    '返回 JSON: {"shouldCreate":boolean,"action":"opened|closed|blocked|none","existingTopicId":"可选，关闭已有事项时使用","topicText":"...","urgency":"low|medium|high","ongoing":boolean,"reaction":"engaged|deferred"|null,"feedback":"welcome|space"|null,"followUpLocal":"YYYY-MM-DD HH:mm"|null,"dueInHours":number|null,"confidence":number,"reason":"...","evidence":"..."}',
   ].join('\n');
   const payload = {
     chatName: params.chat.name,
     character: {
-      id: params.character.id,
       name: params.character.name,
-      background: params.character.background || '',
-      speakingStyle: params.character.speakingStyle || '',
+      background: compactText(params.character.background, 480),
+      speakingStyle: compactText(params.character.speakingStyle, 240),
     },
-    activeTopics: params.activeTopics.map((topic) => ({
-      id: topic.id,
-      text: topic.text,
-      urgency: topic.urgency,
-      evidence: topic.evidence || '',
-    })),
+    ...careAssessmentContext(params.activeTopics, params.recentMessages || [], params.message, params.character.id),
     recentTranscript,
     userMessage: params.message.content,
   };
   const raw = await generateJsonResponse(params.config, systemPrompt, [{ role: 'user', content: JSON.stringify(payload) }], {
     aiUsage: { type: 'companionship_care', label: '陪伴关怀分析', scope: 'chat', resourceId: params.chat.id },
   });
-  return normalizeModelCareDecision(JSON.parse(cleanJsonCandidate(raw)) as unknown, params.message.content, params.message.timestamp || Date.now());
+  return normalizeModelCareDecision(parseCompanionshipDecision(raw), params.message.content, params.message.timestamp || Date.now());
 }
 
-export function readActiveCompanionshipCareTopicsFromEvents(chat: GroupChat, characterId: string, now = Date.now()): PendingCareTopic[] {
+function latestCareEvents(chat: GroupChat, characterId: string) {
   const byId = new Map<string, { event: RuntimeEventV2; payload: CompanionshipCareTopicEventPayload }>();
-  (chat.runtimeEventsV2 || [])
-    .filter((event) => event.kind === 'artifact')
-    .forEach((event) => {
-      const payload = carePayloadOf(event);
-      if (!payload || payload.characterId !== characterId || (payload.userId || USER_ACTOR_ID) !== USER_ACTOR_ID) return;
-      const previous = byId.get(payload.topicId);
-      if (!previous || event.createdAt >= previous.event.createdAt) byId.set(payload.topicId, { event, payload });
-    });
-  return Array.from(byId.values())
-    .filter(({ payload }) => payload.action === 'opened' && (!payload.dueAt || payload.dueAt >= now))
-    .sort((left, right) => right.event.createdAt - left.event.createdAt)
-    .map(({ event, payload }) => ({
-      id: payload.topicId,
-      text: compactText(payload.topicText, 140),
-      source: 'runtime_event' as const,
-      urgency: payload.urgency,
-      status: 'active' as const,
+  for (const event of chat.runtimeEventsV2 || []) {
+    if (event.kind !== 'artifact' || event.conversationId !== chat.id) continue;
+    const payload = carePayloadOf(event);
+    if (!payload || payload.characterId !== characterId || (payload.userId || USER_ACTOR_ID) !== USER_ACTOR_ID) continue;
+    const previous = byId.get(payload.topicId);
+    if (!previous || event.createdAt >= previous.event.createdAt) byId.set(payload.topicId, { event, payload });
+  }
+  return Array.from(byId.values());
+}
+
+function openCareTopics(chat: GroupChat, characterId: string, now: number) {
+  return latestCareEvents(chat, characterId).flatMap(({ event, payload }): PendingCareTopic[] => {
+    if (payload.action !== 'opened' || event.createdAt > now) return [];
+    const stale = payload.ongoing ? now - (payload.dueAt || event.createdAt) > 180 * 86_400_000
+      : typeof payload.dueAt === 'number' && now - payload.dueAt > (payload.urgency === 'high' ? 7 : 14) * 86_400_000;
+    return [{
+      id: payload.topicId, text: compactText(payload.topicText, 140), source: 'runtime_event',
+      ongoing: payload.ongoing, feedback: payload.feedback, reception: payload.reception,
+      urgency: payload.urgency, dueAt: payload.dueAt, status: stale ? 'stale' : 'active',
+      restraintReason: stale ? 'care topic is past its useful follow-up window' : undefined,
       evidence: payload.evidence || event.summary,
-      sourceMessageIds: [
-        ...(Array.isArray(payload.sourceMessageIds) ? payload.sourceMessageIds.filter((id): id is string => typeof id === 'string' && Boolean(id.trim())) : []),
-        ...(event.evidenceMessageIds || []),
-      ].filter((id, index, list) => list.indexOf(id) === index).slice(0, 8),
+      sourceMessageIds: [...new Set([...(Array.isArray(payload.sourceMessageIds) ? payload.sourceMessageIds : []),
+        ...(event.evidenceMessageIds || [])].filter(id => typeof id === 'string' && id.trim()))].slice(0, 8),
       updatedAt: event.createdAt,
-    }))
-    .slice(0, 4);
+    }];
+  });
+}
+
+export function readActiveCompanionshipCareTopicsFromEvents(chat: GroupChat, characterId: string, now = Date.now()) {
+  const topics = openCareTopics(chat, characterId, now);
+  const recent = topics.filter(topic => topic.status === 'active')
+    .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 4);
+  // The assessment must be able to close every topic the reply can ask about.
+  return [...new Set([...recent, ...dueCareTopics(topics, now), ...ongoingTopics(topics)])];
+}
+
+function ongoingTopics(topics: PendingCareTopic[]) {
+  return topics.filter(t => t.ongoing && t.status === 'active').sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 3);
+}
+
+export function readChatCareTopics(chat: GroupChat, characterId: string, now: number) {
+  const topics = openCareTopics(chat, characterId, now);
+  return [...new Set([...dueCareTopics(topics, now), ...ongoingTopics(topics)])];
 }
 
 export function readSuppressedCompanionshipCareTopicTextsFromEvents(chat: GroupChat, characterId: string): string[] {
-  const byId = new Map<string, { event: RuntimeEventV2; payload: CompanionshipCareTopicEventPayload }>();
-  (chat.runtimeEventsV2 || [])
-    .filter((event) => event.kind === 'artifact')
-    .forEach((event) => {
-      const payload = carePayloadOf(event);
-      if (!payload || payload.characterId !== characterId || (payload.userId || USER_ACTOR_ID) !== USER_ACTOR_ID) return;
-      const previous = byId.get(payload.topicId);
-      if (!previous || event.createdAt >= previous.event.createdAt) byId.set(payload.topicId, { event, payload });
-    });
-  return Array.from(byId.values())
-    .filter(({ payload }) => payload.action !== 'opened')
-    .map(({ payload }) => compactText(payload.topicText, 140))
-    .filter(Boolean);
+  return latestCareEvents(chat, characterId).filter(({ payload }) => payload.action !== 'opened')
+    .map(({ payload }) => compactText(payload.topicText, 140)).filter(Boolean);
 }
 
-export function readDueCompanionshipCareTopicsFromEvents(chat: GroupChat, characterId: string, now = Date.now()): PendingCareTopic[] {
-  const byId = new Map<string, { event: RuntimeEventV2; payload: CompanionshipCareTopicEventPayload }>();
-  (chat.runtimeEventsV2 || [])
-    .filter((event) => event.kind === 'artifact')
-    .forEach((event) => {
-      const payload = carePayloadOf(event);
-      if (!payload || payload.characterId !== characterId || (payload.userId || USER_ACTOR_ID) !== USER_ACTOR_ID) return;
-      const previous = byId.get(payload.topicId);
-      if (!previous || event.createdAt >= previous.event.createdAt) byId.set(payload.topicId, { event, payload });
-    });
-  return Array.from(byId.values())
-    .filter(({ payload }) => payload.action === 'opened' && typeof payload.dueAt === 'number' && payload.dueAt <= now)
-    .sort((left, right) => {
-      const leftDueAt = left.payload.dueAt || left.event.createdAt;
-      const rightDueAt = right.payload.dueAt || right.event.createdAt;
-      return leftDueAt - rightDueAt;
-    })
-    .map(({ event, payload }) => ({
-      id: payload.topicId,
-      text: compactText(payload.topicText, 140),
-      source: 'runtime_event' as const,
-      urgency: payload.urgency,
-      status: 'active' as const,
-      evidence: payload.evidence || event.summary,
-      updatedAt: event.createdAt,
-    }))
-    .slice(0, 4);
+export function readDueCompanionshipCareTopicsFromEvents(chat: GroupChat, characterId: string, now = Date.now()) {
+  return dueCareTopics(openCareTopics(chat, characterId, now), now);
 }
 
-export function readStaleCompanionshipCareTopicsFromEvents(chat: GroupChat, characterId: string, now = Date.now()): PendingCareTopic[] {
-  const byId = new Map<string, { event: RuntimeEventV2; payload: CompanionshipCareTopicEventPayload }>();
-  (chat.runtimeEventsV2 || [])
-    .filter((event) => event.kind === 'artifact')
-    .forEach((event) => {
-      const payload = carePayloadOf(event);
-      if (!payload || payload.characterId !== characterId || (payload.userId || USER_ACTOR_ID) !== USER_ACTOR_ID) return;
-      const previous = byId.get(payload.topicId);
-      if (!previous || event.createdAt >= previous.event.createdAt) byId.set(payload.topicId, { event, payload });
-    });
-  return Array.from(byId.values())
-    .filter(({ payload }) => {
-      if (payload.action !== 'opened' || typeof payload.dueAt !== 'number') return false;
-      const staleAfterMs = payload.urgency === 'high' ? 7 * 24 * 60 * 60_000 : 14 * 24 * 60 * 60_000;
-      return now - payload.dueAt > staleAfterMs;
-    })
-    .sort((left, right) => (left.payload.dueAt || left.event.createdAt) - (right.payload.dueAt || right.event.createdAt))
-    .map(({ event, payload }) => ({
-      id: payload.topicId,
-      text: compactText(payload.topicText, 140),
-      source: 'runtime_event' as const,
-      urgency: payload.urgency,
-      status: 'stale' as const,
-      restraintReason: 'care topic is past its useful follow-up window',
-      evidence: payload.evidence || event.summary,
-      updatedAt: event.createdAt,
-    }))
-    .slice(0, 4);
+function dueCareTopics(topics: PendingCareTopic[], now: number) {
+  return topics.filter(topic => topic.status === 'active' && isCareWindow(topic, now))
+    .sort((a, b) => Number(a.dueAt) - Number(b.dueAt)).slice(0, 4);
+}
+
+export function readStaleCompanionshipCareTopicsFromEvents(chat: GroupChat, characterId: string, now = Date.now()) {
+  return openCareTopics(chat, characterId, now).filter(topic => topic.status === 'stale')
+    .sort((a, b) => Number(a.dueAt) - Number(b.dueAt)).slice(0, 4);
 }
 
 export function buildCompanionshipCareTopicEventsFromDirectUserMessage(params: {
@@ -411,7 +385,7 @@ export async function resolveCompanionshipCareTopicEventsFromDirectUserMessage(p
         character: params.character,
         message: params.message,
         decision,
-        activeTopics,
+        activeTopics, recentMessages: params.recentMessages,
       });
     } catch (error) {
       reportRecoverableWarning({

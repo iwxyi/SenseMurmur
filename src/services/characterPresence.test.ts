@@ -108,6 +108,21 @@ describe('characterPresence', () => {
     expect(result.characterPatches[0].patch.presence?.lastAwayAt).toBe(1000);
   });
 
+  it('opens a fresh window on a new progress report after the previous estimate expired', () => {
+    const { id, source, character } = ongoingActivity();
+    const now = 1000 + 24 * 3600000;
+    const result = applyPresenceUpdateToTransition({ chat: source, characters: [character], transition, now,
+      message: message({ id: 'resume', content: '今天又来探路了。', metadata: { activityUpdate: {
+        calendarItemId: id, title: '探路', kind: 'travel', status: 'in_progress', availability: 'away',
+        evidenceText: '今天又来探路了',
+      } } }),
+    });
+    const item = projectWorldCalendar([{ ...source, ...result.chatPatch }], [], { now }).items[0];
+    expect(item).toMatchObject({ startAt: now, endAt: now + 30 * 60000, status: 'in_progress' });
+    expect(result.characterPatches[0].patch.presence?.lastAwayAt).toBe(now);
+    expect(result.characterPatches[0].patch.presence?.unavailableUntil).toBe(item.endAt);
+  });
+
   function ongoingActivity() {
     const started = applyPresenceUpdateToTransition({ chat, transition, now: 1000,
       message: message({ content: '一起去探路，三个时辰回来。', metadata: { activityUpdate: {

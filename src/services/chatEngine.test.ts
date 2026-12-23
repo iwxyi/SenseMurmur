@@ -16,6 +16,7 @@ import { DEFAULT_CHAT_REPLY_PREFERENCES, DEFAULT_CHAT_REPLY_PREFERENCE_TEXT } fr
 const generateResponseMock = vi.hoisted(() => vi.fn());
 
 vi.mock('./aiClient', () => ({
+  generateJsonResponse: vi.fn(),
   generateResponse: (...args: unknown[]) => generateResponseMock(...args),
 }));
 
@@ -519,6 +520,9 @@ describe('chatEngine streaming preview', () => {
   });
 
   it('withholds reserved tool protocol prefixes, including decoded JSON escapes', () => {
+    for (const part of ['{', '{"mem', '{"memoryLookup":{"terms":[]}}']) {
+      expect(__chatEngineTestUtils.buildStreamingDisplayContent('等一下。' + part, speaker)).toBeNull();
+    }
     for (const opener of ['<||DSML||', '<\uFF5C\uFF5CDSML\uFF5C\uFF5C', '</||DSML||']) {
       for (let length = 1; length <= opener.length; length += 1) {
         const partial = opener.slice(0, length);
@@ -535,6 +539,7 @@ describe('chatEngine streaming preview', () => {
   it.each([
     '<||DSML|| invoke name="get_bot_profile">',
     '<\uFF5C\uFF5CDSML\uFF5C\uFF5C invoke name="get_bot_profile">',
+    JSON.stringify({ content: '等等。{"memoryLookup":{"terms":[]}}' }),
     JSON.stringify({ content: '<||DSML|| calls>' }),
     JSON.stringify({ messages: [{ content: '先去看看。' }, { content: '<||DSML|| calls>' }] }),
     JSON.stringify({ content: '先去看看。', extraMessages: ['<||DSML|| calls>'] }),
@@ -640,6 +645,20 @@ describe('chatEngine streaming preview', () => {
     expect(onChunk).toHaveBeenCalledWith('');
     expect(String(generateResponseMock.mock.calls[1]?.[1])).toContain('never from the earlier transcript');
     expect(generateResponseMock.mock.calls[1]?.[2]).toEqual(generateResponseMock.mock.calls[0]?.[2]);
+  });
+
+  it('repairs a stale attendance quote without recording a second arrival', async () => {
+    const content = '我在摊位旁边等你。';
+    generateResponseMock.mockReset()
+      .mockResolvedValueOnce(JSON.stringify({ content, outingAttendance: { key: 'market', evidenceText: '上次到场原话' } }))
+      .mockResolvedValueOnce(JSON.stringify({ content, outingAttendance: null }));
+    const mei = buildCharacter('mei', '美羊羊');
+    const result = await generateSpeakerMessage({ chat: buildChat(), speaker: mei,
+      characters: [mei, buildCharacter('hui', '灰太狼')], messages: [], apiConfig: buildProfiles() });
+    expect(generateResponseMock.mock.calls[1][1]).toContain('本轮没有新的现场动作');
+    expect(generateResponseMock.mock.calls[1][1]).not.toContain('上次到场原话');
+    expect(result.outingAttendance).toBeFalsy();
+    expect(result.content).toBe(content);
   });
 
   it('fails repeated wrong evidence without submitting or rotating speakers', async () => {
@@ -898,6 +917,10 @@ describe('chatEngine streaming preview', () => {
     expect(prompt).toContain('修器械');
     expect(prompt).toContain('update in its source conversation');
     expect(prompt).not.toContain('other-item');
+    for (const source of [buildChat({ ...other, type: 'direct' }), buildChat({ ...other, mode: 'scripted_play' })]) {
+      expect(__chatEngineTestUtils.buildWorldEventContextPrompt({ ...input, knownConversations: [source] }))
+        .not.toContain('修器械');
+    }
     for (const patch of [
       { visibility: 'pair_private' as const }, { visibleToIds: ['mei'] }, { visibleToRoles: ['moderator'] },
       { payload: { ...event.payload, participantStates: { mei: 'invited' } } },
@@ -921,6 +944,7 @@ describe('chatEngine streaming preview', () => {
     const elapsed = __chatEngineTestUtils.buildWorldEventContextPrompt(input);
     expect(elapsed).toContain('Recorded activity, current attendance or timing unconfirmed: 巡城');
     expect(elapsed).not.toContain('南门');
+    expect(__chatEngineTestUtils.buildWorldEventContextPrompt({ ...input, now: now + 2 * 86400000 })).not.toContain('巡城');
     expect(__chatEngineTestUtils.buildWorldEventInfluenceRulesPrompt(input)).not.toContain('within 6 hours');
     chat.runtimeEventsV2 = [...(chat.runtimeEventsV2 || []),
       { id: 'patrol-done', conversationId: 'chat-1', kind: 'calendar_item_patch', createdAt: now,
@@ -3001,6 +3025,8 @@ describe('chatEngine streaming preview', () => {
     const retryPrompt = String(generateResponseMock.mock.calls[1]?.[1] || '');
     expect(retryPrompt).toContain('Story continuity retry');
     expect(retryPrompt).toContain('repeats_internal_story_beat');
+    expect(retryPrompt).toContain('只沿当前分支');
+    expect(retryPrompt).not.toContain('memoryLookup');
     expect(retryPrompt).not.toContain('Rejected draft:');
     expect(retryPrompt).not.toContain('Previous visible beat ended at');
     expect(retryPrompt).not.toContain('月奴说完这句话');
@@ -3631,6 +3657,7 @@ describe('chatEngine streaming preview', () => {
     expect(prompt).toContain('## Prompt Play Mode');
     expect(prompt).toContain('Mode: analysis_room');
     expect(prompt).toContain('Analysis rooms are not ordinary group chat');
+    expect(prompt).not.toContain('对方只是分享日常');
     expect(prompt).toContain('## Analysis Room Contract');
     expect(prompt).toContain('Visible content must do exactly one deliberative job');
     expect(message.metadata?.deliberationArtifacts?.claims?.[0]?.text).toContain('低成本合租');
@@ -4102,6 +4129,23 @@ describe('chatEngine streaming preview', () => {
     expect(String(generateResponseMock.mock.calls[0]?.[1] || '')).toContain('Return exactly one JSON object');
   });
 
+  it('keeps the casual listening choice next to the final contract without cutting an invited question', async () => {
+    generateResponseMock.mockReset();
+    generateResponseMock.mockResolvedValue(JSON.stringify({ content: '那天你最喜欢哪一张？' }));
+    const speaker = buildCharacter('friend', '小茶');
+    const message = await generateSpeakerMessage({
+      chat: buildChat({ type: 'direct', memberIds: ['friend'] }),
+      speaker, characters: [speaker], messages: [buildUserMessage('来问我一个拍照的问题。', 1)],
+      apiConfig: buildProfiles(),
+    });
+    const prompt = String(generateResponseMock.mock.calls[0]?.[1]);
+    expect(prompt.match(/对方邀请你提问/g)).toHaveLength(1);
+    expect(prompt).not.toContain('对方只是分享日常');
+    expect(prompt.indexOf('对方邀请你提问')).toBeGreaterThan(prompt.indexOf('## Output Contract'));
+    expect(message.content).toContain('那天你最喜欢哪一张？');
+    expect(generateResponseMock).toHaveBeenCalledTimes(1);
+  });
+
   it('lets short task-like questions use natural depth instead of one-sentence bias', async () => {
     generateResponseMock.mockReset();
     generateResponseMock.mockResolvedValue(JSON.stringify({
@@ -4123,10 +4167,16 @@ describe('chatEngine streaming preview', () => {
       messages: [
         buildUserMessage('合同违约责任？', 1),
       ],
+      generationContext: { promptContext: { additionalConstraints: ['正在接听咨询。'] } },
       apiConfig: buildProfiles(),
     });
 
     const prompt = String(generateResponseMock.mock.calls[0]?.[1] || '');
+    expect(prompt.match(/## Chat protocol/g)).toHaveLength(1);
+    expect(prompt.indexOf('## Chat protocol')).toBeLessThan(prompt.indexOf('冷淡律师'));
+    expect(prompt.match(/正在接听咨询。/g)).toHaveLength(1);
+    expect(prompt).toContain('## Output Contract');
+    expect(prompt.indexOf('正在接听咨询。')).toBeGreaterThan(prompt.indexOf('## Output Contract'));
     expect(prompt).toContain('Mode: direct_private');
     expect(prompt).toContain('## Private Turn Priority');
     expect(prompt).toContain('This is a user direct chat');
@@ -4213,7 +4263,7 @@ describe('chatEngine streaming preview', () => {
     expect(prompt).not.toContain('## Style Quarantine');
     expect(prompt).toContain('You are this person in this room');
     expect(prompt).not.toContain('Prefer sentence breaks, commas, or plain full stops over em dash');
-    expect(prompt).toContain('The complete recent transcript is provided separately as chat messages');
+    expect(prompt).toContain('The recent transcript is provided separately as chat messages');
     expect(prompt).not.toContain('这话扎心');
     expect(prompt).not.toContain('镜头到底对着谁');
     expect(chatMessages.every((item) => item.role === 'user')).toBe(true);
@@ -5467,6 +5517,8 @@ describe('chatEngine streaming preview', () => {
       {},
     );
     expect(String(generateResponseMock.mock.calls[0]?.[1] || '')).toContain('knowledge:past-present | 过去时与现在完成时');
+    expect(generateResponseMock.mock.calls[0][1]).toContain('只从本课已有证据');
+    expect(generateResponseMock.mock.calls[0][1]).not.toContain('memoryLookup');
   });
 
   it('does not select away or deleted members for group scheduling', async () => {
@@ -5747,4 +5799,407 @@ describe('chatEngine streaming preview', () => {
     expect(__chatEngineTestUtils.shouldApplyInnerLifeTypingDelay(chat, true)).toBe(false);
     expect(__chatEngineTestUtils.shouldApplyInnerLifeTypingDelay(chat)).toBe(true);
   });
+});
+
+describe('model-directed history lookup', () => {
+  it('rechecks cross-room evidence for avatar speech after a withdrawal', async () => {
+    const { useChatStore } = await import('../stores/useChatStore');
+    const { useMessageStore } = await import('../stores/useMessageStore');
+    const { useAuthStore } = await import('../stores/useAuthStore');
+    const chat = buildChat({ type: 'direct', memberIds: ['mei'] });
+    const earlier = buildChat({ id: 'earlier', memberIds: ['mei', 'hui'] });
+    const actor = buildCharacter('mei', '小梅');
+    const saved = [useChatStore.getState(), useMessageStore.getState(), useAuthStore.getState()] as const;
+    try {
+      useAuthStore.setState({ authMode: 'local' });
+      useChatStore.setState({ chats: [chat, earlier] });
+      useMessageStore.setState({ messages: [
+        { ...buildUserMessage('在青松亭等了一早上。', 10), chatId: earlier.id, metadata: { memoryAudience: ['user', 'mei', 'hui'] } },
+        { ...buildUserMessage('只给别人看的话', 20), chatId: earlier.id, metadata: { memoryAudience: ['user', 'hui'] } },
+      ] });
+      generateResponseMock.mockReset().mockResolvedValueOnce('{"memoryLookup":{"terms":["青松亭"]}}')
+        .mockResolvedValueOnce('{"delivery":"send","messages":[{"content":"青松亭那次，你等了一早上。"}]}');
+      let read: (() => string[]) | undefined;
+      const performance = vi.fn();
+      await generateSpeakerMessage({ chat, speaker: actor, characters: [actor], voiceCall: true, onAvatarPerformance: performance,
+        reviewAvatarSpeech: async (...args) => { read = args[5]; return undefined; },
+        messages: [buildUserMessage('那时候我等了好久。', 100)], apiConfig: buildProfiles() });
+      expect(performance).toHaveBeenCalledOnce();
+      expect(read?.().join('')).toContain('来电者说：在青松亭等了一早上');
+      expect(read?.().join('')).not.toContain('只给别人看的话');
+      useMessageStore.setState({ messages: useMessageStore.getState().messages.map(m => ({ ...m, isDeleted: true })) });
+      expect(read?.()).toEqual([]);
+    } finally {
+      useChatStore.setState(saved[0]); useMessageStore.setState(saved[1]); useAuthStore.setState(saved[2]);
+    }
+  });
+
+  it('allows silence on a voluntary direct opening', async () => {
+    const actor = buildCharacter('mei', '小梅');
+    generateResponseMock.mockReset().mockResolvedValueOnce('{"delivery":"no_send","messages":[]}');
+    const reply = await generateSpeakerMessage({ chat: buildChat({ type: 'direct', memberIds: ['mei'] }), speaker: actor,
+      characters: [actor], messages: [buildUserMessage('今天去学陶艺。', 100)], apiConfig: buildProfiles(),
+      opening: { instruction: '可以关心陶艺课' }, allowNoSend: true });
+    expect(reply).toMatchObject({ delivery: 'no_send' });
+    expect(generateResponseMock).toHaveBeenCalledOnce();
+    expect(generateResponseMock.mock.calls[0][1]).not.toContain('memoryLookup');
+  });
+
+  it('keeps lookups internal, follows a lead once and sends only the final answer', async () => {
+    const { useChatStore } = await import('../stores/useChatStore');
+    const { useMessageStore } = await import('../stores/useMessageStore');
+    const { useAuthStore } = await import('../stores/useAuthStore');
+    const chat = buildChat({ type: 'direct', memberIds: ['mei'] });
+    const earlier = buildChat({ id: 'earlier', memberIds: ['mei', 'hui'] });
+    const actor = buildCharacter('mei', '小梅');
+    const saved = [useChatStore.getState(), useMessageStore.getState(), useAuthStore.getState()] as const;
+    try {
+      useAuthStore.setState({ authMode: 'local' });
+      useChatStore.setState({ chats: [chat, earlier] });
+      useMessageStore.setState({ messages: [
+        { ...buildUserMessage('在青松亭等了一早上。', 10), chatId: earlier.id, metadata: { memoryAudience: ['user', 'mei', 'hui'] } },
+        { ...buildUserMessage('只给别人看的话', 20), chatId: earlier.id, metadata: { memoryAudience: ['user', 'hui'] } },
+      ] });
+      generateResponseMock.mockReset().mockResolvedValueOnce('我去翻一下。\n\n{"memoryLookup":{"terms":[]}}')
+        .mockResolvedValueOnce('{"memoryLookup":{"terms":["青松亭"]}}')
+        .mockResolvedValueOnce('{"delivery":"send","messages":[{"content":"青松亭那次，你等了一早上。"}]}');
+      const result = await generateSpeakerMessage({ chat, speaker: actor, characters: [actor],
+        messages: [buildUserMessage('到那儿等了好久。', 100)], apiConfig: buildProfiles() });
+      expect(generateResponseMock).toHaveBeenCalledTimes(3);
+      expect(generateResponseMock.mock.calls[0][1]).toContain('memoryLookup');
+      expect(generateResponseMock.mock.calls[1][1]).toContain('在青松亭等了一早上');
+      expect(generateResponseMock.mock.calls[2][1]).not.toContain('只给别人看的话');
+      expect(result.content).toContain('青松亭');
+      expect(result.content).not.toContain('memoryLookup');
+    } finally {
+      useChatStore.setState(saved[0]); useMessageStore.setState(saved[1]); useAuthStore.setState(saved[2]);
+    }
+  });
+});
+
+it('retains history evidence through a malformed answer retry without re-enabling lookup', async () => {
+  const memory = await import('./factualMemory');
+  const lookup = vi.spyOn(memory, 'recallHistory').mockResolvedValue('查证后可用的山间经历');
+  try {
+    generateResponseMock.mockReset().mockResolvedValueOnce('{"memoryLookup":{"terms":["山"]}}')
+      .mockResolvedValueOnce('{"delivery":"invalid"}')
+      .mockResolvedValueOnce('{"delivery":"send","messages":[{"content":"那回山上雾很大。"}]}');
+    const actor = buildCharacter('mei', '小梅');
+    const result = await generateSpeakerMessage({ chat: buildChat({ memberIds: ['mei'] }), speaker: actor, characters: [actor],
+      messages: [buildUserMessage('那座山啊。', 200)], apiConfig: buildProfiles() });
+    expect(result.content).toContain('雾很大');
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(generateResponseMock.mock.calls[2][1]).toContain('查证后可用的山间经历');
+    expect(generateResponseMock.mock.calls[2][1]).not.toContain('memoryLookup');
+  } finally {
+    lookup.mockRestore();
+  }
+});
+
+it('retrieves before speaking even when the model would never request a lookup', async () => {
+  const memory = await import('./factualMemory');
+  const lookup = vi.spyOn(memory, 'recallHistory').mockResolvedValue('用户原话：周五等车');
+  try {
+    generateResponseMock.mockReset().mockResolvedValueOnce('{"content":"周五等车是你说的。"}');
+    const actor = buildCharacter('mei', '小梅');
+    await generateSpeakerMessage({ chat: buildChat({ type: 'direct', memberIds: ['mei'] }), speaker: actor, characters: [actor],
+      messages: [buildUserMessage('“周五等车”是你说的吧？', 200)], apiConfig: buildProfiles() });
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(lookup.mock.calls[0][2]).toEqual({ terms: ['周五等车'], from: 0, before: 200 });
+    expect(generateResponseMock.mock.calls[0][1]).toContain('用户原话：周五等车');
+  } finally { lookup.mockRestore(); }
+});
+
+it('can bring up an old shared joke in ordinary speech without a tool request or extra generation', async () => {
+  const { useChatStore } = await import('../stores/useChatStore');
+  const { useMessageStore } = await import('../stores/useMessageStore');
+  const { useAuthStore } = await import('../stores/useAuthStore');
+  const saved = [useChatStore.getState(), useMessageStore.getState(), useAuthStore.getState()] as const;
+  const chat = buildChat({ type: 'direct', memberIds: ['mei'] });
+  const actor = buildCharacter('mei', '小梅');
+  try {
+    useAuthStore.setState({ authMode: 'local' });
+    useChatStore.setState({ chats: [chat, buildChat({ id: 'earlier' })] });
+    useMessageStore.setState({ messages: [
+      { ...buildUserMessage('蘑菇是瓢虫的伞', 1), chatId: 'earlier', metadata: { memoryAudience: ['user','mei'] } },
+      { ...buildUserMessage('蘑菇秘密', 2), chatId: 'earlier', metadata: { memoryAudience: ['user','hui'] } },
+    ] });
+    generateResponseMock.mockReset().mockResolvedValueOnce('{"content":"瓢虫的伞又长出来啦。"}');
+    await generateSpeakerMessage({ chat, speaker: actor, characters: [actor],
+      messages: [buildUserMessage('刚看到一堆蘑菇，笑了。', Date.now())], apiConfig: buildProfiles() });
+    expect(generateResponseMock).toHaveBeenCalledOnce();
+    expect(generateResponseMock.mock.calls[0][1]).toContain('蘑菇是瓢虫的伞');
+    expect(generateResponseMock.mock.calls[0][1]).not.toContain('蘑菇秘密');
+  } finally {
+    useChatStore.setState(saved[0]); useMessageStore.setState(saved[1]); useAuthStore.setState(saved[2]);
+  }
+});
+
+it('withholds reversed first-mention claims from streaming and corrects them before delivery', async () => {
+  const { useChatStore } = await import('../stores/useChatStore');
+  const { useMessageStore } = await import('../stores/useMessageStore');
+  const { useAuthStore } = await import('../stores/useAuthStore');
+  const saved = [useChatStore.getState(), useMessageStore.getState(), useAuthStore.getState()] as const;
+  const chat = buildChat({ type: 'direct', memberIds: ['mei'] });
+  const actor = buildCharacter('mei', '小梅');
+  const onChunk = vi.fn();
+  try {
+    useAuthStore.setState({ authMode: 'local' });
+    useChatStore.setState({ chats: [chat] });
+    const metadata = { memoryAudience: ['user', 'mei'] };
+    useMessageStore.setState({ messages: [
+      { ...buildUserMessage('海报出来了。', 1), metadata },
+      { ...buildAiMessage('mei', '小梅', '海报好看吗？', 2), metadata },
+    ] });
+    generateResponseMock.mockReset().mockResolvedValueOnce('{"content":"是我先提到海报。"}')
+      .mockResolvedValueOnce('{"content":"你先说海报出来了。"}');
+    const result = await generateSpeakerMessage({ chat, speaker: actor, characters: [actor], onChunk,
+      messages: [buildUserMessage('上次谁先提到“海报”？', 100)], apiConfig: buildProfiles() });
+    expect(result.content).toBe('你先说海报出来了。');
+    expect(generateResponseMock).toHaveBeenCalledTimes(2);
+    expect(generateResponseMock.mock.calls[1][1]).toContain('最早出自用户');
+    expect(onChunk.mock.calls.flat()).toEqual(['你先说海报出来了。']);
+  } finally {
+    useChatStore.setState(saved[0]); useMessageStore.setState(saved[1]); useAuthStore.setState(saved[2]);
+  }
+});
+
+it.each([
+  ['换个话题，聊聊青松亭。', '只回应眼前'],
+  ['又路过青松亭，不想细说，我想歇一会。', '旧事只用于'],
+  ['青松亭的事，能听我说说吗？', '旧事只用于'],
+  ['只翻译“青松亭”。', '只回应眼前'],
+])('收住主动联想时同时关闭原文、事实和补查入口 %s', async (content, rule) => {
+  const memory = await import('./factualMemory');
+  const lookup = vi.spyOn(memory, 'recallHistory');
+  const facts = vi.spyOn(memory, 'listDetailedFacts');
+  try {
+    generateResponseMock.mockReset().mockResolvedValueOnce('{"content":"好。"}');
+    const actor = buildCharacter('mei', '小梅');
+    await generateSpeakerMessage({ chat: buildChat({ type: 'direct', memberIds: ['mei'] }), speaker: actor, characters: [actor],
+      messages: [buildUserMessage(content, Date.now())], apiConfig: buildProfiles() });
+    expect(generateResponseMock).toHaveBeenCalledOnce();
+    expect(generateResponseMock.mock.calls[0][1]).toContain(rule);
+    expect(generateResponseMock.mock.calls[0][1]).not.toContain('对方只是分享日常');
+    expect(generateResponseMock.mock.calls[0][1]).not.toContain('memoryLookup');
+    expect(lookup).not.toHaveBeenCalled();
+    expect(facts).not.toHaveBeenCalled();
+  } finally {
+    lookup.mockRestore();
+    facts.mockRestore();
+  }
+});
+
+it('上一句已有私聊模型识别的压力来源时，熟悉的话也暂不翻旧事', async () => {
+  const { createUserProfileMemoryEvent } = await import('./directUserProfileMemory');
+  const actor = buildCharacter('mei', '小梅');
+  const chat = buildChat({ type: 'direct', memberIds: ['mei'] });
+  const previous = buildUserMessage('今天排练又被笑了。', Date.now() - 1000);
+  const event = createUserProfileMemoryEvent({ chat, character: actor, message: previous, decisionSource: 'model',
+    items: [{ kind: 'pressure_source', text: '排练被嘲笑', confidence: 0.9, evidence: previous.content }], reason: '排练压力' });
+  if (!event) throw new Error('缺少压力事件');
+  generateResponseMock.mockReset().mockResolvedValueOnce('{"content":"嗯，我听着呢。"}');
+  await generateSpeakerMessage({ chat: { ...chat, runtimeEventsV2: [event] }, speaker: actor, characters: [actor],
+    messages: [previous, buildUserMessage('青松亭的豆浆。', Date.now())], apiConfig: buildProfiles() });
+  expect(generateResponseMock.mock.calls[0][1]).toContain('不笑、不逗、不反问');
+  expect(generateResponseMock.mock.calls[0][1]).not.toContain('memoryLookup');
+});
+
+it('在聊天中只标记实际问到后续的气泡，并在下一轮收住', async () => {
+  const now = Date.now();
+  const actor = buildCharacter('mei', '小梅');
+  const source = buildUserMessage('明天下午去面试。', now - 86400000);
+  const chat = buildChat({ type: 'direct', memberIds: ['mei'], runtimeEventsV2: [{
+    id: 'scheduled', kind: 'artifact', conversationId: 'chat-1', summary: '面试', createdAt: source.timestamp,
+    evidenceMessageIds: [source.id], payload: { eventType: 'companionship_care_topic', action: 'opened',
+      characterId: 'mei', topicId: 'interview', topicText: '面试', urgency: 'medium', dueAt: now - 1000 },
+  }] });
+  const messages = [source, buildUserMessage('面试回来啦。', now)];
+  const options = { chat, speaker: actor, characters: [actor], messages, apiConfig: buildProfiles() };
+  generateResponseMock.mockReset().mockResolvedValueOnce(JSON.stringify({
+    delivery: 'send', messages: [{ content: '辛苦了。' }, { content: '面试还顺利吗？' }], careFollowUpQuote: '面试还顺利吗？',
+  })).mockResolvedValueOnce('{"content":"好，你先歇歇。"}');
+  const reply = await generateSpeakerMessage(options);
+  expect(generateResponseMock.mock.calls[0][1]).toContain('careFollowUpQuote');
+  expect(reply.messageParts?.map(part => part.metadata?.careFollowUp?.asked)).toEqual([null, true]);
+  for (const part of reply.messageParts || []) {
+    messages.push({ ...buildAiMessage(actor.id, actor.name, part.content, now + 1), metadata: part.metadata });
+  }
+  messages.push(buildUserMessage('面试那个地方挺远的。', now + 86400000));
+  await generateSpeakerMessage(options);
+  expect(generateResponseMock.mock.calls[1][1]).not.toContain('careFollowUpQuote');
+  expect(generateResponseMock).toHaveBeenCalledTimes(2);
+});
+
+it('本轮已有持续关心或上下文过重时不再发起主动联想和事实筛选', async () => {
+  const memory = await import('./factualMemory');
+  const lookup = vi.spyOn(memory, 'recallHistory');
+  const facts = vi.spyOn(memory, 'listDetailedFacts');
+  try {
+    const actor = buildCharacter('mei', '小梅');
+    const now = Date.now();
+    const room = buildChat({ type: 'direct', memberIds: ['mei'] });
+    const chat = { ...room, runtimeEventsV2: [{
+      id: 'plan', conversationId: room.id, kind: 'artifact' as const, summary: '准备考试', createdAt: now - 86400000,
+      payload: { eventType: 'companionship_care_topic' as const, characterId: 'mei', topicId: 'exam',
+        topicText: '考研模考', action: 'opened' as const, urgency: 'medium' as const, ongoing: true, dueAt: now - 100 },
+    }] };
+    generateResponseMock.mockReset().mockResolvedValue('{"content":"那边怎么样？"}');
+    const options = { speaker: actor, characters: [actor], apiConfig: buildProfiles() };
+    await generateSpeakerMessage({ ...options, chat, messages: [buildUserMessage('考研模考回来啦。', now)] });
+    expect(generateResponseMock.mock.calls[0][1]).toContain('careFollowUpQuote');
+    await generateSpeakerMessage({ ...options, chat: room, messages: [
+      ...Array.from({ length: 10 }, (_, i) => buildAiMessage(actor.id, actor.name, '长篇文字'.repeat(350), now - 1000 + i)),
+      buildUserMessage('青松亭的豆浆。', now),
+    ] });
+    expect(lookup).not.toHaveBeenCalled();
+    expect(facts).not.toHaveBeenCalled();
+  } finally {
+    lookup.mockRestore();
+    facts.mockRestore();
+  }
+});
+
+it('keeps the unseen work reminder local to the turn mentioning a work', async () => {
+  const actor = buildCharacter('mei', '小梅');
+  const chat = buildChat({ type: 'direct', memberIds: ['mei'] });
+  const report = buildUserMessage('河边那段录音剪好了。', Date.now() - 1000);
+  generateResponseMock.mockReset().mockResolvedValue('{"content":"今天值得高兴。"}');
+  for (const messages of [[report], [report, buildUserMessage('跑完五公里啦。', Date.now())]]) {
+    await generateSpeakerMessage({ chat, speaker: actor, characters: [actor], messages, apiConfig: buildProfiles() });
+  }
+  const prompts = generateResponseMock.mock.calls.map(call => String(call[1]));
+  expect(prompts[0]).toContain('没实际收到作品');
+  expect(prompts[1]).not.toContain('没实际收到作品');
+});
+
+it('uses the explicit recall contract only once when the user asks about an outcome', async () => {
+  const memory = await import('./factualMemory');
+  const lookup = vi.spyOn(memory, 'recallHistory').mockResolvedValue('对方当时说：木船已送到学校。');
+  const facts = vi.spyOn(memory, 'listDetailedFacts').mockResolvedValue([]);
+  try {
+    const actor = buildCharacter('mei', '小梅');
+    const chat = buildChat({ type: 'direct', memberIds: ['mei'] });
+    generateResponseMock.mockReset().mockResolvedValueOnce('{"content":"木船送到学校啦。"}');
+    await generateSpeakerMessage({ chat, speaker: actor, characters: [actor],
+      messages: [buildUserMessage('还记得木船后来送到哪里了吗？', Date.now())], apiConfig: buildProfiles() });
+    const prompt = String(generateResponseMock.mock.calls[0]?.[1]);
+    expect(prompt.match(/对方正在问往事/g)).toHaveLength(1);
+    expect(prompt).not.toContain('对方只是分享日常');
+    expect(lookup).toHaveBeenCalledTimes(1);
+    const now = Date.now();
+    generateResponseMock.mockResolvedValueOnce('{"content":"木船送到学校啦。"}');
+    await generateSpeakerMessage({ chat, speaker: actor, characters: [actor],
+      messages: [buildUserMessage('还记得那本画册吗？', now-2), buildAiMessage('mei','小梅','记得，画册放在家里。',now-1),
+        buildUserMessage('还记得木船后来送到哪里了吗？', now)], apiConfig: buildProfiles() });
+    const records = generateResponseMock.mock.calls[1][2] as Array<{role:string;content:string}>;
+    expect(records.some(m => m.role === 'assistant')).toBe(false);
+    expect(records[0].content).toContain('小梅');
+    expect(records[0].content).toContain('画册放在家里');
+    expect(records[0].content).toContain('木船后来送到哪里');
+    expect(records.at(-1)?.content).toContain('省略表态');
+    expect(generateResponseMock.mock.calls[1][1]).not.toContain('对方正在问往事');
+    expect(lookup).toHaveBeenCalledTimes(2);
+  } finally {
+    lookup.mockRestore();
+    facts.mockRestore();
+  }
+});
+
+it('does not stack casual reaction rules across a memory tool round trip', async () => {
+  const memory = await import('./factualMemory');
+  const lookup = vi.spyOn(memory, 'recallHistory').mockResolvedValue('对方当时说：我在松林路捡到一只猫，叫豆包。');
+  const facts = vi.spyOn(memory, 'listDetailedFacts').mockResolvedValue([]);
+  try {
+    const actor = buildCharacter('mei', '小梅');
+    const chat = buildChat({ type: 'direct', memberIds: ['mei'] });
+    generateResponseMock.mockReset().mockResolvedValueOnce('{"memoryLookup":{"terms":["松林路"]}}')
+      .mockResolvedValueOnce('{"content":"豆包这名字让我想吃夜宵了。"}');
+    await generateSpeakerMessage({ chat, speaker: actor, characters: [actor],
+      messages: [buildUserMessage('今天又在松林路等车，路边有只猫。', Date.now())], apiConfig: buildProfiles() });
+    const prompts = generateResponseMock.mock.calls.map(call => String(call[1]));
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).toContain('豆包');
+    for (const prompt of prompts) expect(prompt.match(/对方只是分享日常/g)).toHaveLength(1);
+    expect(lookup).toHaveBeenCalledTimes(2);
+  } finally {
+    lookup.mockRestore();
+    facts.mockRestore();
+  }
+});
+
+it('reuses one authorized lookup for equivalent follow-up terms on the same turn', async () => {
+  const memory = await import('./factualMemory');
+  const lookup = vi.spyOn(memory, 'recallHistory').mockResolvedValue('用户原话：青松亭的那场雨。');
+  const facts = vi.spyOn(memory, 'listDetailedFacts').mockResolvedValue([]);
+  try {
+    const actor = buildCharacter('mei', '小梅');
+    generateResponseMock.mockReset().mockResolvedValueOnce('{"memoryLookup":{"terms":["青松亭","等车"]}}')
+      .mockResolvedValueOnce('{"memoryLookup":{"terms":["等车","青松亭","等车"]}}')
+      .mockResolvedValueOnce('{"content":"青松亭下雨那次呀。"}');
+    await generateSpeakerMessage({ chat: buildChat({ type: 'direct', memberIds: ['mei'] }), speaker: actor,
+      characters: [actor], messages: [buildUserMessage('那地方啊。', 100)], apiConfig: buildProfiles() });
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(facts).toHaveBeenCalledOnce();
+    const final = generateResponseMock.mock.calls.at(-1)?.[1];
+    expect(final.match(/用户原话：青松亭的那场雨/g)).toHaveLength(1);
+    expect(final).not.toContain('memoryLookup');
+  } finally { lookup.mockRestore(); facts.mockRestore(); }
+});
+
+it('retains bounded web evidence on a protocol retry without another search', async () => {
+  const { api } = await import('./api');
+  const search = vi.spyOn(api, 'searchWeb').mockResolvedValue({ query: '记录测试', providerCode: 'test', pointCost: 0,
+    results: Array.from({ length: 40 }, (_, i) => ({ title: '来源' + i, url: 'https://example.test/' + i, snippet: '资料'.repeat(1200) })) });
+  try {
+    const actor = buildCharacter('mei', '小梅');
+    const chat = buildChat({ type: 'direct', memberIds: ['mei'] });
+    chat.modeState.assistantCapabilities = { ...chat.modeState.assistantCapabilities, webSearch: true };
+    generateResponseMock.mockReset().mockResolvedValueOnce('{"content":"我看一下。","toolRequest":{"type":"web_search","query":"记录测试"}}')
+      .mockResolvedValueOnce('{"delivery":"invalid"}').mockResolvedValueOnce('{"content":"查到了。"}');
+    await generateSpeakerMessage({ chat, speaker: actor, characters: [actor],
+      messages: [buildUserMessage('今天的记录', 105)], apiConfig: buildProfiles() });
+    expect(search).toHaveBeenCalledOnce();
+    expect(generateResponseMock).toHaveBeenCalledTimes(3);
+    const retry = generateResponseMock.mock.calls[2][1];
+    expect(retry).toContain('https://example.test/0');
+    expect(retry).not.toContain('https://example.test/39');
+    expect(retry.match(/## Web Search Result/g)).toHaveLength(1);
+  } finally { search.mockRestore(); }
+});
+
+it('reviews the full autonomous reply and discards state changes from an invented result', async () => {
+  const { useMessageStore } = await import('../stores/useMessageStore');
+  const { generateJsonResponse } = await import('./aiClient');
+  const saved = useMessageStore.getState();
+  const chat = buildChat();
+  const actor = buildCharacter('mei', '小梅');
+  const peer = buildCharacter('hui', '小慧');
+  const characters = [actor, peer];
+  const content = '下次想用棉纸试印藏书印。';
+  const memoryAudience = ['user', actor.id, peer.id];
+  const seed: Message = { id: 'seed', chatId: chat.id, senderId: actor.id, senderName: actor.name,
+    content, type: 'ai', timestamp: Date.now() - 3 * 86400000, emotion: 0, isDeleted: false,
+    metadata: { memoryAudience, activityUpdate: { title: '刻藏书印', kind: 'activity', status: 'planned', evidenceText: content } } };
+  Object.assign(chat, applyPresenceUpdateToTransition({ chat, characters, message: seed, now: seed.timestamp,
+    transition: { chatPatch: {}, characterPatches: [], runtimeEvents: [] } }).chatPatch);
+  const turn = { ...seed, id: 'question', senderId: peer.id, senderName: peer.name, content: '上次的藏书印后来怎么样了？',
+    timestamp: Date.now(), addressedTargetIds: [actor.id], metadata: { memoryAudience } };
+  const revision = '我还挺想看看棉纸上那一印。';
+  try {
+    useMessageStore.setState({ messages: [seed, turn] });
+    generateResponseMock.mockReset().mockResolvedValue(JSON.stringify({ delivery: 'send',
+      messages: [{ content: '你还记得呀。' }, { content: '我印完了。' }],
+      activityUpdate: { title: '刻藏书印', kind: 'activity', status: 'completed', evidenceText: '我印完了。' } }));
+    vi.mocked(generateJsonResponse).mockResolvedValueOnce(JSON.stringify({ revision, claims: [] }));
+    const stream = vi.fn();
+    const reply = await generateSpeakerMessage({ chat, speaker: actor, characters, messages: [turn],
+      apiConfig: buildProfiles(), allowNoSend: true, onChunk: stream });
+    expect(vi.mocked(generateJsonResponse).mock.lastCall?.[2][0].content).toContain('我印完了');
+    expect(stream.mock.calls.flat().join('')).not.toContain('印完了');
+    expect(reply).toMatchObject({ content: revision });
+    if ('delivery' in reply) throw Error('Expected a revised turn');
+    expect(reply.metadata?.activityUpdate).toBeFalsy();
+    expect(JSON.stringify(reply.messageParts)).not.toContain('我印完了');
+  } finally { useMessageStore.setState(saved, true); }
 });

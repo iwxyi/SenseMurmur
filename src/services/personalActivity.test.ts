@@ -1,0 +1,262 @@
+import { expect, it } from 'vitest';
+import { createTestChat, createTestCharacter } from '../test/fixtures';
+import type { Message } from '../types/message';
+import { applyPresenceUpdateToTransition } from './characterPresence';
+import { diaryActivities, personalActivityCue } from './personalActivity';
+import { buildCharacterDailyDiaryContext } from './characterExperienceArtifacts';
+import { getDailyMomentMemories } from './dailyMomentRuntime';
+
+const day = 86400000;
+const start = new Date(2026, 2, 1, 10).getTime();
+function example() {
+  const actor = createTestCharacter({ id: 'a', layeredMemories: [] });
+  const chat = createTestChat({ type: 'direct', memberIds: ['a'], runtimeEventsV2: [] });
+  function record(id: string, status: 'planned' | 'in_progress' | 'cancelled', offset: number, content: string) {
+    const change = applyPresenceUpdateToTransition({ chat, now: start + offset * day, characters: [actor],
+      transition: { chatPatch: {}, characterPatches: [], runtimeEvents: [] },
+      message: { id, senderId: actor.id, type: 'ai', content, metadata: { activityUpdate: {
+        title: '阳台种花', kind: 'activity', status, durationMinutes: 30, evidenceText: content,
+        calendarItemId: offset ? 'actor-activity-one' : undefined,
+      } } } });
+    Object.assign(chat, change.chatPatch);
+  }
+  record('one', 'planned', 0, '明天想在阳台种花。');
+  record('two', 'in_progress', 2, '我刚把薄荷种进了蓝盆。');
+  record('three', 'cancelled', 5, '这次先不种了。');
+  return { actor, chat };
+}
+it('keeps first and latest eligible reports, without treating elapsed time as completion', () => {
+  const { chat } = example();
+  const turn = { content: '你最近在忙什么？', timestamp: start + 3 * day } as Message;
+  const visible = [
+    { id: 'one', type: 'ai', senderId: 'a', content: '明天想在阳台种花。', timestamp: start },
+    { id: 'two', type: 'ai', senderId: 'a', content: '我刚把薄荷种进了蓝盆。', timestamp: start + 2 * day },
+    { id: 'q', type: 'user', senderId: 'user', content: '你想给薄荷换个盆吗？', timestamp: start + 2 * day + 1 },
+    { id: 'a', type: 'ai', senderId: 'a', content: '想试试白瓷的。', timestamp: start + 2 * day + 2 },
+  ] as Message[];
+  const prompt = personalActivityCue(chat, 'a', turn, [], () => visible);
+  expect(prompt).toContain('白瓷');
+  const progress = personalActivityCue(chat, 'a', { ...turn, content: '你那盆薄荷后来怎么样了？' }, [], () => visible.slice(0, 2));
+  expect(progress).toContain('不补后来的行动');
+  expect(progress).not.toContain('白瓷');
+  const proofs: string[][] = [];
+  for (const content of ['你那盆薄荷后来怎么样了？', '你最近在忙什么？', '刚买了薄荷和蓝盆']) {
+    personalActivityCue(chat, 'a', { ...turn, type: 'user', senderId: 'user', content }, [], () => visible,
+      undefined, sources => proofs.push(sources.map(s => s.quote)));
+  }
+  expect(proofs).toEqual([['明天想在阳台种花。', '我刚把薄荷种进了蓝盆。']]);
+  expect(personalActivityCue(chat, 'a', turn, [], () => visible.map(m => m.id === 'q'
+    ? { ...m, content: '薄荷想不想换个盆，你自己定？' } : m))).toContain('问你的意愿');
+  expect(prompt).toContain('打算做');
+  expect(prompt).toContain('薄荷');
+  expect(prompt).not.toMatch(/先不种了|明确做完了/);
+  expect(personalActivityCue(chat, 'a', turn, [], () => visible.filter(m => m.id !== 'two'))).toBe('');
+  expect(personalActivityCue(chat, 'a', { ...turn, timestamp: start + 6 * day }, [], () => visible)).toBe('');
+  const casual = { ...turn, content: '我给薄荷换了个蓝盆' };
+  expect(personalActivityCue(chat, 'a', casual, [{ content: '刚才说过薄荷了' } as Message], () => visible)).toBe('');
+});
+it('can enter a dated private diary without publishing private words, future stages or other roles', () => {
+  const { actor, chat } = example();
+  const read = () => (chat.runtimeEventsV2 || []).map(event => ({
+    type: 'ai', id: event.evidenceMessageIds?.[0], senderId: 'a',
+    content: (event.payload as { evidenceText: string }).evidenceText,
+  } as Message));
+  expect(diaryActivities([chat], 'a', start + 6 * day, () => [])).toEqual([]);
+  const items = diaryActivities([chat], 'a', start + 6 * day, read);
+  expect(items).toHaveLength(3);
+  const snapshot = { ...actor, layeredMemories: items };
+  const context = buildCharacterDailyDiaryContext(snapshot, [], '2026-03-03');
+  expect(context.memories[0].text).toContain('当时在做：阳台种花');
+  expect(JSON.stringify(context)).not.toMatch(/薄荷|已取消|先不种/);
+  expect(getDailyMomentMemories(snapshot, chat, start + 6 * day)).toEqual([]);
+  for (const room of [{ ...chat, deletedAt: start }, { ...chat, mode: 'scripted_play' as const },
+    { ...chat, runtimeEventsV2: chat.runtimeEventsV2?.map(e => ({ ...e, visibleToIds: ['a'] })) }]) {
+    expect(diaryActivities([room], 'a', start + day, read)).toEqual([]);
+  }
+  expect(diaryActivities([chat], 'b', start + day, read)).toEqual([]);
+  const deleted = { ...chat, runtimeEventsV2: [...(chat.runtimeEventsV2 || []), {
+    ...chat.runtimeEventsV2![0], id: 'deleted', payload: { calendarItemId: 'actor-activity-one', deleted: true },
+  }] };
+  expect(diaryActivities([deleted], 'a', start + 6 * day, read)).toEqual([]);
+});
+
+it('keeps confirmed work between plans, counts distinct days and forgets stale interests', () => {
+  const { chat } = example();
+  const events = chat.runtimeEventsV2!;
+  const report = (i: number, offset: number, quote: string, status: string) => ({
+    ...events[1], id: 'e' + i, evidenceMessageIds: ['m' + i], createdAt: start + offset * day,
+    payload: { ...events[1].payload, evidenceText: quote, status },
+  });
+  chat.runtimeEventsV2 = [...events.slice(0,2), report(4, 2.1, '我给薄荷浇了水。', 'in_progress'),
+    report(5, 3, '我给薄荷剪了枝。', 'in_progress'), report(6, 4, '我打算换个新盆。', 'planned')];
+  const read = () => chat.runtimeEventsV2!.map(event => ({
+    type: 'ai', id: event.evidenceMessageIds?.[0], senderId: 'a', timestamp: event.createdAt,
+    content: (event.payload as { evidenceText: string }).evidenceText,
+  } as Message));
+  const turn = { content: '你最近对什么感兴趣？', timestamp: start + 4.5 * day } as Message;
+  const cue = personalActivityCue(chat, 'a', turn, [], read);
+  expect(cue).toContain('蓝盆');
+  expect(cue).toContain('剪了枝');
+  expect(cue).toContain('打算换个新盆');
+  expect(cue).toContain('2天提到实际投入');
+  expect(personalActivityCue(chat, 'a', turn, [], () => read().filter(m => m.id !== 'm5'))).toBe('');
+  expect(personalActivityCue(chat, 'a', { ...turn, timestamp: start + 45 * day }, [], read)).toBe('');
+  const diary = diaryActivities([chat], 'a', turn.timestamp, read);
+  expect(diary.filter(m => m.text.includes('2天投入过'))).toHaveLength(1);
+  chat.runtimeEventsV2 = [...chat.runtimeEventsV2, events[2]];
+  expect(personalActivityCue(chat, 'a', { ...turn, timestamp: start + 6 * day }, [], read)).toBe('');
+});
+
+it('remembers only the promises personally addressed to the current peer in this public group', async () => {
+  const { chat } = example();
+  chat.type = 'group';
+  chat.memberIds = ['a', 'b', 'c'];
+  const { peerActivityCue } = await import('./factualMemory');
+  const { useMessageStore } = await import('../stores/useMessageStore');
+  const previous = useMessageStore.getState();
+  const audience = ['user', ...chat.memberIds];
+  const turn = { content: '你最近在忙什么？', type: 'ai', chatId: chat.id, senderId: 'b', addressedTargetIds: ['a'],
+    timestamp: start + 4 * day, metadata: { memoryAudience: audience } } as Message;
+  const rows = chat.runtimeEventsV2!.slice(0,2).map(event => ({
+    ...turn, id: event.evidenceMessageIds?.[0], senderId: 'a', timestamp: event.createdAt, addressedTargetIds: ['b'],
+    content: (event.payload as { evidenceText: string }).evidenceText,
+  } as Message));
+  rows.push({ ...rows[1], id: 'later', timestamp: start + 3 * day, content: '下次拍薄荷给你看。' });
+  const cue = (message: Message) => peerActivityCue(chat, 'a', message, [], ['最近']);
+  try {
+    useMessageStore.setState({ messages: rows });
+    expect(await cue(turn)).toContain('下次拍薄荷');
+    expect(await cue(turn)).toContain('不同日子');
+    expect(await cue({ ...turn, senderId: 'c' })).not.toContain('不同日子');
+    expect(await peerActivityCue(chat, 'a', { ...turn, content: '上次说的阳台种花后来怎么样了？' }, [], [])).toContain('薄荷');
+    expect(await cue({ ...turn, senderId: 'c' })).not.toContain('下次拍薄荷');
+    expect(await cue({ ...turn, addressedTargetIds: ['c'] })).toBe('');
+    expect(await cue({ ...turn, metadata: { memoryAudience: ['a','b'] } })).toBe('');
+    expect(await cue({ ...turn, chatId: 'other' })).toBe('');
+    useMessageStore.setState({ messages: rows.map(m => ({ ...m, metadata: { memoryAudience: ['a','b'] } })) });
+    expect(await cue(turn)).toBe('');
+    const diary = diaryActivities([chat], 'a', turn.timestamp, () => rows);
+    expect(diary[0].text).toContain('向成员说起');
+    expect(JSON.stringify(diary)).not.toContain('下次拍');
+  } finally {
+    useMessageStore.setState(previous, true);
+  }
+});
+
+it('lets separate attempts shape a free-time choice without merging their outcomes', () => {
+  const { chat } = example();
+  const prior = chat.runtimeEventsV2![1];
+  const texts = ['我种完了一盆薄荷。', '我种好了一盆罗勒。'];
+  chat.runtimeEventsV2 = texts.map((text, i) => ({
+    ...prior, id: 'session' + i, createdAt: start + i * day, evidenceMessageIds: ['source' + i],
+    payload: { ...prior.payload, calendarItemId: 'garden' + i, participantIds: ['a'], status: 'completed', evidenceText: text },
+  }));
+  const read = () => texts.map((content, i) => ({ type: 'ai', senderId: 'a', id: 'source' + i, content } as Message));
+  const turn = { content: '周末想干什么？', timestamp: start + 2 * day } as Message;
+  const cue = personalActivityCue(chat, 'a', turn, [], read);
+  expect(cue).toContain('2天提到实际投入');
+  expect(cue).toContain('罗勒');
+  expect(cue).not.toContain('已隔一周');
+  expect(personalActivityCue(chat, 'a', { ...turn, timestamp: start + 10 * day }, [], read)).toContain('已隔一周');
+  expect(cue).not.toContain('薄荷');
+  expect(diaryActivities([chat], 'a', turn.timestamp, read)[1].text).toContain('2天投入过');
+});
+
+it('recalls reciprocal exchanges with the same peer without requiring a calendar', async () => {
+  const { peerActivityCue } = await import('./factualMemory');
+  const { useMessageStore } = await import('../stores/useMessageStore');
+  const previous = useMessageStore.getState();
+  const chat = createTestChat({ memberIds: ['a','b','c'] });
+  const line = (from: string, to: string, content: string, t: number) => ({
+    id: String(t), type: 'ai', chatId: chat.id, senderId: from, senderName: from, content,
+    timestamp: start + t, metadata: { memoryAudience: ['user', ...chat.memberIds] },
+    addressedTargetIds: [to], emotion: 0, isDeleted: false,
+  } satisfies Message);
+  const turn = line('b', 'a', '上次那个藏书印还记得吗？', 5 * day);
+  const rows = [line('a','b','藏书印我喜欢圆的。',1),line('b','a','我觉得方的好。',2),
+    line('b','a','藏书印还是方的耐看。',day),line('a','b','我还是喜欢圆的。',day+1)];
+  const cue = (m: Message, recent: Message[] = []) => peerActivityCue(chat, 'a', m, recent, ['藏书印']);
+  try {
+    useMessageStore.setState({ messages: rows });
+    expect(await cue(turn)).toContain('不同日子');
+    expect(await cue(turn)).toContain('你说过"我还是喜欢圆的。"');
+    expect(await peerActivityCue(chat, 'a', { ...turn, content: '藏书印我还记得。' }, [], ['藏书'])).toContain('圆的');
+    expect(await cue({ ...turn, senderId: 'c' })).toBe('');
+    expect(await cue(turn, rows)).toBe('');
+    useMessageStore.setState({ messages: rows.filter(m => m.senderId === 'a') });
+    expect(await cue(turn)).toBe('');
+    useMessageStore.setState({ messages: rows.map(m => m.senderId === 'b'
+      ? { ...m, metadata: { memoryAudience: ['a','b'] } } : m) });
+    expect(await cue(turn)).toBe('');
+  } finally { useMessageStore.setState(previous, true); }
+});
+
+it('reopens an inactive direct room only for grounded practice, preserving cancellation and privacy', async () => {
+  const { quietPlan, directLifeShare } = await import('./personalActivity');
+  const { chat } = example();
+  chat.isActive = false;
+  chat.lastMessageAt = start + 2 * day;
+  const prior = chat.runtimeEventsV2![1];
+  const texts = ['我给阳台种花换了个蓝盆。', '我又在阳台种花了。'];
+  chat.runtimeEventsV2 = texts.map((text, i) => ({
+    ...prior, id: 'session' + i, createdAt: start + i * day, evidenceMessageIds: ['source' + i],
+    payload: { ...prior.payload, calendarItemId: 'garden' + i, participantIds: ['a'], status: 'completed', evidenceText: text },
+  }));
+  const rows = texts.map((content,i) => ({ type: 'ai', senderId: 'a', id: 'source' + i, content, timestamp: start + i * day } as Message));
+  const now = start + 6 * day;
+  expect(quietPlan(chat,'a',now,() => rows.slice(1))).toBeUndefined();
+  expect(quietPlan({ ...chat, isActive: true },'a',now,() => rows)).toBeUndefined();
+  expect(quietPlan(chat,'a',now,() => rows)?.id).toBe('session1');
+  const event = { ...prior, id: 'goal', kind: 'artifact' as const, visibility: 'role_private' as const,
+    createdAt: now - day, evidenceMessageIds: ['source1'], payload: { artifactType: 'life_step', planId: 'session1',
+      choice: 'plan', text: '我想试试种香草。', discuss: false } };
+  chat.runtimeEventsV2 = [...chat.runtimeEventsV2, event];
+  rows.push({ type: 'user', senderId: 'user', content: '我也喜欢阳台种花，想听后续。', timestamp: start } as Message);
+  expect(directLifeShare(chat,'a',now,rows)).toBeUndefined();
+  event.payload.discuss = true;
+  expect(directLifeShare(chat,'a',now,rows)?.life.text).toContain('种香草');
+  expect(directLifeShare(chat,'a',now,rows.slice(1))).toBeUndefined();
+  expect(quietPlan(chat,'a',now + 3*day,() => rows)).toBeUndefined();
+});
+
+it('retains a dated move between the first and last steps without leaking withdrawn placements', () => {
+  const { chat } = example();
+  const prior = chat.runtimeEventsV2![1];
+  const texts = ['我在阳台种花。', '我把蓝盆放在书架上。', '我把蓝盆移到窗边了。', '今天剪了两片叶子。'];
+  chat.runtimeEventsV2 = texts.map((text, i) => ({
+    ...prior, id: 'update' + i, createdAt: start + i * day, evidenceMessageIds: ['source' + i],
+    payload: { ...prior.payload, calendarItemId: 'garden', participantIds: ['a'], status: 'in_progress', evidenceText: text },
+  }));
+  const rows = texts.map((content, i) => ({ type: 'ai', senderId: 'a', id: 'source' + i, content, timestamp: start + i * day } as Message));
+  const cue = () => personalActivityCue(chat, 'a', { content: '你最近在忙什么？', timestamp: start + 5 * day } as Message, [], () => rows);
+  expect(cue()).toContain('移到窗边');
+  expect(cue()).not.toContain('书架');
+  rows.splice(1,2);
+  expect(cue()).not.toMatch(/窗边|书架/);
+});
+
+it('lets repeated practice fade, and only recognizes a return from fresh action', () => {
+  const { chat } = example();
+  const prior = chat.runtimeEventsV2![1];
+  const rows: Message[] = [];
+  chat.runtimeEventsV2 = [];
+  function record(d: number, status: string, content: string) {
+    const time = start + d*day;
+    chat.runtimeEventsV2 = [...chat.runtimeEventsV2!, { ...prior, id:'step'+d, createdAt:time, evidenceMessageIds:['m'+d],
+      payload:{ ...prior.payload,calendarItemId:'garden'+d,participantIds:['a'],status,evidenceText:content } }];
+    rows.push({ id:'m'+d, type:'ai', senderId:'a', content, timestamp:time } as Message);
+  }
+  const ask = (d:number) => personalActivityCue(chat,'a',{ content:'你最近对什么感兴趣？',timestamp:start+d*day } as Message,[],()=>rows);
+  record(0,'completed','我给月季换了盆。');
+  record(3,'completed','我把薄荷修剪好了。');
+  record(5,'completed','我刚剪了两根枝条。');
+  expect(ask(6)).toContain('反复尝试');
+  expect(ask(29)).toBe('');
+  record(79,'planned','我想重新种花。');
+  expect(ask(80)).toBe('');
+  record(84,'in_progress','我在给阳台的花松土。');
+  expect(ask(85)).toContain('又拾起');
+  expect(ask(114)).toBe('');
+  record(115,'cancelled','这次到此为止。');
+  expect(ask(116)).toBe('');
+});

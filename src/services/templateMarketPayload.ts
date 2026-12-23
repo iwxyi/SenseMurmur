@@ -1,9 +1,15 @@
-import type { AICharacter, CharacterRelationshipPreset } from '../types/character';
+import type { AICharacter, CharacterRelationshipPreset, CharacterVisualReferenceImage } from '../types/character';
 import type { GroupChat } from '../types/chat';
 import type { RuntimeEventV2 } from '../types/runtimeEvent';
 
 function compactString(value: unknown, max = 1000) {
   return typeof value === 'string' ? value.trim().slice(0, max) : '';
+}
+
+function publicVisualImage(image: CharacterVisualReferenceImage) {
+  const copy = { ...image };
+  delete copy.generationPrompt;
+  return copy;
 }
 
 function pickCharacterTemplate(character: AICharacter) {
@@ -12,8 +18,10 @@ function pickCharacterTemplate(character: AICharacter) {
     avatar: character.avatar,
     personality: character.personality,
     coreProfile: character.coreProfile || {},
-    visualIdentity: character.visualIdentity || null,
-    visualReferenceImages: (character as AICharacter & { visualReferenceImages?: unknown[] }).visualReferenceImages || [],
+    visualIdentity: character.visualIdentity ? {
+      ...character.visualIdentity, referenceImages: character.visualIdentity.referenceImages?.map(publicVisualImage),
+    } : null,
+    visualReferenceImages: character.visualReferenceImages?.map(publicVisualImage) || [],
     voiceConfig: character.voiceConfig || {},
     behavior: character.behavior,
     expertise: character.expertise || [],

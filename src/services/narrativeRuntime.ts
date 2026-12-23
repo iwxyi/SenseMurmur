@@ -938,7 +938,7 @@ export function buildStoryAssetPrompt(conversation: GroupChat) {
     'Use these story assets as continuity anchors. Do not list them back to the user; weave at most 1-2 into the scene naturally.',
     'Before inventing an unrelated new clue, try to answer, complicate, or reframe one existing open question or known clue when it fits the current beat.',
     'Respect the user-selected path as canon. Do not write an unchosen branch as if it happened; use unchosen branches only as contrast, regret, rumor, or replay context.',
-    'Make the next beat visibly inherit at least one prior choice outcome, impact, clue, or relationship pressure so the story feels remembered.',
+    'Let a relevant choice or relationship change what a character does or leaves unsaid. Preserve consequences without forcing a visible callback.',
     ...lines,
   ];
 }

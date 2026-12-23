@@ -1,10 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AICharacter } from '../types/character';
 import type { GroupChat } from '../types/chat';
 import { createTestChat } from '../test/fixtures';
 import { normalizeInteractionHintCollection } from '../types/runtimeEvent';
 import type { RuntimeEventV2 } from '../types/runtimeEvent';
-import { buildInlineInteractionContract, buildMemberReference, hasInvalidConversationMemberReferences, hasInvalidStateEvidence, parseInlineInteractionEnvelope, resolveConversationMemberReferences } from './inlineInteractionHint';
+import { buildInlineInteractionSections, buildInlineInteractionContract, buildMemberReference, hasInvalidConversationMemberReferences, hasInvalidStateEvidence, invalidStateEvidenceField, parseInlineInteractionEnvelope, resolveConversationMemberReferences } from './inlineInteractionHint';
 import { avatarCallBackgroundKey, readAvatarCallPerformance } from './avatarCall';
 
 describe('envelope rejection diagnostics', () => {
@@ -170,6 +170,20 @@ describe('envelope rejection diagnostics', () => {
     expect(parseInlineInteractionEnvelope(JSON.stringify(envelope), { allowNoSend: true })?.content).toBe('嗯');
   });
 
+  it('rechecks a complete group envelope with redundant closing delimiters and keeps all validation', () => {
+    const frame = JSON.stringify({ messages: [{ content: '看这里 } 本周末去吗？' }], conversationUpdate: null });
+    const strict = { allowContentSalvage: false, requireConversationUpdate: true };
+    const group = { ...strict, allowRedundantClosing: true };
+    for (const suffix of ['}', ']}']) {
+      expect(parseInlineInteractionEnvelope(frame + suffix, strict)).toBeNull();
+      expect(parseInlineInteractionEnvelope(frame + suffix, group)).toEqual(parseInlineInteractionEnvelope(frame, strict));
+    }
+    for (const invalid of [frame.slice(0, -1), frame + frame, frame + '{}]}', frame + ',}', frame + '}}}',
+      '{"messages":[{"content":"没有状态"}]}]}', '{"messages":[],"delivery":"no_send"}]}']) {
+      expect(parseInlineInteractionEnvelope(invalid, group)).toBeNull();
+    }
+  });
+
   it.each([
     ['', 'json_extraction'],
     ['plain text', 'json_extraction'],
@@ -188,6 +202,12 @@ describe('envelope rejection diagnostics', () => {
 });
 
 describe('known activity writeback context', () => {
+  // These fixtures use timestamps 100–2000. Keep them on their simulated day.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake:['Date'] });
+    vi.setSystemTime(1200);
+    return () => vi.useRealTimers();
+  });
   const speaker = { id: 'speaker', name: '张飞' } as AICharacter;
   const other = { id: 'other', name: '刘备' } as AICharacter;
   function context(events: RuntimeEventV2[]) {
@@ -210,6 +230,34 @@ describe('known activity writeback context', () => {
     id: `patch-${createdAt}`, conversationId: 'room', kind: 'calendar_item_patch', createdAt,
     actorIds: ['other'], visibility: 'derived_public', summary: '活动更新',
     payload: { calendarItemId: 'patrol', ...payload },
+  });
+
+  it('keeps personal data and mutable outing state after the reusable protocol', () => {
+    const sections = (events: RuntimeEventV2[]) => buildInlineInteractionSections({
+      chat: createTestChat({ id: 'room', memberIds: ['speaker', 'other'], runtimeEventsV2: events }),
+      speaker, characters: [speaker, other], recentMessages: [],
+    });
+    const initial = sections([]);
+    const invited = sections([invitation]);
+    expect(initial.prefix).toBe(invited.prefix);
+    expect(invited.prefix).toContain('social_outing');
+    expect(invited.prefix).not.toMatch(/张飞|刘备|巡城|patrol/);
+    expect(invited.contract).toContain('巡城');
+    expect(initial.contract).not.toContain('巡城');
+    expect(invited.contract.indexOf('"messages"')).toBeLessThan(invited.contract.indexOf('"delivery"'));
+    expect(invited.contract).not.toContain('Interaction shape:');
+    expect(initial.prefix).toContain('No prior public items');
+    expect(initial.contract).not.toContain('No prior public items');
+    expect(initial.prefix).toContain('room optionally reports');
+    expect(invited.contract).not.toContain('room optionally reports');
+    expect(initial.contract).toContain('"socialEventHints":null');
+    expect(invited.contract).toContain('"outingAttendance":null');
+    expect(initial.contract).not.toContain('Reuse the known key');
+    const example = initial.contract.split('\n').find(line => line.startsWith('{"messages":'));
+    expect(example).toBeDefined();
+    expect(parseInlineInteractionEnvelope(example!, { requireConversationUpdate: true })).toMatchObject({
+      messages: [{ content: 'visible send', addressedTargets: null, replyDebtTargets: null }],
+    });
   });
 
   it('reads invitations and merges title-free changes made by another participant', () => {
@@ -290,6 +338,11 @@ describe('state evidence source boundary', () => {
     { socialEventHints: [{ eventKind: 'social_outing', evidenceText: '旧台词' }] },
   ])('checks each durable state update: %j', (update) => {
     expect(hasInvalidStateEvidence({ content: '本轮台词', ...update } as Parameters<typeof hasInvalidStateEvidence>[0])).toBe(true);
+  });
+
+  it('locates invalid evidence without copying the quote into the retry diagnostic', () => {
+    expect(invalidStateEvidenceField({ content: '快到啦', outingAttendance: { key: 'walk', evidenceText: '我到了' } }))
+      .toBe('outingAttendance');
   });
 
   it('allows a turn without state updates', () => {
@@ -914,4 +967,19 @@ describe('buildInlineInteractionContract analysis room detection', () => {
     expect(contract).toContain('availability changes ONLY this speaker');
     expect(contract).toContain('future plans are planned and never set current availability');
   });
+});
+
+it('keeps private routing consistent and expands calendar instructions when a record is active', () => {
+  const speaker = { id: 'speaker', name: '甲' } as AICharacter;
+  const chat = createTestChat({ type: 'direct', memberIds: [speaker.id] });
+  const params = { chat, speaker, characters: [speaker], recentMessages: [] };
+  const compact = buildInlineInteractionContract(params);
+  expect(compact).toContain('Leave addressedTargets, replyDebtTargets and outgoing interactionHints null');
+  expect(compact).not.toContain('"primaryTargetId":"user"');
+  expect(compact).toContain('activityUpdate=null unless');
+  expect(compact).toContain('conflictFocus=null unless');
+  const active = buildInlineInteractionContract({ ...params, speaker: { ...speaker,
+    presence: { status: 'away', calendarItemId: 'record', updatedAt: 1 } as AICharacter['presence'] } });
+  expect(active).toContain('Use the exact known calendarItemId');
+  expect(active.length).toBeGreaterThan(compact.length);
 });

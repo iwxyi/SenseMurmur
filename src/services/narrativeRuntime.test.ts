@@ -727,7 +727,7 @@ describe('narrativeRuntime', () => {
       expect.stringContaining('Use these story assets as continuity anchors'),
       expect.stringContaining('Before inventing an unrelated new clue'),
       expect.stringContaining('Respect the user-selected path as canon'),
-      expect.stringContaining('Make the next beat visibly inherit at least one prior choice outcome'),
+      expect.stringContaining('Preserve consequences without forcing a visible callback'),
       expect.stringContaining('Current chapter goal: 查清旧医院失踪案'),
       expect.stringContaining('Current scene:'),
       expect.stringContaining('Current situation: 护士承认停电时有人进入档案室。'),

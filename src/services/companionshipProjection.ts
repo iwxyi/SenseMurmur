@@ -7,6 +7,8 @@ import type { RelationshipLedgerEntry, RuntimeEventV2 } from '../types/runtimeEv
 import { sanitizeUserFacingText, type DisplayTextMember } from './displayTextSanitizer';
 import { readActiveCompanionshipCareTopicsFromEvents, readSuppressedCompanionshipCareTopicTextsFromEvents } from './directCompanionshipCare';
 import { userProfileMemoryPayloadOf } from './directUserProfileMemory';
+import { isContradictedOrEphemeral, type ConstrainedMemoryCue } from './memoryCueSelection';
+import { resolveMemoryDisclosureMetadata } from './memoryDisclosure';
 import { isMemoryAnchorCandidate } from './memoryLifecycle';
 import { normalizeRelationshipLedgerEntry } from './relationshipLedger';
 import { getCompanionshipRuntimeConfig } from './companionshipRuntimeConfig';
@@ -958,9 +960,14 @@ function buildCarePolicy(phase: CompanionshipPhase, style: PreferredIntimacyStyl
   }, profile), profile);
 }
 
+function availableForContinuity(item: import('./memoryTypes').MemoryItem) {
+  return !isContradictedOrEphemeral(item) && resolveMemoryDisclosureMetadata(item).visibility !== 'never_surface';
+}
+
 function getUserMemoryTexts(character: AICharacter) {
   const manual = character.memory?.userMemories || [];
   const layered = (character.layeredMemories || [])
+    .filter(availableForContinuity)
     .filter((item) => item.kind !== 'bond' && item.kind !== 'artifact')
     .filter((item) => item.subjectIds?.includes(USER_ACTOR_ID) || item.sourceTag?.includes('direct_user') || item.text.includes('用户'))
     .sort((a, b) => (b.salience + b.confidence + b.updatedAt / DAY_MS) - (a.salience + a.confidence + a.updatedAt / DAY_MS))
@@ -1254,7 +1261,7 @@ function applyCareTopicLifecycle(topics: PendingCareTopic[], profile: UserProfil
       }
       const isRecentTimeBound = /(今晚|明天|后天|周末|面试|考试|ddl|截止|约定|要去|准备)/.test(topic.text);
       const staleAfterHours = topic.urgency === 'high' ? 72 : isRecentTimeBound ? 96 : 24 * 14;
-      if (ageHours > staleAfterHours) {
+      if (!(eventManagedTopicIds.has(topic.id) && (topic.dueAt || topic.ongoing)) && ageHours > staleAfterHours) {
         return { ...topic, urgency: 'low' as const, status: 'stale' as const, restraintReason: 'care topic is past its useful follow-up window' };
       }
       return { ...topic, status: 'active' as const };
@@ -1271,14 +1278,19 @@ function careTopicPayloadOf(event: RuntimeEventV2): CompanionshipCareTopicEventP
 
 function buildCareTopicHistory(chat: GroupChat, characterId: string): CareTopicHistoryEntry[] {
   return (chat.runtimeEventsV2 || [])
-    .filter((event): event is RuntimeEventV2 => Boolean(event?.payload))
-    .map((event): CareTopicHistoryEntry | null => {
+    .flatMap(event => {
+      if (!event?.payload || event.conversationId !== chat.id) return [];
       const payload = careTopicPayloadOf(event);
-      if (!payload || payload.characterId !== characterId) return null;
-      if ((payload.userId || USER_ACTOR_ID) !== USER_ACTOR_ID) return null;
+      if (!payload || payload.characterId !== characterId) return [];
+      if ((payload.userId || USER_ACTOR_ID) !== USER_ACTOR_ID) return [];
       const actorMatches = !event.actorIds?.length || event.actorIds.includes(characterId) || event.actorIds.includes(USER_ACTOR_ID);
       const targetMatches = !event.targetIds?.length || event.targetIds.includes(characterId) || event.targetIds.includes(USER_ACTOR_ID);
-      if (!actorMatches || !targetMatches) return null;
+      if (!actorMatches || !targetMatches) return [];
+      return [{ event, payload }];
+    })
+    .sort((a, b) => b.event.createdAt - a.event.createdAt)
+    .slice(0, 10)
+    .map(({ event, payload }) => {
       return {
         id: event.id,
         topicId: payload.topicId,
@@ -1293,10 +1305,7 @@ function buildCareTopicHistory(chat: GroupChat, characterId: string): CareTopicH
         confidence: typeof payload.confidence === 'number' && Number.isFinite(payload.confidence) ? payload.confidence : undefined,
         occurredAt: event.createdAt || 0,
       };
-    })
-    .filter((item): item is CareTopicHistoryEntry => Boolean(item))
-    .sort((a, b) => b.occurredAt - a.occurredAt)
-    .slice(0, 10);
+    });
 }
 
 function buildPendingCareTopics(chat: GroupChat, characterId: string, profile: UserProfileMemoryProjection, messages: Message[], now: number, suppressedPromiseKeys?: Set<string>): PendingCareTopic[] {
@@ -2812,7 +2821,7 @@ function buildPromptLines(bond: UserBondState, carePolicy: CarePolicy, evidence:
     `- Address the user naturally as "${bond.addressing.currentAddress}" unless the latest message suggests another appropriate address.`,
     sharedAnchors.length ? `- Shared memory anchors with the user: ${sharedAnchors.map(formatSharedAnchorForPrompt).join(' / ')}. Use as relationship texture only when relevant; do not expose internal labels.` : '',
     sharedPhrases.length ? `- Shared phrases/private lines: ${sharedPhrases.map(formatSharedPhraseForPrompt).join(' / ')}. Reuse only when emotionally earned; do not force catchphrases or explain them.` : '',
-    bond.pendingCareTopics.length ? `- Pending care topics: ${bond.pendingCareTopics.map((item) => item.text).join(' / ')}.` : '',
+    bond.pendingCareTopics.length ? '- Pending care topics stay private and silent unless selected for this turn.' : '',
     bond.pendingPromises.length ? `- Pending promises/unfinished shared plans: ${bond.pendingPromises.map((item) => {
       const remind = item.reminderPolicy.shouldRemind ? `reminder tone ${item.reminderPolicy.tone}` : 'do not proactively remind';
       return `${item.text} (${formatPromiseKind(item.kind)}; ${remind})`;
@@ -2911,8 +2920,31 @@ export function buildUserCompanionshipProjection(params: {
   return {
     userBond: bond,
     evidence: [...sharedAnchors.map(formatSharedAnchorForPrompt), ...sharedPhrases.map(formatSharedPhraseForPrompt), ...(intimateConflict?.evidence || []), ...evidence].slice(0, 6),
-    promptLines: buildPromptLines(bond, carePolicy, evidence, sharedAnchors, sharedPhrases),
+    promptLines: buildPromptLines(bond, carePolicy, evidence.filter(line => !line.startsWith('care topic:')), sharedAnchors, sharedPhrases),
   };
+}
+
+// Reuse the ranked selection, but never bypass revocations or introduce
+// another pair's private history when filling gaps in the direct projection.
+export function eligibleUserRecallCues(chat: GroupChat, character: AICharacter, cues: ConstrainedMemoryCue[]) {
+  if (!cues.length) return [];
+  const now = Date.now();
+  const { revokedItems } = collectProfileEventState(chat, character.id);
+  const { closedKeys } = buildPromiseEventState(chat, character.id, now);
+  const anchors = buildRuntimeEventSharedAnchorState(chat, character, now);
+  return cues.filter(({ source }) => {
+    const text = source.summary || source.text;
+    if (!availableForContinuity(source) || !source.subjectIds?.includes(USER_ACTOR_ID)
+      || source.subjectIds.some(id => id !== character.id && id !== USER_ACTOR_ID)
+      || !filterRevokedFallbackTexts([text], revokedItems).length
+      || textMatchesSuppressedPromise(text, closedKeys) || anchors.closedIds.has(source.id)
+      || anchors.closedIds.has(`memory-${source.id}`)) return false;
+    const kind = classifySharedMemoryAnchor(text + '\n' + (source.evidenceText || ''))
+      || (source.kind === 'bond' ? 'milestone' : ['resentment', 'conflict'].includes(source.kind) ? 'conflict' : null);
+    return kind !== 'shared_secret' && (!kind || !anchors.closedTextKeys.has(sharedAnchorTextKey({
+      kind, participantIds: [character.id, USER_ACTOR_ID], text,
+    })));
+  });
 }
 
 export function buildCompanionshipPromptBlock(params: {
@@ -2920,8 +2952,9 @@ export function buildCompanionshipPromptBlock(params: {
   character: AICharacter;
   messages: Message[];
   now?: number;
+  projection?: CompanionshipProjection;
 }) {
-  const projection = buildUserCompanionshipProjection(params);
+  const projection = params.projection ?? buildUserCompanionshipProjection(params);
   if (projection.userBond && projection.promptLines.length) {
     return `\n## Companionship Context\n${projection.promptLines.join('\n')}`;
   }
@@ -3417,7 +3450,7 @@ function buildRuntimeEventSharedAnchors(chat: GroupChat | undefined, character: 
 export function buildSharedMemoryAnchors(character: AICharacter, now = 0, chat?: GroupChat): SharedMemoryAnchor[] {
   const runtimeAnchorState = buildRuntimeEventSharedAnchorState(chat, character, now);
   const layeredAnchors = (character.layeredMemories || [])
-    .filter((item) => isMemoryAnchorCandidate(item))
+    .filter((item) => isMemoryAnchorCandidate(item) && availableForContinuity(item))
     .map((item): SharedMemoryAnchor | null => {
       const text = compactText(item.summary || item.text, 180);
       const evidence = compactText(item.evidenceText, 180);
@@ -4164,8 +4197,9 @@ export function buildCompanionshipRuntimeTrace(params: {
   character: AICharacter;
   messages: Message[];
   now?: number;
+  projection?: CompanionshipProjection;
 }): CompanionshipRuntimeTrace | null {
-  const projection = buildUserCompanionshipProjection(params);
+  const projection = params.projection ?? buildUserCompanionshipProjection(params);
   const bond = projection.userBond;
   if (!bond) return null;
   const profile = bond.userProfile;
@@ -4310,11 +4344,12 @@ export function shouldBlockUserProactiveContactByCompanionshipPolicy(params: {
   messages?: Message[];
   attentionScore?: number;
   enforceTemporalPolicy?: boolean;
+  projectedPolicy?: CarePolicy;
   now?: number;
 }): { blocked: boolean; reason?: string; carePolicy?: CarePolicy } {
   if (!params.character) return { blocked: false };
   const now = params.now || Date.now();
-  const carePolicy = buildCompanionshipCarePolicyForCharacter({
+  const carePolicy = params.projectedPolicy ?? buildCompanionshipCarePolicyForCharacter({
     character: params.character,
     chat: params.chat,
     messages: params.messages,

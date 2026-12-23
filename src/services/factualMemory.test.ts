@@ -1,27 +1,31 @@
 import 'fake-indexeddb/auto';
+import { IDBFactory } from 'fake-indexeddb';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GroupChat } from '../types/chat';
 import type { Message } from '../types/message';
 import type { APIConfig } from '../types/settings';
 
-const mocks = vi.hoisted(() => ({ generate: vi.fn(), flush: vi.fn(), report: vi.fn(), warn: vi.fn(), request: vi.fn(), cloud: false,
+import { setChatMemoryRuntimeConfig } from './chatMemoryRuntimeConfig';
+import { adoptWorkspaceSession } from './workspaceLifecycle';
+
+const mocks = vi.hoisted(() => ({ embed: vi.fn(), generate: vi.fn(), flush: vi.fn(), report: vi.fn(), warn: vi.fn(), request: vi.fn(), cloud: false,
   messages: [] as Message[], chats: [] as GroupChat[],
   pendingOperations: [] as Array<{ entityId: string; kind: 'patch'; patch: Partial<GroupChat> }> }));
-vi.mock('./aiClient', () => ({ generateJsonResponse: mocks.generate }));
+vi.mock('./aiClient', () => ({ generateJsonResponse: mocks.generate, generateEmbeddings: mocks.embed }));
 vi.mock('./api', async (importOriginal) => ({
   ...await importOriginal<typeof import('./api')>(), api: { request: mocks.request },
 }));
 vi.mock('./diagnostics', () => ({ reportRecoverableError: mocks.report, reportRecoverableWarning: mocks.warn }));
 vi.mock('./cloudSyncPreference', () => ({ isCloudSyncEnabled: () => mocks.cloud }));
-vi.mock('../stores/useAuthStore', () => ({ useAuthStore: { getState: () => ({ authMode: 'cloud' }) } }));
+vi.mock('../stores/useAuthStore', () => ({ useAuthStore: { getState: () => ({ authMode: 'cloud', user: { id: 'test-owner' } }) } }));
 vi.mock('../stores/useChatStore', () => ({ useChatStore: { getState: () => ({ chats: mocks.chats, pendingOperations: mocks.pendingOperations }) } }));
-vi.mock('../stores/useMessageStore', () => ({ useMessageStore: { getState: () => ({ messages: mocks.messages, messageWindowsByChatId: {} }) } }));
+vi.mock('../stores/useMessageStore', () => ({ useMessageStore: { getState: () => ({ messages: mocks.messages, messageWindowsByChatId: {}, pendingOperations: [] }) } }));
 vi.mock('../stores/storePersistenceScope', async (importOriginal) => ({
   ...await importOriginal<typeof import('../stores/storePersistenceScope')>(),
   flushBufferedPersistenceWrites: mocks.flush,
 }));
 
-import { scheduleFactRecording, flushFactRecording, listDetailedFacts, listConversationDetailedFacts, recallLocalFacts, setDetailedFactArchived, setDetailedFactDeleted } from './factualMemory';
+import { captureFactEvidence, currentActivityMessages, callHistoryEvidence, localAssociationSnapshot, peerActivityCue, relatedFactPrompt, warmPrivateHistory, recallHistory, buildDetailedFactPrompt, scheduleFactRecording, scheduleFactTurn, flushFactRecording, listDetailedFacts, listConversationDetailedFacts, recallLocalFacts, setDetailedFactArchived, setDetailedFactDeleted } from './factualMemory';
 import { useFactArchiveStore } from '../stores/useFactArchiveStore';
 import { ApiError } from './api';
 
@@ -43,6 +47,239 @@ describe('detailed fact recording notifications', () => {
     mocks.pendingOperations = [];
     mocks.flush.mockResolvedValue(undefined);
     mocks.generate.mockResolvedValue(JSON.stringify({ facts }));
+  });
+
+  it('recovers only authorized cold group outings and drops an in-flight result after a member change', async () => {
+    mocks.cloud = true;
+    const group: GroupChat = { ...chat,type:'group',memberIds:['actor-1','b'] };
+    mocks.chats = [group];
+    const turn:Message = {...message,senderId:'b',addressedTargetIds:['actor-1'],timestamp:100*86400000,content:'上次湖畔写生画的是什么？'};
+    const reports = ['湖畔写生去吗','我画了石桥','我画了白鹭'].map((quote,i)=>({
+      id:'cold'+i,senderId:i===2?'b':'actor-1',senderName:i===2?'小禾':'小茶',timestamp:200+i,
+      report:{key:'k',title:i?'':'湖畔写生',quote,invited:i?[]:['b'],state:i?'attended':'invited'},
+    }));
+    const ask = () => peerActivityCue(group,'actor-1',turn,[],['湖畔','写生']);
+    mocks.request.mockResolvedValueOnce({reports});
+    expect(await ask()).toContain('我画了石桥');
+    expect(mocks.request).toHaveBeenCalledWith('POST','/chats/chat-1/outing-history',expect.objectContaining({
+      audience:['user','actor-1','b'],head:null}),expect.anything());
+    mocks.request.mockImplementationOnce(async () => {
+      mocks.chats = [{...group,memberIds:[...group.memberIds,'new']}];
+      return {reports};
+    });
+    expect(await ask()).toBe('');
+    mocks.chats = [group];
+    await peerActivityCue(group,'actor-1',{...turn,content:'午饭吃撑啦'},[],['午饭']);
+    expect(mocks.request).toHaveBeenCalledTimes(2);
+    mocks.request.mockResolvedValueOnce({reports});
+    const user:Message = {...turn,senderId:'user',type:'user',content:'你们那次湖畔写生画了什么？'};
+    const answer = await recallHistory(group,'actor-1',{from:0,before:turn.timestamp,terms:['湖畔','写生']},[],undefined,undefined,user);
+    expect(answer).toContain('你本人当时说"我画了石桥"');
+    expect(answer).toContain('我画了白鹭');
+    expect(mocks.request).toHaveBeenCalledTimes(3);
+  });
+
+  it('uses a strong personal post cue without a second lookup, only in direct chat', async () => {
+    const direct: GroupChat = { ...chat, type: 'direct' };
+    const source = { ...chat, type: 'group', id: 'group', runtimeEventsV2: [{
+      id: 'pub', kind: 'artifact', visibility: 'derived_public', actorIds: ['actor-1'], createdAt: 2,
+      payload: { eventKind: 'post_moment', artifactType: 'moment_text', text: '红窗台上的茉莉花茶已经凉了' },
+    }] } as GroupChat;
+    mocks.cloud = true;
+    mocks.chats = [direct, source];
+    const query = { association: true as const, terms: ['茉莉花茶', '窗台上'], before: 200, from: 0 };
+    const turn = '我在窗台上放了一杯茉莉花茶';
+    expect(await recallHistory(direct, 'actor-1', query, [], undefined, undefined, turn)).toContain('红窗台');
+    expect(mocks.request).not.toHaveBeenCalled();
+    expect(mocks.embed).not.toHaveBeenCalled();
+    mocks.request.mockResolvedValueOnce({ excerpts: [], incomplete: false });
+    expect(await recallHistory(source, 'actor-1', query, [], undefined, undefined, turn)).not.toContain('红窗台');
+  });
+
+  it('does not reuse fictional dialogue as ordinary chat evidence even when the family is conversation', async () => {
+    const story: GroupChat = { ...chat, id: 'novel', type: 'group', mode: 'scripted_play',
+      sessionKind: { family: 'conversation', scenarioId: 'story-reader', topology: 'group', surfaceProfile: 'hybrid' } };
+    mocks.chats = [story];
+    mocks.messages = [{ ...message, chatId: story.id, metadata: { memoryAudience: ['actor-1', 'user'] } }];
+    const query = { terms: [], from: 0, before: 200 };
+    expect(await recallHistory(chat, 'actor-1', query, [])).not.toContain(message.content);
+    await expect(recallHistory(story, 'actor-1', query, [])).rejects.toThrow('MEMORY_HISTORY_ROOM_FORBIDDEN');
+    expect(await listDetailedFacts('actor-1', story)).toEqual([]);
+  });
+
+  it('recalls an authored opener only on the active private branch', async () => {
+    const direct = { ...chat, type: 'direct', messageBranchState: { activeLeafNodeId: 'r' } } as GroupChat;
+    mocks.chats = [direct];
+    mocks.messages = [{ ...message, metadata: { branching: { nodeId: 'r' },
+      runtimeDecision: { companionshipContext: { phase: 'warm' } } } }] as Message[];
+    const read = () => recallHistory(direct, 'actor-1', { terms: [], from: 0, before: 200 }, []);
+    expect(await read()).toContain(message.content);
+    mocks.chats = [{ ...direct, memberIds: ['other'] }];
+    expect(await read()).not.toContain(message.content);
+    mocks.chats = [direct];
+    useFactArchiveStore.getState().capture(chat.id, [{ id: message.id, nodeId: 'r', content: message.content,
+      senderId: message.senderId, senderName: message.senderName, timestamp: 100, audience: ['actor-1'] }]);
+    expect(await read()).not.toContain(message.content);
+    useFactArchiveStore.setState({ chats: {} });
+    mocks.messages[0].metadata!.memoryAudience = [];
+    expect(await read()).not.toContain(message.content);
+  });
+
+  it('restores only the original private pair with an active companion reply', async () => {
+    const direct = { ...chat, type: 'direct', messageBranchState: { activeLeafNodeId: 'r' } } as GroupChat;
+    mocks.chats = [direct];
+    mocks.messages = [
+      { ...message, id: 'q', senderId: 'user', type: 'user', content: '以前在竹林', timestamp: 1,
+        metadata: { branching: { nodeId: 'q' } } },
+      { ...message, id: 'r', timestamp: 2, metadata: { branching: { nodeId: 'r', parentNodeId: 'q' },
+        runtimeDecision: { companionshipContext: { phase: 'warm' } } } },
+    ] as Message[];
+    const read = (dest: GroupChat) => recallHistory(dest, 'actor-1', { terms: [], from: 0, before: 4 }, []);
+    expect(await read(direct)).toContain('以前在竹林');
+    expect(await read({ ...direct, type: 'group' })).not.toContain('以前在竹林');
+    mocks.messages[1].isDeleted = true;
+    expect(await read(direct)).not.toContain('以前在竹林');
+  });
+
+  it('uses cloud history only for the current audience and drops unsynced branches', async () => {
+    mocks.cloud = true;
+    mocks.chats = [chat, { ...chat, id: 'other' }];
+    mocks.pendingOperations = [{ entityId: 'other', kind: 'patch', patch: { messageBranchState: undefined } }];
+    mocks.request.mockResolvedValueOnce({ excerpts: [
+      { chatId: 'other', timestamp: 2, speaker: 'user', text: '旧分支内容' },
+      { chatId: chat.id, timestamp: 3, speaker: 'user', text: '之前一起看星星' },
+    ], incomplete: false });
+    const prompt = await recallHistory(chat, 'actor-1', { terms: [], from: 0, before: 4 }, []);
+    expect(mocks.request).toHaveBeenCalledWith('POST', '/chats/chat-1/memory-history',
+      { actorId: 'actor-1', audience: ['user', 'actor-1'], from: 0, before: 4, terms: [] }, expect.anything());
+    expect(prompt).toContain('一起看星星');
+    expect(prompt).not.toContain('旧分支内容');
+    expect(prompt).not.toContain('chat-1');
+  });
+
+  it('never falls back to an unverified local message when history lookup fails', async () => {
+    mocks.cloud = true;
+    mocks.request.mockRejectedValueOnce(new Error('offline'));
+    await expect(recallHistory(chat, 'actor-1', { terms: [], from: 0, before: 4 }, [])).rejects.toThrow('offline');
+  });
+
+  it('distinguishes speakers with identical names and labels only the sources a fact actually cites', async () => {
+    mocks.chats = [chat];
+    const user: Message = { ...message, id: 'plan', timestamp: 99, senderId: 'user', type: 'user',
+      content: '想开一家花店', metadata: { memoryAudience: ['user', 'actor-1'] } };
+    const reply = { ...message, content: '我觉得门口可以摆白色雏菊' };
+    mocks.generate.mockResolvedValueOnce(JSON.stringify({ facts: [
+      { text: '角色想象的白色雏菊', status: 'asserted', sourceIds: [reply.id] },
+      { text: '双方聊过花店', status: 'asserted', sourceIds: [user.id, reply.id] },
+    ] }));
+    scheduleFactRecording({ api: {} as APIConfig, chat, message: reply, messages: [user], appendEventMessage: vi.fn() });
+    await flushFactRecording();
+    const input = JSON.parse(mocks.generate.mock.calls[0][2][0].content);
+    expect(input.contextMessages[0].author).toBe('user');
+    expect(input.newMessage.author).toBe('role');
+    const items = recallLocalFacts('actor-1', chat);
+    expect(items.map(f => f.evidenceOrigin)).toEqual(['role', 'mixed']);
+    expect(relatedFactPrompt(items, ['白色雏菊'], 110)).toBe('');
+    expect(relatedFactPrompt(items, ['聊过花店'], 110)).toContain('混合来源');
+    const prompt = await buildDetailedFactPrompt({} as APIConfig, chat, 'actor-1', [], items);
+    expect(prompt).toContain('仅引角色发言');
+    expect(prompt).toContain('混合来源');
+    expect(prompt).not.toContain('actor-1');
+  });
+
+  it('uses the same sanitized call excerpt and rechecks visibility before speaking', async () => {
+    const direct = { ...chat, type: 'direct' as const };
+    const original: Message = { ...message, type:'user', senderId:'user', content:'山茶花\n  开了。',
+      metadata:{memoryAudience:['user','actor-1']} };
+    mocks.messages = [original];
+    mocks.chats = [direct];
+    const review = callHistoryEvidence('actor-1');
+    const prompt = await recallHistory(direct,'actor-1',{terms:['山茶花'],from:0,before:200},[],undefined,
+      undefined,undefined,[],900,review.witness);
+    expect(prompt).toContain('山茶花 开了');
+    expect(review.read()).toHaveLength(1);
+    for (const metadata of [{withdrawal:{withdrawn:true}}, {memoryAudience:['user']}, {visibility:'private'}]) {
+      mocks.messages = [{ ...original,metadata:{...original.metadata,...metadata} }];
+      expect(review.read()).toEqual([]);
+      expect(currentActivityMessages(direct,'actor-1',200)).toEqual([]);
+    }
+    captureFactEvidence(direct,[],mocks.messages[0]);
+    expect(useFactArchiveStore.getState().chats[direct.id].nodes[original.id].audience).toEqual(['user']);
+    mocks.messages = [{ ...original,content:'换过的正文' }];
+    expect(review.read()).toEqual([]);
+    mocks.messages = [original];
+    const group = { ...direct,id:'group',type:'group' as const,memberIds:['actor-1','b'] };
+    mocks.chats = [direct,group];
+    expect(await recallHistory(group,'actor-1',{terms:['山茶花'],from:0,before:200},[])).not.toContain('山茶花');
+  });
+
+  it('uses a prior private parent for delivery only and rechecks its visibility', async () => {
+    const direct = { ...chat,type:'direct' as const,messageBranchState:{activeLeafNodeId:'r'} } as GroupChat;
+    const parent = { ...message,id:'q',timestamp:99,type:'user',senderId:'user',content:'昨天的私聊',
+      metadata:{branching:{nodeId:'q',parentNodeId:null}} } as Message;
+    const answer = { ...message,id:'r',metadata:{branching:{nodeId:'r',parentNodeId:'q'},
+      runtimeDecision:{companionshipContext:{phase:'fond'}}} } as Message;
+    mocks.chats = [direct];
+    mocks.messages = [parent,answer];
+    const read = () => recallHistory(direct,'actor-1',{terms:[],from:100,before:101},[]);
+    const excerpt = await read();
+    expect(excerpt).toContain(answer.content);
+    expect(excerpt).not.toContain(parent.content);
+    mocks.messages = [{ ...parent,isDeleted:true },answer];
+    expect(await read()).not.toContain(answer.content);
+    mocks.messages = [{ ...parent,metadata:{...parent.metadata,memoryAudience:['user']} },answer];
+    expect(await read()).not.toContain(answer.content);
+  });
+
+  it('keeps authorized originals available after extraction but excludes archived sources', async () => {
+    const direct = { ...chat, type: 'direct' as const };
+    const user: Message = { ...message, id: 'orig', senderId: 'user', type: 'user', timestamp: 99,
+      content: '在山顶公园捡到的小狗叫白糖。', metadata: { memoryAudience: ['user','actor-1'] } };
+    mocks.messages = [user, message];
+    mocks.chats = [direct];
+    mocks.generate.mockResolvedValueOnce(JSON.stringify({ facts: [
+      { text: '公园里的小狗', status: 'asserted', sourceIds: [user.id, message.id] },
+    ] }));
+    scheduleFactRecording({ api: {} as APIConfig, chat: direct, message, messages: [user], appendEventMessage: vi.fn() });
+    await flushFactRecording();
+    const cue = { association: true, terms: ['山顶公园', '小狗'], from: 0, before: 200 };
+    const read = async () => recallHistory(direct, 'actor-1', cue, await localAssociationSnapshot('actor-1', direct) ?? []);
+    const items = await localAssociationSnapshot('actor-1', direct);
+    expect(items).toHaveLength(1);
+    expect(await read()).toContain('白糖');
+    const review = callHistoryEvidence('actor-1');
+    review.witness({ chatId: direct.id, timestamp: 99, speaker: 'user', text: user.content }, user.content);
+    expect(review.read()).toHaveLength(1);
+    expect(currentActivityMessages(direct, 'actor-1', 200)).toContain(user);
+    await setDetailedFactArchived(items![0], true);
+    expect(await read()).toBe('');
+    expect(review.read()).toEqual([]);
+    expect(currentActivityMessages(direct, 'actor-1', 200)).not.toContain(user);
+    mocks.cloud = true;
+    expect(localAssociationSnapshot('actor-1', direct)).toBeUndefined();
+    expect(mocks.request).not.toHaveBeenCalled();
+  });
+
+  it('bounds a large archive to one ranking call and keeps ordinary associations local', async () => {
+    const items = Array.from({ length: 10000 }, (_, i) => ({ id: 'source-' + i, chatId: chat.id,
+      text: i === 1 ? '青梅煮酒是暗号' : '无关资料' + i, status: 'agreed' as const, timestamp: i, knownByIds: ['actor-1'] }));
+    expect(relatedFactPrompt(items, ['青梅煮酒'], 11000)).toContain('青梅煮酒');
+    expect(relatedFactPrompt([{ ...items[1], retracted: true }], ['青梅煮酒'], 11000)).toBe('');
+    expect(mocks.generate).not.toHaveBeenCalled();
+    mocks.generate.mockResolvedValueOnce('{"ids":["0"]}');
+    await buildDetailedFactPrompt({} as APIConfig, chat, 'actor-1', [message], items);
+    expect(mocks.generate).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(mocks.generate.mock.calls[0][2][0].content).candidates).toHaveLength(34);
+  });
+
+  it('selects detailed facts with temporary references instead of persistent identifiers', async () => {
+    mocks.generate.mockResolvedValueOnce('{"ids":["6"]}');
+    const candidates = Array.from({ length: 7 }, (_, i) => ({ id: 'message-secret-' + i, chatId: 'room-secret',
+      text: '回忆' + i, status: 'asserted' as const, timestamp: i, knownByIds: ['actor-secret'] }));
+    const prompt = await buildDetailedFactPrompt({} as APIConfig, chat, 'actor-1', [], candidates);
+    expect(prompt).toContain('回忆6');
+    expect(prompt).not.toContain('回忆0');
+    expect(mocks.generate.mock.calls[0][2][0].content).not.toContain('secret');
   });
 
   it('lists saved facts in a moderator-only source-linked hint after durable save', async () => {
@@ -176,6 +413,66 @@ describe('detailed fact recording notifications', () => {
     expect(mocks.report).not.toHaveBeenCalled();
   });
 
+  it('batches committed bubbles, retaining each source and anchoring on the last cited bubble', async () => {
+    const next = { ...message, id: 'next', content: '渡口见', timestamp: 101 };
+    mocks.generate.mockResolvedValueOnce(JSON.stringify({ facts: [...facts,
+      { ...facts[0], text: '渡口见，暗号青梅煮酒', sourceIds: [message.id, next.id] }] }));
+    const task = { api: {} as APIConfig, chat, messages: [], turn: [message, next], appendEventMessage: vi.fn() };
+    scheduleFactTurn(task);
+    scheduleFactRecording({ ...task, message });
+    await flushFactRecording();
+    expect(mocks.generate).toHaveBeenCalledOnce();
+    const input = JSON.parse(mocks.generate.mock.calls[0][2][0].content);
+    expect(input.newMessages.map((m: Message) => m.id)).toEqual([message.id, next.id]);
+    const entries = useFactArchiveStore.getState().chats[chat.id].entries;
+    expect(entries[message.id].facts[0].sourceIds).toEqual([message.id]);
+    expect(entries[next.id].facts[0].sourceIds).toEqual([message.id, next.id]);
+  });
+
+  it('keeps different audiences separate and skips withdrawn bubbles', async () => {
+    const next = { ...message, id: 'next', metadata: { memoryAudience: ['actor-1'] } };
+    mocks.generate.mockResolvedValueOnce('{"facts":[]}').mockResolvedValueOnce('{"facts":[]}');
+    scheduleFactTurn({ api: {} as APIConfig, chat, messages: [], turn: [message, next,
+      { ...message, id: 'removed', isDeleted: true }], appendEventMessage: vi.fn() });
+    await flushFactRecording();
+    expect(mocks.generate.mock.calls.map(call => JSON.parse(call[2][0].content).newMessageId)).toEqual([message.id, next.id]);
+  });
+
+  it('reads a committed snapshot during pending extraction without waiting or draining the outbox', async () => {
+    let finish!: (value: string) => void;
+    const pending = new Promise<string>(resolve => { finish = resolve; });
+    mocks.generate.mockReturnValueOnce(pending);
+    mocks.chats = [chat];
+    scheduleFactRecording({ api: {} as APIConfig, chat, message, messages: [], appendEventMessage: vi.fn() });
+    try {
+      expect(await listDetailedFacts('actor-1', chat, false, {})).toEqual([]);
+    } finally {
+      finish(JSON.stringify({ facts }));
+      await flushFactRecording();
+    }
+    mocks.cloud = true;
+    mocks.request.mockResolvedValueOnce({ items: [] });
+    await listDetailedFacts('actor-1', chat, false, {});
+    expect(mocks.request.mock.calls.map(call => call[1])).toEqual(['/chats/chat-1/fact-recall']);
+  });
+
+  it('keeps an old relevant correction candidate in a bounded maintenance prompt', async () => {
+    mocks.cloud = true;
+    const items = Array.from({ length: 1000 }, (_, i) => ({
+      id: 'old' + i + ':0', messageId: 'old' + i, factIndex: 0, chatId: chat.id,
+      fact: { text: i ? '过去的旅行路线' + i : '暗号青梅煮酒', sourceIds: ['old' + i], status: 'agreed' },
+      sources: [{ id: 'old' + i, nodeId: 'old' + i, timestamp: i, content: '旧消息', audience: ['user','actor-1'] }],
+    }));
+    mocks.request.mockResolvedValueOnce({ items });
+    mocks.generate.mockResolvedValueOnce('{"facts":[]}');
+    scheduleFactRecording({ api: {} as APIConfig, chat, message, messages: [{ ...message, id: 'long', content: '远'.repeat(4000) }], appendEventMessage: vi.fn() });
+    await flushFactRecording();
+    const input = JSON.parse(mocks.generate.mock.calls[0][2][0].content);
+    expect(input.existingFacts.length).toBeLessThanOrEqual(12);
+    expect(input.existingFacts[0].text).toEqual('暗号青梅煮酒');
+    expect(input.contextMessages).toEqual([]);
+  });
+
   it('serializes bubbles and supplies already saved facts separately from new evidence', async () => {
     const next = { ...message, id: 'message-2', content: '好，我记下了', timestamp: 101 };
     const appendEventMessage = vi.fn();
@@ -186,8 +483,8 @@ describe('detailed fact recording notifications', () => {
     scheduleFactRecording({ api: {} as APIConfig, chat, message: next, messages: [message], appendEventMessage });
     await flushFactRecording();
     const input = JSON.parse(mocks.generate.mock.calls[1][2][0].content);
-    expect(input.newMessage).toEqual({ id: next.id, speaker: next.senderName, content: next.content });
-    expect(input.contextMessages).toEqual([{ id: message.id, speaker: message.senderName, content: message.content }]);
+    expect(input.newMessage).toEqual({ id: next.id, speaker: next.senderName, author: 'role', content: next.content });
+    expect(input.contextMessages).toEqual([{ id: message.id, speaker: message.senderName, author: 'role', content: message.content }]);
     expect(input.existingFacts).toEqual([{ ref: 'f0', text: facts[0].text, status: facts[0].status, lifecycle: 'ongoing', sourceIds: facts[0].sourceIds }]);
     expect(useFactArchiveStore.getState().chats[chat.id].entries[next.id].facts).toEqual([]);
     expect(appendEventMessage).toHaveBeenCalledOnce();
@@ -486,5 +783,92 @@ describe('detailed fact recording notifications', () => {
     expect(appendEventMessage).toHaveBeenCalledOnce();
     expect(useFactArchiveStore.getState().chats[chat.id].entries[message.id].synced).toBeUndefined();
     expect(mocks.report).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ location: 'memory.fact-sync' }));
+  });
+});
+
+describe('opt-in ACE private callbacks', () => {
+  const chat = { id: 'room', type: 'direct', mode: 'open_chat', memberIds: ['actor'] } as GroupChat;
+  const request = { association: true, terms: ['幼犬'], from: 0, before: 90 };
+  const row = { chatId: 'visible', timestamp: 2, speaker: 'user', text: '小狗叫花卷' };
+  const query = '家里幼犬在啃鞋子';
+  const recall = (target = chat, signal?: AbortSignal) => recallHistory(target, 'actor', request, [], signal, undefined, query);
+  beforeEach(async () => {
+    await useFactArchiveStore.persist.rehydrate();
+    vi.clearAllMocks();
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    mocks.cloud = true;
+    mocks.chats = [chat, { ...chat, id: 'removed', deletedAt: 10 }];
+    mocks.messages = [];
+    mocks.pendingOperations = [];
+    mocks.request.mockResolvedValue({ excerpts: [row, { ...row, chatId: 'removed', text: '已移除的话' },
+      { ...row, text: '密码保密' }, { ...row, speaker: 'ai', text: '它爱吃什么？', timestamp: 4 }], incomplete: false });
+    setChatMemoryRuntimeConfig({ aceSemanticRecall: true });
+    return () => { vi.unstubAllGlobals(); setChatMemoryRuntimeConfig(null); };
+  });
+  const warm = async () => {
+    mocks.embed.mockResolvedValueOnce({ embeddings: [[1,0]] });
+    await warmPrivateHistory(chat, new AbortController().signal);
+  };
+  it('never sends history in foreground and warms only eligible texts when idle', async () => {
+    expect(await recall()).toBe('');
+    expect(mocks.embed).not.toHaveBeenCalled();
+    await warm();
+    expect(mocks.embed.mock.calls[0][1]).toEqual([row.text]);
+    await warmPrivateHistory(chat, new AbortController().signal);
+    expect(mocks.embed).toHaveBeenCalledOnce();
+    mocks.embed.mockResolvedValueOnce({ embeddings: [[1,0]] });
+    expect(await recall()).toContain('小狗叫花卷');
+    expect(mocks.embed).toHaveBeenCalledWith(expect.objectContaining({ provider: 'official-acedata', model: 'text-embedding-3-small' }),
+      [query], expect.anything());
+    expect(mocks.request.mock.calls[0][2].semantic).toBe(true);
+  });
+  it('never embeds by default, in groups, with implicit recall or offline', async () => {
+    const signal = new AbortController().signal;
+    await warmPrivateHistory({ ...chat, type: 'group' }, signal);
+    await recall({ ...chat, type: 'group' });
+    setChatMemoryRuntimeConfig(null);
+    await warmPrivateHistory(chat, signal);
+    await recall();
+    setChatMemoryRuntimeConfig({ aceSemanticRecall: true, visibleRecallMode: 'implicit' });
+    await recall();
+    setChatMemoryRuntimeConfig({ aceSemanticRecall: true });
+    mocks.cloud = false;
+    await warmPrivateHistory(chat, signal);
+    await recall();
+    expect(mocks.embed).not.toHaveBeenCalled();
+  });
+  it('rejects stale work before sending the background batch', async () => {
+    mocks.request.mockImplementationOnce(async () => {
+      mocks.pendingOperations = [{ entityId: 'visible', kind: 'patch', patch: { messageBranchState: undefined } }];
+      return { excerpts: [row] };
+    });
+    await warmPrivateHistory(chat, new AbortController().signal);
+    expect(mocks.embed).not.toHaveBeenCalled();
+  });
+  it('drops stale results after a branch change or an account switch', async () => {
+    await warm();
+    mocks.embed.mockImplementationOnce(async () => {
+      mocks.pendingOperations = [{ entityId: 'visible', kind: 'patch', patch: { messageBranchState: undefined } }];
+      return { embeddings: [[1],[1]] };
+    });
+    expect(await recall()).toBe('');
+    mocks.pendingOperations = [];
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    await warm();
+    mocks.embed.mockImplementationOnce(async () => {
+      adoptWorkspaceSession();
+      return { embeddings: [[1],[1]] };
+    });
+    await expect(recall()).rejects.toMatchObject({ name: 'AbortError' });
+  });
+  it('reports an embedding timeout and uses only lexical hits, while respecting cancellation', async () => {
+    mocks.request.mockResolvedValue({ excerpts: [{ ...row, text: '幼犬叫花卷' }], incomplete: false });
+    await warm();
+    mocks.embed.mockRejectedValueOnce(new DOMException('time', 'TimeoutError'));
+    expect(await recall()).toContain('幼犬叫花卷');
+    expect(mocks.warn).toHaveBeenCalledWith(expect.objectContaining({ location: 'memory.semantic' }));
+    const controller = new AbortController();
+    mocks.embed.mockImplementationOnce(async () => { controller.abort(); throw controller.signal.reason; });
+    await expect(recall(chat, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
   });
 });

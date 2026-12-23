@@ -41,9 +41,10 @@ export const useFactArchiveStore = create<FactArchiveState>()(persist((set) => (
     for (const source of sources) {
       const previous = nodes[source.nodeId];
       const priorContent = previous?.content || recordedContent.get(source.id);
-      nodes[source.nodeId] = { ...source, serverId: source.serverId || previous?.serverId,
+      nodes[source.nodeId] = { ...source,
+        ...(previous?.outingReport ? { outingReport: previous.outingReport } : {}), serverId: source.serverId || previous?.serverId,
         content: previous?.content || '', audience: previous?.audience || source.audience,
-        invalid: previous?.invalid || source.invalid || (priorContent !== undefined && priorContent !== source.content) };
+        invalid: previous?.invalid || source.invalid || (previous?.outingReport && !source.content.includes(previous.outingReport.quote)) || (priorContent !== undefined && priorContent !== source.content) };
     }
     return { chats: { ...state.chats, [chatId]: { ...current, nodes } } };
   }),

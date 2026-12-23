@@ -1,15 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '../types/message';
+import { scheduleFactTurn } from './factualMemory';
 import { commitGeneratedMessageTurn } from './generatedMessageTurnCommit';
 import { useSettingsStore } from '../stores/useSettingsStore';
 
 const runSessionCommitPipelineMock = vi.fn();
 
+vi.mock('./factualMemory', () => ({ scheduleFactTurn: vi.fn() }));
 vi.mock('./sessionCommitPipeline', () => ({
   runSessionCommitPipeline: (...args: unknown[]) => runSessionCommitPipelineMock(...args),
 }));
 
 beforeEach(() => {
+  vi.mocked(scheduleFactTurn).mockReset();
   runSessionCommitPipelineMock.mockReset();
   useSettingsStore.setState({ enableStreamingDisplayAnimation: false });
 });
@@ -52,7 +55,8 @@ function baseParams() {
 describe('commitGeneratedMessageTurn', () => {
   it('does not submit later reply debt when cancelled after the first send', async () => {
     let active = true;
-    runSessionCommitPipelineMock.mockImplementation(async (args: { message: Message }) => {
+    runSessionCommitPipelineMock.mockImplementation(async (args: { message: Message; factTurn: Message[] }) => {
+      args.factTurn.push(buildPersistedMessage(args.message.content, 1));
       active = false;
       return { persistedMessage: buildPersistedMessage(args.message.content, 1),
         transition: { chatPatch: {}, characterPatches: [], runtimeEvents: [] }, nextChat: { id: 'chat-1' }, nextCharacters: [] };
@@ -64,6 +68,9 @@ describe('commitGeneratedMessageTurn', () => {
     } as never)).rejects.toMatchObject({ name: 'GenerationCancelledError' });
     expect(runSessionCommitPipelineMock).toHaveBeenCalledTimes(1);
     expect(runSessionCommitPipelineMock.mock.calls[0][0].message.replyDebtTargetIds).toBeNull();
+    expect(scheduleFactTurn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      turn: [expect.objectContaining({ content: '嗯。' })],
+    }));
   });
 
   it('preserves earlier committed bubbles and stops later sends after a segment fails', async () => {

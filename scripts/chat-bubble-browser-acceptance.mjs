@@ -1,3 +1,4 @@
+import { checkChatTransport } from './chat-transport-browser.mjs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
@@ -33,7 +34,7 @@ async function browserCommand(method, params = {}) {
   });
 }
 const {browserContextId} = await browserCommand('Target.createBrowserContext');
-const {targetId} = await browserCommand('Target.createTarget', {url: clientUrl, browserContextId});
+const {targetId} = await browserCommand('Target.createTarget', {url: 'about:blank', browserContextId});
 const targets = await (await fetch(`${cdpUrl}/json/list`)).json();
 const target = targets.find(item => item.id === targetId);
 if (!target) throw new Error('Isolated test target missing');
@@ -81,14 +82,14 @@ async function evaluate(expression) {
   return result.result?.value;
 }
 const wait = (ms) => new Promise((res) => setTimeout(res, ms));
-async function reloadPage() {
+async function waitForNavigation(navigate) {
   let timeout;
   const loaded = new Promise((resolve, reject) => {
     pendingPageLoad = resolve;
     timeout = setTimeout(() => reject(new Error('Page reload load-event timeout')), 30000);
   });
   try {
-    await send('Page.reload');
+    await navigate();
     await loaded;
   } finally {
     clearTimeout(timeout);
@@ -111,6 +112,22 @@ const results = [];
 try {
   await send('Runtime.enable');
   await send('Page.enable');
+  await waitForNavigation(() => send('Page.navigate', { url: clientUrl }));
+  await waitFor('document.querySelector("#root")?.children.length > 0');
+  if (process.argv.includes('--transport')) {
+    try {
+      const measurement = await evaluate(`(${checkChatTransport.toString()})(importLive)`);
+      await writeFile(resolve(reportDir, 'transport.json'), JSON.stringify(measurement, null, 2));
+    } catch (error) {
+      // Preserve the failing exit status while still measuring the independent chat scenarios.
+      errors.push(error instanceof Error ? error.message : String(error));
+    }
+  }
+  // Local mode replaces the entire workspace and reloads the page.
+  await waitForNavigation(() => evaluate(`(async () => {
+    const {useAuthStore} = await importLive('/src/stores/useAuthStore.ts');
+    void useAuthStore.getState().enterLocalMode();
+  })()`));
   await waitFor('document.querySelector("#root")?.children.length > 0');
   await evaluate(`(async () => {
     const [{useAuthStore}, {useSettingsStore}, {useChatStore}, {useCharacterStore}, {useMessageStore}, {useSchedulerStore}, {flushBufferedPersistenceWrites}, {normalizeConversation}, types, init, {useUIStore}] = await Promise.all([
@@ -118,7 +135,7 @@ try {
       importLive('/src/stores/useCharacterStore.ts'), importLive('/src/stores/useMessageStore.ts'), importLive('/src/stores/useSchedulerStore.ts'),
       importLive('/src/stores/storePersistenceScope.ts'), importLive('/src/types/chat.ts'), importLive('/src/types/character.ts'), importLive('/src/services/conversationInitialization.ts'), importLive('/src/stores/useUIStore.ts')
     ]);
-    await useAuthStore.getState().enterLocalMode();
+    if (useAuthStore.getState().authMode !== "local") throw new Error("Local workspace unavailable");
     for (const store of [useSettingsStore, useChatStore, useCharacterStore, useMessageStore, useUIStore]) {
       if (!store.persist.hasHydrated()) await store.persist.rehydrate();
     }
@@ -183,21 +200,46 @@ try {
         await persistLocalFirstMessage({upsertMessage: store.upsertMessage, message: {chatId: id, type: 'event', senderId: 'system', senderName: 'System', emotion: 0,
           content: buildRuntimeEventMessageContent({...payload, sourceMessageId})}});
       };
-      let committed;
+      let committed, frame, started;
+      const timing = {};
+      const bubbles = new Map();
+      const elapsed = () => Math.round(performance.now() - started);
+      const observe = (id, prefix) => {
+        const node = document.querySelector('[data-message-id="' + id + '"]');
+        if (node?.getClientRects().length && node.innerText.includes(prefix)) timing.firstFrameMs = elapsed();
+        else frame = requestAnimationFrame(() => observe(id, prefix));
+      };
       try {
         const engine = await loadSessionEngine(getChat());
+        started = performance.now();
         committed = await generateAndCommitAiMessage({api, aiProfiles: [api], chatId, chat: getChat(),
           speaker: chars().find(c => c.id === 'bubble-mira'), characters: chars(), currentMessages: [seed],
-          onCommit: args => engine.onMessageCommitted(args), upsertMessage: store.upsertMessage,
+          onCommit: args => engine.onMessageCommitted(args),
+          onChunk: text => { if (text.trim()) timing.firstChunkMs ??= elapsed(); },
+          upsertMessage: message => {
+            store.upsertMessage(message);
+            if (message.content.trim()) {
+              const bubble = bubbles.get(message.id) ?? { firstStoreMs: elapsed() };
+              if (!message.isStreaming) bubble.commitMs ??= elapsed();
+              bubbles.set(message.id, bubble);
+            }
+            if (message.isStreaming && message.content.trim() && timing.firstStoreMs == null) {
+              timing.firstStoreMs = elapsed();
+              frame = requestAnimationFrame(() => observe(message.id, message.content.trim()));
+            }
+          },
           updateCharacter: useCharacterStore.getState().updateCharacter,
           appendEventMessage, updateChat: useChatStore.getState().updateChat,
           applyChatRuntimeDelta: useChatStore.getState().applyChatRuntimeDelta,
           recordSpeak: useSchedulerStore.getState().recordSpeak, getCurrentChat: getChat, getCurrentCharacters: chars});
+        timing.committedMs = elapsed();
         await new Promise(resolve => setTimeout(resolve, 300));
         sample();
-      } finally {clearInterval(timer);}
+      } finally {clearInterval(timer); cancelAnimationFrame(frame);}
       const messages = committed.results.map(r => r.persistedMessage);
+      timing.bubbles = messages.map(m => bubbles.get(m.id));
       const failures = [];
+      if (timing.firstFrameMs == null) failures.push('Missing visible bubble timing');
       if (messages.length < 2) failures.push('Model did not produce multiple bubbles for explicit multi-send request');
       if (new Set(messages.map(m => m.id)).size !== messages.length) failures.push('Duplicate bubble identities');
       for (const m of messages) {
@@ -208,7 +250,7 @@ try {
         for (let i = 1; i < history.length; i++) if (history[i].length < history[i-1].length) failures.push('Typewriter regressed: ' + m.id);
       }
       return {type: ${JSON.stringify(type)}, bubbleCount: messages.length, messages: messages.map(m => ({id: m.id, content: m.content})),
-        sampleCount: samples.length, failures};
+        sampleCount: samples.length, timing, failures};
     })()`);
     for (const [name, width, height] of [['desktop', 1440, 900], ['mobile', 390, 844]]) {
       await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: name === 'mobile' });
@@ -219,7 +261,7 @@ try {
     await send('Emulation.clearDeviceMetricsOverride');
     results.push(result);
     await writeFile(resolve(reportDir, 'report.json'), JSON.stringify({results, errors}, null, 2));
-    await reloadPage();
+    await waitForNavigation(() => send('Page.reload'));
     // Let the application load its store modules before resolving importLive.
     await waitFor('document.querySelector("[data-chat-message-list]")');
     await evaluate(`(async () => {

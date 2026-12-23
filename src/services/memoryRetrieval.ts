@@ -50,24 +50,20 @@ function buildMemoryHaystack(item: MemoryItem) {
   ].filter(Boolean).join('\n').toLowerCase();
 }
 
-function matchedCueTokens(item: MemoryItem, context: MemoryRetrievalContext) {
-  const tokens = normalizeCueTokens(context.cueText);
+function matchedCueTokens(item: MemoryItem, tokens: string[]) {
   if (!tokens.length) return [];
   const haystack = buildMemoryHaystack(item);
   return tokens.filter((token) => haystack.includes(token)).slice(0, 6);
 }
 
-function metadataCueTokens(item: MemoryItem, context: MemoryRetrievalContext) {
-  const tokens = normalizeCueTokens(context.cueText);
+function metadataCueTokens(item: MemoryItem, tokens: string[]) {
   if (!tokens.length) return [];
   const metadata = [...(item.semanticTags || []), ...(item.associations || [])].join('\n').toLowerCase();
   if (!metadata) return [];
   return tokens.filter((token) => metadata.includes(token)).slice(0, 4);
 }
 
-function cueScore(item: MemoryItem, context: MemoryRetrievalContext) {
-  const matches = matchedCueTokens(item, context);
-  const metadataMatches = metadataCueTokens(item, context);
+function cueScore(item: MemoryItem, context: MemoryRetrievalContext, matches: string[], metadataMatches: string[]) {
   let score = 0;
   if (context.targetId && item.subjectIds?.includes(context.targetId)) score += 0.75;
   for (const token of matches) {
@@ -79,15 +75,8 @@ function cueScore(item: MemoryItem, context: MemoryRetrievalContext) {
   return Math.min(2.2, score);
 }
 
-function isRetrievable(item: MemoryItem, context: MemoryRetrievalContext) {
-  if (!item.archivedAt) return true;
-  if (!context.includeArchivedRecall) return false;
-  return cueScore(item, context) >= RECALL_THRESHOLD;
-}
-
-function scoreForContext(item: MemoryItem, context: MemoryRetrievalContext) {
+function scoreForContext(item: MemoryItem, context: MemoryRetrievalContext, recallScore: number) {
   let score = item.salience + item.confidence + item.recency * 0.4;
-  const recallScore = cueScore(item, context);
   score += recallScore * 1.2;
   score += layerScore(item.layer, context.preferredLayers);
   score += scopeScore(item.scope, context.preferredScopes);
@@ -109,37 +98,38 @@ function scoreForContext(item: MemoryItem, context: MemoryRetrievalContext) {
 export function retrieveRelevantMemories(items: MemoryItem[], context: MemoryRetrievalContext) {
   const now = typeof context.now === 'number' && Number.isFinite(context.now) ? Math.round(context.now) : Date.now();
   const maxArchivedItems = context.maxArchivedItems ?? 2;
-  const active = [...items]
-    .filter((item) => context.includeRuntimeEvidence || !isRuntimeEvidenceMemory(item))
-    .filter((item) => isRetrievable(item, context))
-    .filter((item) => isAllowedBySourceTag(item, context))
-    .sort((a, b) => scoreForContext(b, context) - scoreForContext(a, context));
-  const archivedCount = active.filter((item) => item.archivedAt).length;
+  const tokens = normalizeCueTokens(context.cueText);
+  const ranked: Array<{ item: MemoryItem; score: number; recallScore: number; recallTokens: string[] }> = [];
+  for (const item of items) {
+    if (!context.includeRuntimeEvidence && isRuntimeEvidenceMemory(item)) continue;
+    if (item.archivedAt && (item.validity === 'stale' || item.validity === 'contradicted')) continue;
+    if (!isAllowedBySourceTag(item, context) || (item.archivedAt && !context.includeArchivedRecall)) continue;
+    const recallTokens = matchedCueTokens(item, tokens);
+    const recallScore = cueScore(item, context, recallTokens, metadataCueTokens(item, tokens));
+    if (item.archivedAt && recallScore < RECALL_THRESHOLD) continue;
+    ranked.push({ item, score: scoreForContext(item, context, recallScore), recallScore, recallTokens });
+  }
+  ranked.sort((a, b) => b.score - a.score);
   const selected: MemoryItem[] = [];
   let usedArchived = 0;
-  for (const item of active) {
+  for (const { item, recallScore, recallTokens } of ranked) {
     if (item.archivedAt) {
-      if (usedArchived >= maxArchivedItems || archivedCount <= 0) continue;
+      if (usedArchived >= maxArchivedItems) continue;
       usedArchived += 1;
     }
-    selected.push(item);
+    selected.push({
+      ...item,
+      lastActivatedAt: now,
+      ...(item.archivedAt ? {
+        recallScore,
+        recallTokens,
+        recallCue: context.cueText?.slice(-220),
+        recallReason: recallTokens.length
+          ? `旧档被线索唤醒：${recallTokens.join('、')}`
+          : '旧档被当前对象关系唤醒',
+      } : {}),
+    });
     if (selected.length >= context.maxItems) break;
   }
-  return selected
-    .map((item) => {
-      const recallScore = cueScore(item, context);
-      const recallTokens = matchedCueTokens(item, context);
-      return {
-        ...item,
-        lastActivatedAt: now,
-        ...(item.archivedAt && recallScore >= RECALL_THRESHOLD ? {
-          recallScore,
-          recallTokens,
-          recallCue: context.cueText?.slice(-220),
-          recallReason: recallTokens.length
-            ? `旧档被线索唤醒：${recallTokens.join('、')}`
-            : '旧档被当前对象关系唤醒',
-        } : {}),
-      };
-    });
+  return selected;
 }

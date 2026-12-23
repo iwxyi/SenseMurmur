@@ -733,7 +733,7 @@ export default function CharacterLibraryPage() {
           if (field === 'voice') {
             const profile = getPreferredAIProfile(aiProfiles, 'text');
             if (!isAIProfileUsable(profile)) throw new Error('请先配置文本 AI 模型');
-            const generated = await generateCharacterVoiceProfileDraft(profile, { name: character.name, background: character.background, speakingStyle: character.speakingStyle, expertise: character.expertise, group: character.group, coreProfile: character.coreProfile, speechProfile: character.speechProfile }, i18n.language.startsWith('zh') ? 'zh' : 'en');
+            const generated = await generateCharacterVoiceProfileDraft(profile, { name: character.name, appearance: character.visualIdentity?.description, background: character.background, speakingStyle: character.speakingStyle, expertise: character.expertise, group: character.group, coreProfile: character.coreProfile, speechProfile: character.speechProfile }, i18n.language.startsWith('zh') ? 'zh' : 'en');
             const assigned = await assignGeneratedVoiceProfile(generated, character.id, [], getPreferredAIProfile(aiProfiles, 'tts')?.provider);
             await useCharacterStore.getState().updateCharacter(character.id, { voiceConfig: { ...(character.voiceConfig || {}), ...assigned.voiceConfig, voiceProfile: generated } });
             return;
@@ -749,7 +749,7 @@ export default function CharacterLibraryPage() {
                 fallbackReason = '请先配置文本 AI 模型';
               } else {
                 try {
-                  const draft = await generateCharacterVisualIdentityDraft(textProfile, { name: current.name, background: current.background, speakingStyle: current.speakingStyle, expertise: current.expertise, group: current.group }, language);
+                  const draft = await generateCharacterVisualIdentityDraft(textProfile, { name: current.name, background: current.background, speakingStyle: current.speakingStyle, expertise: current.expertise, group: current.group, visualIdentity }, language);
                   visualIdentity = completionMode === 'regenerate'
                     ? { ...visualIdentity, ...draft }
                     : { ...visualIdentity, description: visualIdentity.description?.trim() || draft.description, styleHint: visualIdentity.styleHint?.trim() || draft.styleHint, negativePrompt: visualIdentity.negativePrompt?.trim() || draft.negativePrompt, seed: visualIdentity.seed ?? draft.seed };
@@ -781,7 +781,7 @@ export default function CharacterLibraryPage() {
             const taskId = avatarGenerationQueue.enqueue(imageProfile, visualPlan.prompt, { targetKey: `character-visual:${current.id}`, characterId: null, errorReporting: 'caller', description: `${current.name.trim() || '未命名角色'} · 形象图${visualPlan.fallbackUsed ? '（基础模板）' : ''}`, negativePrompt: visualPlan.negativePrompt, seed: visualIdentity.seed });
             const state = await avatarGenerationQueue.waitForTask(taskId);
             if (!state.imageDataUrl) throw new Error('图片生成未返回图像');
-            await api.createCharacterVisualAsset(current.id, { dataUrl: state.imageDataUrl, label: '形象图', source: 'generated', isPrimary: true });
+            await api.createCharacterVisualAsset(current.id, { dataUrl: state.imageDataUrl, generationPrompt: visualPlan.prompt, label: '形象图', source: 'generated', isPrimary: true });
             // 视觉资产由独立接口持久化，重新加载详情，避免同一资产同时出现在
             // visual_identity 和 character_visual_assets 中而显示重复。
             await useCharacterStore.getState().loadCharacters();

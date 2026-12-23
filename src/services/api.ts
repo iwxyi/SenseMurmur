@@ -1590,15 +1590,15 @@ class ApiClient {
 
   async listCharacterVisualAssets(characterId: string) {
     return this.request<Array<{
-      id: string; characterId: string; url: string; mimeType: string; sizeBytes: number; checksum?: string; label?: string | null;
+      id: string; characterId: string; url: string; mimeType: string; sizeBytes: number; checksum?: string; label?: string | null; generationPrompt?: string;
       source: 'uploaded' | 'generated'; isPrimary: boolean; createdAt: number;
     }>>('GET', `/characters/${characterId}/visual-assets`);
   }
 
   async createCharacterVisualAsset(characterId: string, data: {
-    dataUrl: string; label?: string | null; source?: 'uploaded' | 'generated'; isPrimary?: boolean;
+    dataUrl: string; label?: string | null; generationPrompt?: string; source?: 'uploaded' | 'generated'; isPrimary?: boolean;
   }) {
-    return this.request<{ id: string; assetId?: string; characterId: string; url: string; mimeType: string; sizeBytes: number; checksum?: string; label?: string | null; source: 'uploaded' | 'generated'; isPrimary: boolean; createdAt: number }>('POST', `/characters/${characterId}/visual-assets`, data);
+    return this.request<{ id: string; assetId?: string; characterId: string; url: string; mimeType: string; sizeBytes: number; checksum?: string; label?: string | null; generationPrompt?: string; source: 'uploaded' | 'generated'; isPrimary: boolean; createdAt: number }>('POST', `/characters/${characterId}/visual-assets`, data);
   }
 
   async updateCharacterVisualAsset(characterId: string, assetId: string, data: { isPrimary?: boolean }) {

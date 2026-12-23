@@ -12,16 +12,22 @@ function revealStepSize(remaining: number) {
   return MIN_REVEAL_GRAPHEMES;
 }
 
-export function getNextStreamingDisplayContent(displayContent: string, targetContent: string) {
+// Count rendering time toward the typing interval. Drop excess debt after a long suspension.
+export function streamingDisplayTick(due: number, tick = STREAMING_DISPLAY_TICK_MS) {
+  const now = performance.now();
+  const late = tick > 0 ? Math.max(0, Math.floor((now - due) / tick)) : 0;
+  const steps = 1 + Math.min(3, late);
+  const next = late > 3 ? now + tick : due + steps * tick;
+  return { steps, next, delay: () => Math.max(0, Math.min(tick, Math.ceil(next - performance.now()))) };
+}
+
+export function getNextStreamingDisplayContent(displayContent: string, targetContent: string, ticks = 1) {
   if (!targetContent || displayContent === targetContent) return targetContent;
-  if (!displayContent) {
-    const targetChars = Array.from(targetContent);
-    return targetChars.slice(0, revealStepSize(targetChars.length)).join('');
-  }
   if (!targetContent.startsWith(displayContent)) return targetContent;
-  const displayChars = Array.from(displayContent);
   const targetChars = Array.from(targetContent);
-  const remaining = targetChars.length - displayChars.length;
-  if (remaining <= 0) return targetContent;
-  return targetChars.slice(0, displayChars.length + revealStepSize(remaining)).join('');
+  let end = Array.from(displayContent).length;
+  for (let i = 0; i < ticks && end < targetChars.length; i++) {
+    end += revealStepSize(targetChars.length - end);
+  }
+  return targetChars.slice(0, end).join('');
 }

@@ -46,7 +46,7 @@ type CompanionshipRitualDecision = {
   decisionSource: RitualDecisionSource;
 };
 
-function normalizeModelRitualDecision(raw: unknown, userContent: string): CompanionshipRitualDecision | null {
+export function normalizeModelRitualDecision(raw: unknown, userContent: string): CompanionshipRitualDecision | null {
   if (!raw || typeof raw !== 'object') return null;
   const value = raw as Record<string, unknown>;
   if (value.shouldCreate !== true) return null;
@@ -152,7 +152,7 @@ function createRitualRuntimeEvent(params: {
   };
 }
 
-function buildCompanionshipRitualEventsFromDecision(params: {
+export function buildCompanionshipRitualEventsFromDecision(params: {
   chat: GroupChat;
   character: AICharacter;
   message: Message;

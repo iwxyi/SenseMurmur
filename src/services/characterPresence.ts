@@ -103,14 +103,19 @@ export function applyPresenceUpdateToTransition(params: {
       ? projectWorldCalendar([currentChat], params.characters || [], { now }).items.find((item) => item.id === calendarItemId)
       : undefined;
     const linkedPresence = speaker?.presence?.calendarItemId === calendarItemId ? speaker.presence : undefined;
-    const startAt = validActivity.startsNow ? now : validActivity.startAt
+    // A fresh report can reopen an expired time window. Merely passing
+    // the estimated end never commits progress or starts another session.
+    const resumed = validActivity.status === 'in_progress' && validActivity.availability === 'away'
+      && validActivity.startAt === undefined
+      && existing?.endAt != null && existing.endAt <= now;
+    const startAt = validActivity.startsNow || resumed ? now : validActivity.startAt
       ?? existing?.startAt ?? (validActivity.status === 'in_progress' ? linkedPresence?.updatedAt ?? now : undefined);
     const needsAwayWindow = validActivity.availability === 'away' && existing?.endAt == null
       && linkedPresence?.unavailableUntil == null && validActivity.durationMinutes === undefined;
     const durationMinutes = validActivity.durationMinutes
-      ?? existing?.durationMinutes ?? (needsAwayWindow ? 30 : undefined);
+      ?? (resumed ? 30 : existing?.durationMinutes) ?? (needsAwayWindow ? 30 : undefined);
     // An ongoing activity's explicit duration describes the time remaining from this update.
-    const timingChanged = validActivity.startsNow || validActivity.startAt !== undefined || validActivity.durationMinutes !== undefined;
+    const timingChanged = resumed || validActivity.startsNow || validActivity.startAt !== undefined || validActivity.durationMinutes !== undefined;
     const durationOrigin = validActivity.status === 'in_progress' && !validActivity.startsNow && validActivity.startAt === undefined
       && validActivity.durationMinutes !== undefined ? now : startAt;
     const endAt = timingChanged || !existing
@@ -168,9 +173,10 @@ export function applyPresenceUpdateToTransition(params: {
     }, '角色已结束此前活动');
   }
   if (patch?.presence) {
-    patch.presence.lastAwayAt = patch.presence.status === 'away'
-      ? speaker?.presence?.status === 'away' && speaker.presence.calendarItemId === patch.presence.calendarItemId ? lastAwayAt : now
-      : lastAwayAt;
+    const continuing = speaker?.presence?.status === 'away'
+      && speaker.presence.calendarItemId === patch.presence.calendarItemId
+      && (speaker.presence.unavailableUntil ?? Infinity) > now;
+    patch.presence.lastAwayAt = patch.presence.status === 'away' && !continuing ? now : lastAwayAt;
   }
   if (!patch && !events.length) return params.transition;
   const characterPatches = [...params.transition.characterPatches];

@@ -18,7 +18,7 @@ import type { PublicAiRequestError } from '../../services/aiClient';
 import { avatarCallBackgroundKey, avatarCallCamera, avatarCallPreview, avatarCallProfile, avatarCallVoiceGain, type AvatarCallPerformance, type AvatarCallReplyDelivery, type AvatarCallVisualEffect } from '../../services/avatarCall';
 import type { AvatarCallReaction, AvatarSceneAsset } from '../../services/avatarCallScene';
 import { captureAvatarScene, coverAvatarPoseRestoration, observeAvatarScenePlayback } from '../../services/avatarCallScenePlayback';
-import { AVATAR_CALL_OUTPUT_STOP_GRACE_MS, AVATAR_CALL_PLAYBACK_GRACE_MS, avatarCallAudioNeedsReplay, avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout, type AvatarCallPlayoutSample } from '../../services/avatarCallPlayout';
+import { AVATAR_FIRST_AUDIO_PROBE_MS, AVATAR_PLAYING_PROBE_MS, AVATAR_CALL_OUTPUT_STOP_GRACE_MS, AVATAR_CALL_PLAYBACK_GRACE_MS, avatarCallAudioNeedsReplay, avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout, monitorInterruptedAudioTail, type AvatarCallPlayoutSample } from '../../services/avatarCallPlayout';
 import { AVATAR_CALL_REPLY_VIDEO_WAIT_MS, observeAvatarCallVideoLag, observeAvatarCallVideoProgress } from '../../services/avatarCallVideoHealth';
 import type { Message } from '../../types/message';
 import type { GroupChat } from '../../types/chat';
@@ -966,6 +966,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     let response = existingReply?.text ?? (planned ? prompt : '');
     let persisted = !planned;
     const turnId = planned?.actionId ?? crypto.randomUUID();
+    let interruptedAudio: ReturnType<typeof monitorInterruptedAudioTail> | undefined;
     let earlyAction = Boolean(preparedAction);
     let replyAccepted = false;
     let takeReviewedAction: AvatarCallPerformance['takeReviewedAction'];
@@ -985,6 +986,11 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     };
     try {
       const replyStartedAt = performance.now();
+      // Load code in parallel with the model. Never synthesize an unreviewed draft.
+      const audioModule = isUserReply ? import('../../services/avatarCallAudio').catch((failure: unknown) => {
+        logDeveloperDiagnostic('avatar-call:audio-preload-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
+        return undefined;
+      }) : undefined;
       let expression: AvatarCallPerformance = planned?.reaction ?? {
         voiceStyle: existingReply?.voiceStyle,
         voiceDelivery: existingReply?.voiceDelivery,
@@ -1093,9 +1099,13 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       const textReadyMs = performance.now() - replyStartedAt;
       const synthesize = async () => {
         setReplyStage('synthesizing');
-        const { synthesizeAvatarPcm } = await import('../../services/avatarCallAudio');
+        const { synthesizeAvatarPcm } = await audioModule ?? await import('../../services/avatarCallAudio');
+        abort.signal.throwIfAborted();
         return synthesizeAvatarPcm(tts, character, response, language, abort.signal, recording);
       };
+      if (playbackSuppressed.current && audio.current && audioEnabled.current) {
+        interruptedAudio = monitorInterruptedAudioTail(() => audio.current?.getVolumeLevel() ?? 0);
+      }
       const pcmSource = planned?.pcm ?? (staleVoice ? undefined : existingReply?.pcm) ?? synthesize();
       const actionStillCurrent = () => readBranchName() === branchName && callVideoAvailable() &&
         delivery?.stillCurrent() !== false && visualStillCurrent?.() !== false && replyVisualStillCurrent?.() !== false &&
@@ -1104,7 +1114,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         const lastAction = recentAction.current;
         return Boolean(lastAction && lastAction.text === expression.action && Date.now() - lastAction.at < 5_000);
       };
-      if (!planned && !existingReply && !takeReviewedAction && expression.action && !expression.actionRequiresScene &&
+      if (!playbackSuppressed.current && !planned && !existingReply && !takeReviewedAction && expression.action && !expression.actionRequiresScene &&
         !expression.scene && !isRepeatingAction() && !appearanceInFlight.current && !changingBackground.current &&
         !pendingBackground.current && !poseRestoration.current && audioEnabled.current && !autoplayBlocked.current && audio.current && actionStillCurrent()) {
         earlyAction = true;
@@ -1115,6 +1125,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         });
       }
       let pcm = await pcmSource;
+      let pcmReadyMs = performance.now() - replyStartedAt;
       abort.signal.throwIfAborted();
       if (readBranchName() !== branchName) return;
       const waitForPresentation = async () => {
@@ -1161,12 +1172,16 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       if (discardStaleVoice()) {
         saveReplayAudio({ ...recording, delivery: replayDelivery });
         pcm = await synthesize();
+        pcmReadyMs = performance.now() - replyStartedAt;
         abort.signal.throwIfAborted();
         saveReplayAudio({ ...recording, pcm, delivery: replayDelivery });
         if (!await waitForCurrentSpeech()) return;
       }
+      if (interruptedAudio) {
+        await interruptedAudio.wait(abort.signal);
+        if (!await waitForCurrentSpeech()) return;
+      }
       setReplyStage('sending');
-      const pcmReadyMs = performance.now() - replyStartedAt;
       let firstAudibleAt: number | undefined;
       let lastAudibleAt: number | undefined;
       let outputStoppedAt: number | undefined;
@@ -1220,7 +1235,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       });
       let audioAtSpeechStart: ReturnType<typeof readAudioConcealment> | undefined;
       window.clearInterval(replyAudioProbe.current);
-      replyAudioProbe.current = window.setInterval(() => {
+      const probeAudio = () => {
         if (abort.signal.aborted) return;
         const now = performance.now();
         const track = audio.current;
@@ -1250,14 +1265,17 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
           if (currentPlayback?.controller === abort) currentPlayback.audibleTrack = track ?? undefined;
           if (track) audioAtSpeechStart = readAudioConcealment(track);
           firstAudibleAt = now;
+          window.clearInterval(replyAudioProbe.current);
+          replyAudioProbe.current = window.setInterval(probeAudio, AVATAR_PLAYING_PROBE_MS);
           setReplyStage('playing');
           setSubtitle(response);
           showReplyEffect();
-          logDeveloperDiagnostic('avatar-call:reply-audio', { textReadyMs: Math.round(textReadyMs), pcmReadyMs: Math.round(pcmReadyMs), audibleMs: Math.round(now - replyStartedAt) });
+          logDeveloperDiagnostic('avatar-call:reply-audio', { textReadyMs: Math.round(textReadyMs), pcmReadyMs: Math.round(pcmReadyMs), submittedMs: Math.round(submittedMs), audibleMs: Math.round(now - replyStartedAt) });
           void tracePlayout('first-audio');
         }
         lastAudibleAt = now;
-      }, 100);
+      };
+      replyAudioProbe.current = window.setInterval(probeAudio, AVATAR_FIRST_AUDIO_PROBE_MS);
       const repeatingAction = isRepeatingAction();
       const awaitingScene = expression.actionRequiresScene && !actionReferenceReady();
       const staleVisual = Boolean(expression.action && !actionStillCurrent());
@@ -1293,6 +1311,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       if (submittedAudioTrack) {
         void readAudioConcealment(submittedAudioTrack).then((stats) => { audioBeforeReply = stats; });
       }
+      const submittedMs = performance.now() - replyStartedAt;
       const transport = await api.sendAvatarCallReply(
         active.id, response, pcm, abort.signal, action, collectPlayout || undefined, turnId, previousActionId,
       );
@@ -1401,6 +1420,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         else setError(message);
       }
     } finally {
+      interruptedAudio?.stop();
       if (earlyAction && !replyAccepted && session.current === active && activeAction.current?.id === turnId) cancelCurrentAction(active);
       takeReviewedAction?.();
       window.clearInterval(replyAudioProbe.current);

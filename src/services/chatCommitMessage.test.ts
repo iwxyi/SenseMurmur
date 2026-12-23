@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '../types/message';
-import { createCommittedLocalMessage, createStreamingLocalMessage, persistLocalFirstMessage } from './chatCommitMessage';
+import { createCommittedLocalMessage, createStreamingLocalMessage, persistLocalFirstMessage, revealMessageInPlace } from './chatCommitMessage';
 
 const queueMessageSyncMock = vi.fn();
 
@@ -384,4 +384,30 @@ describe('persistLocalFirstMessage', () => {
     const second = createStreamingLocalMessage(payload, { timestamp: 123456 });
     expect(first.id).not.toBe(second.id);
   });
+});
+
+
+it('coalesces missed typing ticks without replaying the placeholder or skipping cancellation', async () => {
+  let time = 0;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => time);
+  const frames: string[] = [];
+  const delays: number[] = [];
+  try {
+    const message = createStreamingLocalMessage({
+      chatId: 'chat', senderId: 'role', senderName: '甲', type: 'ai', emotion: 0, content: '',
+    });
+    await expect(revealMessageInPlace({
+      message, content: '甲乙丙丁戊己庚辛壬癸', keepStreaming: true,
+      shouldContinue: () => frames.length < 3,
+      upsertMessage: m => {
+        frames.push(m.content);
+        time += frames.length === 1 ? 90 : 3000;
+      },
+      delay: async ms => { delays.push(ms); time += ms; },
+    })).rejects.toMatchObject({ name: 'GenerationCancelledError' });
+    expect(frames).toEqual(['甲', '甲乙丙丁', '甲乙丙丁戊己庚辛']);
+    expect(delays).toEqual([0, 0, 0]);
+  } finally {
+    clock.mockRestore();
+  }
 });

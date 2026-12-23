@@ -7,7 +7,7 @@ import type { buildAvatarCallSituation } from './avatarCallSituation';
 
 export type AvatarCallReferenceKind = 'background' | 'garment' | 'object' | 'appearance';
 export type AvatarCallReplyReviewer = (draft: string, api: APIConfig, signal?: AbortSignal, action?: string,
-  activityUpdate?: NonNullable<Message['metadata']>['activityUpdate']) =>
+  activityUpdate?: NonNullable<Message['metadata']>['activityUpdate'], recalled?: () => string[]) =>
   Promise<{
     line?: string;
     actionAllowed?: boolean;

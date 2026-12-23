@@ -3,16 +3,16 @@ import { buildCrossModeMemoryPrompt } from '../promptBuilder';
 
 export const studyPromptAdapter: EnginePromptAdapter = {
   key: 'learning-progress',
-  buildSystemPrompt: ({ character, chat, messages, characters }) => {
+  buildSystemPrompt: ({ character, chat, messages, characters, memoryPrompt: prepared }) => {
     const learning = chat.scenarioState?.learning;
     const role = chat.memberIds.find((id) => id !== 'user') === character.id ? 'teacher' : 'student';
     const knowledge = learning?.knowledgeItems?.slice(0, 24).map((item) => `${item.id} | ${item.title} | ${item.status}`).join('\n') || '尚未建立知识点地图';
     const evidence = learning?.evidence?.slice(-6).map((item) => item.summary).filter(Boolean).join('；') || '暂无已记录学习证据';
     const attempts = learning?.attempts?.slice(-4).map((item) => `${item.status}${typeof item.score === 'number' ? ` ${item.score}${typeof item.maxScore === 'number' ? `/${item.maxScore}` : ''}` : ''}`).join('、') || '暂无练习提交';
-    const visibleMessages = messages.filter((message) => !message.isDeleted && message.type !== 'system' && message.type !== 'event');
+    const visibleMessages = messages.filter((message) => !message.isDeleted && !message.metadata?.withdrawal?.withdrawn && message.type !== 'system' && message.type !== 'event');
     const latestLearner = [...visibleMessages].reverse().find((message) => message.type === 'user' || message.type === 'god');
-    const recent = visibleMessages.slice(-8).map((message) => `${message.senderName}: ${message.content}`).join('\n');
-    const memoryPrompt = buildCrossModeMemoryPrompt(character, chat, messages, characters);
+    const recent = prepared === undefined ? visibleMessages.slice(-8).map((message) => `${message.senderName}: ${message.content}`).join('\n') : '';
+    const memoryPrompt = prepared ?? buildCrossModeMemoryPrompt(character, chat, visibleMessages, characters);
     const learnerCount = chat.memberIds.filter((memberId) => memberId === 'user' || memberId.startsWith('user:')).length;
     const oneToOneGuidance = learnerCount <= 1;
     return [
@@ -25,7 +25,7 @@ export const studyPromptAdapter: EnginePromptAdapter = {
       `Known learning map: ${knowledge}.`,
       `Recent observed evidence: ${evidence}.`,
       `Recent attempts: ${attempts}.`,
-      `Latest learner turn to answer first: ${latestLearner?.content || 'No learner turn yet.'}`,
+      prepared !== undefined ? 'Answer the latest learner turn in the supplied transcript first.' : `Latest learner turn to answer first: ${latestLearner?.content || 'No learner turn yet.'}`,
       oneToOneGuidance
         ? 'Learner setting: one-to-one guidance. Address the learner directly with “你/你现在/你的”，and never use group wording such as “大家”“你们”“各位” unless quoting the learner.'
         : `Learner setting: ${learnerCount} learners. Use singular or plural address according to the actual participants; do not invent additional learners.`,
@@ -43,7 +43,7 @@ export const studyPromptAdapter: EnginePromptAdapter = {
       '10. Honor an explicit plain-text request. If the learner asks for plain-text questions or does not request audio/HTML, a self-contained text exercise is valid and preferred; do not force an attachment, HTML artifact, or audio player.',
       '11. For a listening exercise, hide the script and request structured audio only when the learner wants an audio listening exercise and audio is available. Set audioPurpose="listening_exercise", transcriptVisibility="hidden", and include the requested language, voice style and speed when supplied. If the learner explicitly requests plain text, provide a text-based listening transcript exercise instead and label it as text, not as an audio exercise.',
       '12. If the learner asks for practice, testing, feedback, or a deliverable, give a compact usable first task when the request is clear; if they accept an earlier exercise offer, start it without another readiness check. For a listening task, use audio only when available and appropriate, otherwise clearly label a text-based transcript exercise. Wait for the learner\'s response before grading or revealing solutions.',
-      `Recent exchange:\n${recent || 'No messages yet.'}`,
+      recent ? `Recent exchange:\n${recent}` : '',
     ].join('\n\n');
   },
 };

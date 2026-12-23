@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api as backendApi, type TopicAdaptationResult, type TopicItem, type TopicSourceSummary } from '../../services/api';
 import { generateCharacterProfile } from '../../services/characterGenerator';
-import { DEFAULT_CHARACTER_INTERVENTION, DEFAULT_CHARACTER_MEMORY } from '../../types';
+import { buildGeneratedCharacterDraft } from '../../services/generatedCharacterDraft';
 import type { AICharacter } from '../../types/character';
 import type { ChatStyle } from '../../types/chat';
 import type { APIConfig, AIModelProfile } from '../../types/settings';
 import { getPreferredAIProfile, isAIProfileUsable } from '../../types/settings';
 import { enqueueAvatarGenerationForCharacters } from '../../services/avatarGeneration';
 import { useSettingsStore } from '../../stores/useSettingsStore';
-import { chooseRandomBubbleStyleId, createCharacterBubbleStyleId } from '../../utils/bubbleStyle';
+import { chooseRandomBubbleStyleId } from '../../utils/bubbleStyle';
 
 const BATCH_GENERATE_GROUP_SIZE = 10;
 const HOT_TOPIC_RECOMMENDED_CHARACTER_GROUP = '自动推荐';
@@ -330,23 +330,12 @@ export function useHotTopicDialog(params: {
   }, [getSelectableRecommendedCharacterNames]);
 
   const buildCharacterCreatePayload = useCallback(async (name: string, backgroundHint: string | undefined, config: APIConfig | AIModelProfile) => {
-    const generated = await generateCharacterProfile(config, name, isZh ? 'zh' : 'en');
+    const generated = await generateCharacterProfile(config, name, isZh ? 'zh' : 'en', { description: backgroundHint });
     return {
-      name,
-      avatar: generated.avatar,
-      personality: generated.personality,
-      behavior: generated.behavior,
-      expertise: generated.expertise,
-      speakingStyle: generated.speakingStyle,
+      ...buildGeneratedCharacterDraft(name, generated),
       background: backgroundHint || generated.background,
       group: HOT_TOPIC_RECOMMENDED_CHARACTER_GROUP,
-      speechProfile: generated.speechProfile,
-      voiceConfig: { ...generated.voiceConfig, enabled: generated.voiceConfig?.enabled ?? false, voiceProfile: generated.voiceProfile },
-      bubbleStyle: { ...generated.bubbleStyle, id: createCharacterBubbleStyleId() },
-      relationships: [],
-      memory: DEFAULT_CHARACTER_MEMORY,
       layeredMemories: [],
-      intervention: DEFAULT_CHARACTER_INTERVENTION,
       runtimeTimeline: [],
       modelProfileId: null,
       modelProfileIds: { text: null, image: null, audio: null, document: null },

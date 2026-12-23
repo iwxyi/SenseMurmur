@@ -357,7 +357,8 @@ export async function reviewAvatarCallReply(options: {
     activityClaimEvidencePrompt,
     'history 表示来电者在问以前说过或做过的事，或者最终台词转述了过去的原话、经过或完成情况。无论保留还是改写，都要据来电者的问题和最终台词填写。早些时候正在做某事和后来已经完成是两个不同的事实。',
   ];
-  const evidence = { ...context, scene: options.situation.scene, activityEvidence, renderContext: options.renderContext };
+  const evidence = { ...context, scene: options.situation.scene, activityEvidence, renderContext: options.renderContext,
+    memoryEvidence: options.situation.memoryEvidence };
   const requestOptions = {
     signal: options.signal,
     maxTokens: 4096,

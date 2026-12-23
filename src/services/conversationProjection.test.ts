@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AICharacter } from '../types/character';
 import type { Message } from '../types/message';
-import { projectConversationForModel } from './conversationProjection';
+import { prepareConversationWindow, projectConversationForModel } from './conversationProjection';
 
 function message(patch: Partial<Message>): Message {
   return {
@@ -42,6 +42,20 @@ describe('projectConversationForModel', () => {
     ]);
     expect(projected[1].content).toContain('Current turn: 甲');
     expect(projected[1].content).not.toContain('我先吃饭');
+  });
+
+  it('keeps the private recall task once after trimming a long transcript', () => {
+    const window = prepareConversationWindow({
+      messages: [message({content:'旧话'.repeat(600)}), message({id:'b',content:'上次聊过。'}),
+        message({id:'c',type:'user',senderId:'user',content:'还记得那本书吗？'})],
+      characters:new Map(), options:{chatType:'direct',historyFormat:'room-record',recordTask:'\n直接回答本轮问题。'},
+    });
+    const fitted = window.fit('文'.repeat(9500));
+    expect(fitted.dropped).toBe(1);
+    expect(fitted.messages[0].content).toContain('还记得那本书吗');
+    expect(fitted.messages[0].content).not.toContain('直接回答本轮问题');
+    expect(fitted.messages[1].content).toContain('直接回答本轮问题');
+    expect(fitted.overflow).toBe(0);
   });
 
   it('provides a generation task in an empty room without inventing historical sends', () => {
@@ -306,4 +320,22 @@ describe('projectConversationForModel', () => {
     expect(projected[0]?.content).toContain('[表情] 挥手');
     expect(projected[0]?.content).not.toContain('附带语音');
   });
+});
+
+it.each([true, false])('reduces whole prior turns and preserves the active request and attachments (room=%s)', room => {
+  const latest = message({ id: 'last', type: 'user', senderId: 'user', content: '长'.repeat(1500) + '请结合图片回答',
+    metadata: { attachments: [{ id: 'image', kind: 'image', url: 'https://example.test/image.png' }] } });
+  const window = prepareConversationWindow({
+    messages: [...Array.from({ length: 10 }, (_, i) => message({ id: String(i), content: '旧内容'.repeat(380) })),
+      latest, message({ id: 'end', content: '我来看看' })],
+    characters: new Map(), options: { currentSpeakerId: 'char-a', historyFormat: room ? 'room-record' : undefined, imageAttachmentMode: 'latest-user' },
+  });
+  const fitted = window.fit('约束'.repeat(3500));
+  expect(fitted.dropped).toBeGreaterThan(0);
+  expect(fitted.overflow).toBe(0);
+  expect(fitted.messages.some(m => m.content.includes('请结合图片回答'))).toBe(true);
+  expect(fitted.messages.flatMap(m => m.attachments || [])).toHaveLength(1);
+  if (room) expect(JSON.parse(fitted.messages[0].content.split('\n')[1]).at(-2).imageNumbers).toEqual([1]);
+  expect(window.fit('任务'.repeat(6000)).overflow).toBeGreaterThan(0);
+  expect(window.fit('').dropped).toBeLessThan(fitted.dropped);
 });

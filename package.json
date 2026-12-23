@@ -27,6 +27,8 @@
     "lint:changed": "node scripts/lint-changed.mjs",
     "check:dev": "node scripts/lint-changed.mjs",
     "test": "vitest run",
+    "test:chat-rounds": "node scripts/chat-rounds.mjs",
+    "test:chat-continuity": "vitest run scripts/chat-continuity.test.mjs --maxWorkers=1 --minWorkers=1",
     "test:related": "vitest run --passWithNoTests --testTimeout=15000",
     "test:fast": "vitest run --testTimeout=10000 src/types/chat.test.ts src/types/settings.test.ts src/stores/storeMigrations.test.ts src/stores/storePersistenceScope.test.ts src/services/currentChatMessages.test.ts src/services/messageBranching.test.ts src/services/apiErrorMessage.test.ts",
     "test:sync": "vitest run --testTimeout=15000 src/stores/storePersistenceScope.test.ts src/stores/storeMigrations.test.ts src/stores/storeCloudNoopSync.test.ts src/stores/useChatStore.runtimePersistence.test.ts src/stores/useCharacterStore.runtimePersistence.test.ts src/stores/useMessageStore.runtimePersistence.test.ts src/stores/storeSyncScheduler.test.ts src/services/localOutboxProjection.test.ts src/services/localOutboxDb.test.ts src/services/syncConflictRecords.test.ts",

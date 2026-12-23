@@ -3,7 +3,7 @@ import { avatarGenerationQueue } from './avatarGenerationQueue';
 import { generateImageWithAdapter } from './aiGenerationAdapter';
 import { api } from './api';
 import { initializeWorkspaceLifecycle, stopWorkspace } from './workspaceLifecycle';
-import { DEFAULT_AI_PROFILE } from '../types/settings';
+import { DEFAULT_AI_PROFILE, DEFAULT_IMAGE_AI_PROFILE } from '../types/settings';
 
 vi.mock('./aiGenerationAdapter', () => ({ generateImageWithAdapter: vi.fn() }));
 vi.mock('../stores/useCharacterStore', () => ({ useCharacterStore: { getState: () => ({ characters: [{ id: 'character-a' }] }) } }));
@@ -12,6 +12,33 @@ vi.mock('./api', () => ({ api: { updateCharacter: vi.fn() } }));
 vi.mock('../utils/avatarUpload', () => ({ prepareAvatarUploadDataUrl: vi.fn() }));
 
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
+
+describe('gallery variations', () => {
+  it('requests one image from the actual primary reference and never changes the avatar', async () => {
+    const referenceImage = { url: 'data:image/png;base64,AQID', mimeType: 'image/png' };
+    const result = { dataUrl: 'data:image/png;base64,BAUG', mimeType: 'image/png' };
+    vi.mocked(generateImageWithAdapter).mockResolvedValueOnce([result]);
+    const targetKey = 'character-visual:variation';
+    const id = avatarGenerationQueue.enqueue(DEFAULT_IMAGE_AI_PROFILE, 'turn left', {
+      targetKey, referenceImage, description: '45° 侧脸',
+    });
+    const state = await avatarGenerationQueue.waitForTask(id);
+    expect(generateImageWithAdapter).toHaveBeenCalledWith(expect.objectContaining({
+      referenceImages: [referenceImage], count: 1, prompt: 'turn left',
+    }));
+    expect(state).toMatchObject({ imageDataUrl: result.dataUrl, isVariation: true, generationPrompt: 'turn left', description: '45° 侧脸' });
+    expect(state).not.toHaveProperty('referenceImage');
+    expect(api.updateCharacter).not.toHaveBeenCalled();
+    avatarGenerationQueue.acknowledgeGalleryImage(targetKey, id);
+    expect(avatarGenerationQueue.getLatestTaskForTarget(targetKey)).toBeNull();
+  });
+
+  it('rejects an unsupported reference without charging for a plain text image', () => {
+    expect(() => avatarGenerationQueue.enqueue({ ...DEFAULT_IMAGE_AI_PROFILE, imageCapabilities: undefined },
+      'turn left', { targetKey: 'unsupported', referenceImage: { url: '/portrait.png' } })).toThrow(/reference-image/);
+    expect(generateImageWithAdapter).not.toHaveBeenCalled();
+  });
+});
 
 describe('avatar queue account cancellation', () => {
   it('settles waiters immediately, drops pending work and ignores a late supplier result', async () => {

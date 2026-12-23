@@ -122,6 +122,7 @@ async function finishAppliedSessionTransition(params: {
   chat: GroupChat;
   characters: AICharacter[];
   persistedMessage: Message;
+  factTurn?: Message[];
   currentMessages: Message[];
   transition: DriverMessageCommitTransition;
   updateCharacter: (id: string, patch: Partial<AICharacter>) => Promise<void>;
@@ -157,7 +158,8 @@ async function finishAppliedSessionTransition(params: {
   }
   const nextCharacters = applyTransitionToCharacters(params.characters, transitionWithRecall);
   const nextChat = applyTransitionToChat(params.chat, transitionWithRecall);
-  scheduleFactRecording({ api: params.api, chat: params.getCurrentChat?.(params.chatId) || nextChat,
+  if (params.factTurn) params.factTurn.push(params.persistedMessage);
+  else scheduleFactRecording({ api: params.api, chat: params.getCurrentChat?.(params.chatId) || nextChat,
     messages: params.currentMessages, message: params.persistedMessage, appendEventMessage: params.appendEventMessage });
   if (shouldRunCalendarAutoPatchForTransition(transitionWithRecall)) {
     scheduleCalendarAutoPatch({
@@ -204,6 +206,7 @@ export async function runSessionCommitPipeline(params: {
   characters: AICharacter[];
   message: Omit<Message, 'id' | 'timestamp' | 'isDeleted'>;
   streamingMessage?: Message | null;
+  factTurn?: Message[];
   currentMessages: Message[];
   onCommit: (args: {
     conversation: GroupChat;

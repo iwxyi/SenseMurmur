@@ -206,7 +206,7 @@ export default function CharacterShowcaseCard({ character, onEdit, onDelete, onS
     const unsubscribeCompletion = subscribeCharacterCompletionQueue(updateCompletionStatus);
     const unsubscribeImage = avatarGenerationQueue.subscribeTarget(`character-visual:${character.id}`, (state) => {
       setVisualGenerationStatus(state.status);
-      setGeneratedVisualUrl(state.status === 'succeeded' ? state.imageDataUrl : null);
+      setGeneratedVisualUrl(state.status === 'succeeded' && !state.isVariation ? state.imageDataUrl : null);
     });
     const unsubscribeAvatar = avatarGenerationQueue.subscribeTarget(`character:${character.id}`, (state) => setAvatarGenerationStatus(state.status));
     return () => {

@@ -1,3 +1,4 @@
+import { characterVoiceStyle } from './characterVoiceStyle';
 import type { AICharacter } from '../types/character';
 import type { AIModelProfile } from '../types/settings';
 import { synthesizeSpeechWithAdapter } from './aiGenerationAdapter';
@@ -64,7 +65,7 @@ export async function synthesizeAvatarPcm(
   const options = {
     language,
     voice: voice?.voiceName || undefined,
-    style: [voice?.instructions || voice?.style, expression.voiceStyle].filter(Boolean).join('；') || undefined,
+    style: [characterVoiceStyle(voice), expression.voiceStyle].filter(Boolean).join('；') || undefined,
     speed: avatarCallSpeechSpeed(voice?.rate, expression.voiceDelivery?.pace),
   };
   let source: ArrayBuffer;

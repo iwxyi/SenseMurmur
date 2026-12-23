@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Box, Button, Chip, Dialog, DialogContent, DialogTitle, Divider, FormControlLabel, Grid, MenuItem, Paper, Stack, Switch, Tab, Table, TableBody, TableCell, TableHead, TableRow, Tabs, TextField, Typography, useMediaQuery, useTheme } from '@mui/material';
+import { useEffect, useMemo, useState } from 'react';
+import { Alert, Box, Button, Chip, Dialog, DialogContent, DialogTitle, Divider, FormControlLabel, Grid, MenuItem, Paper, Stack, Switch, Tab, Table, TableBody, TableCell, TableHead, TablePagination, TableRow, Tabs, TextField, Typography, useMediaQuery, useTheme } from '@mui/material';
 import AdminAiUserUsageDialog from '../../components/admin/AdminAiUserUsageDialog';
 import AdminRequestState, { getAdminErrorMessage } from '../../components/admin/AdminRequestState';
 import { AdminMetricGrid, AdminSection, AdminTableFrame, type AdminMetricItem } from '../../components/admin/AdminSurface';
-import { adminApi, type AdminUserLoginRecord } from '../../services/adminApi';
+import { adminApi, type AdminUserListItem, type AdminUserLoginRecord } from '../../services/adminApi';
 import { DEFAULT_BASIC_RETENTION_LIMITS } from '../../services/retentionLimits';
 import { formatAiAmount, formatAiBalanceAmount } from '../../utils/aiPoints';
 
@@ -19,15 +19,7 @@ type KeyDraft = {
   note: string;
 };
 
-type AdminUserListItem = {
-  id: string;
-  phone: string;
-  nickname: string;
-  created_at: number;
-  aiBalanceAmount?: unknown;
-  aiUsedAmount?: unknown;
-  aiRequestCount?: unknown;
-};
+const USER_PAGE_SIZE = 20;
 
 type OfficialProviderOption = {
   value: string;
@@ -447,6 +439,9 @@ export default function AdminUsersPage() {
   const theme = useTheme();
   const fullScreen = useMediaQuery(theme.breakpoints.down('sm'));
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(0);
+  const [total, setTotal] = useState(0);
+  const [listRefresh, setListRefresh] = useState(0);
   const [items, setItems] = useState<AdminUserListItem[]>([]);
   const [officialProviderOptions, setOfficialProviderOptions] = useState<OfficialProviderOption[]>([]);
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
@@ -468,7 +463,7 @@ export default function AdminUsersPage() {
   const [keyBalance, setKeyBalance] = useState<Record<string, unknown> | null>(null);
   const [keyBalanceLoading, setKeyBalanceLoading] = useState(false);
   const [manualKeyDraft, setManualKeyDraft] = useState({ visible: false, apiKey: '', externalKeyId: '' });
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -488,19 +483,6 @@ export default function AdminUsersPage() {
     () => new Set(officialProviderOptions.map((option) => option.value)),
     [officialProviderOptions],
   );
-
-  const loadUsers = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const result = await adminApi.getUsers(search);
-      setItems(result.items as AdminUserListItem[]);
-    } catch (loadError) {
-      setError(getAdminErrorMessage(loadError));
-    } finally {
-      setLoading(false);
-    }
-  }, [search]);
 
   const loadOfficialProviderOptions = async () => {
     try {
@@ -773,10 +755,8 @@ export default function AdminUsersPage() {
         setSelectedUser((prev) => prev && String(prev.id || '') === userId ? { ...prev, aiBalanceAmount: balanceAfter } : prev);
         setItems((prev) => prev.map((item) => item.id === userId ? { ...item, aiBalanceAmount: balanceAfter } : item));
       }
-      await Promise.all([
-        loadSelectedUser(userId),
-        loadUsers(),
-      ]);
+      setListRefresh((current) => current + 1);
+      await loadSelectedUser(userId);
       return result;
     } catch (saveError) {
       setDetailError(getAdminErrorMessage(saveError));
@@ -849,8 +829,25 @@ export default function AdminUsersPage() {
   };
 
   useEffect(() => {
+    let active = true;
+    const loadUsers = async () => {
+      setLoading(true);
+      setError(null);
+      try {
+        const result = await adminApi.getUsers({ search, page: page + 1, limit: USER_PAGE_SIZE });
+        if (!active) return;
+        setItems(result.items);
+        setTotal(result.total);
+        if (result.page !== page + 1) setPage(result.page - 1);
+      } catch (loadError) {
+        if (active) setError(getAdminErrorMessage(loadError));
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
     void loadUsers();
-  }, [loadUsers]);
+    return () => { active = false; };
+  }, [search, page, listRefresh]);
 
   useEffect(() => {
     void loadOfficialProviderOptions();
@@ -902,9 +899,17 @@ export default function AdminUsersPage() {
   return (
     <Stack spacing={2}>
       <AdminSection title="用户管理" subtitle="查询用户、查看工作区数据、AI 点数和限制项。">
-        <TextField value={search} onChange={(e) => setSearch(e.target.value)} label="搜索手机号或昵称" fullWidth />
+        <TextField
+          value={search}
+          onChange={(event) => {
+            setSearch(event.target.value);
+            setPage(0);
+          }}
+          label="搜索手机号或昵称"
+          fullWidth
+        />
       </AdminSection>
-      <AdminRequestState loading={loading} error={error} onRetry={() => void loadUsers()} />
+      <AdminRequestState loading={loading} error={error} onRetry={() => setListRefresh((current) => current + 1)} />
       <AdminSection title="用户列表" subtitle="点击用户行打开详情。" bodySx={{ p: 0 }}>
         <AdminTableFrame minWidth={760}>
           <Table>
@@ -918,14 +923,14 @@ export default function AdminUsersPage() {
               </TableRow>
             </TableHead>
             <TableBody>
-              {!items.length && !loading ? (
+              {!items.length && !loading && !error ? (
                 <TableRow>
                   <TableCell colSpan={5}>
-                    <Alert severity="info">暂无用户</Alert>
+                    <Alert severity="info">{search.trim() ? '未找到匹配的用户' : '暂无用户'}</Alert>
                   </TableCell>
                 </TableRow>
               ) : null}
-              {items.map((item) => {
+              {!loading && !error && items.map((item) => {
                 const aiQuota = formatUserAiQuota(item);
                 return (
                   <TableRow key={item.id} hover onClick={() => setSelectedUserId(item.id)} sx={{ cursor: 'pointer' }}>
@@ -947,6 +952,19 @@ export default function AdminUsersPage() {
             </TableBody>
           </Table>
         </AdminTableFrame>
+        {!error && (
+          <TablePagination
+            component="div"
+            count={total}
+            page={page}
+            rowsPerPage={USER_PAGE_SIZE}
+            rowsPerPageOptions={[USER_PAGE_SIZE]}
+            onPageChange={(_event, nextPage) => setPage(nextPage)}
+            disabled={loading}
+            labelDisplayedRows={({ from, to, count }) => count ? `第 ${from}–${to} 条，共 ${count} 位用户` : '共 0 位用户'}
+            getItemAriaLabel={(type) => type === 'previous' ? '上一页' : '下一页'}
+          />
+        )}
       </AdminSection>
 
       <Dialog open={Boolean(selectedUserId)} onClose={() => setSelectedUserId(null)} fullWidth maxWidth="lg" fullScreen={fullScreen}>

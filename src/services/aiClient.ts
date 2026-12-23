@@ -1,3 +1,4 @@
+import { withChatPriority, withBackgroundSlot } from './chatRequestBudget';
 import type { APIConfig, AIModelProfile, AIModelType } from '../types/settings';
 import { normalizeAIModelAdvancedOptions, normalizeMaxOutputTokens, DEFAULT_MAX_OUTPUT_TOKENS } from '../types/settings';
 import { api, ApiError } from './api';
@@ -1612,6 +1613,7 @@ async function synthesizeOpenAICompatibleSpeech(config: APIConfig, options: Spee
     body: JSON.stringify({
       model: config.model,
       input: options.input,
+      ...(options.style && config.model.startsWith('gpt-4o-mini-tts') ? { instructions: options.style } : {}),
       voice: options.voice || 'alloy',
       response_format: options.format || 'mp3',
       ...(typeof options.speed === 'number' ? { speed: options.speed } : {}),
@@ -1778,6 +1780,9 @@ async function withTextRequestDeadline<T>(
   }
 }
 
+const priorityChatTypes = new Set(['direct_chat', 'group_chat', 'story_chat']);
+const backgroundMemoryTypes = new Set(['memory_distillation', 'character_core_profile', 'companionship_assessment']);
+
 export const generateResponse = async (
   config: APIConfig,
   systemPrompt: string,
@@ -1793,7 +1798,7 @@ export const generateResponse = async (
     : systemPrompt;
   const preparedMessages = await materializeLocalChatImages(messages, effectiveOptions.signal);
   assertTextInputWithinBudget(effectiveSystemPrompt, preparedMessages, effectiveOptions);
-  return withTextRequestDeadline(config, effectiveOptions, async (timedOptions) => {
+  const send = () => withTextRequestDeadline(config, effectiveOptions, async (timedOptions) => {
     if (usesOfficialProxy(config)) {
       return generateOfficialResponse(config, effectiveSystemPrompt, preparedMessages, onChunk, timedOptions);
     }
@@ -1803,6 +1808,7 @@ export const generateResponse = async (
     const handler = providerHandlers[config.provider] || generateOpenAICompatibleResponse;
     return handler(config, effectiveSystemPrompt, preparedMessages, onChunk, timedOptions);
   });
+  return priorityChatTypes.has(options.aiUsage?.type || '') ? withChatPriority(send) : send();
 };
 
 export const generateJsonResponse = async (
@@ -1812,9 +1818,15 @@ export const generateJsonResponse = async (
   options: GenerateResponseOptions = {},
 ): Promise<string> => {
   assertWorkflowBudgetChannel(options.aiUsage?.workflow, usesOfficialProxy(config));
-  if (options.aiUsage?.scope === 'chat' && options.aiUsage.resourceId) assertChatExecutionLease(options.aiUsage.resourceId);
-  return withTextRequestDeadline(config, options, (timedOptions) =>
-    generateJsonResponseWithinDeadline(config, systemPrompt, messages, timedOptions));
+  const send = () => {
+    if (options.aiUsage?.scope === 'chat' && options.aiUsage.resourceId) assertChatExecutionLease(options.aiUsage.resourceId);
+    return withTextRequestDeadline(config, options, (timedOptions) =>
+      generateJsonResponseWithinDeadline(config, systemPrompt, messages, timedOptions));
+  };
+  if (priorityChatTypes.has(options.aiUsage?.type || '')) return withChatPriority(send);
+  if (!backgroundMemoryTypes.has(options.aiUsage?.type || '')) return send();
+  const workspace = getWorkspaceSignal();
+  return withBackgroundSlot(send, options.signal ? AbortSignal.any([options.signal, workspace]) : workspace);
 };
 
 const generateJsonResponseWithinDeadline = async (

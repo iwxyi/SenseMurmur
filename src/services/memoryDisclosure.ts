@@ -6,14 +6,32 @@ import type {
   MemoryVisibility,
 } from './memoryTypes';
 
+function sourceLens(item: Pick<MemoryItem, 'sourceTag' | 'kind' | 'sourceType'>) {
+  if (item.kind === 'bias' || item.sourceTag === 'llm_memory_character_perspective') return '角色的主观理解，不代表他人真实动机';
+  if (item.sourceTag === 'llm_memory_relationship_imprint') return '角色留下的关系印象，不代表对方的内心事实';
+  if (item.sourceType === 'joke' || item.sourceType === 'test') return '玩笑或试探，不能据此认定事实';
+  switch (item.sourceTag) {
+    case 'private_decision': return '当时留给自己的决定，没发出去，也未必做了';
+    case 'personal_activity': return '自己的活动，只按记录时的进展写，计划不代表做完';
+    case 'published_moment': return '我已发出的朋友圈，只能证明我这样写过';
+    case 'life_step': return '自己当时做的一小步，不能推断其他进展';
+    case 'shared_outing': return '各自确认的共同活动，别人的感受和动作不能当成自己的';
+    case 'peer_exchange': return '同群互相说过的话，不能推断共同参与或同意';
+  }
+}
+
+export function experienceLens(item: MemoryItem) {
+  return item.validity === 'uncertain' ? '当时不确定的印象，仅作猜想' : sourceLens(item);
+}
+
+export function canInspirePost(item: MemoryItem) {
+  return !experienceLens(item) && item.validity !== 'contradicted' && item.validity !== 'stale';
+}
+
 /** Preserve known epistemic metadata when a memory becomes prompt prose. */
 export function formatMemoryPerspectiveText(item: Pick<MemoryItem, 'text' | 'summary' | 'sourceTag' | 'kind' | 'validity'>) {
-  const labels: string[] = [];
-  if (item.sourceTag === 'llm_memory_character_perspective' || item.kind === 'bias') {
-    labels.push('角色的主观理解，不代表他人真实动机');
-  } else if (item.sourceTag === 'llm_memory_relationship_imprint') {
-    labels.push('角色留下的关系印象，不代表对方的内心事实');
-  }
+  const label = sourceLens(item);
+  const labels = label ? [label] : [];
   if (item.validity === 'uncertain') labels.push('尚未确认');
   const text = item.summary || item.text;
   return labels.length ? `【${labels.join('；')}】${text}` : text;

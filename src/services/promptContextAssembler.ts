@@ -13,6 +13,7 @@ export interface EnginePromptAdapter {
     chat: GroupChat;
     emotion: number;
     messages: Message[];
+    memoryPrompt?: string;
     characters: Map<string, AICharacter>;
   }) => string;
 }
@@ -26,7 +27,6 @@ const adapters = new Map<string, EnginePromptAdapter>([
   ['panel-interview', interviewPromptAdapter],
   ['ielts-coach', studyPromptAdapter],
   ['learning-progress', studyPromptAdapter],
-  ['panel-interview', interviewPromptAdapter],
   [werewolfPromptAdapter.key, werewolfPromptAdapter],
   ['werewolf-classic', werewolfPromptAdapter],
 ]);
@@ -46,6 +46,7 @@ export function buildEngineAwarePrompt(args: {
   emotion: number;
   messages: Message[];
   characters: Map<string, AICharacter>;
+  memoryPrompt?: string;
   fallback: EnginePromptAdapter['buildSystemPrompt'];
 }) {
   const adapter = getPromptAdapter(args.chat.mode === 'interview' ? interviewPromptAdapter.key : args.engineKey);

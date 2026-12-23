@@ -1,3 +1,8 @@
+import { aceHistoryRanker } from './aceHistorySearch';
+import { agentSemanticMatch } from './agentHistorySearch';
+import { getChatMemoryRuntimeConfig } from './chatMemoryRuntimeConfig';
+import { reportRecoverableWarning } from './diagnostics';
+import { mergeHistoryWindows } from './historySearch';
 import type { GroupChat } from '../types/chat';
 import type { Message } from '../types/message';
 import type { APIConfig } from '../types/settings';
@@ -224,29 +229,57 @@ export async function runAssistantToolTurn(params: {
         const query = typeof request.content === 'string' ? request.content.trim().slice(0, 200) : '';
         if (!query) throw new Error('缺少搜索关键词');
         const cloudEnabled = useAuthStore.getState().authMode === 'cloud' && isCloudSyncEnabled();
-        await authorize('crossChatSearch', cloudEnabled
+        const semanticEnabled = () => cloudEnabled && getChatMemoryRuntimeConfig().aceAgentSearch && allowsAssistantSkill(params.chat(), 'network');
+        const useSemantic = semanticEnabled();
+        await authorize('crossChatSearch', useSemantic
+          ? '检索本机和账号云端记录，向 ACE 发送未缓存的查询和最多 16 条历史用户短句，可能消耗积分。将匹配片段提供给当前 Agent'
+          : cloudEnabled
           ? '检索本机和账号云端的聊天记录，并将匹配片段提供给当前 Agent'
           : '检索本机聊天记录，并将匹配片段提供给当前 Agent');
-        const { messages, messageWindowsByChatId } = useMessageStore.getState();
-        const messagesByChatId = Object.fromEntries(Object.entries(messageWindowsByChatId).map(([id, window]) => [id, [...window.messages]]));
-        for (const message of messages) {
-          const window = messagesByChatId[message.chatId] ??= [];
-          const index = window.findIndex((item) => item.id === message.id);
-          if (index < 0) window.push(message);
-          else window[index] = message;
-        }
-        const chats = useChatStore.getState().chats.filter((chat) => !chat.deletedAt);
+        const persistent = allowsAssistantSkill(params.chat(), 'crossChatSearch');
+        const messages = useMessageStore.getState();
+        const messagesByChatId = mergeHistoryWindows(messages);
+        const sourceChats = useChatStore.getState().chats;
+        const chats = sourceChats.filter((chat) => !chat.deletedAt);
         const result = searchLocalChatRecords({ chats, messagesByChatId, query, limit: 8 });
         const cloud = cloudEnabled && isCloudSyncEnabled()
           ? await api.searchChatRecords(query, { limit: 8, signal: params.signal })
           : undefined;
         params.assertCurrent();
         if (assistantSkillOwner() !== owner) throw new Error('当前账号已变更');
+        const checkSearch = () => {
+          params.assertCurrent();
+          params.signal?.throwIfAborted();
+          if (assistantSkillOwner() !== owner || !isAssistantSkillsEnabled(params.chat())
+            || (persistent && !allowsAssistantSkill(params.chat(), 'crossChatSearch'))
+            || (cloudEnabled && !isCloudSyncEnabled())
+            || sourceChats !== useChatStore.getState().chats
+            || messages.messages !== useMessageStore.getState().messages
+            || messages.messageWindowsByChatId !== useMessageStore.getState().messageWindowsByChatId) {
+            throw new Error('聊天记录或搜索权限已变更，请重新搜索');
+          }
+          return useSemantic && semanticEnabled();
+        };
+        let semantic: Awaited<ReturnType<typeof agentSemanticMatch>>;
+        if (checkSearch()) {
+          try {
+            semantic = await agentSemanticMatch(query, chats, messagesByChatId, params.message, aceHistoryRanker(checkSearch, params.signal));
+          } catch (error) {
+            checkSearch();
+            reportRecoverableWarning({ location: 'agent.semantic', message: '语义搜索暂不可用，改用关键词搜索。',
+              extra: { reason: error instanceof Error ? error.name : 'unknown' } });
+          }
+          if (!checkSearch()) semantic = undefined;
+        }
         const unique = new Map<string, { chatName: string; snippet: string }>();
         for (const { chatName, snippet } of [...(cloud?.matches ?? []), ...result.matches]) {
           unique.set(JSON.stringify([chatName, snippet]), { chatName, snippet });
         }
-        return JSON.stringify([...unique.values()].slice(0, 8));
+        const matches = [...unique.values()].slice(0, 8);
+        if (semantic && !matches.some(m => m.chatName === semantic.chatName && m.snippet.includes(semantic.snippet))) {
+          matches.splice(7, 1, semantic);
+        }
+        return JSON.stringify(matches);
       }
       case 'mcp_list':
       case 'mcp_call': {

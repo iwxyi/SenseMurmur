@@ -1,3 +1,4 @@
+import { CHAT_INPUT_UNITS, messageUnits, textUnits } from './chatContextBudget';
 import type { AICharacter } from '../types/character';
 import type { GroupChat } from '../types/chat';
 import type { Message } from '../types/message';
@@ -17,6 +18,8 @@ export interface ConversationProjectionOptions {
   chatType?: GroupChat['type'];
   imageAttachmentMode?: 'none' | 'latest-user' | 'all';
   historyFormat?: 'room-record';
+  // Fixed application guidance, never historical text or user data.
+  recordTask?: string;
 }
 
 export interface ConversationProjectionInput {
@@ -35,6 +38,7 @@ function stripEmbeddedTranscriptJson(content: string) {
 
 function compactTranscriptContent(content: string, max = 1400) {
   const trimmed = stripEmbeddedTranscriptJson(content).trim();
+  if (trimmed.length <= max) return trimmed;
   if (Array.from(trimmed).length <= max) return trimmed;
   return `${Array.from(trimmed).slice(0, max).join('')}...`;
 }
@@ -72,8 +76,8 @@ function buildOtherAttachmentText(message: Message) {
     .join('\n');
 }
 
-function buildTranscriptLine(message: Message, characters: Map<string, AICharacter>, currentSpeakerId?: string) {
-  return `${buildTranscriptHeader(message, characters, currentSpeakerId)}: ${[compactTranscriptContent(message.content), buildImageAttachmentText(message), buildAudioAttachmentText(message), buildOtherAttachmentText(message)].filter(Boolean).join('\n')}`;
+function buildTranscriptLine(message: Message, content: string, characters: Map<string, AICharacter>, currentSpeakerId?: string) {
+  return `${buildTranscriptHeader(message, characters, currentSpeakerId)}: ${[content, buildImageAttachmentText(message), buildAudioAttachmentText(message), buildOtherAttachmentText(message)].filter(Boolean).join('\n')}`;
 }
 
 function buildAssistantHistoryPrompt(history: string) {
@@ -81,7 +85,7 @@ function buildAssistantHistoryPrompt(history: string) {
 }
 
 function isVisibleMessage(message: Message) {
-  if (message.isDeleted) return false;
+  if (message.isDeleted || message.metadata?.withdrawal?.withdrawn) return false;
   if (message.type === 'system' || message.type === 'event') return false;
   return true;
 }
@@ -106,10 +110,43 @@ function shouldProjectImageAttachments(message: Message, visible: Message[], mod
   return Boolean(latestUserImageMessage && latestUserImageMessage.id === message.id);
 }
 
+function conversationWindow(input: ConversationProjectionInput) {
+  return input.messages.filter(isVisibleMessage).slice(-(input.limit ?? 12));
+}
+
 export function projectConversationForModel(input: ConversationProjectionInput): ProjectedChatMessage[] {
-  const visible = input.messages
-    .filter(isVisibleMessage)
-    .slice(-(input.limit ?? 12));
+  return projectWindow(input, conversationWindow(input));
+}
+
+// Keep whole sends, including the latest human turn and its image references.
+// Re-project a shorter window only under pressure, so room JSON stays valid.
+export function prepareConversationWindow(input: ConversationProjectionInput) {
+  const visible = conversationWindow(input);
+  const latest = visible.findLast(isHumanDirectedMessage);
+  const messages = projectWindow(input, visible, latest);
+  const cost = (items: ProjectedChatMessage[]) => items.reduce((sum, item) => sum + messageUnits(item), 0);
+  const units = cost(messages);
+  const human = visible.findLastIndex(isHumanDirectedMessage);
+  const maxDrop = Math.max(0, Math.min(visible.length - 2, human < 0 ? visible.length : human));
+  function fit(system: string) {
+    const available = CHAT_INPUT_UNITS - textUnits(system);
+    let selected = messages;
+    let used = units;
+    let dropped = 0;
+    while (used > available && dropped < maxDrop) {
+      dropped++;
+      selected = input.options?.historyFormat === 'room-record'
+        ? projectWindow(input, visible.slice(dropped), latest) : messages.slice(dropped);
+      used = cost(selected);
+    }
+    return { messages: selected, dropped, overflow: Math.max(0, used - available) };
+  }
+  return { messages, units, fit };
+}
+
+function projectWindow(input: ConversationProjectionInput, visible: Message[], latest?: Message): ProjectedChatMessage[] {
+  const contentFor = (message: Message) => message === latest
+    ? stripEmbeddedTranscriptJson(message.content).trim() : compactTranscriptContent(message.content);
   const options = input.options || {};
   const currentSpeakerId = options.currentSpeakerId;
   if (options.historyFormat === 'room-record') {
@@ -123,7 +160,7 @@ export function projectConversationForModel(input: ConversationProjectionInput):
         if (images) attachments.push(...images);
         return {
           speaker: buildTranscriptHeader(message, input.characters),
-          content: [compactTranscriptContent(message.content), buildImageAttachmentText(message),
+          content: [contentFor(message), buildImageAttachmentText(message),
             buildAudioAttachmentText(message), buildOtherAttachmentText(message)].filter(Boolean).join('\n'),
           ...(images ? { imageNumbers: images.map((_, index) => imageStart + index + 1) } : {}),
         };
@@ -140,9 +177,9 @@ export function projectConversationForModel(input: ConversationProjectionInput):
     // Historical sends retain their authors instead of becoming first-person examples.
     projected.push({
       role: 'user',
-      content: speakerName
+      content: (speakerName
         ? `Current turn: ${speakerName} is deciding what to send in the room now. Generate only this person's next turn using the system output contract.`
-        : "Current turn: generate the current speaker's next turn in the room using the system output contract.",
+        : "Current turn: generate the current speaker's next turn in the room using the system output contract.") + (options.recordTask || ''),
     });
     return projected;
   }
@@ -163,7 +200,7 @@ export function projectConversationForModel(input: ConversationProjectionInput):
     }
     projected.push({
       role: 'user',
-      content: buildTranscriptLine(message, input.characters, currentSpeakerId),
+      content: buildTranscriptLine(message, contentFor(message), input.characters, currentSpeakerId),
       ...(attachments ? { attachments } : {}),
     });
   }

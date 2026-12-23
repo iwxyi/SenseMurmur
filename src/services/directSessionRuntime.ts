@@ -1,3 +1,5 @@
+import { availableCareTopic, careDedupeKey, careExpression } from './careFollowUp';
+import { recallScope } from './recallScope';
 import type { AICharacter } from '../types/character';
 import type { ConversationPhase, GroupChat } from '../types/chat';
 import type { Message } from '../types/message';
@@ -819,12 +821,14 @@ function isValidAutoFlowCandidate(chat: GroupChat, payload: SocialEventCandidate
 
 function buildDueCompanionshipCareCandidate(
   chat: GroupChat,
+  messages: Message[],
   characters: AICharacter[],
   now: number,
 ): RuntimeEventV2 | null {
   const actor = characters.find((character) => chat.memberIds.includes(character.id));
   if (!actor) return null;
-  const topic = readDueCompanionshipCareTopicsFromEvents(chat, actor.id, now)[0];
+  if (recallScope(chat) !== 'history') return null;
+  const topic = availableCareTopic(chat, actor.id, readDueCompanionshipCareTopicsFromEvents(chat, actor.id, now), messages, now);
   if (!topic) return null;
   const reasonType = 'companionship_pending_care_due';
   if (hasRecentWorldArtifact(chat, actor.id, 'check_in', 90 * 60_000)) return null;
@@ -845,7 +849,7 @@ function buildDueCompanionshipCareCandidate(
       reasonType,
       confidence,
       urgency: topic.urgency === 'high' ? 'immediate' : 'soon',
-      seedIntent: `用户之前提到“${topic.text}”，现在适合低压力地关心后续。这个主动关怀意图只约束语气和时机，不限制用户若继续提出任务时的回答完整度。`,
+      seedIntent: `用户之前提到“${topic.text}”，现在适合低压力地关心后续。${careExpression(actor, topic)}这个主动关怀意图只约束语气和时机，不限制用户若继续提出任务时的回答完整度。`,
       triggerReason: `PendingCareTopic due: ${topic.text}`,
       visibilityPlan: 'user_private',
       expectedArtifacts: ['check_in_note'],
@@ -853,7 +857,7 @@ function buildDueCompanionshipCareCandidate(
       decisionSource: 'local_fallback',
       title: '关心追问',
       activityType: '关心事项追问',
-      dedupeKey: `companionship-care-due-${chat.id}-${actor.id}-${topic.id}`,
+      dedupeKey: careDedupeKey(chat.id, actor.id, topic),
     } satisfies SocialEventCandidatePayload,
   });
 }
@@ -1000,7 +1004,7 @@ async function buildWorldDrivenCandidate(
   candidate: RuntimeEventV2 | null;
 }> {
   const now = Date.now();
-  const dueCareCandidate = buildDueCompanionshipCareCandidate(chat, characters, now);
+  const dueCareCandidate = buildDueCompanionshipCareCandidate(chat, messages, characters, now);
   if (dueCareCandidate) return { candidate: dueCareCandidate };
   const duePromiseCandidate = buildDueCompanionshipPromiseCandidate(chat, characters, now);
   if (duePromiseCandidate) return { candidate: duePromiseCandidate };
@@ -1249,7 +1253,7 @@ async function evaluateWorldDrivenDecision(
       decisionEvents: [] as RuntimeEventV2[],
     };
   }
-  const dueCareCandidate = buildDueCompanionshipCareCandidate(chat, characters, now);
+  const dueCareCandidate = buildDueCompanionshipCareCandidate(chat, messages, characters, now);
   if (dueCareCandidate) {
     const payload = dueCareCandidate.payload as SocialEventCandidatePayload;
     const actorName = characters.find((item) => item.id === payload.initiatorId)?.name || payload.initiatorId;

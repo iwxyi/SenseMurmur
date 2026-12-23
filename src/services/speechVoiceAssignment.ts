@@ -3,11 +3,12 @@ import { api } from './api';
 
 export type GeneratedVoiceProfile = NonNullable<CharacterVoiceConfig['voiceProfile']>;
 
-export async function assignGeneratedVoiceProfile(profile: GeneratedVoiceProfile, key = 'character', usedVoiceIds: string[] = [], providerCode?: string) {
+export async function assignGeneratedVoiceProfile(profile: GeneratedVoiceProfile, key = 'character', usedVoiceIds: string[] = [], providerCode?: string, modelId?: string) {
   try {
     const result = await api.assignSpeechVoices({
       profiles: [{ key, profile }],
       providerCode,
+      modelId,
       usedVoiceIds,
       candidateLimit: 60,
     });

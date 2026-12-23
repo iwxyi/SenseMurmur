@@ -1,0 +1,375 @@
+import { expect, it } from 'vitest';
+import { messageUnits, recallAllowance } from './chatContextBudget';
+import { historyQuestionGuidance, associationRequest, semanticAssociation, conflictingMentionOrder, explicitHistoryRequest, type MentionOrder, historyPrompt, parseHistoryRequest, type HistoryExcerpt } from './memoryHistory';
+
+it('accepts only bounded independent requests and scopes the requested calendar year', () => {
+  expect(parseHistoryRequest('{"memoryLookup":{"terms":["亭子"],"year":2025}}', Date.now())).toEqual({
+    terms: ['亭子'], from: new Date(2025,0,1).getTime(), before: new Date(2026,0,1).getTime(),
+  });
+  expect(parseHistoryRequest('{"memoryLookup":{"terms":[]},"messages":[]}', 100)).toBeNull();
+  expect(parseHistoryRequest('我查查。\n{"memoryLookup":{"terms":[]}}', 100)?.terms).toEqual([]);
+  expect(parseHistoryRequest('{"messages":[]}\n{"memoryLookup":{"terms":[]}}', 100)).toBeNull();
+  expect(parseHistoryRequest('{"memoryLookup":{"terms":[null]}}', 100)).toBeNull();
+});
+
+it('keeps quiet early turns and multiple rooms without leaking identifiers or secrets', () => {
+  const rows: HistoryExcerpt[] = Array.from({ length: 500 }, (_, i) => ({
+    chatId: 'private-room-id', timestamp: 100 + i, speaker: 'user', text: '日常' + i,
+  }));
+  rows.unshift(...['还在吗？','没事。','密码是abc','/home/user/secret'].map((text,i) =>
+    ({ chatId: 'other-room-id', timestamp: i, speaker: 'user' as const, text })));
+  const prompt = historyPrompt({ terms: [], from: 0, before: 600 }, rows, [], false);
+  expect(prompt).toContain('还在吗？');
+  expect(prompt).toContain('没事。');
+  expect(prompt).toContain('日常499');
+  expect(prompt).not.toMatch(/room-id|abc|secret/);
+  expect(prompt.length).toBeLessThan(6200);
+});
+
+it('distinguishes timeline evidence from literal matches when the question paraphrases an event', () => {
+  const prompt = historyPrompt({ terms: ['山顶', '山里'], from: 0, before: 90 },
+    [{ speaker: 'user', timestamp: 12, chatId: 'source', text: '青松亭等了三小时。' }], [], false);
+  expect(prompt).toContain('没有直接匹配');
+  expect(prompt).toContain('青松亭等了三小时');
+});
+
+it('does not infer facts from removed records and preserves attribution of a long matched passage', () => {
+  const prompt = historyPrompt({ terms: ['石阶'], from: 0, before: 99 }, [
+    { chatId: 'hidden', timestamp: 21, speaker: 'ai', text: '很远'.repeat(300) + '石阶上有青苔' },
+  ], [{ id: 'removed', chatId: 'hidden', timestamp: 21, text: '旧石阶暗号', status: 'agreed', userDeleted: true }], false);
+  expect(prompt).toContain('角色本人（节选）');
+  expect(prompt).toContain('石阶上有青苔');
+  expect(prompt).not.toContain('暗号');
+});
+
+it('checks quotation speakers from raw turns only and preserves ambiguity', () => {
+  const request = { terms: ['我们明天见'], from: 0, before: 10 };
+  const row: HistoryExcerpt = { chatId: 'source', timestamp: 1, speaker: 'ai', text: '我们明天见' };
+  expect(historyPrompt(request, [row], [], false)).toContain('你自己的发言里');
+  expect(historyPrompt(request, [row], [], false)).toContain(' · 角色本人：');
+  expect(historyPrompt(request, [row, { ...row, speaker: 'user', timestamp: 2 }], [], false)).toContain('双方的发言');
+  expect(historyPrompt(request, [{ ...row, timestamp: 10 }], [], false)).not.toContain('你自己的发言里');
+});
+
+it('distinguishes asking for a post from asking about a past post', () => {
+  expect(explicitHistoryRequest(user('你能不能帮我发朋友圈？'))).toBeNull();
+  expect(explicitHistoryRequest(user('你之前那条朋友圈写的是什么茶来着？'))).toBeTruthy();
+});
+
+function user(content: string, timestamp = Date.now()) {
+  return { content, timestamp, type: 'user', senderId: 'user' } as import('../types/message').Message;
+}
+
+it('surfaces one old user-led episode and leaves generic, repeated and unrelated conversation alone', () => {
+  const turn = user('刚刚看到蘑菇，突然笑了。');
+  const request = associationRequest(turn, [turn])!;
+  expect(request.terms).toContain('蘑菇');
+  expect(associationRequest(turn, [user('上回买了蘑菇', turn.timestamp - 50), turn])).toBeNull();
+  expect(associationRequest(user('不聊蘑菇了'), [])).toBeNull();
+  expect(associationRequest(user('你好'), [])).toBeNull();
+  const row: HistoryExcerpt = { chatId: 'source', timestamp: 10, speaker: 'user', text: '蘑菇像雨伞' };
+  const answer: HistoryExcerpt = { ...row, speaker: 'ai', timestamp: 11, text: '给瓢虫遮雨' };
+  const cue = historyPrompt(request, [row,answer,{ ...answer,chatId: 'elsewhere',text: '其他人的事情' }], [], false);
+  expect(cue).toContain('给瓢虫遮雨');
+  expect(cue).not.toMatch(/其他人的事情|source|查阅/);
+  for (const other of [{ ...row, speaker: 'ai' as const }, { ...row, timestamp: turn.timestamp },
+    { ...row, text: '今天有阵雨' }, { ...row, text: '蘑菇密码' }]) {
+    expect(historyPrompt(request, [other], [], false)).toBe('');
+  }
+});
+
+it('separates a retrospective or explicit question from everyday conversation', () => {
+  expect(explicitHistoryRequest(user('上回那场采访，是谁先问的？'))?.terms).toContain('采访');
+  expect(explicitHistoryRequest(user('回顾我们认识以来的事，写封信'))?.terms).toEqual([]);
+  expect(explicitHistoryRequest(user('刚下班，买了袋花生'))).toBeNull();
+});
+
+it('tracks the earliest visible mention per term and does not break timestamp ties', () => {
+  const request = { terms: ['音乐会', '门票'], from: 0, before: 20 };
+  const first: HistoryExcerpt = { chatId: 'private', timestamp: 1, speaker: 'user', text: '音乐会门票买到了' };
+  const reply: HistoryExcerpt = { ...first, timestamp: 2, speaker: 'ai', text: '哪场音乐会？' };
+  expect(historyPrompt(request, [reply,first], [], false)).toContain('双方的发言都有，所示片段中最早出现在用户的发言里');
+  expect(historyPrompt(request, [{ ...reply, timestamp: 1 },first], [], false)).toContain('无法区分先后');
+});
+
+it('checks only definite reversed ordering from a single source with two speakers', () => {
+  const order: MentionOrder[] = [];
+  const request = { terms: ['海报'], from: 0, before: 90 };
+  const first: HistoryExcerpt = { chatId: 'a', timestamp: 10, speaker: 'user', text: '海报出来了。' };
+  const second: HistoryExcerpt = { ...first, speaker: 'ai', timestamp: 20, text: '海报好看吗？' };
+  for (const other of [{ ...second, chatId: 'b' }, { ...second, timestamp: 10 }, { ...second, speaker: 'user' as const }]) {
+    historyPrompt(request, [first, other], [], false, item => order.push(item));
+  }
+  expect(order).toEqual([]);
+  historyPrompt(request, [second, first], [], false, item => order.push(item));
+  expect(order).toEqual([{ term: '海报', first: 'user' }]);
+  for (const claim of ['是我先提到海报。', '最先提“海报”的是我。', '我先撂下一句“海报好看吗？”', '先说我记得的：是我先撂下一句“海报？那张我见过。”']) {
+    expect(conflictingMentionOrder(claim, order)).toBe(order[0]);
+  }
+  for (const other of ['不是我先提海报。', '我先提海报吗？', '可能我先提海报。', '我先提的是电影。', '你先提海报。']) {
+    expect(conflictingMentionOrder(other, order)).toBeNull();
+  }
+});
+
+it('uses the same previous-week calendar bounds as account search when explicitly asked', () => {
+  const time = new Date(2026, 11, 22, 14).getTime();
+  const request = explicitHistoryRequest(user('还记得上周五我们说过什么吗？', time));
+  expect(request?.from).toBe(new Date(2026, 11, 18).getTime());
+  expect(request?.before).toBe(new Date(2026, 11, 19).getTime());
+});
+
+it('builds the eligible pool and omits contacts, identifiers, clipped text, recent and non-user rows', async () => {
+  const request = { association: true, terms: ['榕树'], from: 1, before: 500 };
+  const eligible = Array.from({ length: 60 }, (_, index): HistoryExcerpt => ({
+    chatId: 'source', speaker: 'user', timestamp: index + 1, text: '一起去公园' + index,
+  }));
+  const excluded: HistoryExcerpt[] = [
+    { ...eligible[0], text: '账号 contact@example.test' },
+    { ...eligible[0], text: '电话 12345678901' },
+    { ...eligible[0], text: '片段', partial: true },
+    { ...eligible[0], text: '后来', timestamp: 510 },
+    { ...eligible[0], text: '我的话', speaker: 'ai' },
+  ];
+  let count = 0;
+  const cue = await semanticAssociation(request, [...eligible,...excluded], '榕树又长叶子了', async (_query, texts) => {
+    count = texts.length;
+    expect(texts.every(text => text.startsWith('一起去公园'))).toBe(true);
+    return [{ id: 0, score: 1 }];
+  });
+  expect(count).toBe(60);
+  expect(cue).toContain('一起去公园0');
+  expect(cue).not.toContain('source');
+});
+
+it('keeps multiple concrete anchors in a long anecdote and avoids resurfacing it on a changed keyword', async () => {
+  const row: HistoryExcerpt = { chatId: 'a', speaker: 'user', timestamp: 1, text: '旅行清单：小提琴、纸船、绿色的灯塔。' };
+  const request = { terms: ['小提琴', '纸船'], association: true, from: 0, before: 10 };
+  const low = async () => [{ id: 0, score: 0.2 }];
+  expect(await semanticAssociation(request, [row], '纸船和小提琴挺配', low)).toContain('旅行清单');
+  const recent = [user('纸船和小提琴挺配')];
+  const next = { ...request, terms: ['灯塔'] };
+  expect(historyPrompt(next, [row], [], false, undefined, recent)).toBe('');
+  expect(await semanticAssociation(next, [row], '远处有灯塔', async () => [{ id: 0, score: 0.9 }], recent)).toBe('');
+  expect(historyPrompt({ ...next, association: false }, [row], [], false, undefined, recent)).toContain('旅行清单');
+});
+
+it('routes leading attribution and personal experience questions to explicit lookup', () => {
+  expect(explicitHistoryRequest(user('“窗台上的纸船”是你先说的吧？'))?.terms).toEqual(['窗台上的纸船']);
+  expect(explicitHistoryRequest(user('你记得是我遇到这件事吗？'))).not.toBeNull();
+});
+
+it('reserves overview space for isolated months between two busy ones', () => {
+  const rows = Array.from({ length: 90 }, (_, i): HistoryExcerpt => ({
+    chatId: 'a', speaker: 'user', text: i === 42 ? '稀疏月份' : '日常记录' + i,
+    timestamp: new Date(2026, i < 42 ? 1 : i === 42 ? 2 : 3, 1, 0, i).getTime(),
+  }));
+  expect(historyPrompt({ terms: [], from: 0, before: new Date(2026, 5).getTime() }, rows, [], false)).toContain('稀疏月份');
+});
+
+it('preserves a cold literal hit and does not repeat the old answer to a question', async () => {
+  const old: HistoryExcerpt = { chatId: 'a', text: '想坐缆车吗？', timestamp: 1, speaker: 'user' };
+  const reply: HistoryExcerpt = { ...old, text: '不要，我怕高', speaker: 'ai', timestamp: 2 };
+  const other: HistoryExcerpt = { ...old, text: '坐火车回家', timestamp: 3 };
+  const cue = await semanticAssociation({ association: true, terms: ['缆车'], from: 0, before: 9 },
+    [old, reply, other], '今天缆车开了', async () => [{ id: 1, score: 0.3 }]);
+  expect(cue).toContain(old.text);
+  expect(cue).not.toContain(reply.text);
+});
+
+it('allows a different self-contained joke in a long list during cooldown', () => {
+  const row: HistoryExcerpt = { chatId: 'a', text: '山顶白云像棉花糖，' + '另有一件事。'.repeat(15) + '小提琴里藏着纸船。', timestamp: 1, speaker: 'user' };
+  const cue = historyPrompt({ association: true, terms: ['小提琴', '纸船'], from: 0, before: 9 },
+    [row], [], false, undefined, [user('山顶的白云像棉花糖')]);
+  expect(cue).toContain('小提琴里藏着纸船');
+  expect(cue).not.toContain('棉花糖');
+});
+
+it('does not use a second weak keyword to repeat the same anecdote', () => {
+  const row: HistoryExcerpt = { chatId: 'a', speaker: 'user', timestamp: 1, text: '去码头给海鸥拍照' };
+  const cue = historyPrompt({ association: true, terms: ['海鸥'], from: 0, before: 10 }, [row], [], false,
+    undefined, [user('码头到了')]);
+  expect(cue).toBe('');
+});
+
+it('区分用户要求的数量和角色实际执行的数量，仅强调可见的用户原话', () => {
+  const rows: HistoryExcerpt[] = [
+    { chatId: 'room', timestamp: 10, speaker: 'user', text: '请再作第三首。' },
+    { chatId: 'room', timestamp: 11, speaker: 'ai', text: '只写了两首。' },
+    { chatId: 'room', timestamp: 21, speaker: 'user', text: '后来写了四首。' },
+  ];
+  const prompt = historyPrompt({ terms: [], from: 0, before: 20 }, rows, [], false, undefined, [], '我让你作到第几首？');
+  const focus = prompt.split('\n').filter(line => line.startsWith('核对要求数量'));
+  expect(focus).toHaveLength(1);
+  expect(focus[0]).toContain('请再作第三首');
+  expect(prompt).not.toContain('后来写了四首');
+});
+
+it('reduces the evidence window under bilingual transcript and image pressure', () => {
+  expect(recallAllowance('abc '.repeat(5000), messageUnits({ content: '早上好' }))).toBeGreaterThan(4000);
+  expect(recallAllowance('长'.repeat(9000), messageUnits({ content: '看图', attachments: [{}] }))).toBe(0);
+  expect(recallAllowance('', messageUnits({ content: '长文本'.repeat(100000) }))).toBe(0);
+  const rows = Array.from({ length: 600 }, (_, i): HistoryExcerpt =>
+    ({ chatId: 'room', speaker: 'user', timestamp: i, text: '原文'.repeat(55) + i }));
+  const compact = historyPrompt({ terms: [], from: 0, before: 700 }, rows, [], false, undefined, [], '', 900);
+  expect(compact.length).toBeLessThan(1500);
+  expect(compact).toContain('原文');
+});
+
+it('keeps factual attribution narrow without constraining reflective letters', () => {
+  expect(historyQuestionGuidance('最先画了什么？谁画的？')).toContain('打算做都不能当作做过');
+  expect(historyQuestionGuidance('还记得谁在车站吗？')).toContain('不把相邻事实串成因果');
+  expect(historyQuestionGuidance('回顾这一年，写一封信，聊聊谁影响了我。')).toBe('');
+});
+
+it('fits a year of attributed user anchors in the minimum overview budget', () => {
+  const rows = Array.from({ length: 12 }, (_, i): HistoryExcerpt => ({
+    chatId: 'a', timestamp: new Date(2025, i, 2).getTime(), speaker: 'user', text: '记下这个月的事情'.repeat(24),
+  }));
+  rows.unshift({ ...rows[0], text: '密码不能传递', timestamp: rows[0].timestamp - 1 });
+  const prompt = historyPrompt({ terms: [], from: 0, before: new Date(2026,0).getTime() }, rows, [], false, undefined, [], '', 900);
+  const lines = prompt.split('\n').filter(line => line.startsWith('片段来源'));
+  expect(lines).toHaveLength(12);
+  expect(lines.join('\n').length).toBeLessThanOrEqual(900);
+  expect(prompt).not.toContain('密码不能传递');
+});
+
+it('reserves the concrete callback for multiple matches in a complete user statement', async () => {
+  const row: HistoryExcerpt = { chatId: 'room', speaker: 'user', timestamp: 1, text: '我在松林路等车时认识了只猫，叫豆包。' };
+  const request = { terms: ['松林路', '等车'], association: true, from: 0, before: 10 };
+  const rank = async () => { throw Error('literal anchors should not require another lookup'); };
+  const strong = await semanticAssociation(request, [row], '又在松林路等车', rank);
+  expect(strong).toContain('别断定');
+  expect(strong).toContain('豆包');
+  expect(strong).toContain('当时取的名字');
+  const scene = await semanticAssociation({ ...request, repeatedScene: true }, [row], '又在松林路等车', rank);
+  expect(scene).toContain('整轮只用陈述句');
+  expect(strong).not.toContain('整轮只用陈述句');
+  expect(historyPrompt({ ...request, repeatedScene: true }, [{ ...row, partial: true }], [], false))
+    .not.toContain('整轮只用陈述句');
+  const prior = { ...row, speaker: 'ai' as const, text: '它跟你回家了吗？我很好奇。', timestamp: 2 };
+  const withQuestion = await semanticAssociation(request, [row, prior], '又在松林路等车', rank);
+  expect(withQuestion).not.toContain(prior.text);
+  expect(withQuestion).toContain('豆包');
+  const statement = { ...prior, text: '我也喜欢这个名字。' };
+  const repeated = await semanticAssociation({ ...request, repeatedScene: true }, [row, statement], '又在松林路等车', rank);
+  expect(repeated).toContain('豆包');
+  expect(repeated).not.toContain(statement.text);
+  expect(await semanticAssociation(request, [row, statement], '又在松林路等车', rank)).toContain(statement.text);
+  expect(historyPrompt({ ...request, terms: ['松林路'] }, [row], [], false)).toContain('笼统相似');
+  expect(historyPrompt(request, [{ ...row, partial: true }], [], false)).not.toContain('当时取的名字');
+});
+
+it('uses a split noun beside a location rather than treating a classifier as a match', () => {
+  const turn = user('今天又在青松亭等车，旁边蹲着一只橘猫。');
+  const request = associationRequest(turn, [turn])!;
+  expect(request.repeatedScene).toBe(true);
+  expect(associationRequest(user('今天又在青松亭等车，怎么去公园？'), [])?.repeatedScene).toBe(false);
+  expect(request.terms).not.toContain('一只');
+  expect(request.terms.join('')).toContain('橘猫');
+  const first: HistoryExcerpt = { chatId: 'source', timestamp: 10, speaker: 'user', text: '我在青松亭等车，捡到了一只橘猫。' };
+  expect(historyPrompt(request, [first], [], false)).toContain('别断定');
+  expect(historyPrompt(request, [{ ...first, text: '我捡到了一只小狗。' }], [], false)).toBe('');
+});
+
+it('prefers the newer account when both user statements have the same anchors', async () => {
+  const row: HistoryExcerpt = { chatId: 'theatre', timestamp: 1, speaker: 'user', text: '南山剧场的春潮是我演的。' };
+  const corrected = { ...row, timestamp: 2, text: '更正一下，南山剧场的春潮是姐姐演的，我只负责灯光。' };
+  const request = { terms: ['南山剧场','春潮'], association: true, from: 0, before: 5 };
+  const rows = [row, corrected, { ...row, text: '我猜南山剧场的春潮有你出演。', timestamp: 3, speaker: 'ai' as const },
+    { ...row, timestamp: 5 }];
+  const rank = async () => { throw Error('strong anchors should not need a vector'); };
+  for (const cue of [historyPrompt(request, rows, [], false), await semanticAssociation(request, rows, '又看到春潮了', rank)]) {
+    expect(cue).toContain('姐姐演的');
+    expect(cue).not.toContain('是我演的');
+    expect(cue).not.toContain('我猜');
+  }
+});
+
+it.each([
+  ['听说河岸公园最近来了海鸥。', '转述或猜测'],
+  ['我猜河岸公园还有海鸥。', '转述或猜测'],
+  ['打算去河岸公园看海鸥。', '不能说已做，也不能说没做'],
+  ['要是在河岸公园遇见海鸥就好了。', '假设中的事'],
+  ['河岸公园有海鸥吗？', '疑问里的前提'],
+  ['我在河岸公园帮同事拍了海鸥的照片。', '不能评价没见过的内容'],
+])('keeps the limits of the original evidence for %s', (text, marker) => {
+  const row: HistoryExcerpt = { chatId: 'room', timestamp: 1, speaker: 'user', text };
+  const request = { terms: ['河岸公园','海鸥'], association: true, repeatedScene: true, from: 0, before: 5 };
+  const cue = historyPrompt(request, [row, { ...row, timestamp: 2, speaker: 'ai', text: '你拍到的照片真好看。' }], [], false);
+  expect(cue).toContain(marker);
+  expect(cue).toContain('不能把旧对象放进眼前的场景');
+  expect(cue).not.toContain('拍到的照片');
+  expect(cue).not.toContain('整轮只用陈述句');
+});
+
+it('routes a named subject followed by an attribution question to explicit recall', () => {
+  expect(explicitHistoryRequest(user('你记得南山剧场《春潮》是谁演的吗？'))).not.toBeNull();
+  expect(explicitHistoryRequest(user('你记得带伞。'))).toBeNull();
+  expect(historyQuestionGuidance('我后来做成了吗？')).toContain('问题本身也不是证据');
+  expect(historyQuestionGuidance('那家店真是我后来开的店吗？')).toContain('没证实是也不等于不是');
+});
+
+it('does not turn a later recall question into corroboration of an outcome', async () => {
+  const row: HistoryExcerpt = { chatId: 'room', timestamp: 1, speaker: 'user', text: '打算去河岸公园看海鸥。' };
+  const rows = [row, { ...row, timestamp: 2, text: '还记得河岸公园的海鸥吗？我拍照了吗？' }];
+  const request = { terms: ['河岸公园','海鸥','拍照'], association: true, from: 0, before: 5 };
+  for (const cue of [historyPrompt(request, rows, [], false), await semanticAssociation(request, rows, '河岸公园', async () => [])]) {
+    expect(cue).toContain('打算去');
+    expect(cue).not.toContain('拍照');
+  }
+});
+
+it('retains the most recent source of duplicate vector candidates', async () => {
+  const row: HistoryExcerpt = { chatId: 'first', timestamp: 1, speaker: 'user', text: '晚风吹动了榕树。' };
+  const latest = { ...row, chatId: 'second', timestamp: 2 };
+  const witnesses: HistoryExcerpt[] = [];
+  await semanticAssociation({ association: true, terms: ['榕树'], from: 0, before: 3 },
+    [row, latest], '又看到榕树', async (_, texts) => {
+      expect(texts).toEqual([row.text]);
+      return [{ id: 0, score: 1 }];
+    }, [], item => witnesses.push(item));
+  expect(witnesses).toEqual([latest]);
+});
+
+it('separates a personal outcome from the role’s imagined details without hiding dialogue history', () => {
+  const row: HistoryExcerpt = { chatId: 'room', timestamp: 1, speaker: 'user', text: '如果开花店就叫春天。' };
+  const rows = [row, { ...row, timestamp: 2, speaker: 'ai' as const, text: '我想象花店门口会有白色雏菊。' }];
+  const render = (q: string) => historyPrompt({ terms: ['花店'], from: 0, before: 5 }, rows, [], false, undefined, [], q);
+  const outcome = render('你还记得那家花店吗，我真的开店了吗？');
+  expect(outcome).toContain(row.text);
+  expect(outcome).not.toContain('雏菊');
+  expect(render('我后来问过你花店的布置，你说了什么？')).toContain('雏菊');
+  expect(render('回顾一下我后来和花店相关的聊天。')).toContain('雏菊');
+});
+
+it('uses an update after a recall probe but keeps role history when it is the only account', () => {
+  const row: HistoryExcerpt = { chatId: 'room', timestamp: 1, speaker: 'user', text: '还记得豆包吗？我后来一直养着它吗？' };
+  const reply = { ...row, timestamp: 2, speaker: 'ai' as const, text: '豆包的事我还不知道。' };
+  const update = { ...row, timestamp: 3, text: '豆包当天就被原主人接回去了。' };
+  const render = (q: string, before = 4) => historyPrompt({ terms: ['豆包'], from: 0, before }, [row, reply, update], [], false, undefined, [], q);
+  const result = render('后来豆包去了哪里，你还记得吗？');
+  expect(result).toContain(update.text);
+  expect(result).not.toContain(reply.text);
+  expect(result).not.toContain(row.text);
+  expect(render('后来豆包去了哪里，你还记得吗？', 3)).toContain(reply.text);
+  expect(render('你当时说过豆包后来去了哪里吗？')).toContain(reply.text);
+  const roleStory = historyPrompt({ terms: ['豆包'], from: 0, before: 5 }, [
+    { ...row, text: '豆包好可爱。' }, { ...reply, text: '我带豆包回了家。' },
+  ], [], false, undefined, [], '后来豆包去了哪里？');
+  expect(roleStory).toContain('我带豆包回了家。');
+});
+
+it('keeps the direction of a transfer and does not reuse an inverted role paraphrase', () => {
+  const row: HistoryExcerpt = { chatId: 'room', timestamp: 1, speaker: 'user', text: '在柳岸书店，画册被出版社取走了。我只负责签字。' };
+  const reply = { ...row, speaker: 'ai' as const, timestamp: 2, text: '你把画册送去了出版社。' };
+  const request = { terms: ['柳岸书店', '画册'], from: 0, before: 4 };
+  for (const prompt of [
+    historyPrompt(request, [row, reply], [], false, undefined, [], '那本画册后来去了哪里？'),
+    historyPrompt({ ...request, association: true }, [row, reply], [], false),
+  ]) {
+    expect(prompt).toContain(row.text);
+    expect(prompt).not.toContain(reply.text);
+    expect(prompt).toContain('不能互换');
+  }
+  expect(historyPrompt(request, [row, reply], [], false, undefined, [], '你当时说了什么？')).toContain(reply.text);
+});

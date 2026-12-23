@@ -1,3 +1,5 @@
+import { getWorkspaceSignal } from './workspaceLifecycle';
+import { scheduleFactTurn } from './factualMemory';
 import type { AICharacter } from '../types/character';
 import type { DriverMessageCommitResult, GroupChat } from '../types/chat';
 import type { Message } from '../types/message';
@@ -52,82 +54,93 @@ export async function commitGeneratedMessageTurn(params: {
   const animateLocalReveal = !avatarCall && useSettingsStore.getState().enableStreamingDisplayAnimation;
   const turnIdentitySalt = `turn:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 10)}`;
 
-  for (let index = 0; index < segments.length; index += 1) {
-    if (params.shouldContinue?.() === false) throw new GenerationCancelledError();
-    const segmentMessage = segments[index];
-    const streamingMessage = (index === 0 ? params.streamingMessage : null)
-      || createStreamingLocalMessage(attachMessageToActiveBranch(workingChat, workingMessages, {
-        ...segmentMessage,
-        content: '',
-      }), { identitySalt: `${turnIdentitySalt}:${index}` });
-    let locallyCommitted = false;
-    try {
-      if (animateLocalReveal) {
-        await revealMessageInPlace({
-          message: streamingMessage,
-          content: segmentMessage.content,
-          initialContent: streamingMessage.content,
-          keepStreaming: true,
-          upsertMessage: params.upsertMessage,
+  const workspace = getWorkspaceSignal();
+  const factTurn: Message[] | undefined = segments.length > 1 ? [] : undefined;
+  try {
+    for (let index = 0; index < segments.length; index += 1) {
+      if (params.shouldContinue?.() === false) throw new GenerationCancelledError();
+      const segmentMessage = segments[index];
+      const streamingMessage = (index === 0 ? params.streamingMessage : null)
+        || createStreamingLocalMessage(attachMessageToActiveBranch(workingChat, workingMessages, {
+          ...segmentMessage,
+          content: '',
+        }), { identitySalt: `${turnIdentitySalt}:${index}` });
+      let locallyCommitted = false;
+      try {
+        if (animateLocalReveal) {
+          await revealMessageInPlace({
+            message: streamingMessage,
+            content: segmentMessage.content,
+            initialContent: streamingMessage.content,
+            keepStreaming: true,
+            upsertMessage: params.upsertMessage,
+            shouldContinue: params.shouldContinue,
+          });
+        }
+        if (params.shouldContinue?.() === false) throw new GenerationCancelledError();
+        const result = await runSessionCommitPipeline({
+          api: params.api,
+          chatId: params.chatId,
+          chat: workingChat,
+          characters: workingCharacters,
+          message: segmentMessage,
+          streamingMessage,
+          // All entry points reveal here; persistence must not start another animation.
+          localReveal: false,
+          localRevealStartDelayMs: undefined,
+          localMessageIdentitySalt: `${turnIdentitySalt}:${index}`,
+          factTurn,
+          currentMessages: workingMessages,
+          onCommit: params.onCommit,
+          upsertMessage: (message) => {
+            if (message.id === streamingMessage.id && !message.isStreaming && !message.isDeleted) locallyCommitted = true;
+            params.upsertMessage(message);
+          },
+          updateCharacter: params.updateCharacter,
+          updateCharacters: params.updateCharacters,
+          appendEventMessage: params.appendEventMessage,
+          appendEventMessages: params.appendEventMessages,
+          updateChat: params.updateChat,
+          applyChatRuntimeDelta: params.applyChatRuntimeDelta,
+          recordSpeak: params.recordSpeak,
+          aiProfiles: params.aiProfiles,
+          getCurrentChat: params.getCurrentChat,
+          getCurrentCharacters: params.getCurrentCharacters,
           shouldContinue: params.shouldContinue,
         });
+        results.push(result);
+        workingChat = result.nextChat;
+        workingCharacters = result.nextCharacters;
+        workingMessages = workingMessages.concat(result.persistedMessage);
+        if (result.persistedMessage.metadata?.withdrawal?.withdrawn) break;
+      } catch (error) {
+        // Runtime work can fail after the bubble has been saved. Only remove
+        // the uncommitted preview, leaving saved history intact.
+        if (!locallyCommitted) {
+          const cancelled = error instanceof GenerationCancelledError;
+          const report = cancelled ? console.info : console.error;
+          report('[chat-run:stream-preview-discarded]', {
+            chatId: params.chatId,
+            speakerId: segmentMessage.senderId,
+            reason: cancelled ? 'segment_cancelled' : 'segment_commit_failed',
+            segmentIndex: index,
+            committedSegmentCount: results.length,
+            previewContentLength: streamingMessage.content.length,
+            generatedContentLength: segmentMessage.content.length,
+            errorName: error instanceof Error ? error.name : null,
+            errorMessage: error instanceof Error ? error.message : String(error),
+          });
+          params.upsertMessage({ ...streamingMessage, isDeleted: true, isStreaming: true });
+        }
+        throw error;
       }
-      if (params.shouldContinue?.() === false) throw new GenerationCancelledError();
-      const result = await runSessionCommitPipeline({
-        api: params.api,
-        chatId: params.chatId,
-        chat: workingChat,
-        characters: workingCharacters,
-        message: segmentMessage,
-        streamingMessage,
-        // All entry points reveal here; persistence must not start another animation.
-        localReveal: false,
-        localRevealStartDelayMs: undefined,
-        localMessageIdentitySalt: `${turnIdentitySalt}:${index}`,
-        currentMessages: workingMessages,
-        onCommit: params.onCommit,
-        upsertMessage: (message) => {
-          if (message.id === streamingMessage.id && !message.isStreaming && !message.isDeleted) locallyCommitted = true;
-          params.upsertMessage(message);
-        },
-        updateCharacter: params.updateCharacter,
-        updateCharacters: params.updateCharacters,
-        appendEventMessage: params.appendEventMessage,
-        appendEventMessages: params.appendEventMessages,
-        updateChat: params.updateChat,
-        applyChatRuntimeDelta: params.applyChatRuntimeDelta,
-        recordSpeak: params.recordSpeak,
-        aiProfiles: params.aiProfiles,
-        getCurrentChat: params.getCurrentChat,
-        getCurrentCharacters: params.getCurrentCharacters,
-        shouldContinue: params.shouldContinue,
-      });
-      results.push(result);
-      workingChat = result.nextChat;
-      workingCharacters = result.nextCharacters;
-      workingMessages = workingMessages.concat(result.persistedMessage);
-      if (result.persistedMessage.metadata?.withdrawal?.withdrawn) break;
-    } catch (error) {
-      // Runtime work can fail after the bubble has been saved. Only remove
-      // the uncommitted preview, leaving saved history intact.
-      if (!locallyCommitted) {
-        const cancelled = error instanceof GenerationCancelledError;
-        const report = cancelled ? console.info : console.error;
-        report('[chat-run:stream-preview-discarded]', {
-          chatId: params.chatId,
-          speakerId: segmentMessage.senderId,
-          reason: cancelled ? 'segment_cancelled' : 'segment_commit_failed',
-          segmentIndex: index,
-          committedSegmentCount: results.length,
-          previewContentLength: streamingMessage.content.length,
-          generatedContentLength: segmentMessage.content.length,
-          errorName: error instanceof Error ? error.name : null,
-          errorMessage: error instanceof Error ? error.message : String(error),
-        });
-        params.upsertMessage({ ...streamingMessage, isDeleted: true, isStreaming: true });
-      }
-      throw error;
     }
+  } finally {
+    // Even an interrupted reveal can have committed a prefix of the turn.
+    if (factTurn?.length && !workspace.aborted) scheduleFactTurn({
+      api: params.api, chat: params.getCurrentChat?.(params.chatId) || workingChat,
+      messages: params.currentMessages, turn: factTurn, appendEventMessage: params.appendEventMessage,
+    });
   }
 
   return {

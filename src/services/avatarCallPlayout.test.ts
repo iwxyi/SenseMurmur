@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { avatarCallAudioNeedsReplay, avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout } from './avatarCallPlayout';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { avatarCallAudioNeedsReplay, avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout, monitorInterruptedAudioTail } from './avatarCallPlayout';
 
 describe('reply playback completion', () => {
   it('derives the sample duration without decoding the base64 upload again', () => {
@@ -202,5 +202,56 @@ describe('avatarCallPlayoutMetrics', () => {
     });
     expect(avatarCallPlayoutMetrics({ audio }, { audio: { ...audio, concealedSamples: 0 } }).audioConcealedSamples)
       .toBeUndefined();
+  });
+});
+
+
+describe('interrupted RTC audio', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('credits silence during synthesis but restarts the quiet window on new sound', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval', 'clearInterval', 'performance'] });
+    const signal = new AbortController().signal;
+    const quiet = monitorInterruptedAudioTail(() => 0);
+    await vi.advanceTimersByTimeAsync(1200);
+    await quiet.wait(signal);
+    expect(vi.getTimerCount()).toBe(0);
+    let volume = 0;
+    const tail = monitorInterruptedAudioTail(() => volume);
+    await vi.advanceTimersByTimeAsync(1200);
+    volume = 0.1;
+    await vi.advanceTimersByTimeAsync(100);
+    volume = 0;
+    const done = vi.fn();
+    const waiting = tail.wait(signal).then(done);
+    await vi.advanceTimersByTimeAsync(700);
+    expect(done).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(100);
+    await waiting;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps playback suppressed across a brief gap in buffered speech', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'performance'] });
+    const level = () => performance.now() < 400 || performance.now() === 900 ? 0.1 : 0;
+    const done = vi.fn();
+    const waiting = monitorInterruptedAudioTail(level).wait(new AbortController().signal).then(done);
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(done).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(100);
+    await waiting;
+    expect(done).toHaveBeenCalledOnce();
+  });
+
+  it('leaves a noisy track stopped and respects cancellation', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'performance'] });
+    const controller = new AbortController();
+    const noisy = expect(monitorInterruptedAudioTail(() => 1).wait(controller.signal)).rejects.toThrow('还未停止');
+    await vi.advanceTimersByTimeAsync(5000);
+    await noisy;
+    const cancelled = expect(monitorInterruptedAudioTail(() => 0).wait(controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(100);
+    await cancelled;
   });
 });

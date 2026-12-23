@@ -1,7 +1,28 @@
+import { recallScope } from './recallScope';
 import type { GroupChat } from '../types/chat';
 import type { AICharacter } from '../types/character';
 import { sanitizeUserFacingText } from './displayTextSanitizer';
 import { projectWorldAttentionStates, projectWorldCalendar, projectWorldMoments, type WorldCalendarItem } from './worldRuntimeProjection';
+
+// A past solo activity stays searchable without becoming a permanent
+// suggestion for what the character must be doing today.
+export function dormantSoloActivity(item: WorldCalendarItem, now: number) {
+  return item.participantIds.length === 1 && !item.derivedFromItemId
+    && Math.max(item.updatedAt, item.startAt || 0, item.endAt || 0)
+      < now - (item.status === 'in_progress' && activityWindowEnded(item, now) ? 1 : 14) * 86400000;
+}
+
+// Calendar projections are also used by the UI. Limit stale relative
+// dates only in model context, without changing the stored appointment.
+export function currentGroupCalendar(items: WorldCalendarItem[], now: number) {
+  return items.flatMap(item => {
+    if (item.participantIds.length < 2 || item.startAt != null && item.startAt >= now) return [item];
+    if (Math.max(item.updatedAt,item.endAt || 0,item.startAt || 0) < now - 14 * 86400000) return [];
+    if (!item.timeHint || !/今天|今晚|今早|明天|明早|明晚|后天|这周|下周|本周/.test(item.timeHint)
+      || new Date(item.updatedAt).toDateString() === new Date(now).toDateString()) return [item];
+    return [{...item,timeHint:null}];
+  });
+}
 
 function activityWindowEnded(item: WorldCalendarItem, now: number) {
   return item.endAt != null && item.endAt <= now && !item.durationEstimated;
@@ -27,22 +48,25 @@ export function buildWorldEventContext(input: {
   const attention = projectWorldAttentionStates([input.chat], input.members, { now })
     .find((item) => item.actorId === input.speaker.id)
     || null;
-  const calendar = projectWorldCalendar([input.chat], input.members, { now, inferTemporalStatus: false, publicOnly: true }).items;
+  const calendar = currentGroupCalendar(projectWorldCalendar([input.chat], input.members, { now, inferTemporalStatus: false, publicOnly: true }).items, now);
   const otherCalendar = projectWorldCalendar((input.knownConversations || [])
-    .filter((chat) => chat.id !== input.chat.id && chat.deletedAt == null && chat.memberIds.includes(input.speaker.id))
+    .filter((chat) => chat.id !== input.chat.id && chat.deletedAt == null && chat.memberIds.includes(input.speaker.id)
+      && chat.type === 'group' && recallScope(chat) === 'history' && recallScope(input.chat) === 'history')
     .map((chat) => ({ ...chat, runtimeEventsV2: (chat.runtimeEventsV2 || [])
       .filter((event) => !event.visibleToIds?.length && !event.visibleToRoles?.length) })),
   input.members, { now, inferTemporalStatus: false, publicOnly: true }).items;
-  const ownOtherCalendar = otherCalendar
+  const ownOtherCalendar = currentGroupCalendar(otherCalendar, now)
     .filter((item) => !item.derivedFromItemId && item.participantIds.includes(input.speaker.id)
       && item.participantStates[input.speaker.id] === 'going');
   const ownOtherActivities = ownOtherCalendar
+    .filter(item => !dormantSoloActivity(item, now))
     .filter((item) => item.status === 'in_progress' || ((item.status === 'planned' || item.status === 'confirmed')
       && item.startAt != null && item.startAt >= now && item.startAt - now <= 48 * 60 * 60_000))
     .sort((a, b) => Number(isCurrentSpeakerActivity(b, input.speaker.id, now)) -
       Number(isCurrentSpeakerActivity(a, input.speaker.id, now)) || b.updatedAt - a.updatedAt)
     .slice(0, 2);
   const upcomingCalendar = calendar
+    .filter(item => !dormantSoloActivity(item, now))
     .filter((item) => item.status !== 'cancelled' && item.status !== 'completed' && item.participantIds.includes(input.speaker.id))
     .filter((item) => {
       const startAt = item.startAt ?? null;
@@ -53,6 +77,7 @@ export function buildWorldEventContext(input: {
       || (a.startAt ?? Number.MAX_SAFE_INTEGER) - (b.startAt ?? Number.MAX_SAFE_INTEGER))
     .slice(0, 2);
   const publicActivities = input.chat.type === 'group' ? calendar
+    .filter(item => !dormantSoloActivity(item, now))
     .filter((item) => !item.derivedFromItemId && !item.participantIds.includes(input.speaker.id)
       && item.participantIds.some((id) => input.members.some((member) => member.id === id)))
     .filter((item) => item.status === 'in_progress'
@@ -65,7 +90,7 @@ export function buildWorldEventContext(input: {
     .filter((item) => item.actorId !== input.speaker.id)
     .filter((item) => now - item.createdAt <= 24 * 60 * 60_000)
     .slice(0, 2);
-  const knownActivities = [...calendar, ...ownOtherCalendar];
+  const knownActivities = [...calendar, ...ownOtherCalendar].filter(item => !dormantSoloActivity(item, now));
   const activity = knownActivities
     .filter((item) => isCurrentSpeakerActivity(item, input.speaker.id, now))
     .sort((a, b) => b.updatedAt - a.updatedAt)[0];

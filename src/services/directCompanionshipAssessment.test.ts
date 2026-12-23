@@ -80,6 +80,26 @@ function message(content: string): Message {
 }
 
 describe('directCompanionshipAssessment', () => {
+  it('accepts a sparse assessment and schedules follow-up after the planned activity', async () => {
+    const turn = { ...message('明天下午两点到四点面试'), timestamp: new Date(2026, 11, 20, 20).getTime() };
+    generateJsonResponseMock.mockResolvedValueOnce(JSON.stringify({
+      holdRecall: false,
+      careTopics: [{
+        shouldCreate: true, action: 'opened', topicText: '面试', urgency: 'high',
+        followUpLocal: '2026-12-21 16:30', confidence: 0.94, evidence: turn.content, reason: '用户有明确安排',
+      }],
+    }));
+    const events = await resolveDirectCompanionshipAssessmentEvents({
+      chat: chat(), character: character(), message: turn,
+      textApiConfig: { provider: 'openai', apiKey: 'key', baseUrl: 'https://example.test', model: 'model' },
+    });
+    expect(generateJsonResponseMock.mock.calls.at(-1)?.[1]).toContain('仅一段本轮用户原话');
+    expect(events).toHaveLength(1);
+    expect(events[0].payload).toMatchObject({
+      eventType: 'companionship_care_topic', dueAt: new Date(2026, 11, 21, 16, 30).getTime(),
+    });
+  });
+
   it('uses one model call to produce phase, care topic, and user profile events', async () => {
     generateJsonResponseMock.mockResolvedValueOnce(JSON.stringify({
       phase: {
@@ -335,4 +355,22 @@ describe('directCompanionshipAssessment', () => {
     }));
     warnSpy.mockRestore();
   });
+});
+
+it('keeps a one-turn recall hold without creating a permanent user profile', async () => {
+  const { hasRecallHold } = await import('./recentRecallHold');
+  const previous = message('散场后我一个人留在走廊。');
+  const actor = character();
+  generateJsonResponseMock.mockResolvedValueOnce('{"holdRecall":true}');
+  const events = await resolveDirectCompanionshipAssessmentEvents({
+    chat: chat(), character: actor, message: previous,
+    textApiConfig: { provider: 'openai', apiKey: 'key', baseUrl: 'https://example.test', model: 'model' },
+  });
+  expect(generateJsonResponseMock).toHaveBeenCalledOnce();
+  expect(generateJsonResponseMock.mock.calls[0][1]).toContain('holdRecall');
+  expect(events).toEqual([]);
+  expect(hasRecallHold(actor.id, previous)).toBe(true);
+  expect(hasRecallHold('other', previous)).toBe(false);
+  expect(hasRecallHold(actor.id, { ...previous, content: '我回来了。' })).toBe(false);
+  expect(hasRecallHold(actor.id, { ...previous, chatId: 'other' })).toBe(false);
 });

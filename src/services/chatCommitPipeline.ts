@@ -1,3 +1,4 @@
+import { outingReport } from './sharedOuting';
 import type { AICharacter } from '../types/character';
 import type { GroupChat, DriverMessageCommitResult } from '../types/chat';
 import type { Message } from '../types/message';
@@ -99,11 +100,13 @@ export async function runChatCommitPipeline(params: {
     const streamingAnimationEnabled = useSettingsStore.getState().enableStreamingDisplayAnimation;
     const localReveal = params.localReveal ?? Boolean(params.streamingMessage && streamingAnimationEnabled);
     const localRevealStartDelayMs = params.localRevealStartDelayMs ?? (localReveal ? 260 : undefined);
+    const outing = outingReport(params.chat, params.message);
     const persistedMessage = await persistStreamingMessage({
       message: attachMessageToActiveBranch(params.chat, nextMessages, {
         ...params.message,
         metadata: {
           ...params.message.metadata,
+          ...(outing ? { outingReport: outing } : {}),
           ...(params.streamingMessage?.metadata?.directReplyToUserMessageId
             ? { directReplyToUserMessageId: params.streamingMessage.metadata.directReplyToUserMessageId }
             : {}),

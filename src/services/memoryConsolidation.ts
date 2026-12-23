@@ -44,15 +44,21 @@ function sharesSourceEvidence(item: MemoryItem, candidate: MemoryCandidate) {
   return normalizeSourceEventIds(candidate.sourceEventIds || []).some((id) => current.has(id));
 }
 
+// An unbound update cannot decide which of several impressions to replace.
+function needsExplicitTarget(item: MemoryItem, candidate: MemoryCandidate) {
+  return item.origin === 'distilled' && (item.scope === 'character_self'
+    || (item.scope === 'relationship' && !!item.distillationVersion && candidate.origin !== 'distilled'));
+}
+
 function findMergeTargetIndex(items: MemoryItem[], candidate: MemoryCandidate) {
-  const sameBucketIndex = items.findIndex((item) => sameBucket(item, candidate));
+  const sameBucketIndex = items.findIndex((item) => !needsExplicitTarget(item, candidate) && sameBucket(item, candidate));
   if (sameBucketIndex >= 0) return sameBucketIndex;
-  const sourceOverlapIndex = items.findIndex((item) => sameOwnerScope(item, candidate) && item.kind === candidate.kind && sharesSourceEvidence(item, candidate));
+  const sourceOverlapIndex = items.findIndex((item) => !needsExplicitTarget(item, candidate) && sameOwnerScope(item, candidate) && item.kind === candidate.kind && sharesSourceEvidence(item, candidate));
   if (sourceOverlapIndex >= 0) return sourceOverlapIndex;
   if (candidate.decision !== 'merge') return -1;
   const candidateSubjects = new Set(candidate.subjectIds || []);
   return items.findIndex((item) => {
-    if (!sameOwnerScope(item, candidate)) return false;
+    if (needsExplicitTarget(item, candidate) || !sameOwnerScope(item, candidate)) return false;
     if (item.kind !== candidate.kind) return false;
     if (!candidateSubjects.size) return true;
     return (item.subjectIds || []).some((id) => candidateSubjects.has(id));
@@ -60,7 +66,7 @@ function findMergeTargetIndex(items: MemoryItem[], candidate: MemoryCandidate) {
 }
 
 function shouldArchiveByCandidate(item: MemoryItem, candidate: MemoryCandidate) {
-  if (candidate.decision !== 'archive') return false;
+  if (needsExplicitTarget(item, candidate) || candidate.decision !== 'archive') return false;
   return sameBucket(item, candidate) || (
     sameOwnerScope(item, candidate)
     && item.kind === candidate.kind
@@ -296,6 +302,7 @@ function createMemoryItem(candidate: MemoryCandidate, score: number, now: number
 }
 
 function mergeMemoryItem(item: MemoryItem, candidate: MemoryCandidate, score: number, now: number): MemoryItem {
+  const revision = candidate.impression && candidate.decision === 'revise';
   const candidateText = sanitizeMemoryText(candidate.text);
   const refresh = shouldRefreshUpdatedAt(item, candidate);
   const reinforcementCount = refresh ? item.reinforcementCount + 1 : item.reinforcementCount;
@@ -310,6 +317,8 @@ function mergeMemoryItem(item: MemoryItem, candidate: MemoryCandidate, score: nu
   return {
     ...item,
     text: nextText,
+    ...(revision ? { summary: undefined, recallCue: undefined, recallTokens: undefined, recallReason: undefined,
+      recallScore: undefined } : {}),
     evidenceText: nextEvidenceText,
     evidenceTrail: compactEvidenceTrail([
       ...(item.evidenceTrail || []),
@@ -317,7 +326,7 @@ function mergeMemoryItem(item: MemoryItem, candidate: MemoryCandidate, score: nu
       candidateEvidenceEntry(candidate, candidateText, score, now),
     ]),
     salience: Math.max(item.salience, score),
-    confidence: refresh ? Math.min(1, (item.confidence || 0.5) + 0.08) : item.confidence,
+    confidence: revision ? Math.min(item.confidence, score) : refresh ? Math.min(1, (item.confidence || 0.5) + 0.08) : item.confidence,
     recency: refresh ? 1 : Math.max(item.recency, 0.88),
     reinforcementCount,
     layer: nextLayerForCandidate(candidate, reinforcementCount),
@@ -331,9 +340,9 @@ function mergeMemoryItem(item: MemoryItem, candidate: MemoryCandidate, score: nu
     sourceType: candidate.sourceType || item.sourceType || (candidate.origin === 'distilled' ? 'distilled' : undefined),
     privacyRisk: Math.max(normalizePrivacyRisk(item.privacyRisk) ?? 0, normalizePrivacyRisk(candidate.privacyRisk) ?? 0) || undefined,
     visibility: stricterVisibility(item.visibility, candidate.visibility),
-    validity: stricterValidity(item.validity, candidate.validity) || 'active',
-    semanticTags: mergeTextList(item.semanticTags, candidate.semanticTags),
-    associations: mergeTextList(item.associations, candidate.associations),
+    validity: revision ? candidate.validity || 'uncertain' : stricterValidity(item.validity, candidate.validity) || 'active',
+    semanticTags: mergeTextList(revision ? undefined : item.semanticTags, candidate.semanticTags),
+    associations: mergeTextList(revision ? undefined : item.associations, candidate.associations),
     sharedPhrase: candidate.sharedPhrase || item.sharedPhrase,
     updatedAt: refresh ? now : item.updatedAt,
     archivedAt: null,
@@ -352,6 +361,34 @@ export function consolidateMemoryCandidates(
     if (!hasCandidateShape(candidate)) continue;
     if (candidate.decision === 'ignore') continue;
     if (!hasEnoughEvidence(candidate)) continue;
+    if (candidate.impression) {
+      const target = candidate.impression;
+      const score = scoreCandidate(candidate);
+      if (score < MIN_MEMORY_SCORE) continue;
+      if (target === 'new') {
+        if (!next.some(item => sameBucket(item, candidate) && item.text === sanitizeMemoryText(candidate.text))) {
+          next.push(createMemoryItem(candidate, score, now));
+        }
+        continue;
+      }
+      const index = next.findIndex(item => item.id === target.id && item.updatedAt === target.updatedAt);
+      const prior = next[index];
+      if (!['archive', 'revise', 'reinforce'].includes(candidate.decision || '')) continue;
+      if (!prior || prior.archivedAt || !sameBucket(prior, candidate) || !hasNovelSourceEvidence(prior, candidate)
+        || prior.origin !== 'distilled' || prior.visibility === 'never_surface' || prior.sharedPhrase) continue;
+      const disclosure = resolveMemoryDisclosureMetadata(prior);
+      const updated = mergeMemoryItem(prior, {
+        ...candidate, visibility: stricterVisibility(disclosure.visibility, candidate.visibility),
+        privacyRisk: Math.max(disclosure.privacyRisk, candidate.privacyRisk || 0),
+        subjectOwner: prior.subjectOwner || candidate.subjectOwner,
+      }, score, now);
+      if (candidate.decision === 'archive') {
+        next[index] = { ...updated, text: prior.text, evidenceText: prior.evidenceText, archivedAt: now, validity: 'stale' };
+      } else {
+        next[index] = candidate.decision === 'reinforce' ? { ...updated, text: prior.text } : updated;
+      }
+      continue;
+    }
     if (candidate.decision === 'archive') {
       next.forEach((item, index) => {
         if (shouldArchiveByCandidate(item, candidate)) {

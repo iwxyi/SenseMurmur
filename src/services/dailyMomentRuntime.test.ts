@@ -1,3 +1,8 @@
+import { useMessageStore } from '../stores/useMessageStore';
+import { applyPresenceUpdateToTransition } from './characterPresence';
+import { currentActivityMessages, peerActivityCue } from './factualMemory';
+import { diaryActivities } from './personalActivity';
+import type { Message } from '../types/message';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GroupChat } from '../types/chat';
 import { createTestChat } from '../test/fixtures';
@@ -59,6 +64,101 @@ describe('daily moments from character memories', () => {
     vi.useRealTimers();
   });
 
+  it.each(['private','discuss','withdraw','disabled','skip'])('advances a quiet plan once without a post (%s)', async mode => {
+    const previous = useMessageStore.getState();
+    const chat = chats[0];
+    chat.memberIds = ['a','b'];
+    const content = '下次想用棉纸试印藏书印。';
+    const message: Message = { id: 'seed', chatId: chat.id, type: 'ai', senderId: 'a', senderName: '甲',
+      content, isDeleted: false, emotion: 0, timestamp: Date.now(),
+      metadata: { memoryAudience: ['user','a','b'], activityUpdate: { title: '刻藏书印', kind: 'activity',
+        status: 'planned', durationMinutes: 30, evidenceText: content } } };
+    actor.generationPreferences = { moments: 'off', diaries: mode === 'disabled' ? 'off' : 'on' };
+    const change = applyPresenceUpdateToTransition({ chat, message, characters: [actor], now: Date.now(),
+      transition: { chatPatch: {}, characterPatches: [], runtimeEvents: [] } });
+    Object.assign(chat, change.chatPatch);
+    chat.memberIds = ['a'];
+    const text = '我刚用棉纸试印了一角。';
+    vi.mocked(generateJsonWithAdapter).mockImplementation(async () => {
+      if (mode === 'withdraw') useMessageStore.setState({ messages: [{ ...message, isDeleted: true }] });
+      return JSON.stringify({ choice: mode === 'skip' ? 'skip' : 'action', text, discuss: mode === 'discuss' });
+    });
+    try {
+      useMessageStore.setState({ messages: [message] });
+      await runDailyMomentFlow(chat.id, ops());
+      expect(generateJsonWithAdapter).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(3 * 86400000);
+      await runDailyMomentFlow(chat.id, ops());
+      await vi.advanceTimersByTimeAsync(3 * 86400000);
+      await runDailyMomentFlow(chat.id, ops());
+      expect(generateJsonWithAdapter).toHaveBeenCalledTimes(mode === 'disabled' ? 0 : 1);
+      expect(projectWorldMoments(chats, [actor])).toEqual([]);
+      const diary = () => diaryActivities(chats, 'a', Date.now(), currentActivityMessages).map(m => m.text);
+      expect(diary().includes(text)).toBe(mode === 'private' || mode === 'discuss');
+      const turn = { ...message, senderId: 'b', addressedTargetIds: ['a'], content: '上次说的藏书印后来怎么样了？', timestamp: Date.now() };
+      expect((await peerActivityCue({ ...chats[0], memberIds: ['a','b'] }, 'a', turn, [], ['藏书印'])).includes(text)).toBe(mode === 'discuss');
+      useMessageStore.setState({ messages: [] });
+      expect(diary()).toEqual([]);
+    } finally { useMessageStore.setState(previous, true); }
+  });
+
+  it('does not publish inferred perspectives or diary choices even if mislabelled public', () => {
+    for (const sourceTag of ['private_decision','life_step','llm_memory_character_perspective','peer_exchange']) {
+      expect(getDailyMomentMemories({ ...actor, layeredMemories: [memory({ sourceTag })] }, chats[0])).toEqual([]);
+    }
+  });
+
+  it.each([true, false])('revisits a published personal plan once, without a self-sustaining loop (publish=%s)', async publish => {
+    const text = '想试试在小陶盆里种薄荷。';
+    vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce(JSON.stringify({ publish: true, text, revisitDays: 3 }))
+      .mockResolvedValueOnce(JSON.stringify({ publish, text: '换个主意，先试试水培。', privateNote: '我想先试试水培。', revisitDays: 2 }));
+    if (publish) vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce('{"supported":true}');
+    await runDailyMomentFlow('room-a', ops());
+    await vi.advanceTimersByTimeAsync(2 * 86400000);
+    await runDailyMomentFlow('room-a', ops());
+    expect(generateJsonWithAdapter).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(86400000);
+    await runDailyMomentFlow('room-a', ops());
+    expect(vi.mocked(generateJsonWithAdapter).mock.calls[1][0].messages[0].content).toContain(text);
+    expect(projectWorldMoments(chats, [actor])).toHaveLength(publish ? 2 : 1);
+    const { diaryDecisions } = await import('./publishedMomentMemory');
+    expect(diaryDecisions(chats, actor.id, Date.now()).map(m => m.text)).toEqual(publish ? [] : ['我想先试试水培。']);
+    expect(diaryDecisions(chats, 'other', Date.now())).toEqual([]);
+    expect(JSON.stringify(projectWorldMoments(chats, [actor]))).not.toContain('我想先试试水培');
+    expect(diaryDecisions(chats.map(c => ({ ...c, runtimeEventsV2: c.runtimeEventsV2?.filter(e =>
+      (e.payload as Record<string, unknown>).artifactType !== 'moment_text') })), actor.id, Date.now())).toEqual([]);
+    await vi.advanceTimersByTimeAsync(3 * 86400000);
+    await runDailyMomentFlow('room-a', ops());
+    expect(generateJsonWithAdapter).toHaveBeenCalledTimes(publish ? 3 : 2);
+    expect(getDailyMomentMemories(actor, chats[0])).toEqual([]);
+  });
+
+  it('drops unsupported public progress before images and cannot retry the same post', async () => {
+    vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce('{"publish":true,"text":"想试试在小陶盆里种薄荷。","revisitDays":3}')
+      .mockResolvedValueOnce('{"publish":true,"text":"已经换好盆了。","privateNote":"我想再换一个。"}')
+      .mockResolvedValueOnce('{"supported":false}');
+    await runDailyMomentFlow('room-a', ops());
+    const images = vi.mocked(generateImageWithAdapter).mock.calls.length;
+    await vi.advanceTimersByTimeAsync(4 * 86400000);
+    await runDailyMomentFlow('room-a', ops());
+    await runDailyMomentFlow('room-a', ops());
+    expect(generateJsonWithAdapter).toHaveBeenCalledTimes(3);
+    expect(generateImageWithAdapter).toHaveBeenCalledTimes(images);
+    expect(projectWorldMoments(chats,[actor])).toHaveLength(1);
+    expect(JSON.stringify(chats)).not.toContain('我想再换一个');
+  });
+
+  it('discards a removed source and ignores a joke or a temporary claim', async () => {
+    vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce('{"publish":true,"text":"打算种薄荷","revisitDays":2}');
+    await runDailyMomentFlow('room-a', ops());
+    chats[0] = { ...chats[0], runtimeEventsV2: chats[0].runtimeEventsV2?.filter(event =>
+      (event.payload as Record<string, unknown>).artifactType !== 'moment_text') };
+    await vi.advanceTimersByTimeAsync(3 * 86400000);
+    actor.layeredMemories = [memory({ sourceType: 'joke' }), memory({ sourceType: 'temporary' })];
+    await runDailyMomentFlow('room-a', ops());
+    expect(generateJsonWithAdapter).toHaveBeenCalledOnce();
+  });
+
   it('publishes actual generated text without user attention and does not replay its candidate', async () => {
     await runDailyMomentFlow('room-a', ops());
     expect(generateJsonWithAdapter).toHaveBeenCalledOnce();
@@ -75,6 +175,7 @@ describe('daily moments from character memories', () => {
     const request = vi.mocked(generateJsonWithAdapter).mock.calls[0][0];
     expect(request.systemPrompt).toContain('朋友圈不需要重大事件、独特见解或新鲜感');
     expect(request.systemPrompt).toContain('闲着想找人聊两句');
+    expect(request.systemPrompt).toContain('不补写拍照');
     expect(request.messages[0].content).not.toContain('拿不准就不发');
     expect(projectWorldMoments(chats, [actor])).toHaveLength(1);
   });
@@ -122,6 +223,16 @@ describe('daily moments from character memories', () => {
       memory({ updatedAt: Date.now() - 86400000, text: '昨天' }),
       memory({ ownerId: 'b', subjectIds: ['b'], text: '旁人' })];
     expect(getDailyMomentMemories(actor, chats[0])).toEqual([actor.layeredMemories[0].text, '昨天']);
+  });
+
+  it('deduplicates public memories across the actor and room without disclosing private candidates', async () => {
+    const text = actor.layeredMemories![0].text;
+    chats[0].layeredMemories = [memory({ id: 'copy', text: ' ' + text }), memory({ id: 'secret', text: '私下的约定', visibility: 'pair_private' })];
+    expect(getDailyMomentMemories(actor, chats[0])).toEqual([text]);
+    await runDailyMomentFlow('room-a', ops());
+    const input = vi.mocked(generateJsonWithAdapter).mock.calls[0][0].messages[0].content;
+    expect(input).not.toContain('私下的约定');
+    expect(input.split(text)).toHaveLength(2);
   });
 
   it('resumes memories after several closed days and displays a later historical time only once', async () => {
