@@ -20,11 +20,11 @@ function closeTopic(text: string) {
 }
 
 function justListen(text: string) {
-  return /(?:别|不要|不用|先不)(?:再)?(?:逗我|开玩笑|拿我开涮|给建议|讲道理|追问|问我|问了|问[，。！？ ]|问$)|不想听(?:什么)?道理|只想安静|不想被(?:人|你)?当(?:成)?笑话|只想(?:跟你|和你)?分享|不太想解释|不想(?:多说|细说|展开|再聊)|(?:只想|我想|想先)(?:安静|歇|静静|休息)(?:一?会儿?|一下)|(?:只想让你|只要|就|能)听我说(?:说|完|就好|吗)/.test(text);
+  return /陪我(?:坐|待|呆|静静)(?:一?会儿?)?(?:就好|就行)|(?:别|不要|不用|先不)(?:再)?(?:逗我|开玩笑|拿我开涮|给建议|讲道理|追问|问我|问了|问[，。！？ ]|问$)|不想听(?:什么)?道理|只想安静|不想被(?:人|你)?当(?:成)?笑话|只想(?:跟你|和你)?分享|不太想解释|不想(?:多说|细说|展开|再聊)|(?:只想|我想|想先)(?:安静|歇|静静|休息)(?:一?会儿?|一下)|(?:只想让你|只要|就|能)听我说(?:说|完|就好|吗)/.test(text);
 }
 
 function invitesQuestion(current: string) {
-  return /(?:你可以|可以主动|来|请你|轮到你|想让你)(?:主动)?问我/.test(current)
+  return /(?:你可以|可以主动|来|请你|轮到你|想听你|想让你)(?:主动)?问我/.test(current)
     && !/(?:别|不要|不用|不想|不准|不可以).{0,8}问我/.test(current);
 }
 
@@ -51,6 +51,13 @@ export function decideRecallOpportunity(input: {
   if (/^(?:(?:我)?(?:先)?(?:去)?睡(?:觉)?了[啊呀啦哦]?[，,。 ]*)?晚安[啊呀啦哦呐～~。！!\s]*$/u.test(turn.content.trim())) {
     return { mode: 'quiet', instruction: '对方正在道晚安。用你自己的口吻道别就好，不把先前聊的物件或自己的计划带回来，不另约明天的事。' };
   }
+  // A complaint about somebody else is not a continuation of the user's
+  // own experience, even if both involve exactly the same activity.
+  if (!input.publicRoom && turn.type === 'user'
+    && /(?:楼上|楼下|邻居|隔壁|室友|同事|旁边的人).{0,32}(?:太吵|吵死|烦死|吵得|吵醒|受不了|烦透)/.test(current)
+    && !/[?？]|怎么办|帮我|怎么做/.test(current)) {
+    return { mode:'quiet', instruction:'对方在抱怨别人的行为。回应当下的不便，不牵扯对方自己的经历，不假定这事发生过多次。' };
+  }
   // The new outcome itself has priority over a stale association or a due
   // check-in. Do not infer a handover by the user from another person's action.
   if (!input.publicRoom && turn.type === 'user' && /被[^，。？！?]{1,16}(?:接回|取走|拿走|收回|领走|带走|接走|送回).{0,5}了/.test(current)
@@ -73,6 +80,9 @@ export function decideRecallOpportunity(input: {
   if (!input.publicRoom && invitesQuestion(current) && !justListen(current)
     && (justListen(prior) || closeTopic(prior))) {
     return { mode: 'skip', instruction: '对方这次明确邀请你提问，只围绕指定的话题问一句，不预设结果，不带回上个话题。' };
+  }
+  if (!input.publicRoom && /(?:别|不要|不喜欢|不想).{0,8}(?:打趣|开玩笑|调侃|逗我)/.test(current)) {
+    return { mode:'quiet', instruction:'尊重现在的分寸，收起玩笑，直接接话，不翻旧例、不猜对方的用意。' };
   }
   if (justListen(current) || justListen(prior)) {
     return { mode: 'quiet', instruction: '旧事只用于把握分寸，上一段闲聊的物件和自己的事也先放下。对方希望分享或被听见，尊重刚才的分寸。只回应已经说出的事，不假定对方最先告诉了谁。即使出现熟悉的说法也当作一句轻声的分享。除非已经明确求解，只用简短陈述句接住此刻，不提往事、不笑、不追问、不给建议。' };
@@ -135,15 +145,38 @@ export function recentRecallPattern(messages: Message[], turn: Message, actor: s
   return { count, repeatedPreamble };
 }
 
-export function directReplyReminder(messages: Message[], actor: string, explicit: boolean, mode?: Opportunity['mode'] | 'scene',
-  personality?: Pick<PersonalityParams, 'empathy' | 'assertiveness'>, pattern?: ReturnType<typeof recentRecallPattern>) {
+export function isCasualReaction(turn?: Message) {
+  if (turn?.type !== 'user' || turn.senderId !== 'user') return false;
+  const current = instructions(turn.content);
+  return !invitesQuestion(current) && !/[?？]|怎么办|帮我|怎么做|给我建议/.test(current);
+}
+
+// Only carry the form of the last few sends. Never copy an old line into
+// instructions, or transfer one character's habit to the other speaker.
+export function recentReplyHabit(messages: Message[], actor: string) {
+  const turn = messages.at(-1);
+  if (!turn || !isCasualReaction(turn)) return '';
+  const recent = messages.slice(-9,-1).filter(m => m.type === 'ai' && m.senderId === actor
+    && m.chatId === turn.chatId && !m.isDeleted && !m.metadata?.withdrawal?.withdrawn
+    && m.timestamp < turn.timestamp && turn.timestamp - m.timestamp <= 1800000).slice(-3);
+  const asked = recent.some(m => /[?？]|是不是|有没有|要不要|怎么样|哪[里儿]|(?:[吗么]|(?:到手|[着到过了好])没有)[呀啊呢～~。！ ]*$/.test(instructions(m.content)));
+  const comforted = recent.some(m => /陪着你|陪你|我不出声|我(?:也|就|还)?在(?:呢|这儿|这里|[，。～！]|$)|辛苦了|没关系|抱抱|慢慢来|不用急|别难过|心疼/.test(instructions(m.content)));
+  if (comforted && /^(?:嗯+|哦+)?[，,。～~ ]*(?:我)?(?:还在|就在|还坐|还待|还没走|没走)(?:这里|这儿|那儿|原地)?(?:坐着|待着|等着)?[呢啊呀，,。～~ ]*$/.test(turn.content.trim())) {
+    return '刚回应过了。对方只是轻声应你，回一个符合你口气的应声词即可，别再说自己在场、等待或陪着。';
+  }
+  return (asked ? '刚问过了，让对方不用再回答。' : '')
+    + (comforted ? '刚表达过关心，别换个说法重复。对方转向眼前的小事就跟着聊那件事。' : '');
+}
+
+export function directReplyReminder(messages: Message[], actor: string, explicit: boolean, mode?: Opportunity['mode'] | 'scene' | 'paraphrase',
+  personality?: Pick<PersonalityParams, 'empathy' | 'assertiveness'>, pattern?: ReturnType<typeof recentRecallPattern>, pairVoice = '') {
   const turn = messages.at(-1);
   if (turn?.type !== 'user') return '';
-  const voice = personality && personality.assertiveness > personality.empathy + 15
+  const voice = pairVoice || (personality && personality.assertiveness > personality.empathy + 15
     ? '按你一贯的直率劲，短句落在事实上。'
     : personality && personality.empathy > personality.assertiveness + 15
       ? '温度放在平常的措辞里，不额外安慰或拉近距离。'
-      : '沿用你平常的用词和节奏。';
+      : '沿用你平常的用词和节奏。');
   if (explicit) {
     if (/回顾|复盘|总结|写信|一封信|一路走来/.test(turn.content)) return '\n' + voice + '按对方要的篇幅展开，区分亲历、听说和自己的理解。';
     const { count, repeatedPreamble } = pattern ?? recentRecallPattern(messages, turn, actor);
@@ -159,10 +192,19 @@ export function directReplyReminder(messages: Message[], actor: string, explicit
   if (mode === 'quiet') return '\n只接眼前这一句，不带出旧事、不揣测情绪、不追问。若有明确任务就直接完成。';
   const current = instructions(turn.content);
   if (invitesQuestion(current)) {
-    return '\n对方邀请你提问。围绕已经发生的细节问一个开放的问题。尚未交代的事先问是否发生，不预设发生过，不给假选项。';
+    return '\n对方邀请你提问。就已知细节直接问一个开放问题，问完即停。不预设后续，不列选项，不用“还是”。';
+  }
+  if ((mode === 'scene' || mode === 'paraphrase') && /还在(?:挑|看|选|考虑|犹豫)|没(?:有)?(?:决定|想好|选好|挑好|定下来)/.test(current)) {
+    return '\n这次还没决定。若确有呼应，只拿上回选了什么或做过什么接话。别编挑选过程、替对方决定、猜偏好或求证。';
+  }
+  if (mode === 'paraphrase') {
+    return '\n' + voice + '轻松续谈时，直接拿上回独有的名字、数量或动作作话头，接一句你自己的感受。只说上回的细节，不宣布记得，不假定这次也一样。若伤感、求助或只是题材像，只接当下。';
   }
   if (mode === 'scene') {
-    return '\n' + voice + '对方只是分享日常。若确实呼应，用上次独有的人名、物件或分工接住眼前这一幕，点到就好。只说过去的事，别认定上回的人或物今天也在场，不补写这期间的变化。整轮只用陈述或感叹。No questions, even without a question mark.';
+    return '\n' + voice + '对方只是分享日常。若确实呼应，用上次独有的人名、物件或分工接住眼前这一幕，点到就好。只说当时已知的动作，不添外观、过程、感受或今天的选择。整轮只用陈述或感叹。No questions, even without a question mark.';
   }
-  return '\n对方只是分享日常或随口回应时，本轮台词只用陈述或感叹。场景确实呼应时，随口带出上回独有的名字或细节，用你此刻的反应收尾。只听对方说过就别当成自己见过。No questions anywhere in a casual reaction, even without a question mark. Ask only if invited, required to clarify a task, or following up on an agreed concern.';
+  if (pairVoice) {
+    return '\n' + voice + '只对已说的那一步作反应。到某处不代表做了什么，提到失误也不知道最后是否完成。别为玩笑或安慰补上结果、动机或外观。';
+  }
+  return '\n' + voice + '随口分享日常时，回一句你的反应就停。不自行补出上回、再次或后来发生的事，不用猜测式问句拉长对话。有依据且确实呼应才带一句旧细节。No questions in casual replies. Ask only if invited, clarifying a task or following up on an agreed concern.';
 }

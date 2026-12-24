@@ -655,16 +655,21 @@ function visibleRoomMessages(chat: GroupChat, rows: Message[], actor: string, au
     return !node?.invalid && !reserved.has(idOf(m)) && !(node && reserved.has(node.id))
       && (!m.metadata?.visibility || m.metadata.visibility === 'public');
   });
+  const covers = (ids: unknown) => Array.isArray(ids) && ids.every(id => typeof id === 'string')
+    && audience.every(id => ids.includes(id));
   const witnessed = new Set<Message>();
   if (direct && chat.type === 'direct' && chat.memberIds.includes(actor)
     && chat.memberIds.every(id => id === actor || id === 'user') && audience.every(id => id === actor || id === 'user')) {
-    const legacy = eligible.filter(m => {
+    // During migration only one side of a pair may have recipients.
+    // A declared restriction on either side must still veto that link.
+    const linkable = eligible.filter(m => {
       const nodeId = m.metadata?.branching?.nodeId;
       const saved = nodeId && archive?.nodes[nodeId];
-      return nodeId && m.metadata?.memoryAudience == null && (!saved || audience.every(id => saved.audience.includes(id)));
+      const declared = m.metadata?.memoryAudience;
+      return nodeId && (declared == null || covers(declared)) && (!saved || covers(saved.audience));
     });
-    const parents = new Map(legacy.map(m => [m.metadata?.branching?.nodeId, m]));
-    for (const reply of legacy) {
+    const parents = new Map(linkable.map(m => [m.metadata?.branching?.nodeId, m]));
+    for (const reply of linkable) {
       if (reply.type !== 'ai' || !reply.metadata?.runtimeDecision?.companionshipContext?.phase) continue;
       const parentId = reply.metadata.branching?.parentNodeId;
       const parent = parentId ? parents.get(parentId) : undefined;
@@ -679,8 +684,8 @@ function visibleRoomMessages(chat: GroupChat, rows: Message[], actor: string, au
     // only and must not enter the returned excerpts.
     if (m.timestamp < request.from) return false;
     const node = archive?.nodes[m.metadata?.branching?.nodeId || m.clientKey || m.id];
-    const recipients = m.metadata?.memoryAudience || node?.audience;
-    return witnessed.has(m) || audience.every(id => recipients?.includes(id));
+    const recipients = m.metadata?.memoryAudience ?? node?.audience;
+    return witnessed.has(m) || covers(recipients);
   });
 }
 

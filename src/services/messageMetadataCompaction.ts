@@ -105,6 +105,7 @@ function compactEvidenceHistory(value: unknown, maxItems: number) {
     urgency: item.urgency,
     items: compactRecordArray(item.items, 4, (profileItem) => omitEmpty({
       kind: profileItem.kind,
+      replyStyle: profileItem.replyStyle,
       text: compactText(profileItem.text, MAX_TEXT.reason),
       evidence: compactText(profileItem.evidence, MAX_TEXT.evidence),
       sourceMessageIds: compactStringArray(profileItem.sourceMessageIds, 3, 80),
@@ -161,6 +162,8 @@ function compactCompanionshipContext(context: NonNullable<NonNullable<MessageMet
     boundaryReasons: compactStringArray(context.boundaryReasons, 3),
     userProfileCues: compactRecordArray(context.userProfileCues, 4, (item) => omitEmpty({
       kind: item.kind,
+      replyStyle: item.replyStyle,
+      sourceMessageIds: item.replyStyle ? compactStringArray(item.sourceMessageIds, 3, 80) : undefined,
       text: compactText(item.text, MAX_TEXT.reason),
       evidence: compactText(item.evidence, MAX_TEXT.evidence),
       confidence: item.confidence,

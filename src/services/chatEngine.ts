@@ -1,3 +1,4 @@
+import { pairVoice } from './pairReplyStyle';
 import { deliveredCareFollowUp, planCareFollowUp, roomFollowUp } from './careFollowUp';
 import { readChatCareTopics } from './directCompanionshipCare';
 import { getCharacterModelProfileId, type AICharacter } from '../types/character';
@@ -19,12 +20,12 @@ import { CHAT_INPUT_UNITS, excerptAllowance, fitSearchResults, recallAllowance, 
 import { prepareConversationWindow } from './conversationProjection';
 import { HISTORY_TOOL, historyQuestionGuidance, associationRequest, conflictingMentionOrder, explicitHistoryRequest, type MentionOrder, historyTurn, parseHistoryRequest, type HistoryRequest } from './memoryHistory';
 import { userProfileMemoryPayloadOf } from './directUserProfileMemory';
-import { decideRecallOpportunity, directReplyReminder, recentRecallPattern, roomRecallInstruction, type Opportunity } from './recallOpportunity';
+import { decideRecallOpportunity, directReplyReminder, isCasualReaction, recentReplyHabit, recentRecallPattern, roomRecallInstruction, type Opportunity } from './recallOpportunity';
 import { recallScope } from './recallScope';
 import { hasRecallHold } from './recentRecallHold';
 import { getChatMemoryRuntimeConfig } from './chatMemoryRuntimeConfig';
 import type { RecalledFact } from './factualMemoryTypes';
-import { reportRecoverableError } from './diagnostics';
+import { logRecoverableError, reportRecoverableError } from './diagnostics';
 import { type EnginePromptAdapter, getPromptAdapter } from './promptContextAssembler';
 import { resolveSessionDefinition } from '../types/sessionEngine';
 import { loadSessionEngine } from './sessionEngineLoader';
@@ -3136,7 +3137,7 @@ function buildJsonProtocolReminder(chat: Pick<GroupChat, 'type' | 'mode' | 'sess
 
 async function generateWithPrompt(params: {
   chat: GroupChat;
-  listening: string;
+  listening: { system: string; task?: string };
   resolvedApi: APIConfig;
   mediaCapabilities?: { image: boolean; audio: boolean; sticker?: boolean };
   systemPrompt: string;
@@ -3168,9 +3169,9 @@ async function generateWithPrompt(params: {
   const speechReminder = params.avatarCall
     ? '\n通话的可朗读台词只写入 messages[0].content，表情动作另填 avatarPerformance。仍以 JSON 对象输出，不能直接输出台词。' : '';
   // Keep this next to the send contract. A memory cue is not a request for confirmation.
-  const jsonPrompt = `${params.systemPrompt}\n\n${protocolReminder}${continuityReminder}${speechReminder}${params.listening}`;
+  const jsonPrompt = `${params.systemPrompt}\n\n${protocolReminder}${continuityReminder}${speechReminder}${params.listening.system}`;
   const useJsonResponseFormat = shouldUseJsonResponseFormat(params.chat, params.resolvedApi, params.avatarCall && params.attempt === 1);
-  const { messages: requestMessages, dropped, overflow } = params.window.fit(jsonPrompt);
+  const { messages: requestMessages, dropped, overflow } = params.window.fit(jsonPrompt, params.listening.task);
   const requestStartedAt = nowMs();
   let firstRawMs: number | undefined;
   let firstVisibleMs: number | undefined;
@@ -3386,6 +3387,8 @@ async function generateNonDuplicateResponse(params: {
   historyBefore?: number;
   initialHistory?: HistoryRequest | null;
   recallMode?: Opportunity['mode'];
+  casualReaction: boolean;
+  pairVoice?: string;
   recallPattern?: ReturnType<typeof recentRecallPattern>;
   historyTurn?: Message;
   peerTurn?: Message;
@@ -3461,7 +3464,7 @@ async function generateNonDuplicateResponse(params: {
       ? '\n以上已是查阅结果。请直接按正常发言协议回复。仅当缺少关键证据时，允许最后一次用不同短词追加查询 {"memoryLookup":{"terms":["补查词"]}}。'
       : '\n本轮查阅结束。按正常发言协议给出最终回复。');
   };
-  let sceneCue = false;
+  let sceneCue: 'scene' | 'paraphrase' | undefined;
   const recallStartedAt = nowMs();
   if (initial) await lookup(initial);
   else if (params.quietGroup && params.allowAssociation && remaining() >= OPTIONAL_CUE_UNITS) {
@@ -3481,9 +3484,13 @@ async function generateNonDuplicateResponse(params: {
     if (cue || (params.peerTurn && source.content.length <= 320)) {
       try {
         let selectedPlan: ActivitySource[] | undefined;
+        let associationKind: 'paraphrase' | undefined;
         const localFacts = turn && cue ? await localAssociationSnapshot(params.speaker.id, params.chat, params.signal) : undefined;
         let association = turn && cue
-          ? await recallHistory(params.chat, params.speaker.id, cue, localFacts ?? [], params.signal, undefined, turn, recent, undefined, params.callHistory?.witness,
+          ? await recallHistory(params.chat, params.speaker.id, cue, localFacts ?? [], params.signal, undefined, turn, recent, undefined, (row, text, kind) => {
+            associationKind = kind;
+            params.callHistory?.witness(row, text);
+          },
             params.callHistory || params.avatarCall ? undefined : source => { selectedPlan = source; })
           : await peerActivityCue(params.chat, params.speaker.id, source, recent, cue?.terms || [], source => { selectedPlan = source; }, params.signal);
         if (turn && cue && !association) {
@@ -3491,14 +3498,14 @@ async function generateNonDuplicateResponse(params: {
           association = relatedFactPrompt(snapshot, cue.terms, turn.timestamp);
         }
         if (association && textUnits(association) <= remaining()) {
-          sceneCue = Boolean(turn && cue?.repeatedScene);
+          sceneCue = associationKind ?? (turn && cue?.repeatedScene ? 'scene' : undefined);
           planProof = selectedPlan;
           basePrompt += '\n\n' + association;
           prompt = basePrompt;
         }
       } catch (error) {
         if (params.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
-        reportRecoverableError({ location: 'memory.association', error, userMessage: '暂时无法联想更早的聊天记录。' });
+        logRecoverableError({ location: 'memory.association', error });
       }
     }
   }
@@ -3520,8 +3527,13 @@ async function generateNonDuplicateResponse(params: {
   let lastStreamedFallbackUsed = false;
   const rejectedReasons: GuidanceRejectionReason[] = [];
   let finalReason: GuidanceExecutionReason = params.guidance ? 'empty_content' : 'matched';
-  const listening = !params.recallPattern?.count && params.chat.type === 'direct' && resolveSessionFamilyKey(params.chat) === 'conversation'
-    ? directReplyReminder(params.activeMessages, params.speaker.id, Boolean(initial), sceneCue ? 'scene' : params.recallMode, params.speaker.personality, params.recallPattern) : '';
+  const reminder = !params.recallPattern?.count && params.chat.type === 'direct' && resolveSessionFamilyKey(params.chat) === 'conversation'
+    ? directReplyReminder(params.activeMessages, params.speaker.id, Boolean(initial), sceneCue ?? params.recallMode, params.speaker.personality, params.recallPattern, params.casualReaction ? params.pairVoice : undefined) : '';
+  const casual = reminder && params.casualReaction;
+  const habit = casual ? recentReplyHabit(params.activeMessages, params.speaker.id) : '';
+  const listening = casual && (sceneCue || habit || params.pairVoice || params.recallMode === 'quiet')
+    ? { system: '', task: reminder + habit + '\n日常分享只发一条陈述，停在你的反应上，省掉向对方要答案的半句。No questions, even without a question mark.' }
+    : { system: reminder };
   const requestUsesJsonResponseFormat = shouldUseJsonResponseFormat(params.chat, params.resolvedApi, params.avatarCall);
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const shouldStreamAttempt = !planProof && !checkOrder && (!requestUsesJsonResponseFormat || requiresOrdinaryGroupEnvelope(params.chat))
@@ -4533,6 +4545,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
         && profile.items.some(item => item.kind === 'pressure_source');
     }))),
   });
+  const bond = promptAssembly.companionship?.userBond;
   const care = scope === 'history' && params.chat.type === 'direct' && recallTurn && opportunity?.mode === 'open'
     && memoryTrace.injectedIds.length < memoryConfig.maxCuesPerTurn
     ? planCareFollowUp({
@@ -4665,6 +4678,11 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
         && decideRecallOpportunity({turn:latest, messages:activeMessages, explicit:false, publicRoom:true})?.mode === 'open'),
     proactiveOpening: Boolean(params.opening), callHistory, peerTurn, historyBefore, historyTurn: historyBefore ? recallTurn : undefined, initialHistory: historyBefore ? explicit : null, memoryTrace,
     recallMode: opportunity?.mode, recallPattern,
+    pairVoice: recallTurn && opportunity?.mode === 'open' && bond && !bond.attachmentProfile.disabled
+      ? pairVoice(bond.userProfile.replyFeedback ?? [], bond.phase, recallTurn) : undefined,
+    casualReaction: scope === 'history' && params.chat.type === 'direct' && responseSurface.kind === 'chat'
+      && !call && !explicit && !care && !roomCare && (opportunity?.mode === 'open' || opportunity?.mode === 'quiet')
+      && isCasualReaction(recallTurn),
     allowAssociation: !care && !roomCare && memoryTrace.injectedIds.length < memoryConfig.maxCuesPerTurn,
     chat: params.chat,
     resolvedApi,

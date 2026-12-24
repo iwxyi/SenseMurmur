@@ -272,6 +272,34 @@ describe('projectNarrativeLines', () => {
     expect(relationship?.status).toBe('escalating');
   });
 
+  it('ignores unrelated stale pairs from outside the current conversation', () => {
+    const base = {
+      actorId: 'a',
+      targetId: 'b',
+      current: { warmth: -20, competence: 5, trust: -35, threat: 60 },
+      derived: { salience: 90 },
+      axisReasons: {},
+      trend: 'volatile' as const,
+      recentEvents: [],
+    };
+    const lines = projectNarrativeLines({
+      chat: buildChat({
+        memberIds: ['a', 'b'],
+        relationshipLedger: [
+          { ...base, pairKey: 'stale-x->stale-y', actorId: 'stale-x', targetId: 'stale-y', lastUpdatedAt: 30 },
+          { ...base, pairKey: 'a->b', lastUpdatedAt: 10 },
+        ],
+      }),
+      characters: [buildCharacter('a', '甲')],
+      messages: [buildMessage({ content: '继续。' })],
+      now: 30,
+    });
+
+    const relationships = lines.filter((line) => line.type === 'relationship');
+    expect(relationships).toHaveLength(1);
+    expect(relationships[0]?.id).toBe('relationship:a->b');
+  });
+
   it('does not crash when a legacy relationship entry has a non-array recentEvents field', () => {
     const lines = projectNarrativeLines({
       chat: buildChat({

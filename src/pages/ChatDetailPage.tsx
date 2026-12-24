@@ -64,7 +64,7 @@ import type { WorkflowSnapshot } from '../services/workflowRunRuntime';
 import { abandonAgentTeamReview, answerAgentTeamUserInput, decideAgentTeamApproval, delegateAgentTeamTask, getAgentTeamRunRevision, hasActiveAgentTeamRuns, importRemoteAgentTeamRun, instructAgentTeamTask, isAgentTeamRunActive, listAgentTeamRuns, listRemoteAgentTeamRuns, pauseAgentTeamAfterCurrentBatch, retryAgentTeamTask, retryAgentTeamReview, runAgentTeam, saveAgentTeamDeliveryCopy, subscribeAgentTeamRuns, updateAgentTeamDeadline, updateAgentTeamModelCallLimit } from '../services/agentTeamWorkflow';
 import { getDirectBackgroundRevision, isDirectBackgroundActive, listDirectBackgroundReplies, resumeDirectBackgroundReply, startDirectBackgroundReply, subscribeDirectBackgroundReplies } from '../services/directBackgroundReply';
 import { canContinueConversationsInBackground, takeForegroundReplyNotice } from '../services/backgroundExecutionPreferences';
-import { getAiDirectBackgroundRevision, isAiDirectBackgroundActive, listAiDirectBackgroundReplies, resumeAiDirectBackgroundReply, startAiDirectBackgroundReply, subscribeAiDirectBackgroundReplies } from '../services/aiDirectBackgroundReply';
+import { getAiDirectBackgroundRevision, listAiDirectBackgroundReplies, resumeAiDirectBackgroundReply, startAiDirectBackgroundReply, subscribeAiDirectBackgroundReplies } from '../services/aiDirectBackgroundReply';
 import { getGroupBackgroundRevision, listAiDirectBackgroundConversations, listGroupBackgroundConversations, subscribeGroupBackgroundConversations } from '../services/groupBackgroundConversation';
 import AssistantTeamWorkbench from '../components/chat/AssistantTeamWorkbench';
 import ChatBackground from '../components/chat/ChatBackground';
@@ -145,6 +145,17 @@ function isRecoverableRichMediaAttachment(attachment: Pick<MessageAttachment, 'k
     && (attachment.status === 'queued' || attachment.status === 'generating')
   );
 }
+
+function needsReplyAttention({ run, tasks }: WorkflowSnapshot) {
+  return run.status === 'paused' || tasks.some(task => task.error || task.status === 'failed' || task.status === 'result_unknown');
+}
+
+const chatDetailLabels = {
+  direct: '单聊详情',
+  ai_direct: '私聊详情',
+  assistant: '聊天详情',
+  group: '群聊详情',
+} satisfies Record<GroupChat['type'], string>;
 
 type ProfilePreviewState =
   | { kind: 'character'; anchorRect: DOMRect; anchorElement: HTMLElement; character: AICharacter }
@@ -1027,10 +1038,10 @@ export default function ChatDetailPage() {
   const [assistantBackgroundRetryUncertain, setAssistantBackgroundRetryUncertain] = useState(false);
   const directBackgroundRevision = useSyncExternalStore(subscribeDirectBackgroundReplies, getDirectBackgroundRevision, getDirectBackgroundRevision);
   const [directBackgroundRuns, setDirectBackgroundRuns] = useState<WorkflowSnapshot[]>([]);
-  const visibleDirectBackgroundRun = directBackgroundRuns.find((run) => run.run.status !== 'completed') || null;
+  const visibleDirectBackgroundRun = directBackgroundRuns.find(needsReplyAttention) || null;
   const aiDirectBackgroundRevision = useSyncExternalStore(subscribeAiDirectBackgroundReplies, getAiDirectBackgroundRevision, getAiDirectBackgroundRevision);
   const [aiDirectBackgroundRuns, setAiDirectBackgroundRuns] = useState<WorkflowSnapshot[]>([]);
-  const visibleAiDirectBackgroundRun = aiDirectBackgroundRuns.find((run) => run.run.status !== 'completed') || null;
+  const visibleAiDirectBackgroundRun = aiDirectBackgroundRuns.find(needsReplyAttention) || null;
   useEffect(() => {
     if (!id) { setAiDirectBackgroundRuns([]); return; }
     let cancelled = false;
@@ -2008,6 +2019,10 @@ export default function ChatDetailPage() {
     }
     setProfilePreview({ kind: 'character', anchorRect: anchorEl.getBoundingClientRect(), anchorElement: anchorEl, character });
   }, [characters]);
+
+  const openCharacterEditor = (characterId: string) => {
+    navigate(`/characters/${characterId}/edit?returnTo=${encodeURIComponent(location.pathname + location.search)}`);
+  };
 
   const openChatPreview = useCallback((anchorEl: HTMLElement) => {
     if (chatInteractionDisabled) {
@@ -4907,7 +4922,7 @@ export default function ChatDetailPage() {
               void resumeDirectBackgroundReply(visibleDirectBackgroundRun.run.id).catch((error) => showErrorToast(error instanceof Error ? error.message : '继续单聊任务失败'));
             }}>继续</Button>
           ) : undefined} sx={{ position: 'absolute', top: { xs: 'calc(66px + env(safe-area-inset-top, 0px))', sm: 58 }, left: 12, right: 12, zIndex: 5, '& .MuiAlert-message': { overflowWrap: 'anywhere' } }}>
-            {visibleDirectBackgroundRun.tasks[0]?.error || (isDirectBackgroundActive(chat.id) ? '正在回复，离开此页面后仍会继续' : visibleDirectBackgroundRun.run.status === 'paused' ? '单聊任务已暂停' : '单聊任务等待处理')}
+            {visibleDirectBackgroundRun.tasks.find(task => task.error)?.error || '单聊任务已暂停'}
           </Alert>
         ) : null}
         {chat.type === 'ai_direct' && visibleAiDirectBackgroundRun ? (
@@ -4916,7 +4931,7 @@ export default function ChatDetailPage() {
               void resumeAiDirectBackgroundReply(visibleAiDirectBackgroundRun.run.id).catch((error) => showErrorToast(error instanceof Error ? error.message : '继续 AI 私聊任务失败'));
             }}>继续</Button>
           ) : undefined} sx={{ position: 'absolute', top: { xs: 'calc(66px + env(safe-area-inset-top, 0px))', sm: 58 }, left: 12, right: 12, zIndex: 5, '& .MuiAlert-message': { overflowWrap: 'anywhere' } }}>
-            {visibleAiDirectBackgroundRun.tasks[0]?.error || (isAiDirectBackgroundActive(chat.id) ? '正在回复，离开此页面后仍会继续' : visibleAiDirectBackgroundRun.run.status === 'paused' ? 'AI 私聊任务已暂停' : 'AI 私聊任务等待处理')}
+            {visibleAiDirectBackgroundRun.tasks.find(task => task.error)?.error || 'AI 私聊任务已暂停'}
           </Alert>
         ) : null}
         {isAssistantChat && teamRuns.length ? <AssistantTeamWorkbench
@@ -5716,14 +5731,16 @@ export default function ChatDetailPage() {
             chat={chat}
             members={members}
             chatStatusLabel={isRunning && !isPaused ? '运行中' : isWaitingForInput ? '已停止 · 等待用户输入' : chat.isActive ? '已暂停' : '未运行'}
-            actionLabel={profilePreview.kind === 'character' ? '角色详情' : '群聊详情'}
+            actionLabel={profilePreview.kind === 'character' ? '角色详情' : chatDetailLabels[chat.type]}
             actionTiming="immediate"
+            onCharacterDetails={profilePreview.kind === 'chat' && chat.type === 'direct' && chat.memberIds.length === 1
+              ? () => openCharacterEditor(chat.memberIds[0]) : undefined}
             onSendMessage={profilePreview.kind === 'character' ? async () => {
               if (await handleStartDirectChat(profilePreview.character.id)) setProfilePreview(null);
             } : undefined}
             onAction={() => {
               if (profilePreview.kind === 'character') {
-                navigate(`/characters/${profilePreview.character.id}/edit?returnTo=${encodeURIComponent(location.pathname + location.search)}`);
+                openCharacterEditor(profilePreview.character.id);
                 return;
               }
               navigate(`/chats/${chat.id}/edit`);

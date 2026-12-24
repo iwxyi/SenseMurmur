@@ -128,15 +128,19 @@ export function prepareConversationWindow(input: ConversationProjectionInput) {
   const units = cost(messages);
   const human = visible.findLastIndex(isHumanDirectedMessage);
   const maxDrop = Math.max(0, Math.min(visible.length - 2, human < 0 ? visible.length : human));
-  function fit(system: string) {
+  function fit(system: string, recordTask?: string) {
+    // The association is selected after the initial budget estimate. Only
+    // switch to attributed records if this turn actually needs the task.
+    const projection: ConversationProjectionInput = recordTask
+      ? { ...input, options: { ...input.options, historyFormat: 'room-record', recordTask } } : input;
     const available = CHAT_INPUT_UNITS - textUnits(system);
-    let selected = messages;
-    let used = units;
+    let selected = recordTask ? projectWindow(projection, visible, latest) : messages;
+    let used = recordTask ? cost(selected) : units;
     let dropped = 0;
     while (used > available && dropped < maxDrop) {
       dropped++;
-      selected = input.options?.historyFormat === 'room-record'
-        ? projectWindow(input, visible.slice(dropped), latest) : messages.slice(dropped);
+      selected = projection.options?.historyFormat === 'room-record'
+        ? projectWindow(projection, visible.slice(dropped), latest) : messages.slice(dropped);
       used = cost(selected);
     }
     return { messages: selected, dropped, overflow: Math.max(0, used - available) };

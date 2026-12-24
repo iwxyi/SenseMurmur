@@ -90,7 +90,7 @@ export default function CreateDirectChatPage() {
   };
 
   return (
-    <Box sx={{ containerType: 'inline-size', p: 3, pt: { xs: 1, sm: 1, md: 3 }, pb: { xs: 12, sm: 8 }, maxWidth: 860, mx: 'auto' }}>
+    <Box sx={{ containerType: 'inline-size', width: '100%', maxWidth: 860, mx: 'auto', p: 3, pt: { xs: 1, sm: 1, md: 3 }, pb: { xs: 12, sm: 8 } }}>
       <Box
         sx={{
           position: 'sticky',

@@ -248,17 +248,25 @@ export function projectChatMessageViews(params: ChatMessageProjectionParams) {
     return { mergedMessages, loadedBranchMessages: mergedMessages, currentMessages: mergedMessages };
   }
   const branch = projectActiveBranchMessageViews(params.chat, mergedMessages, { fallbackMessages: params.fallbackMessages });
-  const activeRange = getMessageRange(params.activeMessages.filter((message) => message.chatId === params.chatId));
+  const activeChatMessages = params.activeMessages.filter((message) => message.chatId === params.chatId);
+  const activeRange = getMessageRange(activeChatMessages);
   // Branch selection needs the complete retained cache, but rendering should
   // stay within the store's current paging window. Use the active window's
   // timestamp range as the stable viewport boundary after projection.
-  const currentMessages = activeRange ? branch.messages.filter((message) => {
+  const branchIdentityKeys = buildMessageIdentitySet(branch.messages);
+  const newestActiveMessage = activeChatMessages.at(-1);
+  const activeWindowBelongsToBranch = Boolean(newestActiveMessage
+    && sharesIdentityWithAnyActiveMessage(newestActiveMessage, branchIdentityKeys));
+  const visibleBranchMessages = activeWindowBelongsToBranch && activeRange
+    ? branch.messages.filter((message) => {
     if (message.timestamp >= activeRange.min && message.timestamp <= activeRange.max) return true;
     // Team media are durable task deliverables. Keep them visible on the
     // selected branch even after later review and delivery messages move the
     // paged viewport past them.
     return Boolean(message.metadata?.agentTeamMedia);
-  }) : branch.messages;
+  })
+    : branch.messages.slice(-Math.max(1, params.cachedWindow?.activeLimit || activeChatMessages.length || 40));
+  const currentMessages = visibleBranchMessages;
   return { mergedMessages, loadedBranchMessages: branch.loadedMessages, currentMessages };
 }
 

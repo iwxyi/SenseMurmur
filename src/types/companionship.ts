@@ -133,6 +133,7 @@ export interface CarePolicy {
 }
 
 export interface UserAttachmentProfile {
+  disabled?: boolean;
   inferredStyle: 'secure' | 'anxious' | 'avoidant' | 'disorganized';
   confidence: number;
   evidence: string[];
@@ -153,6 +154,7 @@ export interface AttachmentProfileHistoryEntry {
 }
 
 export interface UserProfileMemoryProjection {
+  replyFeedback?: UserProfileMemoryEventItem[];
   userId: string;
   displayName?: string;
   addressPreference?: string;
@@ -183,6 +185,8 @@ export type UserProfileMemoryKind =
   | 'emotional_pattern';
 
 export interface UserProfileMemoryEventItem {
+  replyStyle?: 'playful' | 'sincere' | 'brief' | 'vivid' | 'plain';
+  observedAt?: number;
   kind: UserProfileMemoryKind;
   text: string;
   evidence: string;

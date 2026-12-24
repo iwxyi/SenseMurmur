@@ -339,3 +339,18 @@ it.each([true, false])('reduces whole prior turns and preserves the active reque
   expect(window.fit('任务'.repeat(6000)).overflow).toBeGreaterThan(0);
   expect(window.fit('').dropped).toBeLessThan(fitted.dropped);
 });
+
+it('fits a late private association without changing the normal transcript or repeating its task', () => {
+  const input = { messages:[message({content:'旧事'.repeat(650)}),message({content:'刚问过了？'}),
+    message({type:'user',senderId:'user',content:'上台发言又说快了。'})],characters:new Map(),
+    options:{chatType:'direct' as const,currentSpeakerId:'char-a'} };
+  const window = prepareConversationWindow(input);
+  const original = window.fit('');
+  const fitted = window.fit('约'.repeat(9500),'只发一条陈述。');
+  expect(fitted.dropped).toBe(1);
+  expect(fitted.overflow).toBe(0);
+  expect(fitted.messages[0].content).toContain('上台发言');
+  expect(fitted.messages[1].content).toContain('只发一条陈述');
+  expect(window.fit('')).toEqual(original);
+  expect(original.messages[0].role).toBe('assistant');
+});

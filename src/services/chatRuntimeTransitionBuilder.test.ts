@@ -94,6 +94,39 @@ function buildRelationshipMemory(id: string, ownerId: string, subjectIds: string
 }
 
 describe('buildRelationshipTransition', () => {
+  it('does not seed a conversation ledger from unrelated character relationships', () => {
+    const chat = buildChat({ type: 'direct', memberIds: ['char-a'] });
+    chat.relationshipLedger = [{
+      pairKey: 'char-a->char-b', actorId: 'char-a', targetId: 'char-b',
+      current: { warmth: 30, competence: 30, trust: 30, threat: 0, attachment: 0, deference: 0 },
+      derived: { salience: 80 }, axisReasons: {}, trend: 'flat', recentEvents: [], lastUpdatedAt: 10,
+    }];
+    const result = buildRelationshipTransition({
+      conversation: chat,
+      characters: [buildCharacter('char-a', '甲'), buildCharacter('char-b', '乙')],
+      message: { type: 'user', senderId: 'user', content: '继续。' },
+      previousAiMessage: null,
+    });
+
+    expect(result.relationshipLedger).toEqual([]);
+  });
+
+  it('seeds only relationships between members when a ledger has not been created', () => {
+    const chat = buildChat({ type: 'direct', memberIds: ['char-a'] });
+    const speaker = buildCharacter('char-a', '甲');
+    speaker.relationships = [
+      { characterId: 'char-b', warmth: 20, competence: 30, trust: 10, threat: 0, attachment: 0, deference: 0, updatedAt: 2 },
+    ];
+    const result = buildRelationshipTransition({
+      conversation: chat,
+      characters: [speaker, buildCharacter('char-b', '乙')],
+      message: { type: 'user', senderId: 'user', content: '继续。' },
+      previousAiMessage: null,
+    });
+
+    expect(result.relationshipLedger).toEqual([]);
+  });
+
   it('accepts a human message without an incoming interaction hint', () => {
     const result = buildRelationshipTransition({
       conversation: buildChat(),

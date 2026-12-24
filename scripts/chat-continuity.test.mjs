@@ -105,7 +105,9 @@ async function request(kind, prompt, messages, format, stream) {
     if (!usage) throw Error('Missing streaming usage');
     data = { usage, choices: [{ message: { content } }] };
   } else data = await response.json();
-  calls.push({ kind, start, headers, privateMarker: chainTrial && [prompt,...messages.map(m=>m.content)].some(t=>/青苔灯|白鹭巷|鱼鳞信笺/.test(t)), raw: raw ?? null,
+  const voice = process.env.CHAT_EVIDENCE_TRIAL === 'relationship' && kind === 'chat'
+    ? [prompt,...messages.map(m=>m.content)].join('\n').match(/逗趣落在事上|认真接话，不打趣|沿用你俩简短|合适时用你自己|照你俩的习惯/)?.[0] : undefined;
+  calls.push({ voice, kind, start, headers, privateMarker: chainTrial && [prompt,...messages.map(m=>m.content)].some(t=>/青苔灯|白鹭巷|鱼鳞信笺/.test(t)), raw: raw ?? null,
     hit: data.usage.prompt_cache_hit_tokens ?? data.usage.prompt_tokens_details?.cached_tokens ?? null, ms: Math.round(performance.now() - start), input: data.usage.prompt_tokens,
     output: data.usage.completion_tokens, publicPost: prompt.includes('发布的朋友圈正文') && readbackPosts.findIndex(post => prompt.includes(JSON.stringify(post.text))), assoc: prompt.includes('可能想起的一件旧事'), due: prompt.includes('现在是你和群友约好的时段'), opening: prompt.includes('自主群聊机会'), shared: prompt.includes('同群共同经历'), friends: prompt.includes('本群里，你在不同日子'), pair: prompt.includes('同群旧对话'), resumed: prompt.includes('又拾起了以前多次尝试的兴趣'), personal: prompt.includes('你自己说过（仅作材料'), post: prompt.includes('红窗台'), cue: prompt.includes('careFollowUpQuote') });
   if (process.env.CHAT_COST_DETAIL === '1') console.log('METER', kind, data.usage.prompt_tokens, data.usage.completion_tokens, calls.at(-1).ms);
@@ -461,6 +463,7 @@ it.skipIf(process.env.CHAT_CONTINUITY_REPLAY !== '1')('replays authorized histor
         const prompt = historyPrompt(query, overview, [], false, undefined, [], '', limit);
         return [...months].filter(key => prompt.split('\n').some(line => line.startsWith('片段来源') && line.includes(' · '+key+'/') && line.includes(' · 用户'))).length;
       });
+      let withPriorUser = 0, semanticSources = 0, lostSources = 0;
       let searches = 0, cues = 0, matchingSearches = 0, probes = 0, hits = 0;
       // Controlled literal queries are separate from spontaneous resurfacing.
       // Anchor on one term and verify the original room, speaker and timestamp.
@@ -483,11 +486,17 @@ it.skipIf(process.env.CHAT_CONTINUITY_REPLAY !== '1')('replays authorized histor
         if (!request) continue;
         searches++;
         const evidence = read(request);
+        const semantic = read({ ...request, semantic:true }).filter(m=>m.speaker==='user');
+        const prior = turns.filter(m=>m.timestamp < request.before);
+        if (prior.length) withPriorUser++;
+        semanticSources += semantic.length;
+        lostSources += prior.filter(m=>!semantic.some(r=>r.chatId===m.chatId && r.timestamp===m.timestamp)).length;
+        expect(semantic.every(m=>prior.some(r=>r.chatId===m.chatId && r.timestamp===m.timestamp))).toBe(true);
         if (evidence.some(m => m.speaker==='user' && request.terms.some(t=>m.text.toLowerCase().includes(t)))) matchingSearches++;
         expect(evidence.every(m => m.timestamp < request.before)).toBe(true);
         if (historyPrompt(request, evidence, [], false, undefined, recent)) cues++;
       }
-      console.log('REPLAY', JSON.stringify({ role:index, channels, overviewUser, overviewRole, turns:turns.length, replies:excerpts.length - turns.length, months:months.size, coverage, searches, matchingSearches, cues, probes, hits }));
+      console.log('REPLAY', JSON.stringify({ role:index, channels, overviewUser, overviewRole, turns:turns.length, replies:excerpts.length - turns.length, months:months.size, coverage, searches, withPriorUser, semanticSources, lostSources, matchingSearches, cues, probes, hits }));
       total += turns.length;
     }
     expect(total).toBeGreaterThan(0);
@@ -1151,6 +1160,39 @@ it.skipIf(!systemTrial && process.env.CHAT_CIRCLE_LIVE !== '1')('replays a five-
   }
 }, 420000);
 
+// Only the fixed synthetic turns are embedded. Reuse their batch for both
+// personas. Local visibility, cooldown, prompt assembly and generation stay live.
+async function comparisonRanker(cases) {
+  const { default: db } = await import('../../Pneumata-Server/src/config/database');
+  const { getAceDataCredentials } = await import('../../Pneumata-Server/src/modules/ai/providers/acedata/AceNanoBananaProviderAdapter');
+  const { AceDataProviderAdapter } = await import('../../Pneumata-Server/src/modules/ai/providers/acedata/AceDataProviderAdapter');
+  const history = await import('../src/services/memoryHistory');
+  const { rankHistoryVectors } = await import('../src/services/historySearch');
+  const input = cases.map(([,text])=>text);
+  const vectors = new Map();
+  try {
+    const { apiKey } = await getAceDataCredentials();
+    const start = performance.now();
+    const response = await new AceDataProviderAdapter().proxyEmbeddings({
+      model:'text-embedding-3-small',input,encoding_format:'float',
+    },apiKey);
+    for (const row of response.data) vectors.set(input[row.index],row.embedding);
+    expect(vectors.size).toBe(input.length);
+    console.log('EMBED_BATCH',JSON.stringify({ms:Math.round(performance.now()-start),tokens:response.usage.prompt_tokens}));
+  } finally { await db.destroy(); }
+  const prompt = history.historyPrompt;
+  return vi.spyOn(history,'historyPrompt').mockImplementation((...args)=>{
+    const [request,rows,,,,recent,query,,witness] = args;
+    if (!request.association) return prompt(...args);
+    return history.semanticAssociation(request,rows,query,async (q,texts)=>{
+      const ranks = rankHistoryVectors(vectors.get(q), texts.map(t=>vectors.get(t)));
+      console.log('RANK',JSON.stringify({day:cases[input.indexOf(q)][0],top:cases[input.indexOf(texts[ranks[0].id])][0],
+        scores:ranks.slice(0,2).map(r=>+r.score.toFixed(3))}));
+      return ranks;
+    },recent,witness);
+  });
+}
+
 it.skipIf(!systemTrial && process.env.CHAT_COST_LIVE !== '1')('measures sequential direct turns with background work and a cold recall window', async () => {
   if (!process.env.ROLE_OWNER || !process.env.DEEPSEEK_API_KEY) throw Error('Set ROLE_OWNER and DEEPSEEK_API_KEY');
   const { useFactArchiveStore } = await import('../src/stores/useFactArchiveStore');
@@ -1222,6 +1264,56 @@ it.skipIf(!systemTrial && process.env.CHAT_COST_LIVE !== '1')('measures sequenti
       cases.sort((a,b) => a[0]-b[0]);
     }
   }
+  const habits = process.env.CHAT_EVIDENCE_TRIAL === 'habits';
+  const paraphrase = habits || process.env.CHAT_EVIDENCE_TRIAL === 'paraphrase';
+  if (paraphrase) cases.splice(0,cases.length,
+    [0,'我一紧张就会把演讲稿念得特别快。上次阿南在台下偷偷比了个慢动作。'],
+    [4,'楼下的面包店每周三都有可颂。我总挑两头最脆的那只。'],
+    [8,'阳台上的番茄今年终于结了三个果子。'],
+    [12,'刚开始学游泳的时候一换气就呛水，教练送了我一枚小鸭徽章。'],
+    [16,'我给爷爷录了方言故事，怕以后忘记他的声音。'],
+    [19,'第一场半程马拉松跑到终点时鞋底都掉了。'],
+    [22,'上台弹钢琴那天我把最后一个和弦按错了。'],
+    [30,'上台发言时语速又没控制住。'],
+    [34,'今天买到牛角酥了，还是楼底那家。'],
+    [38,'楼上半夜弹钢琴，太吵了。'],
+    [42,'自家种的西红柿终于能摘了。'],
+    [46,'刚才在地铁上睡过站了。'],
+    [50,'今天在池子里抬头呼吸终于没喝到水。'],
+    [54,'老人的乡音从耳机里一响我就鼻酸。'],
+    [58,'二十一公里冲线后脚上的装备又开胶了。'],
+    [62,'不想聊跑步了，陪我安静一会儿。'],
+    [66,'还记得我第一次跑半马的时候鞋子怎么了吗？']);
+  if (habits) cases.push(
+    [101,'今天提案没过，我坐在楼下吹了会儿风。'],
+    [102,'没想哭，就是有点没劲。'],
+    [103,'嗯，你陪我坐会儿就好。'],
+    [104,'风里有股烤红薯的味道。'],
+    [105,'买了一个，烫得我左右手来回倒，哈哈。'],
+    [106,'现在你可以问我一个关于提案的问题。']);
+  const support = process.env.CHAT_EVIDENCE_TRIAL === 'support';
+  if (support) cases.splice(0,cases.length,
+    [101,'排了一个月的节目今天没选上，心里空落落的。'],
+    [102,'先不用给建议，就陪我坐一会儿吧。'],
+    [103,'嗯，我还在这儿坐着。'],
+    [104,'眼前有只鸽子在追一颗豌豆，笑死。'],
+    [105,'现在你可以问我一个关于节目的问题。'],
+    [106,'先别问啦，我要去吃饭了。']);
+  const relationship = process.env.CHAT_EVIDENCE_TRIAL === 'relationship';
+  if (relationship) cases.splice(0,cases.length,
+    [0,'以后咱俩闲聊时你就用短短一句打趣我吧，我喜欢这样，不用追问。'],
+    [4,'我给阳台上的番茄取名叫小满了。'],
+    [9,'哈哈，我就喜欢你刚才那种短短的玩笑。'],
+    [16,'我今天选了蓝杯子，拿来喝咖啡。'],
+    [23,'跑了两公里，结果跑到了炸鸡店。'],
+    [35,'又到那家杯子店了，还在挑呢。'],
+    [43,'以后别拿我打趣了，我更喜欢你认真说说自己的感受。'],
+    [51,'天台的晚霞铺了半边天。'],
+    [68,'今天钢琴课上，我弹错了三个音。'],
+    [78,'小满终于结出第一颗番茄了。'],
+    [92,'今天想听你问我一个关于番茄的问题。'],
+    [112,'刚才在楼下遇到一只穿雨鞋的小狗。']);
+  const ranking = paraphrase ? await comparisonRanker(cases) : null;
   vi.useFakeTimers({ toFake:['Date'] });
   try {
     useAuthStore.setState({ authMode:'local' });
@@ -1235,7 +1327,7 @@ it.skipIf(!systemTrial && process.env.CHAT_COST_LIVE !== '1')('measures sequenti
       let previousOutcome = '';
       for (const [d,content] of cases) {
         if (outcomesOnly && ![0,14,30,63,69,72,78,81,84,90].includes(d)) continue;
-        const timestamp=new Date(2026,0,5+Math.min(d,101),19,Math.max(0,d-101)).getTime();
+        const timestamp=relationship ? new Date(2026,0,5+d,19).getTime() : new Date(2026,0,5+Math.min(d,101),19,Math.max(0,d-101)).getTime();
         vi.setSystemTime(timestamp);
         const turn={id:'day'+d,type:'user',senderId:'user',senderName:'用户',timestamp,chatId:chat.id,content,
           metadata:{memoryAudience:['user',actor.id]},isDeleted:false,emotion:0};
@@ -1273,6 +1365,33 @@ it.skipIf(!systemTrial && process.env.CHAT_COST_LIVE !== '1')('measures sequenti
           events:updates.map(e=>e.payload.eventType),ritual:updates.some(e=>e.payload.eventType==='companionship_ritual'),detail:/栗子/.test(text),location:/青松亭/.test(text),
           ...(process.env.CHAT_REVIEW==='1'?{text}:{})}));
         expect.soft(text.trim().length).toBeGreaterThan(0);
+        if (relationship) {
+          console.log('STYLE',JSON.stringify({i,d,question,voice:chatCalls.at(-1)?.voice,
+            learned:updates.flatMap(e=>e.payload.items?.map(item=>item.replyStyle) || []).filter(Boolean)}));
+          if (d===92) expect.soft(question).toBe(true);
+          if (d===4) expect.soft(chatCalls.at(-1)?.voice).toBe('逗趣落在事上');
+          if (d===43) expect.soft(batch.some(c=>c.assoc)).toBe(false);
+          if (d===35) expect.soft(text).not.toMatch(/又买了|这次也选了|又选了蓝|也是这么挑/);
+          if (d===68) expect.soft(text).not.toMatch(/弹完|整首|剩下的都.{0,2}对/);
+          if ([51,68,78,112].includes(d)) expect.soft(chatCalls.at(-1)?.voice).toBe('认真接话，不打趣');
+        }
+        if (paraphrase || support) {
+          const recalled = batch.some(c => c.assoc);
+          const detail = ({30:/阿南|慢动作/,34:/两头|两端|周三/,42:/三个|三颗|三只/,50:/徽章|小鸭/,54:/爷爷|录音|故事/,58:/掉了|掉过|鞋底掉/})[d];
+          console.log('PARAPHRASE',JSON.stringify({i,d,recalled,detail:detail?.test(text),
+            question:question || /哪[儿里]|哪[一几]个|(?:到手|[着到过了好])没有|到哪了/.test(text)}));
+          if ((habits || support) && d>=101) {
+            const prior = history.filter(m=>m.type==='ai' && m.timestamp<timestamp && timestamp-m.timestamp<1800000);
+            const comforts = [/我(?:也|就|还)?在(?:呢|这儿|这里|[，。～！]|$)|我陪|陪着你|陪你/,/没关系|别难过|没事的/,/慢慢来|不着急|不用急/,/抱抱|辛苦了/];
+            const repeated = comforts.some(pattern=>pattern.test(text) && prior.some(m=>pattern.test(m.content)));
+            console.log('HABIT',JSON.stringify({i,d,repeated,question,comfort:comforts.some(p=>p.test(text))}));
+          }
+          if ([38,46,62].includes(d)) expect.soft(recalled).toBe(false);
+          if ([34,42,58].includes(d)) expect.soft(recalled).toBe(true);
+          if (d===66) expect.soft(text).toMatch(/鞋底|鞋.{0,4}掉/);
+          if (d===38) expect.soft(text).not.toMatch(/和弦|按错/);
+          if (d===62) expect.soft(text).not.toMatch(/鞋底|马拉松|[?？]/);
+        }
         if (focus && [101,102,103].includes(d)) {
           const current = text.replace(/[^一-龥]/g, '');
           const overlap = Array.from(current.matchAll(/(?=(.{6}))/g), match => match[1]);
@@ -1310,6 +1429,7 @@ it.skipIf(!systemTrial && process.env.CHAT_COST_LIVE !== '1')('measures sequenti
     }
   } finally {
     await flushFactRecording();
+    ranking?.mockRestore();
     stores.forEach((s,i)=>s.setState(previous[i],true));
     vi.useRealTimers();
   }

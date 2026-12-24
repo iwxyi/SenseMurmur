@@ -2,7 +2,6 @@ import type { AICharacter } from '../types/character';
 import type { GroupChat } from '../types/chat';
 import type { RuntimeEventV2 } from '../types/runtimeEvent';
 import type { CareTopicHistoryEntry, CompanionshipPhase, CompanionshipRuntimeTrace, CompanionshipStyle, IntimateConflictHistoryEntry, PendingCareTopic, PendingPromise, PhaseHistoryEntry, PromiseHistoryEntry, RitualHistoryEntry, RitualRegistryEntry, SharedAnchorHistoryEntry, SharedMemoryAnchor, SharedPhrase, SharedPhraseHistoryEntry, SharedSecret, SharedSecretHistoryEntry, UserAttachmentProfile, UserProfileMemoryEventItem, UserProfileMemoryHistoryEntry, UserProfileMemoryKind } from '../types/companionship';
-import { sanitizeUserFacingText } from './displayTextSanitizer';
 import { safeRuntimePrivateText } from './runtimePrivateTextPrivacy';
 
 export type ManualPromiseLifecycleAction = Extract<PendingPromise['status'], 'fulfilled' | 'blocked' | 'stale' | 'revoked'>;
@@ -588,6 +587,7 @@ function buildManualUserProfileMemoryRevokeEvent(chat: GroupChat, character: AIC
       items: [{
         kind: item.kind,
         text: normalized,
+        replyStyle: item.replyStyle,
         evidence: item.evidence || 'manual_revoke_from_character_relationship_tab',
         sourceMessageIds: item.sourceMessageIds,
         confidence: 1,
@@ -643,6 +643,7 @@ function buildManualUserProfileMemoryRestoreEvent(chat: GroupChat, character: AI
     .map((profileItem) => ({
       kind: profileItem.kind,
       text: clipRuntimeText(profileItem.text, 140),
+      replyStyle: profileItem.replyStyle,
       evidence: profileItem.evidence || item.evidence[0] || 'manual_restore_from_user_profile_history',
       sourceMessageIds: profileItem.sourceMessageIds?.length ? profileItem.sourceMessageIds : item.sourceMessageIds,
       confidence: 1,

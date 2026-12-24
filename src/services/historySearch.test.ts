@@ -21,3 +21,13 @@ it('keeps a confidence floor and a margin for nonliteral associations', () => {
   expect(() => rankHistoryVectors([1], [[0]])).toThrow();
   expect(() => rankHistoryVectors([1], [[1, 1]])).toThrow();
 });
+
+it('ranks cached Float32 embeddings like the original vectors without rounding unit vectors', () => {
+  const q = new Float32Array([0.3, -0.2, 0.5]);
+  const docs = [new Float32Array([0.9,0.3,0.2]),q,new Float32Array([0.3,-0.2,-0.5])];
+  const baseline = rankHistoryVectors([...q],docs.map(v=>[...v]));
+  const ranked = rankHistoryVectors(q,docs);
+  expect(ranked.map(r=>r.id)).toEqual([1,0,2]);
+  ranked.forEach((r,i)=>expect(r.score).toBeCloseTo(baseline[i].score,14));
+  for (const invalid of [0,NaN,Infinity]) expect(()=>rankHistoryVectors(q,[new Float32Array([invalid,0,0])])).toThrow();
+});

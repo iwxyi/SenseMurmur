@@ -83,6 +83,31 @@ describe('projectCurrentChatMessages', () => {
 
     expect(projected.map((item) => item.id)).toEqual(['team-parent', 'team-image']);
   });
+
+  it('uses the selected branch window after switching away from another branch', () => {
+    const shared = message({ id: 'shared', timestamp: 10,
+      metadata: { branching: { nodeId: 'shared', parentNodeId: null, sequence: 1 } } });
+    const original = message({ id: 'original', timestamp: 20,
+      metadata: { branching: { nodeId: 'original', parentNodeId: 'shared', sequence: 2 } } });
+    const revision = message({ id: 'revision', timestamp: 30,
+      metadata: { branching: { nodeId: 'revision', parentNodeId: 'shared', sequence: 2, revisionOfNodeId: 'original' } } });
+    const originalReply = message({ id: 'original-reply', timestamp: 40,
+      metadata: { branching: { nodeId: 'original-reply', parentNodeId: 'original', sequence: 3 } } });
+    const revisionReply = message({ id: 'revision-reply', timestamp: 50,
+      metadata: { branching: { nodeId: 'revision-reply', parentNodeId: 'revision', sequence: 3 } } });
+    const chat = { messageBranchState: { enabled: true, activeBranchName: 'revision', activeLeafNodeId: 'revision-reply', refs: {
+      original: { name: 'original', headNodeId: 'original-reply', createdAt: 1, updatedAt: 40, version: 2 },
+      revision: { name: 'revision', headNodeId: 'revision-reply', createdAt: 1, updatedAt: 50, version: 2 },
+    } } } as never;
+
+    const projected = projectChatMessageViews({
+      chatId: 'chat-1', chat,
+      activeMessages: [shared, original, originalReply],
+      cachedWindow: { messages: [shared, original, revision, originalReply, revisionReply], activeLimit: 3 },
+    });
+
+    expect(projected.currentMessages.map((item) => item.id)).toEqual(['shared', 'revision', 'revision-reply']);
+  });
   it('keeps a completed team media bubble visible after later delivery messages advance the viewport', () => {
     const root = message({ id: 'root', timestamp: 1,
       metadata: { branching: { nodeId: 'root', parentNodeId: null, sequence: 1 } } });

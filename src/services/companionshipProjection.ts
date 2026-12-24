@@ -672,6 +672,7 @@ function resolveAttachmentProfileEvent(chat: GroupChat | undefined, characterId:
       return {
         mode: 'profile',
         profile: {
+          disabled: true,
           inferredStyle: 'secure',
           confidence: 0,
           evidence: [latestControl.payload.reason, ...(latestControl.payload.evidence || [])].filter(Boolean).slice(0, 4) as string[],
@@ -699,6 +700,7 @@ function buildUserAttachmentProfile(params: {
 }): UserAttachmentProfile {
   if (!getCompanionshipRuntimeConfig().enableAttachmentAdaptation) {
     return {
+      disabled: true,
       inferredStyle: 'secure',
       confidence: 0,
       evidence: ['global setting disables attachment adaptation'],
@@ -1047,6 +1049,7 @@ function textMatchesSuppressedPromise(text: string, suppressedPromiseKeys?: Set<
 }
 
 function collectProfileEventState(chat: GroupChat, characterId: string) {
+  const replyFeedback: UserProfileMemoryEventItem[] = [];
   const byKey = new Map<string, ResolvedUserProfileMemoryItem>();
   const revokedItems: ResolvedUserProfileMemoryItem[] = [];
   (chat.runtimeEventsV2 || [])
@@ -1065,6 +1068,18 @@ function collectProfileEventState(chat: GroupChat, characterId: string) {
           sourceMessageIds: normalizeSourceMessageIds(item.sourceMessageIds, payload.sourceMessageIds, event.evidenceMessageIds),
           updatedAt: event.createdAt,
         };
+        if (item.replyStyle) {
+          if (event.conversationId !== chat.id || event.visibility !== 'pair_private'
+            || !event.targetIds?.includes(characterId) || !event.actorIds?.includes(USER_ACTOR_ID)
+            || !resolved.sourceMessageIds.length) return;
+          if (payload.action === 'revoke') {
+            if (replyFeedback.at(-1)?.replyStyle === item.replyStyle) replyFeedback.length = 0;
+          } else if (payload.action === 'upsert' && !item.sensitive && item.confidence >= .8 && item.evidence
+            && payload.evidence?.includes(item.evidence)) {
+            replyFeedback.push({ ...resolved, observedAt: event.createdAt });
+          }
+          return;
+        }
         if (payload.action === 'revoke') {
           revokedItems.push(resolved);
           Array.from(byKey.entries()).forEach(([key, active]) => {
@@ -1077,6 +1092,7 @@ function collectProfileEventState(chat: GroupChat, characterId: string) {
       });
     });
   return {
+    replyFeedback: replyFeedback.slice(-32),
     activeItems: Array.from(byKey.values()).sort((left, right) => right.updatedAt - left.updatedAt),
     revokedItems: revokedItems.sort((left, right) => right.updatedAt - left.updatedAt),
   };
@@ -1152,7 +1168,7 @@ function extractDisplayName(messages: Message[], texts: string[]) {
 }
 
 function buildUserProfileProjection(chat: GroupChat, character: AICharacter, messages: Message[], now: number, suppressedPromiseKeys?: Set<string>): UserProfileMemoryProjection {
-  const { activeItems: profileItems, revokedItems } = collectProfileEventState(chat, character.id);
+  const { activeItems: profileItems, revokedItems, replyFeedback } = collectProfileEventState(chat, character.id);
   const memoryTexts = getUserMemoryTexts(character);
   const recentUserTexts = messages
     .filter((item) => !item.isDeleted && (item.senderId === USER_ACTOR_ID || item.type === 'user' || item.type === 'god'))
@@ -1181,6 +1197,7 @@ function buildUserProfileProjection(chat: GroupChat, character: AICharacter, mes
   return {
     userId: USER_ACTOR_ID,
     displayName,
+    replyFeedback,
     addressPreference,
     scheduleHints: uniqueTexts([...profileTextsByKind(profileItems, 'schedule_hint'), ...collectByPattern(allTexts, [/作息|早睡|熬夜|上班|下班|通勤|周末|晚上|早上|白天/])]),
     pressureSources: uniqueTexts([...profileTextsByKind(profileItems, 'pressure_source'), ...collectByPattern(allTexts, [/压力|焦虑|难受|不舒服|生病|失眠|加班|面试|考试|ddl|截止/])]),
@@ -4263,7 +4280,7 @@ export function buildCompanionshipRuntimeTrace(params: {
     rememberedUserPlans: bond.rememberedUserPlans.slice(0, 4),
     boundaries: profile.boundaries.slice(0, 4),
     boundaryReasons: carePolicy.boundaryReasons.slice(0, 4),
-    userProfileCues: profile.cues.slice(0, 6),
+    userProfileCues: [...(profile.replyFeedback?.slice(-1) ?? []), ...profile.cues].slice(0, 6),
     addressingHistory,
     careTopicHistory,
     promiseHistory,

@@ -286,7 +286,12 @@ function buildRoomLines(chat: GroupChat, now: number): NarrativeLineProjection[]
 }
 
 function buildRelationshipLines(chat: GroupChat, characters: AICharacter[], now: number): NarrativeLineProjection[] {
+  const currentParticipantIds = new Set([
+    ...(chat.memberIds || []),
+    'user',
+  ]);
   return (chat.relationshipLedger || [])
+    .filter((entry) => currentParticipantIds.has(entry.actorId) && currentParticipantIds.has(entry.targetId))
     .map((entry) => {
       const normalized = normalizeRelationshipLedgerEntry(entry);
       // Normalization repairs legacy collection fields. Keep the projection's

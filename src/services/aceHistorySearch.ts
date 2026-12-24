@@ -3,11 +3,45 @@ import { generateEmbeddings } from './aiClient';
 import { HISTORY_MODEL, historyRanker, type HistoryIndexOptions } from './historyVectorIndex';
 import { assertWorkspaceActive, getWorkspaceSignal } from './workspaceLifecycle';
 
-export function aceHistoryRanker(enabled: () => boolean, signal?: AbortSignal, queryOnly = false) {
-  return historyRanker(aceHistoryOptions(enabled, signal, queryOnly ? 1600 : 4500), queryOnly);
+type QueryFlight = { controller: AbortController; readers: number; result: Promise<number[][]> };
+const pending = new WeakMap<AbortSignal, Map<string, QueryFlight>>();
+
+// Share only the foreground query, never candidates, ranks or permission
+// decisions. One listener leaving must not cancel another listener's turn.
+function sharedQuery(workspace: AbortSignal, key: string, caller: AbortSignal,
+  send: (signal: AbortSignal) => Promise<number[][]>) {
+  caller.throwIfAborted();
+  const flights = pending.get(workspace) ?? new Map<string, QueryFlight>();
+  pending.set(workspace, flights);
+  let existing = flights.get(key);
+  if (!existing || existing.controller.signal.aborted) {
+    const controller = new AbortController();
+    const result = send(controller.signal).finally(() => {
+      if (flights.get(key)?.controller === controller) flights.delete(key);
+    });
+    existing = { controller, readers: 0, result };
+    flights.set(key, existing);
+  }
+  const flight = existing;
+  flight.readers++;
+  return new Promise<number[][]>((resolve, reject) => {
+    const cancel = () => {
+      if (--flight.readers === 0) flight.controller.abort(caller.reason);
+      reject(caller.reason);
+    };
+    caller.addEventListener('abort', cancel, { once: true });
+    flight.result.then(resolve, reject).finally(() => {
+      caller.removeEventListener('abort', cancel);
+      if (!caller.aborted) flight.readers--;
+    });
+  });
 }
 
-export function aceHistoryOptions(enabled: () => boolean, signal?: AbortSignal, timeoutMs = 4500): HistoryIndexOptions {
+export function aceHistoryRanker(enabled: () => boolean, signal?: AbortSignal, queryOnly = false) {
+  return historyRanker(aceHistoryOptions(enabled, signal, queryOnly), queryOnly);
+}
+
+export function aceHistoryOptions(enabled: () => boolean, signal?: AbortSignal, queryOnly = false): HistoryIndexOptions {
   const workspace = getWorkspaceSignal();
   const owner = useAuthStore.getState().user?.id;
   return {
@@ -21,11 +55,16 @@ export function aceHistoryOptions(enabled: () => boolean, signal?: AbortSignal, 
       }
     },
     async embed(input) {
-      const timeout = AbortSignal.timeout(timeoutMs);
-      const result = await generateEmbeddings({
-        provider: 'official-acedata', model: HISTORY_MODEL, baseUrl: '/api/ai', apiKey: '',
-      }, input, { signal: AbortSignal.any(signal ? [workspace, signal, timeout] : [workspace, timeout]) });
-      return result.embeddings;
+      const send = async (cancel?: AbortSignal) => {
+        const timeout = AbortSignal.timeout(queryOnly ? 1600 : 4500);
+        const result = await generateEmbeddings({
+          provider: 'official-acedata', model: HISTORY_MODEL, baseUrl: '/api/ai', apiKey: '',
+        }, input, { signal: AbortSignal.any(cancel ? [workspace, cancel, timeout] : [workspace, timeout]) });
+        return result.embeddings;
+      };
+      return queryOnly && input.length === 1
+        ? sharedQuery(workspace, JSON.stringify([owner, HISTORY_MODEL, input[0]]), signal ?? workspace, send)
+        : send(signal);
     },
   };
 }

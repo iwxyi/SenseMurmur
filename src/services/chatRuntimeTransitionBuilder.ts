@@ -349,9 +349,14 @@ export function buildNextWorldState(
 }
 
 function buildSeededRelationshipLedger(conversation: GroupChat, characters: AICharacter[]) {
+  // The transition receives the character library for name resolution and
+  // character updates. Only members of this conversation may seed its ledger.
+  const participantIds = new Set([...(conversation.memberIds || []), 'user']);
   if ((conversation.relationshipLedger || []).length > 0) {
     const characterById = new Map(characters.map((character) => [character.id, character] as const));
-    return (conversation.relationshipLedger || []).map((entry) => {
+    return (conversation.relationshipLedger || []).filter((entry) => (
+      participantIds.has(entry.actorId) && participantIds.has(entry.targetId)
+    )).map((entry) => {
       const authored = characterById.get(entry.actorId)?.relationships.find((relation) => relation.characterId === entry.targetId);
       if (!authored) return entry;
       const baseline = {
@@ -374,7 +379,8 @@ function buildSeededRelationshipLedger(conversation: GroupChat, characters: AICh
       };
     });
   }
-  return characters.flatMap((character) => character.relationships
+  return characters.filter((character) => participantIds.has(character.id)).flatMap((character) => character.relationships
+    .filter((relation) => participantIds.has(relation.characterId))
     .filter((relation) => !/^draft-\d+$/i.test(relation.characterId))
     .map((relation) => ({
       pairKey: `${character.id}->${relation.characterId}`,

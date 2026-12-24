@@ -4,6 +4,8 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from
 import type { AICharacter } from '../../types/character';
 import type { GroupChat } from '../../types/chat';
 import { isImageAvatar } from '../../utils/avatar';
+import GroupsIcon from '@mui/icons-material/Groups';
+import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
 
 export type ProfilePreviewKind = 'character' | 'chat';
 
@@ -13,12 +15,13 @@ interface ProfilePreviewOverlayProps {
   anchorRect: DOMRect | null;
   anchorElement?: HTMLElement | null;
   character?: AICharacter | null;
-  chat?: { name: string } & Partial<Pick<GroupChat, 'id' | 'topic' | 'style' | 'mode' | 'type' | 'memberIds' | 'isActive' | 'createdAt' | 'updatedAt' | 'lastMessageAt' | 'sessionKind'>> | null;
+  chat?: { name: string } & Partial<Pick<GroupChat, 'id' | 'groupVisual' | 'topic' | 'style' | 'mode' | 'type' | 'memberIds' | 'isActive' | 'createdAt' | 'updatedAt' | 'lastMessageAt' | 'sessionKind'>> | null;
   members?: AICharacter[];
   chatStatusLabel?: string;
   actionLabel?: string;
   actionTiming?: 'afterClose' | 'immediate';
   onAction?: () => void;
+  onCharacterDetails?: () => void;
   onSendMessage?: () => Promise<void>;
   onClose: () => void;
 }
@@ -35,7 +38,6 @@ const viewportMargin = 16;
 const panelPadding = 12.8;
 const characterHeroAvatarSize = 64;
 const characterHeroAvatarCenter = panelPadding + characterHeroAvatarSize / 2;
-const chatTitleTargetTop = panelPadding + 2;
 
 const panelSx: SxProps<Theme> = {
   position: 'fixed',
@@ -232,12 +234,27 @@ function ChatPreview({ chat, members = [], statusLabel }: { chat: NonNullable<Pr
   const visibleMembers = members.slice(0, 8);
   const topic = String(chat.topic || '').trim();
   const shouldCollapseTopic = topic.length > 90;
+  const isDirect = chat.type === 'direct' || chat.type === 'ai_direct';
+  const directMembers = members.slice(0, chat.type === 'ai_direct' ? 2 : 1);
+  const avatarUrl = isDirect ? undefined : chat.groupVisual?.avatarUrl?.trim();
   return (
     <Stack spacing={1.5}>
-      <Box>
-        <Typography className="profile-preview-hero-title" variant="h6" sx={{ fontWeight: 820, lineHeight: 1.18, letterSpacing: 0 }}>{chat.name}</Typography>
-      </Box>
-      {visibleMembers.length ? (
+      <Stack direction="row" spacing={1.1} alignItems="center" sx={{ minWidth: 0, minHeight: 44 }}>
+        <Stack direction="row" spacing={-0.9} sx={{ flexShrink: 0 }}>
+          {isDirect && directMembers.length ? directMembers.map((member) => (
+            <Avatar key={member.id} src={isImageAvatar(member.avatar) ? member.avatar : undefined} alt={member.name}
+              sx={{ width: 44, height: 44, border: '2px solid', borderColor: 'background.paper', bgcolor: 'primary.main' }}>
+              {isImageAvatar(member.avatar) ? member.name.slice(0, 1) : member.avatar || member.name.slice(0, 1)}
+            </Avatar>
+          )) : (
+            <Avatar src={avatarUrl} alt={chat.name} sx={{ width: 44, height: 44, bgcolor: 'primary.main' }}>
+              {chat.type === 'assistant' ? <SmartToyOutlinedIcon fontSize="small" /> : <GroupsIcon fontSize="small" />}
+            </Avatar>
+          )}
+        </Stack>
+        <Typography className="profile-preview-hero-title" variant="h6" sx={{ display: 'flex', alignItems: 'center', minWidth: 0, minHeight: 44, fontWeight: 820, lineHeight: 1.18, letterSpacing: 0 }} noWrap>{chat.name}</Typography>
+      </Stack>
+      {visibleMembers.length && !isDirect ? (
         <Box>
           <Stack
             component="button"
@@ -363,6 +380,7 @@ export default function ProfilePreviewOverlay({
   actionLabel,
   actionTiming = 'afterClose',
   onAction,
+  onCharacterDetails,
   onSendMessage,
   onClose,
 }: ProfilePreviewOverlayProps) {
@@ -477,8 +495,9 @@ export default function ProfilePreviewOverlay({
       const startTop = anchorRect?.top ?? anchorCenterY - anchorHeight / 2;
       const avatarTargetLeft = left + panelPadding;
       const avatarTargetTop = top + panelPadding;
-      const titleTargetLeft = left + panelPadding;
-      const titleTargetTop = top + chatTitleTargetTop;
+      const title = panel.querySelector<HTMLElement>('.profile-preview-hero-title');
+      const titleTargetLeft = left + (title?.offsetLeft ?? panelPadding);
+      const titleTargetTop = top + (title?.offsetTop ?? panelPadding);
 
       setMotionVars({
         '--profile-preview-left': `${left}px`,
@@ -502,6 +521,7 @@ export default function ProfilePreviewOverlay({
         '--profile-preview-hero-close-scale': String(anchorSize / characterHeroAvatarSize),
         '--profile-preview-title-left': `${anchorRect?.left ?? anchorCenterX}px`,
         '--profile-preview-title-top': `${anchorRect?.top ?? anchorCenterY}px`,
+        '--profile-preview-title-width': `${title?.offsetWidth ?? panelWidthPx}px`,
         '--profile-preview-title-target-left': `${titleTargetLeft}px`,
         '--profile-preview-title-target-top': `${titleTargetTop}px`,
         '--profile-preview-title-open-x': `${(anchorRect?.left ?? anchorCenterX) - titleTargetLeft}px`,
@@ -530,6 +550,15 @@ export default function ProfilePreviewOverlay({
     }
     setClosing(true);
     closeTimerRef.current = setTimeout(finishClose, closeDurationMs);
+  };
+
+  const handleAction = (action: () => void) => {
+    if (actionTiming === 'immediate') {
+      finishClose();
+      action();
+    } else {
+      closeWithAnimation(action);
+    }
   };
 
   const canRenderCharacter = kind === 'character' && character;
@@ -699,6 +728,9 @@ export default function ProfilePreviewOverlay({
           {canRenderChat ? <ChatPreview chat={chat} members={members} statusLabel={chatStatusLabel} /> : null}
           {actionLabel && onAction ? (
             <Stack direction="row" spacing={1} sx={{ mt: 1.6 }}>
+              {canRenderChat && onCharacterDetails ? (
+                <Button fullWidth variant="outlined" onClick={() => handleAction(onCharacterDetails)}>角色详情</Button>
+              ) : null}
               {canRenderCharacter && onSendMessage ? (
                 <Button fullWidth variant="outlined" loading={sendingMessage} onClick={async () => {
                   setSendingMessage(true);
@@ -709,19 +741,9 @@ export default function ProfilePreviewOverlay({
                   }
                 }}>发消息</Button>
               ) : null}
-            <Button
-              fullWidth
-              variant="contained"
-              onClick={() => {
-                if (actionTiming === 'immediate') {
-                  onAction();
-                  return;
-                }
-                closeWithAnimation(onAction);
-              }}
-            >
-              {actionLabel}
-            </Button>
+              <Button fullWidth variant="contained" onClick={() => handleAction(onAction)}>
+                {actionLabel}
+              </Button>
             </Stack>
           ) : null}
         </Box>
@@ -764,7 +786,7 @@ export default function ProfilePreviewOverlay({
             left: 'var(--profile-preview-title-target-left)',
             top: 'var(--profile-preview-title-target-top)',
             zIndex: 1602,
-            maxWidth: 320,
+            maxWidth: 'var(--profile-preview-title-width)',
             color: 'text.primary',
             fontWeight: 820,
             lineHeight: 1.18,

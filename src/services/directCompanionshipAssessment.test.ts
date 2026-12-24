@@ -374,3 +374,20 @@ it('keeps a one-turn recall hold without creating a permanent user profile', asy
   expect(hasRecallHold(actor.id, { ...previous, content: '我回来了。' })).toBe(false);
   expect(hasRecallHold(actor.id, { ...previous, chatId: 'other' })).toBe(false);
 });
+
+it('分开闲聊偏好与同轮真实安排，平常消息不增加评估字段', async () => {
+  const evidence = '以后别拿我打趣了';
+  const turn = message(evidence+'，明天面试。');
+  generateJsonResponseMock.mockResolvedValueOnce(JSON.stringify({
+    replyStyle:{form:'sincere',confidence:.95,evidence},
+    careTopics:[evidence,'明天面试'].map(text=>({shouldCreate:true,action:'opened',topicText:text,evidence:text,confidence:.94})),
+  }));
+  const args = { chat:chat(), character:character(), message:turn,
+    textApiConfig:{provider:'openai' as const,apiKey:'key',baseUrl:'https://example.test',model:'model'} };
+  const events = await resolveDirectCompanionshipAssessmentEvents(args);
+  expect(events.map(e=>e.payload?.eventType)).toEqual(['companionship_care_topic','companionship_user_profile_memory']);
+  expect(events[1].payload).toMatchObject({items:[{replyStyle:'sincere',evidence}]});
+  generateJsonResponseMock.mockResolvedValueOnce('{}');
+  await resolveDirectCompanionshipAssessmentEvents({...args,message:message('今天的夕阳真好看')});
+  expect(generateJsonResponseMock.mock.calls.at(-1)?.[1]).not.toContain('replyStyle');
+});

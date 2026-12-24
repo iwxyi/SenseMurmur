@@ -222,32 +222,34 @@ export default function CharacterCard({ character, onEdit, onDelete, onStartDire
         </CardActionArea>
       </Box>
 
-      <Menu anchorEl={anchorEl} open={Boolean(anchorEl)} onClose={handleMenuClose}>
-        {onStartCall && !selectionMode ? (
-          <MenuItem aria-disabled={callDisabled} sx={{ '&[aria-disabled="true"]': { color: 'text.disabled', cursor: 'default' } }}
-            onClick={() => handleMenuAction(onStartCall)}>{i18n.language.startsWith('zh') ? '通话' : 'Call'}</MenuItem>
-        ) : null}
-        {onStartDirectChat && !selectionMode ? (
-          <MenuItem onClick={() => handleMenuAction(onStartDirectChat)}>
-            {i18n.language.startsWith('zh') ? '发起单聊' : 'Start direct chat'}
-          </MenuItem>
-        ) : null}
-        {onEdit && (
-          <MenuItem
-            onClick={() => handleMenuAction(onEdit)}
-          >
-            {t('common.edit')}
-          </MenuItem>
-        )}
-        {onDelete && (
-          <MenuItem
-            onClick={() => handleMenuAction(onDelete)}
-            sx={{ color: 'error.main' }}
-          >
-            {t('common.delete')}
-          </MenuItem>
-        )}
-      </Menu>
+      {anchorEl ? (
+        <Menu anchorEl={anchorEl} open onClose={handleMenuClose}>
+          {onStartDirectChat && !selectionMode ? (
+            <MenuItem onClick={() => handleMenuAction(onStartDirectChat)}>
+              {i18n.language.startsWith('zh') ? '发消息' : 'Send message'}
+            </MenuItem>
+          ) : null}
+          {onStartCall && !selectionMode ? (
+            <MenuItem aria-disabled={callDisabled} sx={{ '&[aria-disabled="true"]': { color: 'text.disabled', cursor: 'default' } }}
+              onClick={() => handleMenuAction(onStartCall)}>{i18n.language.startsWith('zh') ? '视频通话' : 'Video call'}</MenuItem>
+          ) : null}
+          {onEdit && (
+            <MenuItem
+              onClick={() => handleMenuAction(onEdit)}
+            >
+              {t('common.edit')}
+            </MenuItem>
+          )}
+          {onDelete && (
+            <MenuItem
+              onClick={() => handleMenuAction(onDelete)}
+              sx={{ color: 'error.main' }}
+            >
+              {t('common.delete')}
+            </MenuItem>
+          )}
+        </Menu>
+      ) : null}
     </Card>
   );
 }

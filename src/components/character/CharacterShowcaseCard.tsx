@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Avatar, Box, Button, Card, CardActionArea, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, Menu, MenuItem, Typography } from '@mui/material';
 import MoreIcon from '@mui/icons-material/MoreVert';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
@@ -157,8 +157,6 @@ export default function CharacterShowcaseCard({ character, onEdit, onDelete, onS
   const [avatarCompletionStatus, setAvatarCompletionStatus] = useState<CharacterCompletionStatus | null>(null);
   const [generatedVisualUrl, setGeneratedVisualUrl] = useState<string | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const descriptionRef = useRef<HTMLDivElement | null>(null);
-  const [descriptionClamped, setDescriptionClamped] = useState(false);
   const pressTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef(false);
   const visualImage = getPrimaryVisualImage(character);
@@ -190,12 +188,6 @@ export default function CharacterShowcaseCard({ character, onEdit, onDelete, onS
   const speechItems = [
     ['口头禅', character.speechProfile?.catchphrases?.join('、')], ['常用语气', character.speechProfile?.fillers?.join('、')], ['说话风格', speakingStyle],
   ].filter(([, value]) => Boolean(value)) as Array<[string, string]>;
-
-  useLayoutEffect(() => {
-    const element = descriptionRef.current;
-    if (!element) return;
-    setDescriptionClamped(element.scrollHeight > element.clientHeight + 1);
-  }, [description]);
 
   useEffect(() => {
     const updateCompletionStatus = () => {
@@ -420,7 +412,7 @@ export default function CharacterShowcaseCard({ character, onEdit, onDelete, onS
               {visualSrc ? <Box component="img" src={visualSrc} aria-hidden="true" loading="lazy" decoding="async" sx={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', objectPosition: 'center bottom', opacity: 0.11, filter: 'blur(8px) saturate(0.78)', transform: 'scaleY(-1) scale(1.06)' }} /> : null}
               <Box sx={{ position: 'relative', zIndex: 1 }}>
               <Box>
-                <Typography ref={descriptionRef} variant="body2" color="text.secondary" sx={{ display: '-webkit-box', minHeight: '4.2em', overflow: 'hidden', WebkitBoxOrient: 'vertical', WebkitLineClamp: 3, lineHeight: 1.45, fontSize: '0.82rem' }}>
+                <Typography variant="body2" color="text.secondary" sx={{ display: '-webkit-box', minHeight: '4.2em', overflow: 'hidden', WebkitBoxOrient: 'vertical', WebkitLineClamp: 3, lineHeight: 1.45, fontSize: '0.82rem' }}>
                 {description || (i18n.language.startsWith('zh') ? '尚未填写角色介绍' : 'No character introduction yet')}
                 </Typography>
               </Box>
@@ -439,15 +431,17 @@ export default function CharacterShowcaseCard({ character, onEdit, onDelete, onS
           </Box>
         </CardActionArea>
       </Box>
-      <Menu anchorEl={anchorEl} open={Boolean(anchorEl)} onClose={() => setAnchorEl(null)}>
-        {onStartCall && !selectionMode ? (
-          <MenuItem aria-disabled={callDisabled} sx={{ '&[aria-disabled="true"]': { color: 'text.disabled', cursor: 'default' } }}
-            onClick={() => handleMenuAction(onStartCall)}>{i18n.language.startsWith('zh') ? '通话' : 'Call'}</MenuItem>
-        ) : null}
-        {onStartDirectChat && !selectionMode ? <MenuItem onClick={() => handleMenuAction(onStartDirectChat)}>{i18n.language.startsWith('zh') ? '发起单聊' : 'Start direct chat'}</MenuItem> : null}
-        {onEdit ? <MenuItem onClick={() => handleMenuAction(onEdit)}>{t('common.edit')}</MenuItem> : null}
-        {onDelete ? <MenuItem sx={{ color: 'error.main' }} onClick={() => handleMenuAction(onDelete)}>{t('common.delete')}</MenuItem> : null}
-      </Menu>
+      {anchorEl ? (
+        <Menu anchorEl={anchorEl} open onClose={() => setAnchorEl(null)}>
+          {onStartDirectChat && !selectionMode ? <MenuItem onClick={() => handleMenuAction(onStartDirectChat)}>{i18n.language.startsWith('zh') ? '发消息' : 'Send message'}</MenuItem> : null}
+          {onStartCall && !selectionMode ? (
+            <MenuItem aria-disabled={callDisabled} sx={{ '&[aria-disabled="true"]': { color: 'text.disabled', cursor: 'default' } }}
+              onClick={() => handleMenuAction(onStartCall)}>{i18n.language.startsWith('zh') ? '视频通话' : 'Video call'}</MenuItem>
+          ) : null}
+          {onEdit ? <MenuItem onClick={() => handleMenuAction(onEdit)}>{t('common.edit')}</MenuItem> : null}
+          {onDelete ? <MenuItem sx={{ color: 'error.main' }} onClick={() => handleMenuAction(onDelete)}>{t('common.delete')}</MenuItem> : null}
+        </Menu>
+      ) : null}
       <Dialog open={detailsOpen} onClose={() => setDetailsOpen(false)} maxWidth="sm" fullWidth>
         <DialogTitle sx={{ pb: 1 }}>{character.name}</DialogTitle>
         <DialogContent dividers sx={{ display: 'grid', gap: 1.5 }}>

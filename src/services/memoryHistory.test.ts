@@ -373,3 +373,28 @@ it('keeps the direction of a transfer and does not reuse an inverted role paraph
   }
   expect(historyPrompt(request, [row, reply], [], false, undefined, [], '你当时说了什么？')).toContain(reply.text);
 });
+
+it('admits a distinctive paraphrased continuation only against real alternatives and omits the old reply', async () => {
+  const rows: HistoryExcerpt[] = [
+    { chatId:'a', speaker:'user', text:'楼下面包店周三烤可颂。', timestamp:3 },
+    { chatId:'a', speaker:'ai', text:'下雨了呢。', timestamp:4 },
+    { chatId:'a', speaker:'user', text:'今晚看星星。', timestamp:2 },
+    { chatId:'a', speaker:'user', text:'今天练琴。', timestamp:1 },
+  ];
+  const content = '买到牛角酥了，还是楼底那家。';
+  const request = associationRequest(user(content), [])!;
+  const kinds: (string | undefined)[] = [];
+  const read = (query: string, scores: number[]) => semanticAssociation(request,rows,query,async (_, texts) =>
+    scores.map((score,i) => ({ id:texts.indexOf(rows[[0,2,3][i]].text), score })), [],
+    (_row, _text, kind) => kinds.push(kind));
+  const cue = await read(content,[0.46,0.33,0.24]);
+  expect(cue).toContain('周三烤可颂');
+  expect(cue).not.toContain('你那时说');
+  expect(cue).toContain('不证明');
+  for (const scores of [[0.46],[0.46,0.43,0.24],[0.4,0.2,0.1]]) expect(await read(content,scores)).toBe('');
+  for (const other of ['牛角酥挺好吃。','要是又买到牛角酥就好了。','又买到牛角酥了？']) {
+    expect(await read(other,[0.46,0.33,0.24])).toBe('');
+  }
+  expect(kinds).toEqual(['paraphrase']);
+  expect(associationRequest(user('终于，总算！'), [])).toBeNull();
+});

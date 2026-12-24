@@ -22,19 +22,32 @@ export function mergeHistoryWindows(state: {
   return Object.fromEntries(Array.from(rooms, ([id, room]) => [id, Array.from(room.values())]));
 }
 
-function normalize(vector: number[]) {
-  if (!vector.length || !vector.every(Number.isFinite)) throw new Error('Invalid embedding');
-  const length = Math.hypot(...vector);
+type Vector = readonly number[] | Float32Array;
+
+function norm(vector: Vector) {
+  // Float32 squares fit in a JS double even at the extremes. Keep hypot
+  // for general number arrays (including very large or very small inputs).
+  let length: number;
+  if (vector instanceof Float32Array) {
+    let squares = 0;
+    for (let i = 0; i < vector.length; i++) squares += vector[i] * vector[i];
+    length = Math.sqrt(squares);
+  } else length = Math.hypot(...vector);
   if (!length || !Number.isFinite(length)) throw new Error('Invalid embedding norm');
-  return vector.map(x => x / length);
+  return length;
 }
 
 // Operates solely on indices into an already authorized candidate set.
-export function rankHistoryVectors(query: number[], candidates: number[][]) {
-  const unit = normalize(query);
+export function rankHistoryVectors(query: Vector, candidates: Vector[]) {
+  const length = norm(query);
+  const unit = new Float64Array(query.length);
+  for (let i = 0; i < unit.length; i++) unit[i] = query[i] / length;
   return candidates.map((candidate, id) => {
     if (candidate.length !== unit.length) throw new Error('Inconsistent embedding dimensions');
-    return { id, score: normalize(candidate).reduce((sum, x, i) => sum + x * unit[i], 0) };
+    const scale = norm(candidate);
+    let score = 0;
+    for (let i = 0; i < unit.length; i++) score += candidate[i] / scale * unit[i];
+    return { id, score };
   }).sort((a, b) => b.score - a.score);
 }
 

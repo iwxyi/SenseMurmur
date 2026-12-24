@@ -824,6 +824,10 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         .map((character) => character.voiceConfig?.voiceName)
         .filter((voice): voice is string => Boolean(voice));
       const result = await assignGeneratedVoiceProfile(profile, initial?.id || name || 'character', usedVoiceIds, selectedTtsProfile.provider, selectedTtsProfile.model);
+      if (result.voiceConfig.assignmentStatus === 'pending') {
+        setVoiceAssignmentError(isZh ? '发音人匹配请求失败，请检查登录状态和语音模型设置后重试。' : 'Voice matching failed. Check your sign-in and TTS settings, then retry.');
+        return false;
+      }
       if (!result.voiceConfig.voiceName) {
         setVoiceAssignmentError(i18n.language.startsWith('zh') ? '当前语音画像没有匹配到可用音色' : 'No available voice matches this profile');
         return false;

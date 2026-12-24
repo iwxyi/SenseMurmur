@@ -82,6 +82,7 @@ describe('messageMetadataCompaction', () => {
             action: 'upsert',
             items: [{
               kind: 'preference',
+              replyStyle: 'brief',
               text: `${longText}-喜欢晚上聊天-${index}`,
               evidence: `${longText}-画像证据-${index}`,
               sourceMessageIds: [`profile-msg-${index}`],
@@ -130,6 +131,7 @@ describe('messageMetadataCompaction', () => {
     expect(compacted?.runtimeDecision?.companionshipContext?.userProfileHistory).toHaveLength(3);
     expect(compacted?.runtimeDecision?.companionshipContext?.userProfileHistory?.[0]?.decisionSource).toBe('model');
     expect(compacted?.runtimeDecision?.companionshipContext?.userProfileHistory?.[0]?.items?.[0]).toMatchObject({
+      replyStyle: 'brief',
       kind: 'preference',
       sourceMessageIds: ['profile-msg-0'],
       confidence: 0.88,

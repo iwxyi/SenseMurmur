@@ -6120,7 +6120,11 @@ it('does not stack casual reaction rules across a memory tool round trip', async
     const prompts = generateResponseMock.mock.calls.map(call => String(call[1]));
     expect(prompts).toHaveLength(2);
     expect(prompts[0]).toContain('豆包');
-    for (const prompt of prompts) expect(prompt.match(/对方只是分享日常/g)).toHaveLength(1);
+    for (const [, system, messages] of generateResponseMock.mock.calls) {
+      expect(system).not.toContain('对方只是分享日常');
+      expect(messages.at(-1).content).toContain('Current turn:');
+      expect(JSON.stringify(messages).match(/对方只是分享日常/g)).toHaveLength(1);
+    }
     expect(lookup).toHaveBeenCalledTimes(2);
   } finally {
     lookup.mockRestore();

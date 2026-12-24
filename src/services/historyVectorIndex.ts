@@ -56,24 +56,25 @@ async function accessIndex(options: HistoryIndexOptions, query: string | null, c
     const read = db.transaction(STORE);
     const requests = keys.map(key => read.objectStore(STORE).get(key));
     await transactionDone(read);
-    const vectors = new Map<string, number[]>();
+    const vectors = new Map<string, Float32Array>();
     const missing: number[] = [];
     const cutoff = Date.now() - TTL;
     requests.forEach(({ result }, i) => {
       if (result?.created > cutoff && result.vector instanceof Float32Array) {
-        vectors.set(texts[i], Array.from(result.vector));
+        vectors.set(texts[i], result.vector);
       } else if (missing.length < budget + (query && !vectors.has(query) ? 1 : 0)) {
         missing.push(i);
       }
     });
     options.check();
     // No cached evidence means there is nothing to compare a query to.
+    if (!query && !missing.length) return [];
     if (!budget && !candidates.some(text => vectors.has(text))) return [];
     if (missing.length) {
       const batch = await options.embed(missing.map(i => texts[i]));
       options.check();
       if (batch.length !== missing.length) throw new Error('Incomplete history vectors');
-      missing.forEach((i, j) => vectors.set(texts[i], Array.from(new Float32Array(batch[j]))));
+      missing.forEach((i, j) => vectors.set(texts[i], new Float32Array(batch[j])));
     }
     const ids = candidates.flatMap((text, id) => vectors.has(text) ? [id] : []);
     const available = ids.map(id => vectors.get(candidates[id])!);
@@ -83,7 +84,7 @@ async function accessIndex(options: HistoryIndexOptions, query: string | null, c
       const tx = db.transaction(STORE, 'readwrite');
       const store = tx.objectStore(STORE);
       const created = Date.now();
-      for (const i of missing) store.put({ created, vector: new Float32Array(vectors.get(texts[i])!) }, keys[i]);
+      for (const i of missing) store.put({ created, vector: vectors.get(texts[i])! }, keys[i]);
       const count = store.count();
       count.onsuccess = () => {
         let excess = count.result - MAX_ROWS;

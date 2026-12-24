@@ -1,3 +1,7 @@
+import type { CompanionshipPhase } from '../types/companionship';
+import { pairVoice, replyFeedback } from './pairReplyStyle';
+import { createUserProfileMemoryEvent, userProfileMemoryPayloadOf } from './directUserProfileMemory';
+import { buildManualUserProfileMemoryRevokeEvent } from './companionshipManualEvents';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_CHARACTER_BEHAVIOR,
@@ -6377,5 +6381,54 @@ describe('companionshipProjection', () => {
     expect(publicSeeds.join('\n')).not.toContain('只有他们知道的暗号');
     expect(publicSeeds.join('\n')).not.toContain('面试');
     expect(publicSeeds.join('\n')).not.toContain('希望别被公开点名');
+  });
+});
+
+describe('两人的闲聊习惯', () => {
+  const day = 86400000;
+  const base = new Date(2026,0,1,12).getTime();
+  const actor = character();
+  const play = '我喜欢你这样打趣我';
+  function sample(d: number, content = play, form = 'playful') {
+    const turn = message({ id: String(d), content, timestamp: base + day * d });
+    const item = replyFeedback({ form, confidence: .95, evidence: content }, turn)!;
+    return createUserProfileMemoryEvent({ chat: chat(), character: actor, message: turn,
+      items: [item], reason: '用户直接反馈', decisionSource:'model' })!;
+  }
+  function voice(events: RuntimeEventV2[], d = 30, phase: CompanionshipPhase = 'fond', content = '下楼逛了一圈') {
+    const turn = message({ timestamp: base + d * day, content });
+    const bond = buildUserCompanionshipProjection({chat:chat('direct', [], events), character:actor,
+      messages:[turn], now:turn.timestamp}).userBond!;
+    expect(bond.userProfile.preferences).not.toContain('喜欢轻松打趣');
+    return pairVoice(bond.userProfile.replyFeedback!, phase, turn);
+  }
+  it('跨日积累、过期淡出，单次反馈、同日重复和未来事件不强化', () => {
+    expect(voice([sample(1),sample(1.1),sample(31)])).toBe('');
+    expect(voice([sample(1),sample(15)])).toContain('逗趣');
+    expect(voice([sample(1),sample(15)],100)).toBe('');
+    expect(voice([sample(1),sample(15)],30,'curious')).toBe('');
+    expect(voice([sample(1),sample(15)],30,'crisis')).toBe('');
+    expect(voice([sample(1),sample(15)],30,'deep','今天有点难过')).toBe('');
+  });
+  it('明确要求覆盖，撤回后不翻回更早的相处方式', () => {
+    const first = sample(1,'以后你可以打趣我');
+    const last = sample(9,'以后别拿我打趣了','sincere');
+    expect(voice([first])).toContain('逗趣');
+    expect(voice([last,first])).toContain('认真');
+    const item = userProfileMemoryPayloadOf(last)!.items[0];
+    const revoke = buildManualUserProfileMemoryRevokeEvent(chat(),actor,{...item,sourceMessageIds:['9']});
+    expect(voice([first,last,{...revoke,createdAt:base+20*day}])).toBe('');
+  });
+  it('其他会话、他人反馈、引语和模型编造的原句不能成为习惯', () => {
+    const event = sample(1,'以后你可以打趣我');
+    expect(voice([{...event,conversationId:'other'}])).toBe('');
+    expect(voice([{...event,payload:{...event.payload,characterId:'other'}}])).toBe('');
+    expect(voice([{...event,payload:{...event.payload,userId:'other'}}])).toBe('');
+    const raw = { form:'playful', evidence:play, confidence:.95 };
+    for (const content of ['嗯','她说“'+play+'”','如果'+play+'呢？']) {
+      expect(replyFeedback(raw,message({content}))).toBeUndefined();
+    }
+    expect(replyFeedback(raw,message({content:play,type:'ai'}))).toBeUndefined();
+    expect(replyFeedback({...raw,evidence:'我不喜欢你这样打趣我'},message({content:'我不喜欢你这样打趣我'}))).toBeUndefined();
   });
 });
