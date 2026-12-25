@@ -1,3 +1,4 @@
+import { v4 as uuidv4 } from 'uuid';
 import { isRecoverableAgentTeamRun, runAgentTeam, subscribeAgentTeamRuns } from './agentTeamWorkflow';
 import { isRoutedTeamReply, resumeAssistantBackgroundReply, subscribeAssistantBackgroundRunChanges } from './assistantBackgroundReply';
 import { getBackgroundExecutionSummary, subscribeBackgroundExecution } from './backgroundExecutionScheduler';
@@ -86,7 +87,7 @@ function collectSafelyRecoverableRuns({ assistant, direct, aiDirect, group, aiDi
   return [
     ...assistant.filter((snapshot) => canContinueConversationsInBackground() && isSafelyResumableWorkflow(snapshot)
       && chats.some((chat) => chat.id === snapshot.run.chatId && chat.type === 'assistant' && chat.deletedAt == null))
-      .map((snapshot) => ({ snapshot, start: () => resumeAssistantBackgroundReply(snapshot.run.id, `home-resume-${crypto.randomUUID()}`) })),
+      .map((snapshot) => ({ snapshot, start: () => resumeAssistantBackgroundReply(snapshot.run.id, `home-resume-${uuidv4()}`) })),
     ...direct.filter((snapshot) => canContinueConversationsInBackground() && isSafelyResumableWorkflow(snapshot)
       && chats.some((chat) => chat.id === snapshot.run.chatId && chat.type === 'direct' && chat.deletedAt == null))
       .map((snapshot) => ({ snapshot, start: () => resumeDirectBackgroundReply(snapshot.run.id) })),

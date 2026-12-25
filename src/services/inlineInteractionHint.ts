@@ -555,7 +555,7 @@ export function buildInlineInteractionSections(params: InteractionContractParams
 
   const mediaExampleFields = [
     mediaCapabilities.image ? `"images": [{"shouldGenerate": false, "reason": "只有当这条消息确实需要视觉补充时才为 true", "prompt": null, "altText": null, "aspectRatio": null, "imageSize": null, "targetImageIds": [], "referenceImageIds": [], "styleImageIds": []}]` : '',
-    mediaCapabilities.audio ? `"audio": {"shouldGenerate": false, "reason": "只有当这条消息特别适合语音播放时才为 true", "text": null, "voiceProfileId": null}` : '',
+    mediaCapabilities.audio ? `"audio": {"shouldGenerate": false, "reason": "只有当这条消息特别适合语音播放时才为 true", "text": null, "voiceProfileId": null, "style": null}` : '',
     mediaCapabilities.sticker ? `"sticker": {"shouldSend": false, "keyword": null, "altText": null}` : '',
   ].filter(Boolean);
   const mediaExample = shouldIncludeMediaDecision
@@ -580,6 +580,15 @@ export function buildInlineInteractionSections(params: InteractionContractParams
   const mediaRules = (shouldIncludeMediaDecision
     ? `\n\nRules for mediaDecision:\n1. Media is optional. Follow this room's delivery policy before deciding; never pretend media was sent when no task is queued.\n${mediaCapabilities.image ? `2. Use images for requested or genuinely useful visual content. Infer the user's actual image goal from the latest message plus recent conversation. images is an array of 1-9 distinct image tasks; use one entry per image, never repeat the same prompt. Each image prompt must be final model-ready text and altText must be concise and specific.\n3. imageReferenceRegistry below lists recent chat images. Use IDs only when the request clearly identifies a reference; never output URLs, base64, or markdown image links.\nImage reference registry:\n${JSON.stringify(imageReferenceRegistry)}\n` : ''}${mediaCapabilities.audio ? '4. Use audio when the user asks for a voice reply or when the delivery policy permits it and speaking is a natural expression of the character\'s current emotion and relationship context. audio.text is the exact spoken content and must not add facts beyond the visible reply. When audio is selected, keep visible text concise and semantically aligned with the spoken content; do not send a long essay followed by a short unrelated audio clip.\n' : ''}5. Text, audio, and images may be combined in one turn. Each messages[] item has content and its own optional mediaDecision. A voice item must be a standalone bubble; text and images may be combined or sent separately when there are distinct communicative acts.`
     : '');
+  const recentDelivery = (mediaCapabilities.audio || params.avatarCall) ? params.recentMessages.slice(-8)
+    .filter(message => message.senderId === params.speaker.id && !message.isDeleted && message.chatId === params.chat.id)
+    .flatMap(message => message.metadata?.attachments || [])
+    .filter(item => item.status === 'ready' && item.ttsStyle)
+    .map(item => item.ttsStyle?.replace(/在「[^」]*」前/g, '句中').replace(/[^一-龥，。；、： ]/g, '').slice(0, 80)).slice(-2) : [];
+  const speechDirection = mediaCapabilities.audio || params.avatarCall
+    ? '\nWhen speaking, put a short Chinese tone and pace cue in ' + (params.avatarCall ? 'avatarPerformance.voiceStyle' : 'mediaDecision.audio.style')
+      + '. Follow the latest dialogue and let prior delivery evolve. Describe changes of pace within the line in words. Leave speed and pitch unset unless explicitly requested. For a natural opening sound only, optionally append ；起声：轻笑 or ；起声：笑声 or ；起声：叹气. For a meaningful mid-line change append e.g. ；在「等一下」前：停顿 using an exact unique phrase from the line and one of 停顿、轻笑、笑声、叹气、放慢、加快. Use sparingly. Keep all cues out of spoken and visible words.'
+      + (recentDelivery.length ? ' Previous delivery, reference only: ' + recentDelivery.join(' → ') : '') : '';
   const expressiveAudioOverride = mediaCapabilities.audio
     ? '\n\nAudio policy clarification: decide from the user\'s actual intent and the character\'s situation, not from a local keyword rule. If the latest user request explicitly asks to hear the reply, speak, sing, or send a voice message, audio is required when TTS is available. Character identity, habitual voice-message preference, affection, urgency, teasing, singing, crying, anger, or an emotionally important scene may also justify proactive audio. Consecutive audio turns are allowed when natural for the scene; do not suppress them merely because the previous turn also used audio. Keep each spoken text aligned with its visible message.\n'
     : '';
@@ -664,7 +673,7 @@ JSON validity rules:
 3. Use null for absent optional fields. Never use undefined.
 4. Escape ASCII double quote characters inside string values with a backslash. Prefer Chinese quotes inside Chinese text.
 5. intensity must be an integer from 1 to 5 if emitted inside optional diagnostic fields. confidence must be a decimal from 0 to 1, not 0 to 100.
-6. The example values above are structural placeholders, not dialogue content, conflict content, or memory.${storyNarrativeRules}${storyChoiceRules}${mediaRules}${expressiveAudioOverride}
+6. The example values above are structural placeholders, not dialogue content, conflict content, or memory.${storyNarrativeRules}${storyChoiceRules}${mediaRules}${speechDirection}${expressiveAudioOverride}
 
 Story-reader visible body rule:
 1. storyEvents is the only visible story body.
@@ -822,7 +831,7 @@ ${attendanceKey ? `本轮到场时用 outingAttendance={"key":${JSON.stringify(a
 ${isStudyRoom ? 'studyUpdate is required for every learning-progress reply: this is the teacher\'s explicit judgement of the most recent learner turn, not optional bookkeeping. Return a non-null object with phase and knowledgeObservations. Record only knowledge actually introduced, practiced, demonstrated, corrected, or checked in the visible exchange. For the same underlying knowledge point already in the known learning map, copy its exact knowledgeItemId as one ID token even if you phrase its title differently; never shorten the ID or append the title to it. Use null only for a genuinely new point. Use exposed for newly introduced material, practicing when the learner attempts it, usable when they apply it successfully with some support, and verified only after clear independent evidence. If the learner gives no assessable answer, still return knowledgeObservations:[] with the phase; never use null merely because the turn is conversational. Never infer mastery from encouragement, topic mention, or one untested explanation. evidenceSummary must point to the exact learner attempt or the concrete material just taught.' : ''}
 Valid member ids:
 ${buildMemberReference({ chat: params.chat, characters: params.characters, speakerId: params.speaker.id })}
-${split && compactConflict ? '' : conflictRule}${mediaRules}${expressiveAudioOverride}${deliberationRules}
+${split && compactConflict ? '' : conflictRule}${mediaRules}${speechDirection}${expressiveAudioOverride}${deliberationRules}
 ${toolRule}
 Recent transcript scope: ${transcriptScope}${recentSocialEvents ? `\nRecent social events: ${recentSocialEvents}` : ''}`;
   return { prefix, contract };

@@ -696,8 +696,11 @@ describe('chatEngine streaming preview', () => {
     try {
       await runOneRound(buildChat(), [buildCharacter('mei', '美羊羊'), buildCharacter('hui', '灰太狼')],
         [buildUserMessage('你们继续聊。')], buildProfiles(), callbacks);
-      const logs = warn.mock.calls.filter(([label]) => label === '[ai-generation-failure:json]')
-        .map(([, json]) => JSON.parse(String(json)));
+      const logs = warn.mock.calls.filter(([label]) => label === '[ai-generation-failure]')
+        .map(([, payload]) => payload);
+      for (const field of ['chatId', 'chatName', 'speakerId', 'speakerName']) {
+        expect(logs[0]).not.toHaveProperty(field);
+      }
       expect(logs).toHaveLength(3);
       expect(logs[2]).toMatchObject({ reason: 'missing_json_envelope',
         details: { responseLength: raw.length, parseFailure: { stage: 'json_extraction' } } });

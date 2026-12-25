@@ -1,3 +1,4 @@
+import { modelVoiceName } from '../../services/modelVoice';
 import { characterVoiceStyle } from '../../services/characterVoiceStyle';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Box, Typography, Avatar, Dialog, DialogContent, DialogTitle, DialogActions, Menu, MenuItem, Tooltip, Divider, Button, TextField, Stack, IconButton, ListItemIcon, CircularProgress } from '@mui/material';
@@ -205,7 +206,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
     || ttsProfiles.find((profile) => profile.isDefault)
     || ttsProfiles[0]
     || useSettingsStore.getState().aiProfiles.find((profile) => profile.type === 'audio' && (profile.audioCapability === 'tts' || profile.audioCapability === 'both'));
-  const canPlayVoice = Boolean(message.type === 'ai' && !pending && message.content.trim() && ttsModel && character?.voiceConfig?.voiceName);
+  const canPlayVoice = Boolean(message.type === 'ai' && !pending && message.content.trim() && ttsModel && modelVoiceName(character?.voiceConfig, ttsModel));
   const toggleVoice = async () => {
     if (!canPlayVoice) return;
     if (!voiceUrl) {
@@ -220,11 +221,11 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
             providerCode: ttsModel.provider.startsWith('managed:') ? ttsModel.provider.slice('managed:'.length) : undefined,
             modelId: ttsModel.model,
             text: speechText,
-            voice: character?.voiceConfig?.voiceName,
+            voice: modelVoiceName(character?.voiceConfig, ttsModel),
             style: characterVoiceStyle(character?.voiceConfig),
             emotion: character?.voiceConfig?.emotion,
-            speed: character?.voiceConfig?.rate ? Number.parseFloat(character.voiceConfig.rate) || undefined : undefined,
-            pitch: character?.voiceConfig?.pitch ? Number.parseFloat(character.voiceConfig.pitch) || undefined : undefined,
+            speed: !ttsModel.model.endsWith(':seed3') && character?.voiceConfig?.rate ? Number.parseFloat(character.voiceConfig.rate) || undefined : undefined,
+            pitch: !ttsModel.model.endsWith(':seed3') && character?.voiceConfig?.pitch ? Number.parseFloat(character.voiceConfig.pitch) || undefined : undefined,
           });
           setVoiceGenerationStage('preparing');
           const audioResponse = await fetch(result.audioDataUrl);
@@ -233,7 +234,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
           const url = cacheSpeechPlayback(voiceCacheKey, URL.createObjectURL(audioBlob), audioBlob.size, audioBlob);
           setVoiceUrl(url);
         } else if (ttsModel) {
-          const result = await synthesizeSpeechWithAdapter({ profile: ttsModel, input: speechText, voice: character?.voiceConfig?.voiceName, style: characterVoiceStyle(character?.voiceConfig), format: 'mp3', intent: 'chat-audio' });
+          const result = await synthesizeSpeechWithAdapter({ profile: ttsModel, input: speechText, voice: modelVoiceName(character?.voiceConfig, ttsModel), style: characterVoiceStyle(character?.voiceConfig), format: 'mp3', intent: 'chat-audio' });
           setVoiceGenerationStage('preparing');
           const url = cacheSpeechPlayback(voiceCacheKey, result.objectUrl, result.blob.size, result.blob);
           setVoiceUrl(url);

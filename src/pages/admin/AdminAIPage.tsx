@@ -1,9 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Box, Button, Chip, Dialog, DialogContent, DialogTitle, FormControlLabel, Paper, Stack, Switch, Table, TableBody, TableCell, TableHead, TableRow, TextField, Tooltip, Typography } from '@mui/material';
-import { useNavigate } from 'react-router-dom';
+import CloseIcon from '@mui/icons-material/Close';
+import { modelLabels } from '../../services/modelLabels';
+import { filterProviders, groupProviders, providerTypes } from './providerFilters';
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
+import { IconButton, Tab, Tabs, Box, Button, Chip, Dialog, DialogContent, DialogTitle, FormControlLabel, Paper, Stack, Switch, Table, TableBody, TableCell, TableHead, TableRow, TextField, Tooltip, Typography } from '@mui/material';
+import AdminAIProviderPage from './AdminAIProviderPage';
 import AdminRequestState, { getAdminErrorMessage } from '../../components/admin/AdminRequestState';
 import { AdminMetricGrid, AdminSection, AdminTableFrame, type AdminMetricItem } from '../../components/admin/AdminSurface';
 import { adminApi } from '../../services/adminApi';
+
+const labels = modelLabels(true);
 
 type BalanceState = {
   loading: boolean;
@@ -249,15 +254,14 @@ function ProviderTable({
   onOpen: (providerCode: string) => void;
 }) {
   return (
-    <AdminTableFrame minWidth={760}>
-      <Table>
+    <AdminTableFrame minWidth={480}>
+      <Table size="small">
         <TableHead>
           <TableRow>
-            <TableCell>Code</TableCell>
-            <TableCell>Name</TableCell>
+            <TableCell>供应商</TableCell>
             <TableCell>AI 调用地址</TableCell>
             <TableCell>余额</TableCell>
-            <TableCell>Status</TableCell>
+            <TableCell>状态</TableCell>
           </TableRow>
         </TableHead>
         <TableBody>
@@ -266,14 +270,16 @@ function ProviderTable({
             const balance = balances[code];
             return (
               <TableRow
-                key={String(item.id)}
+                key={code}
                 hover
                 onClick={() => onOpen(code)}
                 sx={{ cursor: 'pointer' }}
               >
-                <TableCell>{code}</TableCell>
-                <TableCell>{String(item.name || '')}</TableCell>
-                <TableCell>{String(item.base_url || '')}</TableCell>
+                <TableCell>
+                  {String(item.name || '')}
+
+                </TableCell>
+                <TableCell sx={{ overflowWrap: 'anywhere' }}>{String(item.base_url || '—')}</TableCell>
                 <TableCell>
                   {balance?.loading ? (
                     <Typography variant="body2" color="text.secondary">查询中</Typography>
@@ -308,9 +314,35 @@ function ProviderTable({
   );
 }
 
-export default function AdminAIPage() {
-  const navigate = useNavigate();
-  const [items, setItems] = useState<Array<Record<string, unknown>>>([]);
+export default function AdminAIPage({ speechItems = [], onSpeech, canReadAi = true, speechKind, speechProvider, speechEditor, speechBusy, speechActions }: {
+  speechItems?: Record<string, unknown>[];
+  onSpeech?: (kind: 'tts' | 'stt' | null, code: string) => void;
+  canReadAi?: boolean;
+  speechKind?: 'tts' | 'stt' | null;
+  speechProvider?: string | null;
+  speechEditor?: ReactNode;
+  speechActions?: ReactNode;
+  speechBusy?: boolean;
+} = {}) {
+  const [aiCode, setAiCode] = useState('');
+  const [filter, setFilter] = useState('all');
+  const editingCode = speechKind ? speechProvider || '' : aiCode;
+  const [aiItems, setItems] = useState<Array<Record<string, unknown>>>([]);
+  const speech = speechItems.filter(row => row.category === 'tts' || row.category === 'stt');
+  const [actionSlot, setActionSlot] = useState<HTMLDivElement | null>(null);
+  const [aiSaving, setAiSaving] = useState(false);
+  const items = useMemo(() => groupProviders(canReadAi ? aiItems : [], speechItems), [aiItems, canReadAi, speechItems]);
+  const filteredItems = filterProviders(items, filter);
+  const hasAi = canReadAi && aiItems.some(row => row.code === editingCode);
+  const available = speech.filter(row => row.providerCode === editingCode);
+  const openProvider = (code: string) => {
+    const key = code === 'ace-nanobanana' ? 'acedata' : code;
+    const kind = speech.find(row => row.providerCode === key && (!['tts', 'stt'].includes(filter) || row.category === filter))?.category;
+    if (kind && (['tts', 'stt'].includes(filter) || !canReadAi || !aiItems.some(row => row.code === key))) {
+      setAiCode('');
+      onSpeech?.(kind === 'tts' ? 'tts' : 'stt', key);
+    } else setAiCode(key);
+  };
   const [balances, setBalances] = useState<Record<string, BalanceState>>({});
 
   const [opsSummary, setOpsSummary] = useState<Record<string, unknown> | null>(null);
@@ -332,27 +364,23 @@ export default function AdminAIPage() {
 
   const [opsError, setOpsError] = useState<string | null>(null);
   const [globalError, setGlobalError] = useState<string | null>(null);
-  const providerStats = useMemo(() => ({
-    total: items.length,
-    active: items.filter((item) => String(item.status || '') === 'active').length,
-    disabled: items.filter((item) => String(item.status || '') !== 'active').length,
-  }), [items]);
-
   const loadProviders = async () => {
     setLoading(true);
     setError(null);
     try {
       const result = await adminApi.getAiProviders();
       const nextItems = sortProviders(result.items || []);
-      setItems(nextItems);
+      const runtime = new Map(result.runtime?.map(row => [row.code, row]));
+
+      setItems(nextItems.map(item => ({ ...item, types: providerTypes(String(item.code), runtime.get(item.code)) })));
       setBalances(Object.fromEntries(nextItems.map((item) => [String(item.code || ''), {
-        loading: item.accountBalanceSupported !== false,
+        loading: item.status === 'active' && item.accountBalanceSupported !== false,
         value: item.accountBalanceSupported === false ? '不支持查询' : '',
         error: null,
       }])));
       void Promise.all(nextItems.map(async (item) => {
         const code = String(item.code || '');
-        if (!code || item.accountBalanceSupported === false) return;
+        if (!code || item.status !== 'active' || item.accountBalanceSupported === false) return;
         try {
           const balance = await adminApi.getAiProviderAccountBalance(code);
           setBalances((prev) => ({ ...prev, [code]: { loading: false, value: formatBalance(balance, code), error: null } }));
@@ -432,50 +460,84 @@ export default function AdminAIPage() {
   };
 
   useEffect(() => {
+    if (!canReadAi) return;
     void loadProviders();
     void loadOpsSummary();
     void loadGlobalConfig();
-  }, []);
+  }, [canReadAi]);
 
-  const providerMetricItems = [
-    buildOpsMetricItem({ label: '全部供应商', value: formatOpsNumber(providerStats.total, 0), subValue: '当前配置', tone: 'info' }),
-    buildOpsMetricItem({ label: '启用供应商', value: formatOpsNumber(providerStats.active, 0), subValue: '可供调用', tone: 'success' }),
-    buildOpsMetricItem({ label: '停用供应商', value: formatOpsNumber(providerStats.disabled, 0), subValue: '保留兼容', tone: 'warning' }),
-  ];
+  const closeProvider = () => {
+    if (speechBusy || aiSaving) return;
+    setAiCode('');
+    onSpeech?.(null, '');
+    if (canReadAi) void loadProviders();
+  };
 
   return (
-    <Stack spacing={1.5}>
-      <AdminSection
-        title="AI 供应商运营"
-        subtitle="供应商、余额"
-      >
-        <AdminMetricGrid items={providerMetricItems} minWidth={132} compact />
-      </AdminSection>
-
-      <GlobalPointConfigPanel
+    <Stack spacing={1}>
+      {canReadAi && <GlobalPointConfigPanel
         form={globalForm}
         loading={globalLoading}
         error={globalError}
         onOpen={openGlobalDialog}
         onRetry={() => void loadGlobalConfig()}
-      />
+      />}
 
       <AdminSection
         title="供应商列表"
-        subtitle="点击行进入对应供应商配置与用量详情"
-        action={<Button size="small" onClick={() => void loadProviders()} disabled={loading}>刷新</Button>}
+        action={canReadAi && <Button size="small" onClick={() => void loadProviders()} disabled={loading}>刷新</Button>}
         bodySx={{ p: 0 }}
       >
-        <Box sx={{ px: 1.5, pt: 0.75, pb: error || loading ? 0.75 : 0 }}>
-          <AdminRequestState loading={loading} error={error} onRetry={() => void loadProviders()} />
+        <Box sx={{ '&:empty': { display: 'none' }, '& .MuiAlert-root': { mx: 1.5, my: 0.75 } }}>
+          <AdminRequestState loading={canReadAi && loading} error={canReadAi ? error : null} onRetry={() => void loadProviders()} />
         </Box>
-        <ProviderTable items={items} balances={balances} onOpen={(providerCode) => navigate(`/admin/platform/ai/providers/${encodeURIComponent(providerCode)}`)} />
+        <Tabs value={filter} onChange={(_, value: string) => setFilter(value)} variant="scrollable" allowScrollButtonsMobile
+          sx={{ minHeight: 40, '& .MuiTab-root': { minWidth: 0, minHeight: 40, px: 1.25, py: 0.75 } }}>
+          <Tab value="all" label={`全部 (${filterProviders(items, 'all').length})`} />
+          {Object.entries(labels).map(([kind, label]) => (canReadAi || kind === 'tts' || kind === 'stt') &&
+            <Tab key={kind} value={kind} label={label} />)}
+          <Tab value="inactive" label={`未启用 (${filterProviders(items, 'inactive').length})`} />
+        </Tabs>
+        {filteredItems.length ? <ProviderTable items={filteredItems} balances={balances} onOpen={openProvider} />
+          : !loading && !error && <Typography align="center" color="text.secondary" sx={{ py: 3 }}>
+            {filter === 'inactive' ? '暂无未启用的供应商' : '该分类暂无已启用的供应商'}
+          </Typography>}
       </AdminSection>
+      <Dialog open={Boolean(editingCode)} maxWidth="sm" fullWidth onClose={closeProvider}>
+        <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 2, py: 1 }}>
+          <Typography component="span" variant="h6" noWrap sx={{ flex: 1 }}>
+            {String(items.find(row => row.code === editingCode)?.name || '供应商配置')}
+          </Typography>
+          <div ref={setActionSlot} />
+          {speechKind && speechActions}
+          <IconButton size="small" aria-label="关闭" disabled={speechBusy || aiSaving} onClick={closeProvider}><CloseIcon /></IconButton>
+        </DialogTitle>
+        {hasAi ? (
+          <AdminAIProviderPage key={editingCode} embeddedCode={editingCode} actionSlot={actionSlot} onSaving={setAiSaving}
+            speechKinds={(['tts', 'stt'] as const).filter(kind => available.some(row => row.category === kind))}
+            speechKind={speechKind} speechBusy={speechBusy}
+            onSpeechChange={kind => {
+              setAiCode(kind ? '' : editingCode);
+              onSpeech?.(kind, editingCode);
+            }} />
+        ) : available.length > 1 && (
+          <Tabs variant="scrollable" allowScrollButtonsMobile value={speechKind}
+            onChange={(_, kind: 'tts' | 'stt') => onSpeech?.(kind, editingCode)}>
+            {available.map(row => <Tab key={String(row.category)} disabled={speechBusy} value={String(row.category)}
+              label={row.category === 'tts' ? '语音合成' : '语音识别'} />)}
+          </Tabs>
+        )}
+        {speechKind && speechEditor}
+      </Dialog>
 
-      <OpsSummaryPanel summary={opsSummary} loading={opsLoading} error={opsError} onRetry={() => void loadOpsSummary()} />
+      {canReadAi && <OpsSummaryPanel summary={opsSummary} loading={opsLoading} error={opsError} onRetry={() => void loadOpsSummary()} />}
 
       <Dialog open={globalDialogOpen} onClose={() => setGlobalDialogOpen(false)} maxWidth="sm" fullWidth>
-        <DialogTitle>AI 全局配置</DialogTitle>
+        <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1, py: 1 }}>
+          <Box component="span" sx={{ flex: 1 }}>AI 全局配置</Box>
+          <Button size="small" variant="contained" disabled={globalSaving || globalLoading} onClick={() => void saveGlobalConfig()}>保存</Button>
+          <IconButton aria-label="关闭" disabled={globalSaving} onClick={() => setGlobalDialogOpen(false)}><CloseIcon /></IconButton>
+        </DialogTitle>
         <DialogContent>
           <Stack spacing={1.5} sx={{ pt: 1 }}>
             <AdminRequestState loading={globalLoading} error={globalError} onRetry={() => void loadGlobalConfig()} />
@@ -493,7 +555,7 @@ export default function AdminAIPage() {
                 <TextField label="默认点数" value={globalForm.defaultGrantAmount} onChange={(event) => setGlobalForm((prev) => ({ ...prev, defaultGrantAmount: event.target.value }))} fullWidth />
               </Stack>
             </Paper>
-            <Button variant="contained" disabled={globalSaving || globalLoading} onClick={() => void saveGlobalConfig()}>保存全局配置</Button>
+
           </Stack>
         </DialogContent>
       </Dialog>

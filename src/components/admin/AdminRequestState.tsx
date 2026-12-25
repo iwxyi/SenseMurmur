@@ -1,4 +1,4 @@
-import { Alert, Box, Button, LinearProgress, Stack } from '@mui/material';
+import { Alert, Button, LinearProgress, Portal } from '@mui/material';
 
 function cleanAdminErrorMessage(message: string) {
   const trimmed = message.trim();
@@ -29,11 +29,20 @@ export default function AdminRequestState({
   error: string | null;
   onRetry?: () => void;
 }) {
+  if (!loading && !error) return null;
   return (
-    <Stack spacing={1}>
-      <Box sx={{ height: 4, borderRadius: 999, overflow: 'hidden' }}>
-        {loading ? <LinearProgress sx={{ height: '100%' }} /> : null}
-      </Box>
+    <>
+      {loading && (
+        <Portal>
+          <LinearProgress
+            aria-label="正在加载"
+            sx={{
+              position: 'fixed', inset: '0 0 auto', height: 3,
+              zIndex: theme => theme.zIndex.modal + 1, pointerEvents: 'none',
+            }}
+          />
+        </Portal>
+      )}
       {error ? (
         <Alert
           severity="error"
@@ -42,6 +51,6 @@ export default function AdminRequestState({
           {error}
         </Alert>
       ) : null}
-    </Stack>
+    </>
   );
 }

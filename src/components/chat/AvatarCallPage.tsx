@@ -1,3 +1,4 @@
+import { v4 as uuidv4 } from 'uuid';
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref, type RefObject } from 'react';
 import type { IAgoraRTCClient, IAgoraRTCRemoteUser, IRemoteAudioTrack, IRemoteTrack, IRemoteVideoTrack } from 'agora-rtc-sdk-ng';
 import { Alert, Box, Button, CircularProgress, Dialog, FormControlLabel, IconButton, Stack, Switch, TextField, Tooltip, Typography } from '@mui/material';
@@ -322,6 +323,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       ? { key, description: shownScene.current }
       : undefined;
   }, []);
+  const priorSpeech = useRef<Pick<ReplayableAudio, 'sessionId' | 'branchName' | 'voiceStyle' | 'voiceDelivery'> | null>(null);
   const recentAction = useRef<{ text: string; at: number } | null>(null);
   const activeAction = useRef<{
     id: string; sessionId: string; text: string; activityKey: string | null; branchName: string;
@@ -702,7 +704,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     return actionId;
   }, [readBranchName, showPendingBackground]);
 
-  const sendQuietAction = useCallback(async (active: Session, text: string, signal: AbortSignal, trigger: string, stillRelevant: () => boolean, id: string = crypto.randomUUID()) => {
+  const sendQuietAction = useCallback(async (active: Session, text: string, signal: AbortSignal, trigger: string, stillRelevant: () => boolean, id: string = uuidv4()) => {
     if (signal.aborted || session.current !== active || poseRestoration.current || !callVideoAvailable() || !stillRelevant()) return;
     const previousActionId = cancelCurrentAction(active, true);
     const action: NonNullable<typeof activeAction.current> = {
@@ -965,7 +967,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
     }
     let response = existingReply?.text ?? (planned ? prompt : '');
     let persisted = !planned;
-    const turnId = planned?.actionId ?? crypto.randomUUID();
+    const turnId = planned?.actionId ?? uuidv4();
     let interruptedAudio: ReturnType<typeof monitorInterruptedAudioTail> | undefined;
     let earlyAction = Boolean(preparedAction);
     let replyAccepted = false;
@@ -1009,7 +1011,11 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         const camera = avatarCallCamera(character, observedReferences.appearance);
         const observedBackground = readPresentedBackground();
         replyVisualStillCurrent = () => observedBackground?.key === readPresentedBackground()?.key && referencesStillCurrent();
+        const prior = priorSpeech.current;
+        const previousTone = prior?.sessionId === active.id && prior.branchName === branchName
+          ? [prior.voiceStyle?.replace(/在「[^」]*」前/g, '句中').replace(/[^一-龥，。；、： ]/g, '').slice(0, 80), prior.voiceDelivery?.pace, prior.voiceDelivery?.loudness].filter(Boolean).join('，') : '';
         const context = [
+          previousTone ? '上一轮已播语气，仅供衔接，根据新对话自然变化。' + previousTone : '',
           observedBackground?.description ? `播放画面已确认的背景：${observedBackground.description}`
             : '当前背景尚未从播放画面确认，取景候选和渲染服务回执不能证明画面里有什么。',
           '即使建议更换背景，回复时的动作仍应适合当前画面，避免操作尚未出现在画面中的物件。',
@@ -1396,7 +1402,10 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
           }, Math.max(0, expiresAt - performance.now()));
         }
       }
-      if (playout === 'finished') saveReplayAudio(null);
+      if (playout === 'finished') {
+        priorSpeech.current = { sessionId: active.id, branchName, voiceStyle: recording.voiceStyle, voiceDelivery: recording.voiceDelivery };
+        saveReplayAudio(null);
+      }
       if (!planned && !existingReply) lastUserReplyAt.current = Date.now();
     } catch (failure) {
       const closedDuringUserReply = isUserReply && abort.signal.aborted && session.current !== active;
@@ -1564,7 +1573,7 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
         if (actionId || voiceReady || pendingReaction.current !== preparation || !approvedAction || !actionReady() ||
           !audioEnabled.current || autoplayBlocked.current || !audio.current ||
           (lastAction?.text === approvedAction && Date.now() - lastAction.at < 5_000)) return;
-        const id = crypto.randomUUID();
+        const id = uuidv4();
         actionId = id;
         const actionSignal = AbortSignal.any([signal, AbortSignal.timeout(2_000)]);
         void sendQuietAction(active, approvedAction, actionSignal, 'proactive-reply', actionReady, id).catch((failure: unknown) => {

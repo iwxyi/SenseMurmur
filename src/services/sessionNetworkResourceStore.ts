@@ -1,3 +1,4 @@
+import { v4 as uuidv4 } from 'uuid';
 import type { AssistantAgentLocalFileContext } from '../types/assistantArtifact';
 
 const DB_NAME = 'pneumata-network-resources';
@@ -79,7 +80,7 @@ function requestResult<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore)
 export async function saveSessionNetworkResource(resource: Omit<SessionNetworkResource, 'id' | 'createdAt'>) {
   const record: SessionNetworkResource = {
     ...resource,
-    id: `network-resource-${Date.now()}-${crypto.randomUUID()}`,
+    id: `network-resource-${Date.now()}-${uuidv4()}`,
     createdAt: Date.now(),
   };
   const db = await openDb();

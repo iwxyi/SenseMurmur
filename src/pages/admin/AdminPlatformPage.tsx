@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import RefreshIcon from '@mui/icons-material/Refresh';
-import SaveIcon from '@mui/icons-material/Save';
+import CloseIcon from '@mui/icons-material/Close';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
-import { Alert, Autocomplete, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, MenuItem, Stack, Tab, Table, TableBody, TableCell, TableHead, TableRow, Tabs, TextField, Switch, Tooltip, Typography } from '@mui/material';
+import { Alert, Autocomplete, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, MenuItem, Stack, Tab, Table, TableBody, TableCell, TableHead, TableRow, Tabs, TextField, Switch, Tooltip, Typography } from '@mui/material';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import AdminRequestState, { getAdminErrorMessage } from '../../components/admin/AdminRequestState';
 import { AdminMetricGrid, AdminSection, AdminTableFrame, type AdminMetricItem } from '../../components/admin/AdminSurface';
@@ -32,8 +32,8 @@ const CATEGORY_TABS = [
   { value: 'email', label: '邮箱' },
   { value: 'search', label: '搜索' },
   { value: 'other', label: '其余接口' },
-  { value: 'tts', label: '文字转语音 TTS' },
-  { value: 'stt', label: '语音转文字 STT' },
+  { value: 'tts', label: '语音合成' },
+  { value: 'stt', label: '语音识别' },
 ] as const;
 
 type PlatformTab = typeof CATEGORY_TABS[number]['value'];
@@ -88,7 +88,7 @@ const DEFAULT_ALIPAY_RETURN_URL = '${domain}/membership';
 
 const SPEECH_PRICING_FIELDS: FieldDef[] = [
   { key: 'pricePerUnit', label: '上游价格（元 / 计费单位）', type: 'number' },
-  { key: 'billingMultiplier', label: '点数扣费倍率', type: 'number' },
+  { key: 'billingMultiplier', label: '计费倍率', type: 'number' },
   { key: 'pointValueCny', label: '每点价值（元）', type: 'number' },
   { key: 'minimumCharge', label: '单次最低扣点（P）', type: 'number' },
 ];
@@ -100,11 +100,12 @@ const SPEECH_CLIENT_MODEL_FIELDS: FieldDef[] = [
 
 const FIELD_DEFS: Record<string, FieldDef[]> = {
   'tts:minimax': [
-    { key: 'apiBaseUrl', label: 'API Base URL' }, { key: 'endpoint', label: 'TTS Endpoint' }, { key: 'groupId', label: 'Group ID', required: true },
-    { key: 'model', label: '模型 ID', required: true }, { key: 'defaultVoice', label: '默认音色 Voice ID' }, { key: 'language', label: '语言' }, { key: 'outputFormat', label: '输出格式' }, { key: 'sampleRate', label: '采样率', type: 'number' }, { key: 'apiKey', label: 'API Key', secret: true, required: true },
+    { key: 'apiBaseUrl', label: '语音专用 API 地址（使用专用密钥时生效）', defaultTemplate: 'https://api.minimaxi.com/v1' }, { key: 'endpoint', label: '自定义合成地址（可选）', placeholder: '留空时自动使用 API 地址下的 /t2a_v2' }, { key: 'groupId', label: 'Group ID（可选）' },
+    { key: 'model', label: '模型 ID', required: true }, { key: 'defaultVoice', label: '默认音色 Voice ID' }, { key: 'outputFormat', label: '输出格式' }, { key: 'sampleRate', label: '采样率', type: 'number' }, { key: 'apiKey', label: '语音专用 API Key（可选）', secret: true },
   ],
   'tts:volcengine': [
-    { key: 'endpoint', label: 'V3 WebSocket Endpoint' }, { key: 'resourceId', label: 'Resource ID' }, { key: 'defaultVoice', label: '默认音色' }, { key: 'language', label: '语言' }, { key: 'outputFormat', label: '输出格式' }, { key: 'listSpeakersEndpoint', label: '音色目录 OpenAPI Endpoint' }, { key: 'openApiRegion', label: 'OpenAPI Region' }, { key: 'apiKey', label: 'TTS API Key', secret: true, required: true }, { key: 'accessKeyId', label: 'IAM Access Key ID（同步音色）', secret: true }, { key: 'secretAccessKey', label: 'IAM Secret Access Key（同步音色）', secret: true },
+    { key: 'defaultVoice', label: '默认发音人' },
+    { key: 'listSpeakersEndpoint', label: '音色目录 OpenAPI Endpoint' }, { key: 'openApiRegion', label: 'OpenAPI Region' }, { key: 'apiKey', label: '语音专用 API Key（可选）', secret: true }, { key: 'accessKeyId', label: 'IAM Access Key ID（同步音色）', secret: true }, { key: 'secretAccessKey', label: 'IAM Secret Access Key（同步音色）', secret: true },
   ],
   'tts:openai': [
     { key: 'apiBaseUrl', label: 'API Base URL' }, { key: 'model', label: '模型 ID', required: true }, { key: 'defaultVoice', label: '默认音色' }, { key: 'outputFormat', label: '输出格式' }, { key: 'apiKey', label: 'API Key', secret: true, required: true },
@@ -415,6 +416,10 @@ function toEditorState(item: Record<string, unknown>) {
   for (const field of fields) {
     const config = item.config && typeof item.config === 'object' && !Array.isArray(item.config) ? item.config as Record<string, unknown> : {};
     const nestedPricing = config.pricing && typeof config.pricing === 'object' && !Array.isArray(config.pricing) ? config.pricing as Record<string, unknown> : {};
+    if (field.key === 'billingMultiplier' && ['volcengine', 'minimax'].includes(String(item.providerCode))) {
+      state[field.key] = config.billingMultiplier || '';
+      continue;
+    }
     const value = SPEECH_PRICING_FIELDS.some((pricingField) => pricingField.key === field.key)
       ? (config[field.key] ?? nestedPricing[field.key])
       : valueFrom(item, field);
@@ -460,15 +465,18 @@ export default function AdminPlatformPage() {
   const admin = useAdminAuthStore((s) => s.admin);
   const canReadAi = adminHasPermission(admin, ADMIN_PERMISSION_CODES.aiRead);
   const canReadPlatform = adminHasPermission(admin, ADMIN_PERMISSION_CODES.platformRead);
+  const [speechKind, setSpeechKind] = useState<'tts' | 'stt' | null>(null);
   const [category, setCategory] = useState<PlatformTab>(() => {
     const tab = searchParams.get('tab');
+    if (tab === 'tts' || tab === 'stt') return 'ai';
     if (isPlatformTab(tab)) return tab;
     return readPersistentUiValue<PlatformTab>(PLATFORM_TAB_STORAGE_KEY, 'ai', isPlatformTab);
   });
   const [items, setItems] = useState<Array<Record<string, unknown>>>([]);
   const [requestOrigin, setRequestOrigin] = useState('');
   const [selectedKey, setSelectedKey] = useState('');
-  const [editorOpen, setEditorOpen] = useState(false);
+  const [provider, setProvider] = useState<string | null>(category === 'ai' ? null : searchParams.get('provider'));
+  const editorCategory = speechKind || category;
   const [editor, setEditor] = useState<Record<string, unknown>>({});
   const [testDraft, setTestDraft] = useState<Record<string, string>>({ phone: '', code: '123456', to: '' });
   const [testResult, setTestResult] = useState<{ severity: 'success' | 'error'; message: string } | null>(null);
@@ -490,7 +498,7 @@ export default function AdminPlatformPage() {
   const secretCopyFallbackRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const visibleTabs = useMemo(
-    () => CATEGORY_TABS.filter((item) => (item.value === 'ai' ? canReadAi : canReadPlatform)),
+    () => CATEGORY_TABS.filter((item) => !['tts', 'stt'].includes(item.value) && (item.value === 'ai' ? canReadAi || canReadPlatform : canReadPlatform)),
     [canReadAi, canReadPlatform],
   );
 
@@ -632,41 +640,79 @@ export default function AdminPlatformPage() {
     setSearchParams(nextSearchParams, { replace: true });
   }, [category, searchParams, setSearchParams, visibleTabs]);
 
+  const catalogRequest = useRef(0);
   const loadTtsVoices = async (providerCode: string) => {
+    const request = ++catalogRequest.current;
     setTtsVoicesLoading(true);
     setTtsVoicesError(null);
     try {
       const result = await adminApi.getPlatformTtsVoices(providerCode);
-      setTtsVoices(result.voices || []);
+      if (request === catalogRequest.current) setTtsVoices(result.voices || []);
     } catch (voiceError) {
+      if (request !== catalogRequest.current) return;
       setTtsVoices([]);
       setTtsVoicesError(getAdminErrorMessage(voiceError));
     } finally {
-      setTtsVoicesLoading(false);
+      if (request === catalogRequest.current) setTtsVoicesLoading(false);
     }
   };
 
   const openEditor = (item: Record<string, unknown>) => {
+    setProvider(String(item.providerCode));
+  };
+
+  const speechDrafts = useRef(new Map<string, { editor: Record<string, unknown>; status: string; isDefault: boolean }>());
+  const closeEditor = () => {
+    speechDrafts.current.clear();
+    setSpeechKind(null);
+    setProvider(null);
+    if (searchParams.has('provider')) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('provider');
+      setSearchParams(next, { replace: true });
+    }
+  };
+
+  useEffect(() => {
+    const item = provider && canReadPlatform && editorCategory !== 'ai'
+      ? items.find(row => row.providerCode === provider && row.category === editorCategory) : undefined;
+    if (!item) {
+      if (selectedKey) {
+        setSelectedKey('');
+        setEditor({});
+        setSecretCopyFallback(null);
+        catalogRequest.current += 1;
+      }
+      return;
+    }
+    if (integrationKey(item) === selectedKey) return;
+    setError(null);
     const capabilities = integrationCapabilities(item);
     setSelectedKey(integrationKey(item));
-    setStatus(capabilities.runtimeSupported ? String(item.status || 'inactive') : 'inactive');
-    setIsDefault(capabilities.runtimeSupported ? Boolean(item.isDefault) : false);
-    setEditor(toEditorState(item));
+    setTestDraft(item.category === 'sms' ? { phone: '', code: '123456' } : {});
+    const draft = speechDrafts.current.get(integrationKey(item));
+    setStatus(capabilities.runtimeSupported ? draft?.status ?? String(item.status || 'inactive') : 'inactive');
+    setIsDefault(capabilities.runtimeSupported ? draft?.isDefault ?? Boolean(item.isDefault) : false);
+    setEditor(draft?.editor ?? toEditorState(item));
     setTestResult(null);
     setBalanceResult(null);
     setCopiedSecretField(null);
-    setEditorOpen(true);
     setTtsVoices([]);
     setTtsVoicesError(null);
     if (String(item.category || '') === 'tts') void loadTtsVoices(String(item.providerCode || ''));
-  };
+  }, [provider, editorCategory, canReadPlatform, selectedKey, items]);
 
   const buildEditorPayload = () => {
     const config: Record<string, unknown> = {};
     const secrets: Record<string, unknown> = {};
+    const clearSecrets: string[] = [];
     for (const field of fields) {
       const value = normalizeFieldValue(field, editor[field.key]);
-      if (field.secret) secrets[field.key] = value;
+      if (field.secret) {
+        const previous = selected && valueFrom(selected, field);
+        if (previous && value === '') clearSecrets.push(field.key);
+        if (value !== previous) secrets[field.key] = value;
+      }
       else config[field.key] = value;
     }
     return {
@@ -674,6 +720,7 @@ export default function AdminPlatformPage() {
       isDefault,
       config,
       secrets,
+      clearSecrets,
     };
   };
 
@@ -686,7 +733,7 @@ export default function AdminPlatformPage() {
         ...buildEditorPayload(),
       });
       await load();
-      setEditorOpen(false);
+      closeEditor();
     } catch (saveError) {
       setError(getAdminErrorMessage(saveError));
     } finally {
@@ -695,13 +742,16 @@ export default function AdminPlatformPage() {
   };
 
   const runTest = async () => {
-    if (!selected) return;
+    if (!selected || !selectedCapabilities.testSupported || selected.category !== editorCategory ||
+        selected.providerCode !== provider || saving || testing) return;
+    let saved = false;
     setTesting(true);
     setTestResult(null);
     try {
       await adminApi.updatePlatformIntegration(String(selected.category || ''), String(selected.providerCode || ''), {
         ...buildEditorPayload(),
       });
+      saved = true;
       const result = await adminApi.testPlatformIntegration(
         String(selected.category || ''),
         String(selected.providerCode || ''),
@@ -715,7 +765,7 @@ export default function AdminPlatformPage() {
     } catch (testError) {
       setTestResult({
         severity: 'error',
-        message: getAdminErrorMessage(testError),
+        message: (saved ? '配置已保存，测试失败。' : '保存失败。') + getAdminErrorMessage(testError),
       });
     } finally {
       setTesting(false);
@@ -746,17 +796,292 @@ export default function AdminPlatformPage() {
     }
   };
 
+  const editorActions = (
+    <>
+      <Button size="small" variant="contained" disabled={saving || testing || !selected || selected.category !== editorCategory}
+        onClick={() => void save()}>{saving ? '保存中' : '保存'}</Button>
+    </>
+  );
+
+  const editorContent = (
+    <>
+        <DialogContent dividers>
+          <AdminRequestState loading={loading} error={error} onRetry={() => void load()} />
+          {selected && selected.providerCode === provider && selected.category === editorCategory ? (
+            <Stack spacing={1.25} sx={{ pt: 1 }}>
+              {selectedCapabilities.configurationOnly ? (
+                <Alert severity="warning">
+                  {selectedCapabilities.note || '该服务商当前仅保存配置，后端尚未接入真实调用链，不能启用、设为默认或测试。'}
+                </Alert>
+              ) : selected.category !== 'tts' && selected.category !== 'stt' && (
+                <Alert severity="success">
+                  {selectedCapabilities.note || '该服务商已接入真实调用链。'}
+                </Alert>
+              )}
+              <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 1.5, alignItems: 'center' }}>
+                <TextField size="small" select label="状态" value={status} onChange={(event) => setStatus(event.target.value)} sx={{ width: 112 }}>
+                  <MenuItem value="active" disabled={!selectedCapabilities.runtimeSupported}>启用</MenuItem>
+                  <MenuItem value="inactive">停用</MenuItem>
+                </TextField>
+                <FormControlLabel
+                  control={<Switch size="small" checked={isDefault} disabled={!selectedCapabilities.runtimeSupported} onChange={(event) => setIsDefault(event.target.checked)} />}
+                  label="设为默认"
+                  sx={{ m: 0 }}
+                />
+              </Stack>
+              {selected.category === 'tts' && (selected.providerCode === 'volcengine' || selected.providerCode === 'minimax') && (
+                <Alert severity="info">
+                  {selected.providerCode === 'volcengine'
+                    ? '语音专用密钥留空时使用火山引擎 AI 平台密钥。若方舟密钥无语音权限，请填写豆包语音密钥。同步音色仍需 IAM 凭证。'
+                    : '语音专用密钥留空时，使用 MiniMax AI 平台的 API Key 和地址。'}
+                </Alert>
+              )}
+              <Box sx={{ display: 'grid', gap: 1.5, alignItems: 'start',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 152px), 1fr))',
+                '& > *': { minWidth: 0 }, '& > .MuiAlert-root': { gridColumn: '1 / -1' } }}>
+              {fields.filter((field) => !isAlapi || (field.key !== 'doutuEnabled' && field.key !== 'doutuPointCost')).length ? fields.filter((field) => !isAlapi || (field.key !== 'doutuEnabled' && field.key !== 'doutuPointCost')).map((field) => (
+                <Fragment key={field.key}>
+                  {field.key === 'pricePerUnit' && (
+                    <>
+              {selected.category === 'tts' || selected.category === 'stt' ? (() => {
+                const unit = selected.category === 'tts' ? '字符' : '秒音频';
+                const price = Number(editor.pricePerUnit || 0);
+                const multiplier = Number(editor.billingMultiplier || 0);
+                const pointValue = Number(editor.pointValueCny || 0);
+                const estimatedPoints = price > 0 && multiplier > 0 && pointValue > 0 ? price * multiplier / pointValue : 0;
+                return (
+                  <Alert severity="info">
+                    <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>语音计费</Typography>
+                    <Typography variant="body2">按{unit}计费，{multiplier ? `当前估算 ${estimatedPoints.toFixed(4)}P / ${unit}。` : '倍率继承平台。'}单价 × 上游成本倍率 ÷ 每点价值，结算时还会应用折扣和最低扣点。</Typography>
+                  </Alert>
+                );
+              })() : null}
+                    </>
+                  )}
+                  <Box sx={{ gridColumn: field.type === 'number' || field.type === 'boolean' ||
+                    ['language', 'outputFormat', 'region', 'emotionMode'].includes(field.key) ? 'auto' : '1 / -1' }}>
+                  {field.key === 'defaultVoice' && String(selected.category || '') === 'tts' ? (
+                  <Stack key={field.key} direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'flex-start' } }}>
+                    <Autocomplete
+                      freeSolo
+                      fullWidth
+                      loading={ttsVoicesLoading}
+                      options={ttsVoices}
+                      value={ttsVoices.find((voice) => voice.id === String(editor[field.key] || '')) || String(editor[field.key] || '') || null}
+                      getOptionLabel={(option) => typeof option === 'string' ? option : `${option.name}（${option.id}）`}
+                      isOptionEqualToValue={(option, value) => typeof value !== 'string' && option.id === value.id}
+                      onChange={(_event, value) => setEditor((prev) => ({ ...prev, [field.key]: typeof value === 'string' ? value : value?.id || '' }))}
+                      onInputChange={(_event, value, reason) => {
+                        if (reason === 'input') setEditor((prev) => ({ ...prev, [field.key]: value }));
+                      }}
+                      renderInput={(params) => (
+                        <TextField
+                          {...params}
+                          label="默认发音人"
+                          required={field.required}
+                          placeholder="搜索或输入发音人 ID"
+                          helperText={ttsVoicesError || (ttsVoicesLoading ? '正在读取当前平台的音色目录…' : '可搜索音色名称，或直接输入发音人 ID')}
+                          error={Boolean(ttsVoicesError)}
+                        />
+                      )}
+                    />
+                    <Button variant="outlined" startIcon={<RefreshIcon />} disabled={ttsVoicesLoading || !selected} onClick={() => void loadTtsVoices(String(selected.providerCode || ''))} sx={{ minWidth: 112, height: 56 }}>
+                      {ttsVoicesLoading ? '读取中' : '刷新音色'}
+                    </Button>
+                  </Stack>
+                ) : field.type === 'boolean' ? (
+                  <FormControlLabel
+                    key={field.key}
+                    control={<Switch checked={Boolean(editor[field.key])} onChange={(event) => setEditor((prev) => ({ ...prev, [field.key]: event.target.checked }))} />}
+                    label={field.label}
+                  />
+                ) : (() => {
+                  const fieldValue = editor[field.key];
+                  const effectiveValue = effectiveFieldValue(field, fieldValue);
+                  const isUsingDefaultTemplate = !String(fieldValue ?? '').trim() && Boolean(field.defaultTemplate);
+                  const usesDomainTemplate = fieldUsesDomainTemplate(effectiveValue);
+                  const resolvedUrl = usesDomainTemplate && requestOrigin ? resolveDomainTemplate(effectiveValue, requestOrigin) : '';
+                  const textField = (
+                    <TextField
+                      key={field.key}
+                      label={field.label}
+                      required={field.required}
+                      value={String(fieldValue ?? '')}
+                      onChange={(event) => setEditor((prev) => ({ ...prev, [field.key]: event.target.value }))}
+                      size="small"
+                      placeholder={field.key === 'billingMultiplier' && ['volcengine', 'minimax'].includes(String(selected.providerCode)) ? '继承平台' : field.placeholder}
+                      type={field.type === 'number' ? 'number' : field.secret && !field.multiline ? 'password' : 'text'}
+                      multiline={field.multiline}
+                      minRows={field.multiline ? 4 : undefined}
+                      slotProps={field.secret ? {
+                        input: {
+                          endAdornment: (
+                            <Tooltip title={copiedSecretField === field.key ? '已复制' : '复制'}>
+                              <span>
+                                <IconButton
+                                  size="small"
+                                  aria-label={`复制${field.label}`}
+                                  disabled={!String(fieldValue ?? '')}
+                                  onClick={() => void copySecretField(field.key, field.label, fieldValue)}
+                                  edge="end"
+                                >
+                                  <ContentCopyIcon fontSize="small" />
+                                </IconButton>
+                              </span>
+                            </Tooltip>
+                          ),
+                        },
+                      } : undefined}
+                      sx={field.secret && field.multiline ? {
+                        '& textarea': { WebkitTextSecurity: 'disc' },
+                      } : undefined}
+                      helperText={isUsingDefaultTemplate ? '留空时后端会使用默认地址，悬浮查看实际 URL' : usesDomainTemplate ? '悬浮查看后端实际解析后的 URL' : undefined}
+                      fullWidth
+                    />
+                  );
+                  return (
+                    <Tooltip
+                      key={field.key}
+                      title={usesDomainTemplate ? (
+                        <Stack spacing={0.5}>
+                          <Typography variant="caption" sx={{ fontWeight: 800 }}>模板变量解析</Typography>
+                          {isUsingDefaultTemplate ? <Typography variant="caption">当前为空，将使用默认模板：{field.defaultTemplate}</Typography> : null}
+                          <Typography variant="caption">后端识别域名：{requestOrigin || '未获取到'}</Typography>
+                          <Typography variant="caption" sx={{ wordBreak: 'break-all' }}>实际 URL：{resolvedUrl || '无法解析，请检查反向代理 Host/Proto 头'}</Typography>
+                        </Stack>
+                      ) : ''}
+                      placement="top"
+                      arrow
+                      disableHoverListener={!usesDomainTemplate}
+                    >
+                      <span>{textField}</span>
+                    </Tooltip>
+                  );
+                })()}
+                  </Box>
+                </Fragment>
+              )) : <Alert severity="info">该服务商暂无额外配置项。</Alert>}
+              </Box>
+              {isAlapi ? (
+                <Stack spacing={0.75}>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>功能配置</Typography>
+                  <AdminTableFrame minWidth={560}>
+                    <Table size="small">
+                      <TableHead>
+                        <TableRow>
+                          <TableCell>功能</TableCell>
+                          <TableCell>开关</TableCell>
+                          <TableCell>单次扣点</TableCell>
+                          <TableCell align="right">调用总次数</TableCell>
+                        </TableRow>
+                      </TableHead>
+                      <TableBody>
+                        <TableRow>
+                          <TableCell>表情包搜索</TableCell>
+                          <TableCell>
+                            <Switch
+                              size="small"
+                              checked={Boolean(editor.doutuEnabled)}
+                              onChange={(event) => setEditor((prev) => ({ ...prev, doutuEnabled: event.target.checked }))}
+                            />
+                          </TableCell>
+                          <TableCell sx={{ minWidth: 148 }}>
+                            <TextField
+                              size="small"
+                              type="number"
+                              value={String(editor.doutuPointCost ?? '')}
+                              onChange={(event) => setEditor((prev) => ({ ...prev, doutuPointCost: event.target.value }))}
+                            />
+                          </TableCell>
+                          <TableCell align="right">{Number.isFinite(alapiDoutuCallCount) ? alapiDoutuCallCount.toLocaleString('zh-CN') : 0}</TableCell>
+                        </TableRow>
+                      </TableBody>
+                    </Table>
+                  </AdminTableFrame>
+                  <Typography variant="caption" color="text.secondary">仅成功返回可用图片的搜索会计入次数；保存后立即生效。</Typography>
+                </Stack>
+              ) : null}
+              <Stack spacing={1}>
+                {selectedCapabilities.testSupported && (
+                  <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', gap: 1, flexWrap: 'wrap' }}>
+                    <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                      {selected.category === 'tts' ? '语音合成测试' : selected.category === 'stt' ? '语音识别测试' : '连接测试'}
+                    </Typography>
+                    <Button size="small" variant="outlined" onClick={() => void runTest()} disabled={saving || testing}>
+                      {testing ? '测试中' : '保存并测试'}
+                    </Button>
+                  </Stack>
+                )}
+                {selected.category === 'tts' && selectedCapabilities.testSupported && (
+                  <TextField size="small" label="测试文本" placeholder="这是一条语音平台测试消息。"
+                    value={testDraft.text || ''} disabled={testing}
+                    onChange={event => { setTestDraft({ text: event.target.value }); setTestResult(null); }} />
+                )}
+                {selected.category === 'payment' ? (
+                  <Alert severity="info">支付测试会生成一组支付宝 Page Pay 请求参数；真实入账仍以订单支付和异步回调为准。</Alert>
+                ) : null}
+                {selected.category === 'sms' ? (
+                  <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.25}>
+                    <TextField
+                      label="测试手机号"
+                      required
+                      value={testDraft.phone || ''}
+                      onChange={(event) => setTestDraft((prev) => ({ ...prev, phone: event.target.value }))}
+                      fullWidth
+                    />
+                    <TextField
+                      label="验证码"
+                      value={testDraft.code || ''}
+                      onChange={(event) => setTestDraft((prev) => ({ ...prev, code: event.target.value }))}
+                      sx={{ minWidth: 140 }}
+                    />
+                  </Stack>
+                ) : null}
+                {selected.category === 'captcha' ? (
+                  <Alert severity="info">验证码服务会在用户发送短信验证码前由真实浏览器触发，请在登录页或换绑手机号流程中验证实际效果。</Alert>
+                ) : null}
+                {selected.category === 'email' ? (
+                  <TextField
+                    label="测试收件邮箱"
+                    required
+                    value={testDraft.to || ''}
+                    onChange={(event) => setTestDraft((prev) => ({ ...prev, to: event.target.value }))}
+                    fullWidth
+                  />
+                ) : null}
+                {selected.category === 'search' ? (
+                  <Stack spacing={1}>
+                    <Alert severity="info">聊天按需搜索会在用户会员权益允许时触发；每次成功搜索按“单次搜索扣点”写入 AI 点数流水。</Alert>
+                    <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { xs: 'stretch', sm: 'center' } }}>
+                      <Button variant="outlined" startIcon={<RefreshIcon />} disabled={saving || balanceLoading || !selected} onClick={() => void queryBalance()}>
+                        {balanceLoading ? '查询中' : '查询博查余额'}
+                      </Button>
+                      {balanceResult ? <Alert severity={balanceResult.severity} sx={{ flex: 1 }}>{balanceResult.message}</Alert> : null}
+                    </Stack>
+                  </Stack>
+                ) : null}
+                {selectedCapabilities.configurationOnly ? (
+                  <Alert severity="warning">{selectedCapabilities.note || '该服务商当前仅保存配置，暂不支持连接测试。'}</Alert>
+                ) : null}
+                {testResult ? <Alert severity={testResult.severity}>{testResult.message}</Alert> : null}
+              </Stack>
+            </Stack>
+          ) : !loading && !error && !speechKind ? <Alert severity="info">暂无可用的服务商配置。</Alert> : null}
+        </DialogContent>
+
+    </>
+  );
+
   return (
-    <Stack spacing={2}>
+    <Stack spacing={1}>
       <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', gap: 1, flexWrap: 'wrap' }}>
         <Tabs
           value={category}
           onChange={(_event, value) => {
             setCategory(value);
             writePersistentUiValue(PLATFORM_TAB_STORAGE_KEY, value);
-            setEditorOpen(false);
-            setSelectedKey('');
             const nextSearchParams = new URLSearchParams(searchParams);
+            nextSearchParams.delete('provider');
             nextSearchParams.set('tab', value);
             setSearchParams(nextSearchParams, { replace: true });
           }}
@@ -772,9 +1097,21 @@ export default function AdminPlatformPage() {
         ) : null}
       </Stack>
       {category === 'ai' ? (
-        canReadAi ? <AdminAIPage /> : <Alert severity="warning">当前管理员没有访问 AI 供应商配置的权限。</Alert>
+        <Stack spacing={1}>
+          {canReadPlatform && !speechKind && <AdminRequestState loading={loading} error={error} onRetry={() => void load()} />}
+          <AdminAIPage canReadAi={canReadAi} speechItems={canReadPlatform ? items : []}
+            speechKind={speechKind} speechProvider={provider} speechBusy={saving || testing}
+            onSpeech={(kind, code) => {
+              if (speechKind && selectedKey && code) speechDrafts.current.set(selectedKey, { editor, status, isDefault });
+              if (!code) { closeEditor(); return; }
+              setError(null);
+              setSpeechKind(kind);
+              setProvider(kind ? code : null);
+            }}
+            speechEditor={editorContent} speechActions={editorActions} />
+        </Stack>
       ) : (
-        <Stack spacing={2}>
+        <Stack spacing={1}>
           <AdminRequestState loading={loading} error={error} onRetry={() => void load()} />
           <AdminSection title={`${categoryLabel}概览`}>
             <AdminMetricGrid items={integrationMetrics} compact minWidth={132} />
@@ -795,7 +1132,6 @@ export default function AdminPlatformPage() {
                     <TableRow
                       key={integrationKey(item)}
                       hover
-                      selected={editorOpen && integrationKey(item) === selectedKey}
                       onClick={() => openEditor(item)}
                       sx={{ cursor: 'pointer' }}
                     >
@@ -859,240 +1195,13 @@ export default function AdminPlatformPage() {
         </Stack>
       )}
 
-      <Dialog open={editorOpen} onClose={() => setEditorOpen(false)} maxWidth="sm" fullWidth>
-        <DialogTitle>{selected ? `配置：${String(selected.displayName || '')}` : '配置'}</DialogTitle>
-        <DialogContent>
-          {selected ? (
-            <Stack spacing={1.25} sx={{ pt: 1 }}>
-              {selectedCapabilities.configurationOnly ? (
-                <Alert severity="warning">
-                  {selectedCapabilities.note || '该服务商当前仅保存配置，后端尚未接入真实调用链，不能启用、设为默认或测试。'}
-                </Alert>
-              ) : (
-                <Alert severity="success">
-                  {selectedCapabilities.note || '该服务商已接入真实调用链。'}
-                </Alert>
-              )}
-              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.25}>
-                <TextField select label="状态" value={status} onChange={(event) => setStatus(event.target.value)} fullWidth>
-                  <MenuItem value="active" disabled={!selectedCapabilities.runtimeSupported}>启用</MenuItem>
-                  <MenuItem value="inactive">停用</MenuItem>
-                </TextField>
-                <FormControlLabel
-                  control={<Switch checked={isDefault} disabled={!selectedCapabilities.runtimeSupported} onChange={(event) => setIsDefault(event.target.checked)} />}
-                  label="设为默认"
-                  sx={{ minWidth: 120 }}
-                />
-              </Stack>
-              {selected.category === 'tts' || selected.category === 'stt' ? (() => {
-                const unit = selected.category === 'tts' ? '字符' : '秒音频';
-                const price = Number(editor.pricePerUnit || 0);
-                const multiplier = Number(editor.billingMultiplier || 0);
-                const pointValue = Number(editor.pointValueCny || 0);
-                const estimatedPoints = price > 0 && multiplier > 0 && pointValue > 0 ? price * multiplier / pointValue : 0;
-                return (
-                  <Alert severity="info">
-                    <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>语音计费</Typography>
-                    <Typography variant="body2">按{unit}计费；当前估算 {estimatedPoints.toFixed(4)}P / {unit}。实际扣点 = 上游价格 × 倍率 ÷ 每点价值，并受最低扣点约束。</Typography>
-                  </Alert>
-                );
-              })() : null}
-              {fields.filter((field) => !isAlapi || (field.key !== 'doutuEnabled' && field.key !== 'doutuPointCost')).length ? fields.filter((field) => !isAlapi || (field.key !== 'doutuEnabled' && field.key !== 'doutuPointCost')).map((field) => (
-                field.key === 'defaultVoice' && String(selected.category || '') === 'tts' ? (
-                  <Stack key={field.key} direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'flex-start' } }}>
-                    <Autocomplete
-                      freeSolo
-                      fullWidth
-                      loading={ttsVoicesLoading}
-                      options={ttsVoices}
-                      value={ttsVoices.find((voice) => voice.id === String(editor[field.key] || '')) || String(editor[field.key] || '') || null}
-                      getOptionLabel={(option) => typeof option === 'string' ? option : `${option.name}（${option.id}）`}
-                      isOptionEqualToValue={(option, value) => typeof value !== 'string' && option.id === value.id}
-                      onChange={(_event, value) => setEditor((prev) => ({ ...prev, [field.key]: typeof value === 'string' ? value : value?.id || '' }))}
-                      onInputChange={(_event, value, reason) => {
-                        if (reason === 'input') setEditor((prev) => ({ ...prev, [field.key]: value }));
-                      }}
-                      renderInput={(params) => (
-                        <TextField
-                          {...params}
-                          label="默认发音人"
-                          required={field.required}
-                          placeholder="选择平台音色或直接填写 Voice ID"
-                          helperText={ttsVoicesError || (ttsVoicesLoading ? '正在读取当前平台的音色目录…' : '列表来自当前 TTS Provider；也可以直接填写自定义 Voice ID')}
-                          error={Boolean(ttsVoicesError)}
-                        />
-                      )}
-                    />
-                    <Button variant="outlined" startIcon={<RefreshIcon />} disabled={ttsVoicesLoading || !selected} onClick={() => void loadTtsVoices(String(selected.providerCode || ''))} sx={{ minWidth: 112, height: 56 }}>
-                      {ttsVoicesLoading ? '读取中' : '刷新音色'}
-                    </Button>
-                  </Stack>
-                ) : field.type === 'boolean' ? (
-                  <FormControlLabel
-                    key={field.key}
-                    control={<Switch checked={Boolean(editor[field.key])} onChange={(event) => setEditor((prev) => ({ ...prev, [field.key]: event.target.checked }))} />}
-                    label={field.label}
-                  />
-                ) : (() => {
-                  const fieldValue = editor[field.key];
-                  const effectiveValue = effectiveFieldValue(field, fieldValue);
-                  const isUsingDefaultTemplate = !String(fieldValue ?? '').trim() && Boolean(field.defaultTemplate);
-                  const usesDomainTemplate = fieldUsesDomainTemplate(effectiveValue);
-                  const resolvedUrl = usesDomainTemplate && requestOrigin ? resolveDomainTemplate(effectiveValue, requestOrigin) : '';
-                  const textField = (
-                    <TextField
-                      key={field.key}
-                      label={field.label}
-                      required={field.required}
-                      placeholder={field.placeholder}
-                      value={String(fieldValue ?? '')}
-                      onChange={(event) => setEditor((prev) => ({ ...prev, [field.key]: event.target.value }))}
-                      type={field.type === 'number' ? 'number' : field.secret && !field.multiline ? 'password' : 'text'}
-                      multiline={field.multiline}
-                      minRows={field.multiline ? 4 : undefined}
-                      slotProps={field.secret ? {
-                        input: {
-                          endAdornment: (
-                            <Tooltip title={copiedSecretField === field.key ? '已复制' : '复制'}>
-                              <span>
-                                <IconButton
-                                  size="small"
-                                  aria-label={`复制${field.label}`}
-                                  disabled={!String(fieldValue ?? '')}
-                                  onClick={() => void copySecretField(field.key, field.label, fieldValue)}
-                                  edge="end"
-                                >
-                                  <ContentCopyIcon fontSize="small" />
-                                </IconButton>
-                              </span>
-                            </Tooltip>
-                          ),
-                        },
-                      } : undefined}
-                      sx={field.secret && field.multiline ? {
-                        '& textarea': { WebkitTextSecurity: 'disc' },
-                      } : undefined}
-                      helperText={isUsingDefaultTemplate ? '留空时后端会使用默认地址，悬浮查看实际 URL' : usesDomainTemplate ? '悬浮查看后端实际解析后的 URL' : undefined}
-                      fullWidth
-                    />
-                  );
-                  return (
-                    <Tooltip
-                      key={field.key}
-                      title={usesDomainTemplate ? (
-                        <Stack spacing={0.5}>
-                          <Typography variant="caption" sx={{ fontWeight: 800 }}>模板变量解析</Typography>
-                          {isUsingDefaultTemplate ? <Typography variant="caption">当前为空，将使用默认模板：{field.defaultTemplate}</Typography> : null}
-                          <Typography variant="caption">后端识别域名：{requestOrigin || '未获取到'}</Typography>
-                          <Typography variant="caption" sx={{ wordBreak: 'break-all' }}>实际 URL：{resolvedUrl || '无法解析，请检查反向代理 Host/Proto 头'}</Typography>
-                        </Stack>
-                      ) : ''}
-                      placement="top"
-                      arrow
-                      disableHoverListener={!usesDomainTemplate}
-                    >
-                      <span>{textField}</span>
-                    </Tooltip>
-                  );
-                })()
-              )) : <Alert severity="info">该服务商暂无额外配置项。</Alert>}
-              {isAlapi ? (
-                <Stack spacing={0.75}>
-                  <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>功能配置</Typography>
-                  <AdminTableFrame minWidth={560}>
-                    <Table size="small">
-                      <TableHead>
-                        <TableRow>
-                          <TableCell>功能</TableCell>
-                          <TableCell>开关</TableCell>
-                          <TableCell>单次扣点</TableCell>
-                          <TableCell align="right">调用总次数</TableCell>
-                        </TableRow>
-                      </TableHead>
-                      <TableBody>
-                        <TableRow>
-                          <TableCell>表情包搜索</TableCell>
-                          <TableCell>
-                            <Switch
-                              size="small"
-                              checked={Boolean(editor.doutuEnabled)}
-                              onChange={(event) => setEditor((prev) => ({ ...prev, doutuEnabled: event.target.checked }))}
-                            />
-                          </TableCell>
-                          <TableCell sx={{ minWidth: 148 }}>
-                            <TextField
-                              size="small"
-                              type="number"
-                              value={String(editor.doutuPointCost ?? '')}
-                              onChange={(event) => setEditor((prev) => ({ ...prev, doutuPointCost: event.target.value }))}
-                            />
-                          </TableCell>
-                          <TableCell align="right">{Number.isFinite(alapiDoutuCallCount) ? alapiDoutuCallCount.toLocaleString('zh-CN') : 0}</TableCell>
-                        </TableRow>
-                      </TableBody>
-                    </Table>
-                  </AdminTableFrame>
-                  <Typography variant="caption" color="text.secondary">仅成功返回可用图片的搜索会计入次数；保存后立即生效。</Typography>
-                </Stack>
-              ) : null}
-              <Stack spacing={1}>
-                <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>连接测试</Typography>
-                {selected.category === 'payment' ? (
-                  <Alert severity="info">支付测试会生成一组支付宝 Page Pay 请求参数；真实入账仍以订单支付和异步回调为准。</Alert>
-                ) : null}
-                {selected.category === 'sms' ? (
-                  <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.25}>
-                    <TextField
-                      label="测试手机号"
-                      required
-                      value={testDraft.phone || ''}
-                      onChange={(event) => setTestDraft((prev) => ({ ...prev, phone: event.target.value }))}
-                      fullWidth
-                    />
-                    <TextField
-                      label="验证码"
-                      value={testDraft.code || ''}
-                      onChange={(event) => setTestDraft((prev) => ({ ...prev, code: event.target.value }))}
-                      sx={{ minWidth: 140 }}
-                    />
-                  </Stack>
-                ) : null}
-                {selected.category === 'captcha' ? (
-                  <Alert severity="info">验证码服务会在用户发送短信验证码前由真实浏览器触发，请在登录页或换绑手机号流程中验证实际效果。</Alert>
-                ) : null}
-                {selected.category === 'email' ? (
-                  <TextField
-                    label="测试收件邮箱"
-                    required
-                    value={testDraft.to || ''}
-                    onChange={(event) => setTestDraft((prev) => ({ ...prev, to: event.target.value }))}
-                    fullWidth
-                  />
-                ) : null}
-                {selected.category === 'search' ? (
-                  <Stack spacing={1}>
-                    <Alert severity="info">聊天按需搜索会在用户会员权益允许时触发；每次成功搜索按“单次搜索扣点”写入 AI 点数流水。</Alert>
-                    <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { xs: 'stretch', sm: 'center' } }}>
-                      <Button variant="outlined" startIcon={<RefreshIcon />} disabled={saving || balanceLoading || !selected} onClick={() => void queryBalance()}>
-                        {balanceLoading ? '查询中' : '查询博查余额'}
-                      </Button>
-                      {balanceResult ? <Alert severity={balanceResult.severity} sx={{ flex: 1 }}>{balanceResult.message}</Alert> : null}
-                    </Stack>
-                  </Stack>
-                ) : null}
-                {selectedCapabilities.configurationOnly ? (
-                  <Alert severity="warning">{selectedCapabilities.note || '该服务商当前仅保存配置，暂不支持连接测试。'}</Alert>
-                ) : null}
-                {testResult ? <Alert severity={testResult.severity}>{testResult.message}</Alert> : null}
-              </Stack>
-            </Stack>
-          ) : <Alert severity="info">暂无服务商配置。</Alert>}
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => void runTest()} disabled={saving || testing || !selected || !selectedCapabilities.testSupported}>{testing ? '测试中' : '保存并测试'}</Button>
-          <Button onClick={() => setEditorOpen(false)} disabled={saving}>取消</Button>
-          <Button variant="contained" startIcon={<SaveIcon />} disabled={saving || !selected} onClick={() => void save()}>保存配置</Button>
-        </DialogActions>
+      <Dialog open={Boolean(provider) && !speechKind} maxWidth="sm" fullWidth onClose={() => { if (!saving && !testing) closeEditor(); }}>
+        <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 2, py: 1 }}>
+          <Typography component="span" variant="h6" noWrap sx={{ flex: 1 }}>{String(selected?.displayName || '服务商配置')}</Typography>
+          {editorActions}
+          <IconButton size="small" aria-label="关闭" disabled={saving || testing} onClick={closeEditor}><CloseIcon /></IconButton>
+        </DialogTitle>
+        {editorContent}
       </Dialog>
       <Dialog open={Boolean(secretCopyFallback)} onClose={() => setSecretCopyFallback(null)} maxWidth="sm" fullWidth>
         <DialogTitle>手动复制敏感内容</DialogTitle>

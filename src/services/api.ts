@@ -71,6 +71,7 @@ export interface TopicAdaptationResult {
 }
 
 export interface OfficialAiProviderInfo {
+  mediaOptions?: Record<string, { videoOptions?: unknown; imageOptions?: { size: string; count: number; referenceImage: boolean } }>;
   code: string;
   name: string;
   officialProvider: string;
@@ -1543,9 +1544,13 @@ class ApiClient {
       available: boolean;
       modelId: string;
       modelName: string;
-      providers: Array<{ providerCode: string; displayName: string; official: boolean; available: boolean; modelId: string; modelName: string }>;
+      providers: Array<{ providerCode: string; displayName: string; official: boolean; available: boolean; modelId: string; modelName: string; versions?: Array<{ id: string; name: string }> }>;
       pricing?: { billingUnit: 'character' | 'second'; pricePerUnit: number; currency: 'CNY' | 'point'; billingMultiplier: number; pointValueCny: number; minimumCharge: number } | null;
     }> }>('GET', '/speech/platforms');
+  }
+
+  async previewSpeechVoice(providerCode: string, modelId: string, voice: string, signal: AbortSignal) {
+    return this.request<{ audioDataUrl: string }>('POST', '/speech/voices/preview', { providerCode, modelId, voice }, { signal });
   }
 
   async listSpeechVoices(providerCode?: string, modelId?: string) {

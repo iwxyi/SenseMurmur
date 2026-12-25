@@ -63,6 +63,8 @@ export interface CharacterSpeechProfile {
 }
 
 export interface CharacterVoiceConfig {
+  voiceModelKey?: string;
+  modelVoices?: Record<string, { voiceName: string; role?: string; providerCode?: string; voiceSource?: 'auto' | 'manual' }>;
   enabled: boolean;
   voiceName?: string;
   providerCode?: string;

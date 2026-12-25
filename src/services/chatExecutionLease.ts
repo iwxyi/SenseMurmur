@@ -1,3 +1,4 @@
+import { v4 as createLeaseOwnerId } from 'uuid';
 import { readAuthSnapshot } from './authSnapshot';
 import { isCloudSyncEnabled } from './cloudSyncPreference';
 import { api, ApiError } from './api';
@@ -126,7 +127,7 @@ export async function runWithChatExecutionLease<T>(chatId: string, work: (signal
     finally { externalSignal?.removeEventListener('abort', onAbort); }
   }
 
-  const ownerId = crypto.randomUUID();
+  const ownerId = createLeaseOwnerId();
   let lease: Awaited<ReturnType<typeof api.acquireChatExecutionLease>>;
   try {
     lease = await api.acquireChatExecutionLease(chatId, ownerId);

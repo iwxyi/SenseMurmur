@@ -5,5 +5,5 @@ export function characterVoiceStyle(voice?: CharacterVoiceConfig, override?: str
   if (voice?.useVoiceTraitsAsInstructions) {
     return [override || voice.style, traits].filter(Boolean).join('；') || undefined;
   }
-  return override || [voice?.style, voice?.instructions].filter(Boolean).join('；') || undefined;
+  return override || voice?.style || undefined;
 }

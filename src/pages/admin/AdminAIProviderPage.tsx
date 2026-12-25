@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { useEffect, useState } from 'react';
 import { Alert, Autocomplete, Box, Button, Checkbox, Chip, Dialog, DialogContent, DialogTitle, FormControlLabel, MenuItem, Stack, Switch, Tab, Table, TableBody, TableCell, TableHead, TablePagination, TableRow, Tabs, TextField, Typography } from '@mui/material';
 import { Navigate, useParams } from 'react-router-dom';
@@ -44,7 +45,7 @@ const DEFAULT_NANOBANANA_POINT_VALUE = '0.01';
 const DEFAULT_NANOBANANA_BILLING_MULTIPLIER = '1.5';
 const ACE_MODEL_TABS = [
   { value: 'all', label: '全部' },
-  { value: 'chat', label: '文字' },
+  { value: 'chat', label: '文本' },
   { value: 'image', label: '图片' },
   { value: 'video', label: '视频' },
   { value: 'audio', label: '音频' },
@@ -442,53 +443,21 @@ const compactTextFieldSx = {
   },
 };
 
-const configGridSx = {
-  display: 'grid',
-  gridTemplateColumns: {
-    xs: '1fr',
-    sm: 'repeat(2, minmax(0, 1fr))',
-    md: 'minmax(140px, 180px) minmax(110px, 130px) minmax(100px, 120px) minmax(130px, 150px)',
-  },
-  gap: 1.25,
-  alignItems: 'start',
-};
+function fieldGrid(minWidth: number) {
+  return {
+    display: 'grid',
+    gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, ${minWidth}px), 1fr))`,
+    gap: 1.25,
+    alignItems: 'start',
+    '& > *': { minWidth: 0 },
+  };
+}
 
-const publicConfigGridSx = {
-  display: 'grid',
-  gridTemplateColumns: {
-    xs: '1fr',
-    sm: 'repeat(2, minmax(0, 1fr))',
-    md: 'minmax(120px, 160px) minmax(150px, 190px) minmax(150px, 190px) minmax(260px, 1fr)',
-  },
-  gap: 1.25,
-  alignItems: 'start',
-};
-
-const endpointGridSx = {
-  display: 'grid',
-  gridTemplateColumns: { xs: '1fr', md: 'minmax(320px, 1fr) minmax(320px, 1fr)' },
-  gap: 1.25,
-};
-
-const shortConfigGridSx = {
-  display: 'grid',
-  gridTemplateColumns: {
-    xs: 'repeat(2, minmax(0, 1fr))',
-    sm: 'repeat(auto-fit, minmax(150px, 190px))',
-  },
-  gap: 1.25,
-  alignItems: 'start',
-};
-
-const pricingConfigGridSx = {
-  display: 'grid',
-  gridTemplateColumns: {
-    xs: 'repeat(2, minmax(0, 1fr))',
-    sm: 'repeat(auto-fit, minmax(140px, 180px))',
-  },
-  gap: 1.25,
-  alignItems: 'start',
-};
+const configGridSx = fieldGrid(115);
+const publicConfigGridSx = fieldGrid(210);
+const endpointGridSx = fieldGrid(320);
+const shortConfigGridSx = fieldGrid(150);
+const pricingConfigGridSx = fieldGrid(140);
 
 type PublicModelGroup = {
   modelName: string;
@@ -676,9 +645,19 @@ function getLedgerSourcePresentation(row: Record<string, unknown>) {
   };
 }
 
-export default function AdminAIProviderPage() {
+type SpeechKind = 'tts' | 'stt';
+
+export default function AdminAIProviderPage({ embeddedCode, actionSlot, onSaving, speechKinds = [], speechKind, speechBusy, onSpeechChange }: {
+  embeddedCode?: string;
+  actionSlot?: HTMLElement | null;
+  onSaving?: (saving: boolean) => void;
+  speechKinds?: SpeechKind[];
+  speechKind?: SpeechKind | null;
+  speechBusy?: boolean;
+  onSpeechChange?: (kind: SpeechKind | null) => void;
+} = {}) {
   const { providerCode: routeProviderCode } = useParams();
-  const providerCode = routeProviderCode || 'api2d';
+  const providerCode = embeddedCode || routeProviderCode || 'api2d';
   const isApi2d = providerCode === 'api2d';
   const isVidu = providerCode === 'vidu';
   const isDeepSeek = providerCode === 'deepseek';
@@ -688,10 +667,12 @@ export default function AdminAIProviderPage() {
   const isAceNanoBanana = providerCode === 'ace-nanobanana';
   const isAce = providerCode === 'acedata';
   const isImageProvider = isNanoBanana || isAceNanoBanana;
-  const providerDisplayName = isApi2d ? 'API2D' : isDeepSeek ? 'DeepSeek' : providerCode === 'moacode' ? 'Moacode' : providerCode === 'moacode-team' ? 'Moacode Team' : isNanoBanana ? 'NanoBanana' : isAceNanoBanana ? 'Ace-NanoBanana' : isAce ? 'ACE' : providerCode.toUpperCase();
+  const providerDisplayName = providerCode === 'volcengine' ? '火山引擎' : providerCode === 'minimax' ? 'MiniMax' : isApi2d ? 'API2D' : isDeepSeek ? 'DeepSeek' : providerCode === 'moacode' ? 'Moacode' : providerCode === 'moacode-team' ? 'Moacode Team' : isNanoBanana ? 'NanoBanana' : isAceNanoBanana ? 'Ace-NanoBanana' : isAce ? 'ACE' : providerCode.toUpperCase();
   const canQueryAccountBalance = isApi2d || isDeepSeek || isMoacode || isNanoBanana;
   const accountBalanceTitle = isMoacode ? '主账号余额与用量' : isNanoBanana ? '主账号余额与请求' : '主账号总余额';
   const [tab, setTab] = useState(0);
+  const separateModels = providerCode === 'volcengine' || providerCode === 'minimax';
+  const [policyDraft, setPolicyDraft] = useState<Record<string, { enabled: boolean; multiplier: string }>>({});
   const [providerConfig, setProviderConfig] = useState<Record<string, unknown> | null>(null);
   const [form, setForm] = useState({
     name: '',
@@ -770,7 +751,14 @@ export default function AdminAIProviderPage() {
   const [publicModelTotal, setPublicModelTotal] = useState(0);
   const [publicModelLoading, setPublicModelLoading] = useState(false);
   const [publicModelError, setPublicModelError] = useState<string | null>(null);
-  const [aceModelCategory, setAceModelCategory] = useState('all');
+  const [aceModelCategory, setAceModelCategory] = useState('chat');
+  const [lastModelType, setLastModelType] = useState<number | SpeechKind>(10);
+  const aceEditing = isAce && tab === 10;
+  const editingModels = Boolean(speechKind) || tab >= 10;
+  const hasModelTypes = isAce || separateModels || isMoacode || isVidu || speechKinds.length > 0;
+  const priceTab = 4;
+  const modelTab = 'models';
+  const tabStyle = { flexShrink: 0, minHeight: 38, '& .MuiTab-root': { minHeight: 38, minWidth: 0, py: 0.75, px: 1.25 } };
   const [aceModelSaving, setAceModelSaving] = useState<string | null>(null);
   const [aceConnection, setAceConnection] = useState({ status: 'inactive', apiBaseUrl: '', apiKey: '', apiKeyConfigured: false, accountToken: '', accountTokenConfigured: false, applicationId: '' });
   const [aceConnectionLoading, setAceConnectionLoading] = useState(false);
@@ -783,6 +771,29 @@ export default function AdminAIProviderPage() {
   const [viduTestResult, setViduTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [keyError, setKeyError] = useState<string | null>(null);
   const [usageStatsError, setUsageStatsError] = useState<string | null>(null);
+  const storedPricing = getRecord(providerConfig?.tokenPricing);
+  const mediaCatalog = Array.isArray(providerConfig?.mediaCatalog) ? providerConfig.mediaCatalog.map(getRecord) : [];
+  const storedMedia = getRecord(storedPricing.media);
+  const storedModels = getRecord(storedPricing.models);
+  const textModels = Array.from(new Set([form.publicDefaultModel.trim(), ...Object.keys(storedModels)]))
+    .filter(code => code && code !== 'default');
+  const ruleFor = (key: string, initial = true) => {
+    const rule = getRecord(getRecord(storedPricing[key.startsWith('category:') ? 'categories' : 'overrides'])[key.replace(/^category:/, '')]);
+    return policyDraft[key] ?? {
+      enabled: typeof rule.enabled === 'boolean' ? rule.enabled : initial,
+      multiplier: String(key === 'platform' ? storedPricing.billingMultiplier ?? 1.5 : rule.multiplier ?? ''),
+    };
+  };
+  const policyField = (key: string, label: string, initial = true, blocked = false) => {
+    const rule = ruleFor(key, initial);
+    const update = (patch: Partial<typeof rule>) => setPolicyDraft(prev => ({ ...prev, [key]: { ...rule, ...patch } }));
+    return <Stack direction="row" sx={{ alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+      {key !== 'platform' && <Switch size="small" checked={rule.enabled} disabled={blocked} onChange={(_, enabled) => update({ enabled })} slotProps={{ input: { 'aria-label': label } }} />}
+      <Typography variant="body2" sx={{ flex: 1, overflowWrap: 'anywhere' }}>{label}</Typography>
+      <TextField size="small" type="number" label={key === 'platform' ? '默认倍率' : '倍率'} placeholder="继承上级"
+        sx={{ width: 126 }} disabled={blocked} value={rule.multiplier} onChange={e => update({ multiplier: e.target.value })} />
+    </Stack>;
+  };
   const usesInternalLedger = isDeepSeek || isMoacode || String(providerConfig?.billingMode || '') === 'internal_ledger';
   const moacodeBalanceSummary = isMoacode ? getMoacodeBalanceSummary(accountBalance) : {};
   const moacodeUsageSummary = isMoacode ? getMoacodeUsageSummary(accountBalance) : {};
@@ -794,7 +805,7 @@ export default function AdminAIProviderPage() {
     ? publicModels.filter((row) => [row.modelName, row.displayName, row.providerName, row.providerDisplay]
       .some((value) => String(value || '').toLowerCase().includes(aceAppliedModelSearch)))
     : publicModels;
-  const visibleAceModels = aceModelCategory === 'all' ? filteredAceModels : filteredAceModels.filter((row) => row.modality === aceModelCategory);
+  const visibleAceModels = !aceEditing ? filteredAceModels : filteredAceModels.filter((row) => row.modality === aceModelCategory);
   const selectableAceModels = visibleAceModels.filter((row) => row.callable === true);
   const enabledAceModelCount = selectableAceModels.filter((row) => row.enabled === true).length;
   const hasPublicModelPricing = isMoacode || isNanoBanana || isAce || isAceNanoBanana || isVidu;
@@ -934,6 +945,7 @@ export default function AdminAIProviderPage() {
       const nanobananaDefaults = toNanoBananaDefaultsForm(config.metadata);
       const providerMetadata = getRecord(config.metadata);
       setProviderConfig(config);
+      setPolicyDraft({});
       setLoadedSecrets({ adminToken, forwardKey });
       setForm({
         name: String(config.name || ''),
@@ -945,7 +957,7 @@ export default function AdminAIProviderPage() {
         publicSortOrder: String(config.publicSortOrder ?? 100),
         publicHidden: Boolean(config.publicHidden),
         modelFamilyOverrides: JSON.stringify(getRecord(providerMetadata.modelFamilyOverrides), null, 2),
-        baseUrl: String(config.baseUrl || ''),
+        baseUrl: String(config.baseUrl || (providerCode === 'volcengine' ? 'https://ark.cn-beijing.volces.com/api/v3' : providerCode === 'minimax' ? 'https://api.minimaxi.com/v1' : '')),
         adminBaseUrl: String(config.adminBaseUrl || ''),
         status: String(config.status || 'active'),
         adminToken,
@@ -993,7 +1005,8 @@ export default function AdminAIProviderPage() {
     setTab(0);
     void loadConfig();
     if (isAce) void loadAceConnection();
-    setAceModelCategory('all');
+    setAceModelCategory('chat');
+    setLastModelType(10);
     setAceConnectionSaved(false);
     setKeys([]);
     setUserBalances([]);
@@ -1022,15 +1035,13 @@ export default function AdminAIProviderPage() {
   }, [providerCode]);
 
   useEffect(() => {
-    if (hasPublicModelPricing && (tab === 0 || tab === publicModelTabIndex) && !publicModels.length && !publicModelLoading) void loadPublicModels();
-    if (tab === userManagementTabIndex) {
-      if (usesInternalLedger) void loadUserBalances();
-      else void loadKeys();
-    }
+    if (hasPublicModelPricing && (tab === 0 || tab === publicModelTabIndex || editingModels) && !publicModels.length && !publicModelLoading) void loadPublicModels();
+    if (!usesInternalLedger && tab === userManagementTabIndex) void loadKeys();
     if (tab === usageStatsTabIndex) void loadUsageStats();
-  }, [tab, providerCode, usesInternalLedger]);
+  }, [tab, providerCode, usesInternalLedger, editingModels]);
 
   const saveConfig = async () => {
+    onSaving?.(true);
     setSaving(true);
     setError(null);
     setSaveWarning(null);
@@ -1051,7 +1062,7 @@ export default function AdminAIProviderPage() {
           ...getRecord(providerConfig?.metadata),
           modelFamilyOverrides: form.modelFamilyOverrides.trim() ? JSON.parse(form.modelFamilyOverrides) : {},
         },
-        baseUrl: form.baseUrl,
+        baseUrl: providerCode === 'minimax' ? form.baseUrl.trim() || 'https://api.minimaxi.com/v1' : form.baseUrl,
         adminBaseUrl: form.adminBaseUrl,
         status: form.status,
         defaultKeyTypeId: form.defaultKeyTypeId || null,
@@ -1070,6 +1081,21 @@ export default function AdminAIProviderPage() {
         if (isAceNanoBanana) payload.tokenPricing = { billingMultiplier: Number(form.nanobananaPricing.billingMultiplier), pointValueCny: 100 };
       }
       else if (isAce) payload.tokenPricing = { billingMultiplier: Number(form.deepseekPricing.billingMultiplier) };
+      else if (separateModels) {
+        const categories = { ...getRecord(storedPricing.categories) };
+        const overrides: Record<string, unknown> = Object.fromEntries(Object.entries(getRecord(storedPricing.overrides))
+          .map(([code, rule]) => [code, { enabled: getRecord(rule).enabled !== false }]));
+        const billingMultiplier = Number(ruleFor('platform').multiplier);
+        if (!Number.isFinite(billingMultiplier) || billingMultiplier <= 0) throw new Error('默认倍率必须大于零');
+        for (const [key, value] of Object.entries(policyDraft)) {
+          if (key === 'platform') continue;
+          const multiplier = value.multiplier.trim() ? Number(value.multiplier) : null;
+          if (multiplier !== null && (!Number.isFinite(multiplier) || multiplier <= 0)) throw new Error('倍率请填写正数或留空');
+          const group = key.startsWith('category:') ? categories : overrides;
+          group[key.replace(/^category:/, '')] = key.startsWith('category:') ? { enabled: value.enabled, multiplier } : { enabled: value.enabled };
+        }
+        payload.modelPolicy = { billingMultiplier, categories, overrides };
+      }
       else if (usesInternalLedger) payload.tokenPricing = buildInternalLedgerTokenPricing(providerCode, form.deepseekPricing);
       if (isMoacode) {
         payload.metadata = {
@@ -1127,6 +1153,7 @@ export default function AdminAIProviderPage() {
       const updatedAdminToken = isVidu ? '' : typeof updated.adminToken === 'string' ? updated.adminToken : nextAdminToken;
       const updatedForwardKey = typeof updated.forwardKey === 'string' ? updated.forwardKey : nextForwardKey;
       setProviderConfig(updated);
+      setPolicyDraft({});
       setPublicModels([]);
       setPublicModelTotal(0);
       if (hasPublicModelPricing) void loadPublicModels();
@@ -1168,6 +1195,7 @@ export default function AdminAIProviderPage() {
             : message
         : message);
     } finally {
+      onSaving?.(false);
       setSaving(false);
     }
   };
@@ -1412,86 +1440,40 @@ export default function AdminAIProviderPage() {
     setUpdateDialogOpen(true);
   };
 
-  if (isAceNanoBanana) return <Navigate to="/admin/platform/ai/providers/acedata" replace />;
+  const directRows = [
+            ...textModels.map(code => {
+              const rates = { ...getRecord(storedModels.default), ...getRecord(storedModels[code]) };
+              return { code, label: code, type: 'text', available: true,
+                description: '元 / 百万 Token · 输入 ' + String(rates.cacheMiss ?? rates.prompt ?? '—') + ' · 缓存 ' + String(rates.cacheHit ?? '—') + ' · 输出 ' + String(rates.completion ?? '—') };
+            }),
+            ...mediaCatalog.map(row => {
+              const code = String(row.code);
+              const price = Number(row.catalogPrice ?? storedMedia[code]);
+              return { code, label: String(row.label), type: String(row.type), available: price > 0,
+                description: [row.size, row.duration ? String(row.duration) + ' 秒' : '单张', price > 0 ? price + ' 元/次' : '暂无核实单价'].join(' · ') };
+            }),
+          ];
+  const activeType = tab === 10 ? 'text' : tab === 11 ? 'image' : 'video';
+  const modelTable = (rows: Array<{ code: string; label: string; price: React.ReactNode; enabled: boolean; disabled: boolean }>,
+    toggle: (code: string, enabled: boolean) => void) => (
+    <Table size="small" sx={{ tableLayout: 'fixed', '& th, & td': { px: 1, overflowWrap: 'anywhere' } }}>
+      <TableHead><TableRow><TableCell sx={{ width: '35%' }}>名称</TableCell><TableCell>价格</TableCell><TableCell align="center" sx={{ width: 64 }}>启用</TableCell></TableRow></TableHead>
+      <TableBody>{rows.map(row => (
+        <TableRow key={row.code}>
+          <TableCell>{row.label}</TableCell>
+          <TableCell>{row.price}</TableCell>
+          <TableCell align="center"><Switch size="small" checked={row.enabled} disabled={row.disabled}
+            slotProps={{ input: { 'aria-label': '启用 ' + row.label } }}
+            onChange={(_, enabled) => toggle(row.code, enabled)} /></TableCell>
+        </TableRow>
+      ))}</TableBody>
+    </Table>
+  );
 
-  return (
-    <Stack spacing={2} sx={{ pb: 10 }}>
-      <Tabs value={tab} onChange={(_event, value) => setTab(value)} variant="scrollable" allowScrollButtonsMobile>
-        <Tab label={isAce ? '通用配置' : '配置'} />
-        {hasPublicModelPricing ? <Tab label={isAce || isVidu ? '模型列表与价格' : '模型价格'} /> : null}
-        <Tab label={usesInternalLedger ? '通用点数' : 'Key 查询'} />
-        <Tab label="用量统计" />
-      </Tabs>
-      <AdminRequestState
-        loading={loading || saving || keyLoading || userBalanceLoading || userUsageLoading || selectedUserStatsLoading || usageStatsLoading || publicModelLoading}
-        error={tab === 0 ? error : tab === publicModelTabIndex ? publicModelError : tab === userManagementTabIndex ? keyError : usageStatsError}
-        onRetry={tab === 0 ? () => void loadConfig() : tab === publicModelTabIndex ? () => void loadPublicModels() : tab === userManagementTabIndex ? (usesInternalLedger ? () => void loadUserBalances() : () => void loadKeys()) : () => void loadUsageStats()}
-      />
-
-      {tab === 0 ? (
-        <Stack spacing={1.25}>
-          {saveWarning ? <Alert severity="warning">{saveWarning}</Alert> : null}
-          {isAce && aceConnectionSaved ? <Alert severity="success">配置已保存</Alert> : null}
-          <AdminSection title={isAce ? '供应商配置' : '主账号配置'}>
-            <Stack spacing={1.25}>
-              <Box sx={configGridSx}>
-                <TextField label="名称" value={form.name} onChange={(e) => setForm((prev) => ({ ...prev, name: e.target.value }))} sx={compactTextFieldSx} />
-                <TextField select label="状态" value={form.status} onChange={(e) => setForm((prev) => ({ ...prev, status: e.target.value }))} sx={compactTextFieldSx}>
-                  <MenuItem value="active">启用</MenuItem>
-                  <MenuItem value="inactive">停用</MenuItem>
-                </TextField>
-                <TextField
-                  label="排序"
-                  type="number"
-                  value={form.publicSortOrder}
-                  onChange={(e) => setForm((prev) => ({ ...prev, publicSortOrder: e.target.value }))}
-                  sx={compactTextFieldSx}
-                />
-                <Box
-                  sx={{
-                    minHeight: 56,
-                    border: 1,
-                    borderColor: 'divider',
-                    borderRadius: 1.5,
-                    px: 1.25,
-                    display: 'flex',
-                    alignItems: 'center',
-                    bgcolor: 'background.paper',
-                  }}
-                >
-                  <FormControlLabel
-                    control={<Switch checked={form.publicHidden} onChange={(e) => setForm((prev) => ({ ...prev, publicHidden: e.target.checked }))} />}
-                    label="用户侧隐藏"
-                    sx={{
-                      m: 0,
-                      '& .MuiFormControlLabel-label': {
-                        whiteSpace: 'nowrap',
-                      },
-                    }}
-                  />
-                </Box>
-              </Box>
-              <Box sx={publicConfigGridSx}>
-                <TextField
-                  label="用户侧公开 ID"
-                  value={form.publicId}
-                  onChange={(e) => setForm((prev) => ({ ...prev, publicId: e.target.value }))}
-                  sx={compactTextFieldSx}
-                />
-                <TextField
-                  label="用户侧显示名"
-                  value={form.publicName}
-                  onChange={(e) => setForm((prev) => ({ ...prev, publicName: e.target.value }))}
-                  sx={compactTextFieldSx}
-                />
-                <TextField
-                  label="用户侧分组名"
-                  value={form.publicFamily}
-                  onChange={(e) => setForm((prev) => ({ ...prev, publicFamily: e.target.value }))}
-                  sx={compactTextFieldSx}
-                />
-                {!isAce ? <Autocomplete
-                  disabled={isVidu}
+  const defaultModelField = isVidu ? (
+    <TextField label="通话模型" value={form.publicDefaultModel || 'Vidu'} size="small" fullWidth
+      slotProps={{ input: { readOnly: true } }} helperText="通话模型由平台指定" />
+  ) : !isAce ? <Autocomplete
                   freeSolo
                   options={publicModelOptions}
                   value={form.publicDefaultModel}
@@ -1532,7 +1514,143 @@ export default function AdminAIProviderPage() {
                       sx={compactTextFieldSx}
                     />
                   )}
-                /> : null}
+                /> : null;
+
+  const saveAction = !speechKind && (tab === 0 || (isDeepSeek && tab === priceTab) || (tab >= 10 && !isAce && !isVidu) || (aceEditing && !['search', 'embedding'].includes(aceModelCategory))) ? (
+    <Button variant="contained" size="small" disabled={loading || !providerConfig || saving || (isAce && (aceConnectionLoading || !aceConnectionLoaded || !aceConnection.apiBaseUrl.trim() || (!aceConnection.apiKeyConfigured && !aceConnection.apiKey.trim())))}
+      onClick={() => void saveConfig()}
+      sx={embeddedCode ? undefined : { position: 'fixed', right: 24, bottom: 24, zIndex: theme => theme.zIndex.drawer + 1 }}>
+      {saving ? '保存中' : '保存'}
+    </Button>
+  ) : null;
+
+  if (isAceNanoBanana) return <Navigate to="/admin/platform/ai/providers/acedata" replace />;
+
+  return (
+    <>
+      <Tabs value={editingModels ? modelTab : tab} variant="scrollable" allowScrollButtonsMobile
+        aria-label="供应商配置" sx={tabStyle}
+        onChange={(_, value: number | typeof modelTab) => {
+          if (saving || speechBusy) return;
+          if (value === modelTab) {
+            if (editingModels) return;
+            if (typeof lastModelType !== 'number' && speechKinds.includes(lastModelType)) return onSpeechChange?.(lastModelType);
+            setTab(typeof lastModelType === 'number' ? lastModelType : 10);
+          } else {
+            if (speechKind) {
+              setLastModelType(speechKind);
+              onSpeechChange?.(null);
+            }
+            setTab(value);
+          }
+        }}>
+        <Tab value={0} label="平台配置" />
+        <Tab value={modelTab} label="模型配置" />
+        {(hasPublicModelPricing || separateModels || isDeepSeek) && <Tab value={hasPublicModelPricing ? publicModelTabIndex : priceTab} label="价格列表" />}
+        <Tab value={usageStatsTabIndex} label="用量统计" />
+        {!usesInternalLedger && <Tab value={userManagementTabIndex} label="Key 查询" />}
+      </Tabs>
+      {editingModels && hasModelTypes && (
+        <Tabs value={speechKind || (isAce ? aceModelCategory : tab)} variant="scrollable" allowScrollButtonsMobile
+          aria-label="模型类型" sx={{ ...tabStyle, bgcolor: 'action.hover' }}
+          onChange={(_, value: string | number) => {
+            if (saving || speechBusy) return;
+            if (value === 'tts' || value === 'stt') {
+              setLastModelType(value);
+              onSpeechChange?.(value);
+              return;
+            }
+            if (speechKind) onSpeechChange?.(null);
+            if (typeof value === 'string') {
+              setAceModelCategory(value);
+              setAceAppliedModelSearch('');
+            }
+            const next = typeof value === 'number' ? value : 10;
+            setLastModelType(next);
+            setTab(next);
+          }}>
+          {isAce && ACE_MODEL_TABS.filter(item => item.value !== 'all').map(item =>
+            <Tab key={item.value} value={item.value} label={item.label} />)}
+          {!isAce && <Tab value={10} label={isVidu ? '通话' : isImageProvider ? '图片' : '文本'} />}
+          {isMoacode && <Tab value={11} label="图片" />}
+          {isVidu && <Tab value={12} label="视频" />}
+          {mediaCatalog.some(row => row.type === 'image') && <Tab value={11} label="图片" />}
+          {mediaCatalog.some(row => row.type === 'video') && <Tab value={12} label="视频" />}
+          {speechKinds.map(kind => <Tab key={kind} value={kind} label={kind === 'tts' ? '语音合成' : '语音识别'} />)}
+        </Tabs>
+      )}
+      <Box component={embeddedCode ? DialogContent : 'div'} sx={{ display: speechKind ? 'none' : 'block', minWidth: 0,
+        '& .MuiTextField-root': { minWidth: 0 }, ...(embeddedCode ? { borderTop: 1, borderColor: 'divider' } : {}) }}>
+      <Stack spacing={2} sx={{ pb: embeddedCode ? 0 : 10 }}>
+      <AdminRequestState
+        loading={loading || saving || keyLoading || userBalanceLoading || userUsageLoading || selectedUserStatsLoading || usageStatsLoading || publicModelLoading}
+        error={tab === 0 || tab === priceTab || tab >= 10 ? error : tab === publicModelTabIndex ? publicModelError : tab === userManagementTabIndex ? keyError : usageStatsError}
+        onRetry={tab === 0 || tab === priceTab || tab >= 10 ? () => void loadConfig() : tab === publicModelTabIndex ? () => void loadPublicModels() : tab === userManagementTabIndex ? (usesInternalLedger ? () => void loadUserBalances() : () => void loadKeys()) : () => void loadUsageStats()}
+      />
+
+      {tab === 0 ? (
+        <Stack spacing={1.25}>
+          {saveWarning ? <Alert severity="warning">{saveWarning}</Alert> : null}
+          {isAce && aceConnectionSaved ? <Alert severity="success">配置已保存</Alert> : null}
+          <AdminSection title={isAce ? '供应商配置' : '主账号配置'}>
+            <Stack spacing={1.25}>
+              <Box sx={configGridSx}>
+                <TextField size="small" label="名称" value={form.name} onChange={(e) => setForm((prev) => ({ ...prev, name: e.target.value }))} sx={compactTextFieldSx} />
+                <TextField size="small" select label="状态" value={form.status} onChange={(e) => setForm((prev) => ({ ...prev, status: e.target.value }))} sx={compactTextFieldSx}>
+                  <MenuItem value="active">启用</MenuItem>
+                  <MenuItem value="inactive">停用</MenuItem>
+                </TextField>
+                <TextField
+                  size="small" label="排序"
+                  type="number"
+                  value={form.publicSortOrder}
+                  onChange={(e) => setForm((prev) => ({ ...prev, publicSortOrder: e.target.value }))}
+                  sx={compactTextFieldSx}
+                />
+                <Box
+                  sx={{
+                    minHeight: 40,
+                    border: 1,
+                    borderColor: 'divider',
+                    borderRadius: 1.5,
+                    px: 0.5,
+                    display: 'flex',
+                    alignItems: 'center',
+                    bgcolor: 'background.paper',
+                  }}
+                >
+                  <FormControlLabel
+                    control={<Switch size="small" checked={form.publicHidden} onChange={(e) => setForm((prev) => ({ ...prev, publicHidden: e.target.checked }))} />}
+                    label="用户侧隐藏"
+                    sx={{
+                      m: 0,
+                      '& .MuiFormControlLabel-label': {
+                        fontSize: '0.8125rem',
+                      },
+                    }}
+                  />
+                </Box>
+              </Box>
+              {separateModels && policyField('platform', '供应商默认倍率')}
+              <Box sx={publicConfigGridSx}>
+                <TextField
+                  label="用户侧公开 ID"
+                  value={form.publicId}
+                  onChange={(e) => setForm((prev) => ({ ...prev, publicId: e.target.value }))}
+                  sx={compactTextFieldSx}
+                />
+                <TextField
+                  label="用户侧显示名"
+                  value={form.publicName}
+                  onChange={(e) => setForm((prev) => ({ ...prev, publicName: e.target.value }))}
+                  sx={compactTextFieldSx}
+                />
+                <TextField
+                  label="用户侧分组名"
+                  value={form.publicFamily}
+                  onChange={(e) => setForm((prev) => ({ ...prev, publicFamily: e.target.value }))}
+                  sx={compactTextFieldSx}
+                />
                 <TextField
                   label="模型类型覆盖（JSON）"
                   value={form.modelFamilyOverrides}
@@ -1541,39 +1659,14 @@ export default function AdminAIProviderPage() {
                   minRows={2}
                   placeholder={'{"veo-3":"video","gpt-image-1":"images"}'}
                   helperText={isMoacode ? '手动修正模型分类，不改变模型能力。通常保留 {} 即可。' : '用于没有类型元数据的中转站模型：chat、images、video、audio、embeddings、search'}
-                  sx={{ ...compactTextFieldSx, minWidth: 280 }}
+                  sx={{ ...compactTextFieldSx, minWidth: 0 }}
                 />
               </Box>
-              {isMoacode ? (
-                <TextField
-                  select
-                  label="对话 API 类型"
-                  value={form.moacodeApiType}
-                  onChange={(event) => setForm((prev) => ({ ...prev, moacodeApiType: event.target.value }))}
-                  disabled={saving}
-                  helperText="GPT / Codex 使用所选接口；Claude 使用 Messages API。"
-                  sx={{ ...compactTextFieldSx, width: { xs: '100%', sm: 280 }, maxWidth: '100%', alignSelf: 'flex-start' }}
-                >
-                  <MenuItem value="chat_completions">Chat Completions API</MenuItem>
-                  <MenuItem value="responses">Responses API</MenuItem>
-                </TextField>
-              ) : null}
-              {isMoacode ? (
-                <FormControlLabel
-                  control={(
-                    <Switch
-                      checked={form.moacodeImageModelsEnabled}
-                      onChange={(event) => setForm((prev) => ({ ...prev, moacodeImageModelsEnabled: event.target.checked }))}
-                    />
-                  )}
-                  label="启用图片模型"
-                />
-              ) : null}
               {!isAceNanoBanana && !isAce ? <Box sx={endpointGridSx}>
                 {isVidu ? <TextField select label="Vidu 接入环境" value={form.baseUrl} onChange={(e) => setForm((prev) => ({ ...prev, baseUrl: e.target.value }))} fullWidth sx={compactTextFieldSx}>
                   <MenuItem value="https://api.vidu.cn">国内版</MenuItem>
                   <MenuItem value="https://api.vidu.com">国际版</MenuItem>
-                </TextField> : <TextField label="AI 调用 Base URL" value={form.baseUrl} onChange={(e) => setForm((prev) => ({ ...prev, baseUrl: e.target.value }))} fullWidth sx={compactTextFieldSx} />}
+                </TextField> : <TextField label="AI 调用 Base URL" placeholder={providerCode === 'volcengine' ? 'https://ark.cn-beijing.volces.com/api/v3' : providerCode === 'minimax' ? 'https://api.minimaxi.com/v1' : undefined} value={form.baseUrl} onChange={(e) => setForm((prev) => ({ ...prev, baseUrl: e.target.value }))} fullWidth sx={compactTextFieldSx} />}
                 {isApi2d || isMoacode ? (
                   <TextField
                     label={isMoacode ? '余额/用量 Base URL' : '管理 API Base URL'}
@@ -1584,42 +1677,13 @@ export default function AdminAIProviderPage() {
                   />
                 ) : null}
               </Box> : null}
-              {isImageProvider ? (
-                <Box sx={shortConfigGridSx}>
-                  <TextField
-                    select
-                    label="默认宽高比"
-                    value={form.nanobananaAspectRatio}
-                    onChange={(e) => setForm((prev) => ({ ...prev, nanobananaAspectRatio: e.target.value }))}
-                    helperText="用户指定时覆盖"
-                    sx={compactTextFieldSx}
-                  >
-                    <MenuItem value="">不指定</MenuItem>
-                    {NANOBANANA_ASPECT_RATIOS.map((value) => (
-                      <MenuItem key={value} value={value}>{value}</MenuItem>
-                    ))}
-                  </TextField>
-                  <TextField
-                    select
-                    label="默认画质"
-                    value={form.nanobananaImageSize}
-                    onChange={(e) => setForm((prev) => ({ ...prev, nanobananaImageSize: e.target.value }))}
-                    helperText="支持 1K、2K、4K"
-                    sx={compactTextFieldSx}
-                  >
-                    {NANOBANANA_IMAGE_SIZES.map((value) => (
-                      <MenuItem key={value} value={value}>{value}</MenuItem>
-                    ))}
-                  </TextField>
-                  {isNanoBanana ? <TextField
+              {isNanoBanana ? <TextField
                     label="余额查询用户 ID"
                     value={form.nanobananaAccountUserId}
                     onChange={(e) => setForm((prev) => ({ ...prev, nanobananaAccountUserId: e.target.value }))}
                     helperText="new-api-user"
                     sx={compactTextFieldSx}
                   /> : null}
-                </Box>
-              ) : null}
               {!isAceNanoBanana && !isAce ? <TextField
                 label={isVidu ? 'Vidu API Key' : isApi2d ? 'API2D 主账号管理 Token（不是模型调用 Key）' : `${providerDisplayName} 主账号 API Key`}
                 value={form.adminToken}
@@ -1827,7 +1891,7 @@ export default function AdminAIProviderPage() {
           </AdminSection>
 
           {isAce ? (
-            <AdminSection title="ACE 模型设置">
+            <AdminSection title="ACE 连接配置">
               <Stack spacing={1.25}>
                 {aceConnectionError ? <Alert severity="error" action={<Button color="inherit" size="small" onClick={() => void loadAceConnection()} disabled={aceConnectionLoading}>重新加载</Button>}>{aceConnectionError}</Alert> : null}
                 <Box sx={{ display: 'grid', gap: 1, p: 1.25, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
@@ -1889,41 +1953,11 @@ export default function AdminAIProviderPage() {
                     </Button>
                   </Stack>
                 </Box>
-                <Box sx={{ display: 'grid', gap: 1, p: 1.25, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
-                  <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>文本设置</Typography>
-                  {renderAceDefaultModelSelect('chat', '默认文字模型')}
-                </Box>
-                <Box sx={{ display: 'grid', gap: 1, p: 1.25, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
-                  <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>图片设置</Typography>
-                  {renderAceDefaultModelSelect('image', '默认图片模型')}
-                  <Box sx={shortConfigGridSx}>
-                    <TextField select label="默认宽高比" value={form.nanobananaAspectRatio} onChange={(event) => setForm((prev) => ({ ...prev, nanobananaAspectRatio: event.target.value }))} disabled={saving} sx={compactTextFieldSx}>
-                      <MenuItem value="">不指定</MenuItem>
-                      {NANOBANANA_ASPECT_RATIOS.map((value) => <MenuItem key={value} value={value}>{value}</MenuItem>)}
-                    </TextField>
-                    <TextField select label="默认图片尺寸" value={form.nanobananaImageSize} onChange={(event) => setForm((prev) => ({ ...prev, nanobananaImageSize: event.target.value }))} disabled={saving} sx={compactTextFieldSx}>
-                      {NANOBANANA_IMAGE_SIZES.map((value) => <MenuItem key={value} value={value}>{value}</MenuItem>)}
-                    </TextField>
-                  </Box>
-                </Box>
-                <Box sx={{ display: 'grid', gap: 1, p: 1.25, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
-                  <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>音频设置</Typography>
-                  {renderAceDefaultModelSelect('audio', '默认音频模型')}
-                </Box>
-                <Box sx={{ display: 'grid', gap: 1, p: 1.25, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
-                  <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>视频设置</Typography>
-                  {renderAceDefaultModelSelect('video', '默认视频模型')}
-                  <Box sx={shortConfigGridSx}>
-                    <TextField label="默认宽高比" placeholder="例如 16:9" value={form.aceVideoDefaults.aspectRatio} onChange={(event) => setForm((prev) => ({ ...prev, aceVideoDefaults: { ...prev.aceVideoDefaults, aspectRatio: event.target.value } }))} disabled={saving} sx={compactTextFieldSx} />
-                    <TextField label="默认时长（秒）" type="number" value={form.aceVideoDefaults.duration} onChange={(event) => setForm((prev) => ({ ...prev, aceVideoDefaults: { ...prev.aceVideoDefaults, duration: event.target.value } }))} disabled={saving} sx={compactTextFieldSx} />
-                    <TextField label="默认分辨率" placeholder="例如 720p" value={form.aceVideoDefaults.resolution} onChange={(event) => setForm((prev) => ({ ...prev, aceVideoDefaults: { ...prev.aceVideoDefaults, resolution: event.target.value } }))} disabled={saving} sx={compactTextFieldSx} />
-                  </Box>
-                </Box>
               </Stack>
             </AdminSection>
           ) : null}
 
-          {usesInternalLedger ? (
+          {usesInternalLedger && !separateModels ? (
             <AdminSection title={`${providerDisplayName} 扣费配置`}>
               {isVidu ? (
                 <TextField
@@ -1959,7 +1993,7 @@ export default function AdminAIProviderPage() {
                 </Stack>
               ) : (
                 <Stack spacing={1.25}>
-                  <Box sx={isMoacode ? pricingConfigGridSx : { display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' }, gap: 1.25 }}>
+                  <Box sx={pricingConfigGridSx}>
                     <TextField
                       label={isMoacode ? '1P 等于多少美元' : '1P 等于多少元'}
                       value={form.deepseekPricing.pointValueCny}
@@ -1975,7 +2009,56 @@ export default function AdminAIProviderPage() {
                       sx={compactTextFieldSx}
                     />
                   </Box>
-                  {!isMoacode ? (
+                </Stack>
+              )}
+            </AdminSection>
+          ) : null}
+
+          {isApi2d ? (
+          <AdminSection title="Key 分配参数">
+            <Stack spacing={1.25}>
+              <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.25}>
+                <TextField
+                  label="默认 Key 分组 ID"
+                  value={form.defaultKeyTypeId}
+                  onChange={(e) => setForm((prev) => ({ ...prev, defaultKeyTypeId: e.target.value }))}
+                />
+              </Stack>
+              <>
+                <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.25}>
+                  <TextField
+                    label="额度转入路径"
+                    value={form.quotaTransferPath}
+                    onChange={(e) => setForm((prev) => ({ ...prev, quotaTransferPath: e.target.value }))}
+                    fullWidth
+                  />
+                  <TextField
+                    select
+                    label="额度转入方法"
+                    value={form.quotaTransferMethod}
+                    onChange={(e) => setForm((prev) => ({ ...prev, quotaTransferMethod: e.target.value }))}
+                    sx={{ minWidth: 140 }}
+                  >
+                    <MenuItem value="POST">POST</MenuItem>
+                    <MenuItem value="PUT">PUT</MenuItem>
+                  </TextField>
+                </Stack>
+                <TextField
+                  label="额度转入请求体模板"
+                  value={form.quotaTransferBodyTemplate}
+                  onChange={(e) => setForm((prev) => ({ ...prev, quotaTransferBodyTemplate: e.target.value }))}
+                  minRows={4}
+                  multiline
+                  fullWidth
+                />
+              </>
+            </Stack>
+          </AdminSection>
+          ) : null}
+
+        </Stack>
+      ) : isDeepSeek && tab === priceTab ? (
+        <Stack spacing={1.5}>
                     <>
                       <Box sx={{ display: 'grid', gap: 0.75 }}>
                         <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>
@@ -2028,58 +2111,135 @@ export default function AdminAIProviderPage() {
                         </Stack>
                       </Box>
                     </>
-                  ) : null}
-                </Stack>
-              )}
-            </AdminSection>
-          ) : null}
-
-          {isApi2d ? (
-          <AdminSection title="Key 分配参数">
-            <Stack spacing={1.25}>
-              <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.25}>
+        </Stack>
+      ) : !separateModels && !isAce && tab === 10 ? (
+        <Stack spacing={1.5}>
+          {defaultModelField}
+              {isMoacode ? (
                 <TextField
-                  label="默认 Key 分组 ID"
-                  value={form.defaultKeyTypeId}
-                  onChange={(e) => setForm((prev) => ({ ...prev, defaultKeyTypeId: e.target.value }))}
-                />
-              </Stack>
-              <>
-                <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.25}>
-                  <TextField
-                    label="额度转入路径"
-                    value={form.quotaTransferPath}
-                    onChange={(e) => setForm((prev) => ({ ...prev, quotaTransferPath: e.target.value }))}
-                    fullWidth
-                  />
+                  select
+                  label="对话 API 类型"
+                  value={form.moacodeApiType}
+                  onChange={(event) => setForm((prev) => ({ ...prev, moacodeApiType: event.target.value }))}
+                  disabled={saving}
+                  helperText="GPT / Codex 使用所选接口；Claude 使用 Messages API。"
+                  sx={{ ...compactTextFieldSx, width: { xs: '100%', sm: 280 }, maxWidth: '100%', alignSelf: 'flex-start' }}
+                >
+                  <MenuItem value="chat_completions">Chat Completions API</MenuItem>
+                  <MenuItem value="responses">Responses API</MenuItem>
+                </TextField>
+              ) : null}
+              {isImageProvider ? (
+                <Box sx={shortConfigGridSx}>
                   <TextField
                     select
-                    label="额度转入方法"
-                    value={form.quotaTransferMethod}
-                    onChange={(e) => setForm((prev) => ({ ...prev, quotaTransferMethod: e.target.value }))}
-                    sx={{ minWidth: 140 }}
+                    label="默认宽高比"
+                    value={form.nanobananaAspectRatio}
+                    onChange={(e) => setForm((prev) => ({ ...prev, nanobananaAspectRatio: e.target.value }))}
+                    helperText="用户指定时覆盖"
+                    sx={compactTextFieldSx}
                   >
-                    <MenuItem value="POST">POST</MenuItem>
-                    <MenuItem value="PUT">PUT</MenuItem>
+                    <MenuItem value="">不指定</MenuItem>
+                    {NANOBANANA_ASPECT_RATIOS.map((value) => (
+                      <MenuItem key={value} value={value}>{value}</MenuItem>
+                    ))}
                   </TextField>
-                </Stack>
-                <TextField
-                  label="额度转入请求体模板"
-                  value={form.quotaTransferBodyTemplate}
-                  onChange={(e) => setForm((prev) => ({ ...prev, quotaTransferBodyTemplate: e.target.value }))}
-                  minRows={4}
-                  multiline
-                  fullWidth
-                />
-              </>
-            </Stack>
-          </AdminSection>
-          ) : null}
+                  <TextField
+                    select
+                    label="默认画质"
+                    value={form.nanobananaImageSize}
+                    onChange={(e) => setForm((prev) => ({ ...prev, nanobananaImageSize: e.target.value }))}
+                    helperText="支持 1K、2K、4K"
+                    sx={compactTextFieldSx}
+                  >
+                    {NANOBANANA_IMAGE_SIZES.map((value) => (
+                      <MenuItem key={value} value={value}>{value}</MenuItem>
+                    ))}
+                  </TextField>
+                </Box>
+              ) : null}
 
         </Stack>
-      ) : hasPublicModelPricing && tab === publicModelTabIndex ? (
+      ) : isMoacode && tab === 11 ? (
+        <Stack spacing={1}>
+              {isMoacode ? (
+                <FormControlLabel
+                  control={(
+                    <Switch
+                      checked={form.moacodeImageModelsEnabled}
+                      onChange={(event) => setForm((prev) => ({ ...prev, moacodeImageModelsEnabled: event.target.checked }))}
+                    />
+                  )}
+                  label="启用图片模型"
+                />
+              ) : null}
+        </Stack>
+      ) : separateModels && tab === priceTab ? (
+        <Stack spacing={1.25}>
+          <Typography variant="caption" color="text.secondary">上游成本与当前倍率，用户折扣另计。未保存的倍率按草稿显示。</Typography>
+          {directRows.map(item => {
+            const category = ruleFor('category:' + item.type);
+            const model = ruleFor(item.code);
+            const enabled = form.status === 'active' && category.enabled && model.enabled && item.available;
+            return <Box key={item.code} sx={{ pb: 1, borderBottom: 1, borderColor: 'divider' }}>
+              <Stack direction="row" sx={{ alignItems: 'center', gap: 1 }}>
+                <Typography variant="subtitle2" sx={{ flex: 1, overflowWrap: 'anywhere' }}>{item.label}</Typography>
+                <Chip size="small" label={enabled ? (category.multiplier || ruleFor('platform').multiplier) + '×' : '未启用'} />
+              </Stack>
+              <Typography variant="caption">{item.description}</Typography>
+            </Box>;
+          })}
+        </Stack>
+      ) : separateModels && tab >= 10 ? (
         <Stack spacing={1.5}>
-          <AdminSection title={isAce || isVidu ? '模型列表与价格' : '模型价格'}>
+          {tab === 10 && defaultModelField}
+          {policyField('category:' + activeType, '启用此类别')}
+          {modelTable(directRows.filter(row => row.type === activeType).map(row => ({
+            ...row, price: row.description, enabled: row.available && ruleFor(row.code).enabled,
+            disabled: !row.available || saving || !ruleFor('category:' + activeType).enabled,
+          })), (code, enabled) => setPolicyDraft(prev => ({ ...prev, [code]: { enabled, multiplier: '' } })))}
+        </Stack>
+      ) : hasPublicModelPricing && (tab === publicModelTabIndex || aceEditing || (isVidu && tab === 12)) ? (
+        <Stack spacing={1.5}>
+              {aceEditing && aceModelCategory === 'chat' && (
+<Box sx={{ display: 'grid', gap: 1, p: 1.25, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>文本设置</Typography>
+                  {renderAceDefaultModelSelect('chat', '默认文字模型')}
+                </Box>
+              )}
+              {aceEditing && aceModelCategory === 'image' && (
+<Box sx={{ display: 'grid', gap: 1, p: 1.25, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>图片设置</Typography>
+                  {renderAceDefaultModelSelect('image', '默认图片模型')}
+                  <Box sx={shortConfigGridSx}>
+                    <TextField select label="默认宽高比" value={form.nanobananaAspectRatio} onChange={(event) => setForm((prev) => ({ ...prev, nanobananaAspectRatio: event.target.value }))} disabled={saving} sx={compactTextFieldSx}>
+                      <MenuItem value="">不指定</MenuItem>
+                      {NANOBANANA_ASPECT_RATIOS.map((value) => <MenuItem key={value} value={value}>{value}</MenuItem>)}
+                    </TextField>
+                    <TextField select label="默认图片尺寸" value={form.nanobananaImageSize} onChange={(event) => setForm((prev) => ({ ...prev, nanobananaImageSize: event.target.value }))} disabled={saving} sx={compactTextFieldSx}>
+                      {NANOBANANA_IMAGE_SIZES.map((value) => <MenuItem key={value} value={value}>{value}</MenuItem>)}
+                    </TextField>
+                  </Box>
+                </Box>
+              )}
+              {aceEditing && aceModelCategory === 'audio' && (
+<Box sx={{ display: 'grid', gap: 1, p: 1.25, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>音频设置</Typography>
+                  {renderAceDefaultModelSelect('audio', '默认音频模型')}
+                </Box>
+              )}
+              {aceEditing && aceModelCategory === 'video' && (
+<Box sx={{ display: 'grid', gap: 1, p: 1.25, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>视频设置</Typography>
+                  {renderAceDefaultModelSelect('video', '默认视频模型')}
+                  <Box sx={shortConfigGridSx}>
+                    <TextField label="默认宽高比" placeholder="例如 16:9" value={form.aceVideoDefaults.aspectRatio} onChange={(event) => setForm((prev) => ({ ...prev, aceVideoDefaults: { ...prev.aceVideoDefaults, aspectRatio: event.target.value } }))} disabled={saving} sx={compactTextFieldSx} />
+                    <TextField label="默认时长（秒）" type="number" value={form.aceVideoDefaults.duration} onChange={(event) => setForm((prev) => ({ ...prev, aceVideoDefaults: { ...prev.aceVideoDefaults, duration: event.target.value } }))} disabled={saving} sx={compactTextFieldSx} />
+                    <TextField label="默认分辨率" placeholder="例如 720p" value={form.aceVideoDefaults.resolution} onChange={(event) => setForm((prev) => ({ ...prev, aceVideoDefaults: { ...prev.aceVideoDefaults, resolution: event.target.value } }))} disabled={saving} sx={compactTextFieldSx} />
+                  </Box>
+                </Box>
+              )}
+          <AdminSection title={editingModels ? '模型列表' : '价格列表'}>
             <Stack spacing={1.25}>
               <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
                 <TextField
@@ -2122,15 +2282,14 @@ export default function AdminAIProviderPage() {
                   刷新
                 </Button>
               </Stack>
-              {isAce ? (
-                <Tabs value={aceModelCategory} onChange={(_event, value: string) => setAceModelCategory(value)} variant="scrollable" allowScrollButtonsMobile>
-                  {ACE_MODEL_TABS.map((item) => <Tab key={item.value} value={item.value} label={`${item.label} (${item.value === 'all' ? filteredAceModels.length : filteredAceModels.filter((model) => model.modality === item.value).length})`} />)}
-                </Tabs>
-              ) : null}
               {publicModelError ? <Alert severity="error">{publicModelError}</Alert> : null}
               {!publicModels.length && !publicModelLoading && !publicModelError ? <Alert severity="info">暂无模型价格</Alert> : null}
               {isAce && publicModels.length > 0 && visibleAceModels.length === 0 ? <Alert severity="info">当前搜索或分类暂无模型</Alert> : null}
-              {publicModels.length && isAce ? (
+              {aceEditing && visibleAceModels.length > 0 ? modelTable(visibleAceModels.map(row => ({
+                code: String(row.modelName), label: String(row.displayName || row.modelName), price: formatAcePrice(row),
+                enabled: row.callable === true && row.enabled !== false,
+                disabled: row.callable !== true || aceModelSaving !== null || publicModelLoading,
+              })), (code, enabled) => void toggleAceModel(code, enabled)) : aceEditing ? null : publicModels.length && isAce ? (
                 <AdminTableFrame minWidth={850}>
                   <Table size="small">
                     <TableHead><TableRow><TableCell>模型</TableCell><TableCell>分类</TableCell><TableCell>品牌</TableCell><TableCell>ACE 价格（积分）</TableCell><TableCell><Checkbox size="small" checked={selectableAceModels.length > 0 && enabledAceModelCount === selectableAceModels.length} indeterminate={enabledAceModelCount > 0 && enabledAceModelCount < selectableAceModels.length} disabled={selectableAceModels.length === 0 || aceModelSaving !== null || publicModelLoading} onChange={(_event, checked) => void toggleVisibleAceModels(checked)} slotProps={{ input: { 'aria-label': '启用当前筛选的全部可用模型' } }} />启用</TableCell><TableCell>状态</TableCell><TableCell>更新时间</TableCell></TableRow></TableHead>
@@ -2305,64 +2464,7 @@ export default function AdminAIProviderPage() {
             </Stack>
           </AdminSection>
         </Stack>
-      ) : tab === userManagementTabIndex ? (
-        usesInternalLedger ? (
-          <Stack spacing={1.5}>
-            <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-              <TextField size="small" label="搜索用户" value={userBalanceSearch} onChange={(e) => setUserBalanceSearch(e.target.value)} sx={{ width: { xs: 180, sm: 260 } }} />
-              <Button variant="contained" disabled={userBalanceLoading} onClick={() => void loadUserBalances(0, userBalanceRowsPerPage)} sx={{ minWidth: 88, height: 40 }}>查询</Button>
-            </Stack>
-            <AdminSection title="通用点数" bodySx={{ p: 0 }}>
-            <AdminTableFrame minWidth={760}>
-              <Table size="small">
-                <TableHead>
-                  <TableRow>
-                    <TableCell>用户</TableCell>
-                    <TableCell>手机号</TableCell>
-                    <TableCell>剩余点数</TableCell>
-                    <TableCell>已用点数</TableCell>
-                    <TableCell>请求数</TableCell>
-                    <TableCell>最近调用</TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {!userBalances.length && !userBalanceLoading ? (
-                    <TableRow>
-                      <TableCell colSpan={6}>
-                        <Alert severity="info">暂无用户额度记录</Alert>
-                      </TableCell>
-                    </TableRow>
-                  ) : null}
-                  {userBalances.map((item) => (
-                    <TableRow key={String(item.id)} hover onClick={() => openUserUsageDialog(item)} sx={{ cursor: 'pointer' }}>
-                      <TableCell>{String(item.nickname || item.id || '-')}</TableCell>
-                      <TableCell>{String(item.phone || '-')}</TableCell>
-                      <TableCell>{formatPoint(item.balanceAmount ?? item.balance_amount, providerCode)}</TableCell>
-                      <TableCell>{formatPoint(item.usedAmount ?? item.used_amount, providerCode)}</TableCell>
-                      <TableCell>{String(item.requestCount ?? item.request_count ?? 0)}</TableCell>
-                      <TableCell>{formatTime(item.last_used_at)}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </AdminTableFrame>
-            </AdminSection>
-            <TablePagination
-              component="div"
-              count={userBalanceTotal}
-              page={userBalancePage}
-              rowsPerPage={userBalanceRowsPerPage}
-              rowsPerPageOptions={[10, 20, 50, 100]}
-              labelRowsPerPage="每页"
-              labelDisplayedRows={({ from, to, count }) => `${from}-${to} / ${count}`}
-              onPageChange={(_event, nextPage) => void loadUserBalances(nextPage, userBalanceRowsPerPage)}
-              onRowsPerPageChange={(event) => {
-                const nextRowsPerPage = Number(event.target.value);
-                void loadUserBalances(0, nextRowsPerPage);
-              }}
-            />
-          </Stack>
-        ) : (
+      ) : !usesInternalLedger && tab === userManagementTabIndex ? (
           <Stack spacing={1.5}>
             <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
               <TextField size="small" label="分组 ID" value={keySearch.typeId} onChange={(e) => setKeySearch((prev) => ({ ...prev, typeId: e.target.value }))} sx={{ width: { xs: 132, sm: 180 } }} />
@@ -2408,7 +2510,6 @@ export default function AdminAIProviderPage() {
             </AdminTableFrame>
             </AdminSection>
           </Stack>
-        )
       ) : (
         <Stack spacing={1.5}>
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
@@ -2566,22 +2667,7 @@ export default function AdminAIProviderPage() {
         </Stack>
       )}
 
-      {tab === 0 ? (
-        <Button
-          variant="contained"
-          disabled={saving || (isAce && (aceConnectionLoading || !aceConnectionLoaded || !aceConnection.apiBaseUrl.trim() || (!aceConnection.apiKeyConfigured && !aceConnection.apiKey.trim())))}
-          onClick={() => void saveConfig()}
-          sx={{
-            position: 'fixed',
-            right: { xs: 16, md: 32 },
-            bottom: { xs: 16, md: 32 },
-            zIndex: (theme) => theme.zIndex.drawer + 1,
-            boxShadow: 6,
-          }}
-        >
-          保存配置
-        </Button>
-      ) : null}
+      {saveAction && (embeddedCode ? actionSlot && createPortal(saveAction, actionSlot) : saveAction)}
       <AdminAiUserUsageDialog
         open={Boolean(selectedBalanceUser)}
         user={selectedBalanceUser}
@@ -2636,6 +2722,8 @@ export default function AdminAIProviderPage() {
           </Stack>
         </DialogContent>
       </Dialog>
-    </Stack>
+      </Stack>
+      </Box>
+    </>
   );
 }

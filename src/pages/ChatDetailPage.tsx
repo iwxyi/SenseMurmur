@@ -1,3 +1,4 @@
+import { v4 as uuidv4 } from 'uuid';
 import { Activity, lazy, Suspense, useEffect, useLayoutEffect, useState, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
 import { Box, IconButton, Button, Typography, Switch, Stack, TextField, Chip, Alert, Dialog, DialogTitle, DialogContent, DialogActions, Slider, FormControl, InputLabel, Select, MenuItem, Divider, FormControlLabel, Checkbox, CircularProgress, Tooltip, Collapse } from '@mui/material';
 import { allowsAssistantSkill, assistantBuiltinCommands, assistantSkillPermissions, isAssistantSkillActive, isAssistantSkillsEnabled, listAssistantSkills, requiredWorkspaceMutationPermissions, skillLibraryEvent } from '../services/assistantSkills';
@@ -2834,7 +2835,7 @@ export default function ChatDetailPage() {
           if (runInBackground) {
             const sourceUserMessage = [...contextMessages].reverse().find((message) => message.type === 'user' || message.type === 'god');
             if (!sourceUserMessage) throw new Error('找不到需要重新回答的原始用户消息');
-            const runId = `${id}\nregenerate\n${sourceNode.nodeId}\n${crypto.randomUUID()}`;
+            const runId = `${id}\nregenerate\n${sourceNode.nodeId}\n${uuidv4()}`;
             void import('../services/assistantBackgroundReply').then(({ startAssistantBackgroundReply }) => startAssistantBackgroundReply({
               chatId: id,
               userMessageId: sourceUserMessage.id,
@@ -3204,7 +3205,7 @@ export default function ChatDetailPage() {
     const request = htmlRepairRetry;
     setHtmlRepairRetry(null);
     if (canContinueConversationsInBackground()) {
-      const runId = `${request.chatId}\nhtml-repair-retry\n${request.userMessage.id}\n${crypto.randomUUID()}`;
+      const runId = `${request.chatId}\nhtml-repair-retry\n${request.userMessage.id}\n${uuidv4()}`;
       void import('../services/assistantBackgroundReply').then(({ startAssistantBackgroundReply }) => startAssistantBackgroundReply({
         chatId: request.chatId,
         userMessageId: request.userMessage.id,
@@ -3240,9 +3241,7 @@ export default function ChatDetailPage() {
     try {
       await enqueueManualInput(async () => {
         const submittedAt = Date.now();
-        const submissionId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-          ? crypto.randomUUID()
-          : `html-submission-${submittedAt}-${Math.random().toString(36).slice(2, 10)}`;
+        const submissionId = uuidv4();
         const artifact = useAssistantArtifactStore.getState().submitHtmlInteraction({
           artifactId: input.artifactId,
           baseVersionId: input.baseVersionId,
@@ -4974,13 +4973,13 @@ export default function ChatDetailPage() {
           <Alert severity="warning" role="status" action={(
             <Stack direction="row" spacing={0.5}>
               {assistantBackgroundResumeRunId ? <Button size="small" color="inherit" onClick={() => {
-                void resumeAssistantBackgroundReply(assistantBackgroundResumeRunId, `resume-${crypto.randomUUID()}`).catch((error) => {
+                void resumeAssistantBackgroundReply(assistantBackgroundResumeRunId, `resume-${uuidv4()}`).catch((error) => {
                   showErrorToast(error instanceof Error ? error.message : '恢复助手任务失败');
                 });
               }}>继续</Button> : null}
               {assistantBackgroundRetryRunId ? <Button size="small" color="inherit" onClick={() => {
                 if (assistantBackgroundRetryUncertain && !window.confirm('上次请求可能已成功并产生费用。重新发送可能重复生成和扣费，仍要重试吗？')) return;
-                void retryAssistantBackgroundReply(assistantBackgroundRetryRunId, crypto.randomUUID(), assistantBackgroundRetryUncertain).catch((error) => {
+                void retryAssistantBackgroundReply(assistantBackgroundRetryRunId, uuidv4(), assistantBackgroundRetryUncertain).catch((error) => {
                   showErrorToast(error instanceof Error ? error.message : '重试助手任务失败');
                 });
               }}>重试</Button> : null}

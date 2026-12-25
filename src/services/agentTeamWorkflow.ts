@@ -1,3 +1,4 @@
+import { v4 as uuidv4 } from 'uuid';
 import { getUsablePreferredAIProfile, normalizeImageCapabilities, normalizeImageGenerationSize, resolveAIModelInputCapabilities, type APIConfig } from '../types/settings';
 import type { ConversationAnswer } from '../types/conversationChoices';
 import { generateWorkflowModelResponse as generateResponse } from './workflowModelResponse';
@@ -1756,7 +1757,7 @@ export async function runAgentTeam(params: { chatId: string; goal: string; runId
   }
   const originalScope = currentWorkflowScope();
   if (activeTeamRuns.has(params.runId || '')) throw new Error('团队任务正在执行');
-  const runId = params.runId || (params.sourceMessageId ? `team-${params.sourceMessageId}` : `team-${crypto.randomUUID()}`);
+  const runId = params.runId || (params.sourceMessageId ? `team-${params.sourceMessageId}` : `team-${uuidv4()}`);
   activeTeamRuns.add(runId);
   notifyTeam();
   let stage = '等待会话运行权';

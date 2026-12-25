@@ -239,7 +239,7 @@ function ChatPreview({ chat, members = [], statusLabel }: { chat: NonNullable<Pr
   const avatarUrl = isDirect ? undefined : chat.groupVisual?.avatarUrl?.trim();
   return (
     <Stack spacing={1.5}>
-      <Stack direction="row" spacing={1.1} alignItems="center" sx={{ minWidth: 0, minHeight: 44 }}>
+      <Stack direction="row" spacing={1.1} sx={{ alignItems: 'center', minWidth: 0, minHeight: 44 }}>
         <Stack direction="row" spacing={-0.9} sx={{ flexShrink: 0 }}>
           {isDirect && directMembers.length ? directMembers.map((member) => (
             <Avatar key={member.id} src={isImageAvatar(member.avatar) ? member.avatar : undefined} alt={member.name}

@@ -1,3 +1,6 @@
+import { useVoicePreview } from './useVoicePreview';
+import VoicePlayIcon from '@mui/icons-material/PlayArrowRounded';
+import VoicePauseIcon from '@mui/icons-material/PauseRounded';
 import SvgIcon from '@mui/material/SvgIcon';
 import { ensureCharacterDirectChat } from '../../services/directChatCreation';
 import { avatarCallProfile } from '../../services/avatarCall';
@@ -59,6 +62,7 @@ import { canAutoGenerateAvatarDraft, enqueueAvatarGenerationForCharacter } from 
 import { isImageAvatar as isImageAvatarValue } from '../../utils/avatar';
 import { prepareAvatarUploadDataUrl } from '../../utils/avatarUpload';
 import { api } from '../../services/api';
+import { modelVoiceName, selectVoiceModel, voiceKey } from '../../services/modelVoice';
 import { assignGeneratedVoiceProfile } from '../../services/speechVoiceAssignment';
 import PersonalitySliders from './PersonalitySliders';
 import NumericSliders from './NumericSliders';
@@ -397,6 +401,8 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const [speechProfile, setSpeechProfile] = useState<CharacterSpeechProfile | undefined>(initial?.speechProfile);
   const [voiceConfig, setVoiceConfig] = useState<CharacterVoiceConfig>(initial?.voiceConfig || { enabled: false });
   const [speechVoices, setSpeechVoices] = useState<Array<{ id: string; name: string; language?: string; gender?: string; age?: string; traits?: string[]; styles?: string[] }>>([]);
+  const matchRequest = useRef(0);
+  const [catalogFailed, setCatalogFailed] = useState(false);
   const [speechVoicesLoading, setSpeechVoicesLoading] = useState(false);
   const [assigningVoice, setAssigningVoice] = useState(false);
   const [generatingVoiceProfile, setGeneratingVoiceProfile] = useState(false);
@@ -551,6 +557,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const selectedTextProfile = selectedProfileFor('text');
   const selectedImageProfile = selectedProfileFor('image');
   const selectedTtsProfile = selectedProfileFor('tts');
+  const preview = useVoicePreview(selectedTtsProfile?.provider || '', selectedTtsProfile?.model || '', voiceIdentityExpanded);
   const canConfigureVoice = isAIProfileUsable(selectedTtsProfile) && Boolean(selectedTtsProfile.provider);
   const canGenerateImage = isAIProfileUsable(selectedImageProfile) && selectedImageProfile.imageCapabilities?.textToImage !== false;
   const avatarBusy = avatarTaskStatus === 'queued' || avatarTaskStatus === 'running';
@@ -567,11 +574,13 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   useEffect(() => {
     let cancelled = false;
     if (!voiceIdentityExpanded || !canConfigureVoice || !selectedTtsProfile?.provider) { setSpeechVoices([]); return () => { cancelled = true; }; }
+    setSpeechVoices([]);
+    setCatalogFailed(false);
     setSpeechVoicesLoading(true);
     void api.listSpeechVoices(selectedTtsProfile.provider, selectedTtsProfile.model).then((result) => {
       if (!cancelled) setSpeechVoices(result.voices || []);
     }).catch(() => {
-      if (!cancelled) setSpeechVoices([]);
+      if (!cancelled) setCatalogFailed(true);
     }).finally(() => {
       if (!cancelled) setSpeechVoicesLoading(false);
     });
@@ -740,7 +749,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       if (configureVoice && canConfigureVoice) {
         const used = characters.flatMap((item) => item.voiceConfig?.voiceName ? [item.voiceConfig.voiceName] : []);
         const { voiceConfig: matched } = await assignGeneratedVoiceProfile(profile.voiceProfile, generatedName, used, selectedTtsProfile.provider, selectedTtsProfile.model);
-        setVoiceConfig({ ...voiceDraft, ...matched });
+        setVoiceConfig(prev => ({ ...prev, ...voiceDraft, ...matched, voiceModelKey: voiceKey(selectedTtsProfile) }));
         setVoiceIdentityExpanded(true);
         if (!matched.enabled) setVoiceAssignmentError(isZh ? '未匹配到可用音色，请手动选择或重试。' : 'No matching voice. Select one manually or retry.');
       } else {
@@ -770,14 +779,16 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
 
   const matchVoiceForProfile = async (profile: NonNullable<CharacterVoiceConfig['voiceProfile']>) => {
     if (!selectedTtsProfile?.provider) return false;
+    const request = ++matchRequest.current;
     setAssigningVoice(true);
     setVoiceAssignmentError(null);
     try {
       const usedVoiceIds = characters
         .filter((character) => character.id !== initial?.id)
-        .map((character) => character.voiceConfig?.voiceName)
+        .map((character) => modelVoiceName(character.voiceConfig, selectedTtsProfile))
         .filter((voice): voice is string => Boolean(voice));
       const result = await assignGeneratedVoiceProfile(profile, initial?.id || name || 'character', usedVoiceIds, selectedTtsProfile.provider, selectedTtsProfile.model);
+      if (request !== matchRequest.current) return false;
       if (result.voiceConfig.assignmentStatus === 'pending') {
         setVoiceAssignmentError(isZh ? '发音人匹配请求失败，请检查登录状态和语音模型设置后重试。' : 'Voice matching failed. Check your sign-in and TTS settings, then retry.');
         return false;
@@ -789,7 +800,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       setVoiceConfig((prev) => ({ ...prev, ...result.voiceConfig, enabled: true, voiceProfile: profile }));
       return true;
     } finally {
-      setAssigningVoice(false);
+      if (request === matchRequest.current) setAssigningVoice(false);
     }
   };
 
@@ -802,6 +813,34 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   );
   const canMatchVoice = canConfigureVoice && hasVoiceCriteria && !assigningVoice && !generatingVoiceProfile;
 
+  const modelKey = voiceKey(selectedTtsProfile);
+  const matchOnSwitch = useRef(false);
+  useLayoutEffect(() => {
+    matchRequest.current += 1;
+    setAssigningVoice(false);
+    setVoiceAssignmentError(null);
+    return () => { matchRequest.current += 1; };
+  }, [modelKey, initial?.id]);
+  useEffect(() => {
+    if (!modelKey || !canConfigureVoice) return;
+    if (voiceConfig.voiceModelKey !== modelKey) {
+      const next = selectVoiceModel(voiceConfig, modelKey);
+      matchOnSwitch.current = !next.voiceName && Boolean(voiceConfig.voiceModelKey || voiceConfig.voiceName || voiceConfig.enabled);
+      setVoiceConfig(next);
+    } else if (matchOnSwitch.current) {
+      matchOnSwitch.current = false;
+      if (!voiceConfig.voiceName && hasVoiceCriteria && matchProfile && !generatingVoiceProfile) void matchVoiceForProfile(matchProfile);
+    }
+  }, [modelKey, canConfigureVoice, voiceConfig, hasVoiceCriteria, matchProfile, generatingVoiceProfile, matchVoiceForProfile]);
+
+  const chooseVoice = (voiceName: string, role?: string) => {
+    matchRequest.current += 1;
+    matchOnSwitch.current = false;
+    setAssigningVoice(false);
+    setVoiceAssignmentError(null);
+    setVoiceConfig(prev => ({ ...prev, voiceModelKey: modelKey, voiceName, role, providerCode: selectedTtsProfile?.provider,
+      voiceSource: 'manual', enabled: Boolean(voiceName), assignmentStatus: voiceName ? 'assigned' : undefined }));
+  };
   const handleAutoAssignVoice = async () => {
     if (!canMatchVoice || !matchProfile) return;
     await matchVoiceForProfile({ ...matchProfile, language: matchProfile.language?.trim() || undefined });
@@ -832,7 +871,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         ...prev,
         voiceProfile: draft,
         pitch: prev.pitch || generatedPitch,
-        useVoiceTraitsAsInstructions: prev.useVoiceTraitsAsInstructions ?? !prev.instructions?.trim(),
+        useVoiceTraitsAsInstructions: prev.useVoiceTraitsAsInstructions ?? false,
       }));
       if (canConfigureVoice) {
         await matchVoiceForProfile(draft);
@@ -1681,12 +1720,51 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
               <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', gap: 0.75, alignItems: 'start' }}>
                 <Autocomplete
                   freeSolo
+                  onClose={preview.stop}
+                  getOptionKey={option => typeof option === 'string' ? option : option.id}
+                  slotProps={{
+                    paper: { sx: theme => ({
+                      mt: 0.75, borderRadius: 2.5, backgroundImage: 'none',
+                      bgcolor: theme.palette.mode === 'dark' ? 'rgba(23,25,35,.90)' : 'rgba(255,255,255,.88)',
+                      backdropFilter: 'blur(22px) saturate(150%)', WebkitBackdropFilter: 'blur(22px) saturate(150%)',
+                      border: '1px solid', borderColor: 'divider',
+                      boxShadow: theme.palette.mode === 'dark' ? '0 20px 48px rgba(0,0,0,.48)' : '0 18px 42px rgba(15,23,42,.16)',
+                    }) },
+                    listbox: { sx: { p: 0.5, '& .MuiAutocomplete-option': { borderRadius: 1.5, px: 1.25, gap: 1 } } },
+                  }}
+                  renderOption={({ key, ...props }, option) => {
+                    const phase = preview.state?.voice === option.id ? preview.state.phase : undefined;
+                    const playing = phase === 'playing';
+                    const action = playing ? (isZh ? '暂停' : 'Pause') : (isZh ? '试听' : 'Preview');
+                    const tags = [option.gender === 'female' ? (isZh ? '女声' : 'Female') : option.gender === 'male' ? (isZh ? '男声' : 'Male') : '',
+                      ...(option.traits || []).slice(0, 2)].filter(Boolean).join(' · ');
+                    return <li key={key} {...props}>
+                      <Box sx={{ flex: 1, minWidth: 0 }}>
+                        <Typography variant="body2" noWrap>{option.name}</Typography>
+                        {phase === 'error' ? <Typography role="alert" variant="caption" color="error">{isZh ? '试听失败，请重试' : 'Preview failed. Retry.'}</Typography>
+                          : tags && <Typography sx={{ display: "block" }} variant="caption" color="text.secondary" noWrap>{tags}</Typography>}
+                      </Box>
+                      <IconButton size="small" color="primary" aria-label={action + ' ' + option.name}
+                        onMouseDown={event => event.preventDefault()}
+                        onClick={event => { event.stopPropagation(); if (phase !== 'loading') void preview.toggle(option.id); }}
+                        sx={{ width: 36, height: 36, bgcolor: 'action.hover' }}>
+                        {phase === 'loading' ? <CircularProgress size={16} /> : playing ? <VoicePauseIcon /> : <VoicePlayIcon />}
+                      </IconButton>
+                    </li>;
+                  }}
                   options={speechVoices}
-                  value={speechVoices.find((voice) => voice.id === voiceConfig.voiceName) || (voiceConfig.voiceName ? { id: voiceConfig.voiceName, name: voiceConfig.role || voiceConfig.voiceName } : null)}
-                  getOptionLabel={(option) => typeof option === 'string' ? option : `${option.name}（${option.id}）`}
+                  value={speechVoices.find((voice) => voice.id === voiceConfig.voiceName) || (voiceConfig.voiceName ? { id: voiceConfig.voiceName, name: voiceConfig.role || voiceConfig.voiceName } as (typeof speechVoices)[number] : null)}
+                  getOptionLabel={(option) => typeof option === 'string' ? option : option.name}
                   isOptionEqualToValue={(option, value) => option.id === (typeof value === 'string' ? value : value.id)}
-                  onChange={(_event, value) => setVoiceConfig((prev) => ({ ...prev, voiceName: typeof value === 'string' ? value : value?.id || '', role: typeof value === 'string' ? prev.role : value?.name || '', voiceSource: typeof value === 'string' ? 'manual' : 'auto' }))}
-                  onInputChange={(_event, value, reason) => { if (reason === 'input') setVoiceConfig((prev) => ({ ...prev, voiceName: value, voiceSource: 'manual' })); }}
+                  onChange={(_event, value) => typeof value === 'string' ? chooseVoice(value) : chooseVoice(value?.id || '', value?.name)}
+                  onInputChange={(_event, value, reason) => { if (reason === 'input') chooseVoice(value); }}
+                  noOptionsText={isZh ? '没有符合条件的发音人' : 'No matching voices'}
+                  filterOptions={(options, state) => {
+                    const query = state.inputValue.trim().toLowerCase();
+                    return options.filter(option => [option.name, option.id, option.gender, option.age, option.gender === 'female' ? '女声' : option.gender === 'male' ? '男声' : '',
+                      ({ child: '儿童', young: '青年', adult: '成年', senior: '老年' } as Record<string, string>)[option.age || ''], ...(option.traits || [])]
+                      .join(' ').toLowerCase().includes(query));
+                  }}
                   loading={speechVoicesLoading}
                   disabled={!selectedTtsProfile}
                   renderInput={(params) => <TextField {...params} size="small" label={isZh ? '发音人' : 'Voice'} placeholder={isZh ? '搜索或手动输入' : 'Search or enter ID'} helperText={!selectedTtsProfile ? (i18n.language.startsWith('zh') ? '请先在 AI模型 中选择语音（TTS）模型' : 'Select a TTS model in AI Models first') : speechVoicesLoading ? (i18n.language.startsWith('zh') ? '正在读取当前平台音色…' : 'Loading voices…') : undefined} />}
@@ -1696,6 +1774,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                   {isZh ? '高级' : 'Advanced'}
                 </Button>
               </Box>
+              {catalogFailed && <Typography variant="caption" color="warning.main">{isZh ? '音色目录加载失败，可手动输入发音人或重新展开重试。' : 'Voice list unavailable. Enter a voice or reopen to retry.'}</Typography>}
               <Collapse in={voiceAdvanced}>
                 <Box sx={{ display: 'grid', gap: 1.25, pt: 1 }}>
                   <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', sm: 'repeat(4, minmax(0, 1fr))' }, gap: 0.75 }}>
@@ -1725,12 +1804,11 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                     control={<Switch size="small" checked={Boolean(voiceConfig.useVoiceTraitsAsInstructions)}
                       onChange={(_, checked) => setVoiceConfig((prev) => ({ ...prev, useVoiceTraitsAsInstructions: checked }))} />} />
                   <TextField size="small" label={i18n.language.startsWith('zh') ? '风格' : 'Style'} placeholder={i18n.language.startsWith('zh') ? '如 cheerful / sad' : 'e.g. cheerful / sad'} value={voiceConfig.style || ''} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, style: e.target.value }))} />
+                  {!selectedTtsProfile?.model.endsWith(':seed3') && (
                     <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 0.75 }}>
                       <TextField size="small" label={i18n.language.startsWith('zh') ? '语速' : 'Rate'} placeholder="+0%" value={voiceConfig.rate || ''} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, rate: e.target.value }))} />
                       <TextField size="small" label={i18n.language.startsWith('zh') ? '音调' : 'Pitch'} placeholder="0" helperText={i18n.language.startsWith('zh') ? '默认 0，常用 -2～+2' : 'Default 0, usually -2 to +2'} value={voiceConfig.pitch || ''} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, pitch: e.target.value }))} />
                     </Box>
-                  {!voiceConfig.useVoiceTraitsAsInstructions && (
-                    <TextField size="small" label={i18n.language.startsWith('zh') ? '自定义语音指令' : 'Custom instructions'} placeholder={i18n.language.startsWith('zh') ? '如：轻声说话，句尾稍作停顿' : 'e.g. natural and warm, avoid announcer voice'} helperText={i18n.language.startsWith('zh') ? '传给支持语音指令的 TTS，不支持的平台会忽略' : 'Used by TTS providers that support instructions'} value={voiceConfig.instructions || ''} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, instructions: e.target.value }))} />
                   )}
                 </Box>
               </Collapse>

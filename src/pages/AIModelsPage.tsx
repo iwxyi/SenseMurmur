@@ -1,3 +1,4 @@
+import { modelLabels } from '../services/modelLabels';
 import { isEmbeddingModelInfo } from '../constants/aiModelCatalog';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
@@ -30,7 +31,7 @@ import PageSection from '../components/common/PageSection';
 import SurfaceCard from '../components/common/SurfaceCard';
 import AppSnackbar from '../components/common/AppSnackbar';
 import ExpandableFab from '../components/common/ExpandableFab';
-import { AI_PROVIDER_CATALOG, getPopularModels, getProviderCatalogEntry, getProvidersForType, inferImageCapabilities, type AIProviderCatalogEntry } from '../constants/aiModelCatalog';
+import { getPopularModels, getProviderCatalogEntry, getProvidersForType, inferImageCapabilities, type AIProviderCatalogEntry } from '../constants/aiModelCatalog';
 import { motion, transition } from '../styles/motion';
 import { formatAiAmount } from '../utils/aiPoints';
 import { compareModelVersionsDescending } from '../utils/modelOrder';
@@ -86,7 +87,7 @@ type OfficialProvidersState = {
 };
 
 type SpeechPlatformsState = {
-  items: Array<{ capability: 'tts' | 'stt'; name: string; officialName: string; providerCode: string; available: boolean; modelId: string; modelName: string; providers: Array<{ providerCode: string; displayName: string; official: boolean; available: boolean; modelId: string; modelName: string }>; pricing?: { billingUnit: 'character' | 'second'; pricePerUnit: number; currency: 'CNY' | 'point'; billingMultiplier: number; pointValueCny: number; minimumCharge: number } | null }>;
+  items: Array<{ capability: 'tts' | 'stt'; name: string; officialName: string; providerCode: string; available: boolean; modelId: string; modelName: string; providers: Array<{ providerCode: string; displayName: string; official: boolean; available: boolean; modelId: string; modelName: string; billingDisplay?: string; versions?: Array<{ id: string; name: string }> }>; pricing?: { billingUnit: 'character' | 'second'; pricePerUnit: number; currency: 'CNY' | 'point'; billingMultiplier: number; pointValueCny: number; minimumCharge: number } | null }>;
   loading: boolean;
   error: string | null;
 };
@@ -431,7 +432,11 @@ const ModelAutocomplete = memo(function ModelAutocomplete({
             {option.label || option.value}
           </Typography>
           {option.priceLabel ? (
-            activeType === 'image' ? (
+            !option.inputPriceLabel && !option.outputPriceLabel ? (
+              <Typography component="span" variant="caption" sx={{ ...priceTextSx, maxWidth: '65%', textAlign: 'right', whiteSpace: 'normal' }}>
+                {option.priceLabel}
+              </Typography>
+            ) : activeType === 'image' ? (
               <Typography component="span" variant="caption" sx={{ ...priceTextSx, flexShrink: 0, minWidth: 72, ml: 'auto', textAlign: 'right', whiteSpace: 'nowrap' }}>
                 {option.priceLabel}
               </Typography>
@@ -647,7 +652,7 @@ function buildRemoteModelOption(model: AvailableModelInfo, type: AIModelType, pr
   // Keep the model name independent from billing metadata. The autocomplete
   // renders prices in their own column; appending them here makes the price
   // look like part of the model name and also leaks into the input value.
-  const label = provider === 'official-acedata' || provider === 'official-ace' ? model.label : model.id;
+  const label = raw.videoOptions || raw.imageOptions || provider === 'official-acedata' || provider === 'official-ace' ? model.label : model.id;
   const aceCatalog = raw.aceCatalog && typeof raw.aceCatalog === 'object' && !Array.isArray(raw.aceCatalog)
     ? raw.aceCatalog as Record<string, unknown>
     : {};
@@ -760,77 +765,36 @@ function buildOnlineOfficialProviderOption(provider: OfficialAiProviderInfo): (A
       sortOrder: provider.sortOrder ?? 999,
     };
   }
-  const fallbackDefault = { baseUrl: '/api/ai', model: provider.defaultModel || '' };
-  const catalogEntry = AI_PROVIDER_CATALOG.find((item) => item.key === providerKey)
-    || (providerKey === 'official-1' ? AI_PROVIDER_CATALOG.find((item) => item.key === 'official-deepseek') : null)
-    || (providerKey === 'official-2' ? AI_PROVIDER_CATALOG.find((item) => item.key === 'official-moacode') : null)
-    || (providerKey === 'official-team' ? AI_PROVIDER_CATALOG.find((item) => item.key === 'official-moacode-team') : null)
-    || {
-    key: providerKey,
-    label: provider.label || providerKey,
-    family: provider.family || '官方模型',
-    defaults: {
-      text: fallbackDefault,
-      document: fallbackDefault,
-    },
-    popularModels: {
-      text: provider.defaultModel ? [provider.defaultModel] : [],
-      image: provider.defaultModel ? [provider.defaultModel] : [],
-      video: provider.defaultModel ? [provider.defaultModel] : [],
-      audio: provider.defaultModel ? [provider.defaultModel] : [],
-      document: provider.defaultModel ? [provider.defaultModel] : [],
-    },
+  const remote = provider.defaultModel?.trim() || '';
+  const text = provider.defaultModels?.chat || (isImageModelName(remote) ? '' : remote);
+  const models = {
+    text,
+    document: text,
+    image: provider.defaultModels?.image || provider.imageDefaultModel || (isImageModelName(remote) ? remote : ''),
+    video: provider.defaultModels?.video || provider.videoDefaultModel,
+    audio: provider.defaultModels?.audio,
+    embedding: provider.defaultModels?.embedding,
   };
-  const remoteDefaultModel = provider.defaultModel || '';
-  const remoteImageDefaultModel = provider.imageDefaultModel || (isImageModelName(remoteDefaultModel) ? remoteDefaultModel : '');
-  const imageDefaultModel = provider.defaultModels?.image || remoteImageDefaultModel || catalogEntry.defaults.image?.model || '';
-  const videoDefaultModel = provider.videoDefaultModel || provider.defaultModels?.video || catalogEntry.defaults.video?.model || '';
-  const aceDefaultModels = provider.defaultModels;
-  const embeddingDefaultModel = provider.defaultModels?.embedding || '';
-  const textDefaultModel = !isImageModelName(remoteDefaultModel)
-    ? remoteDefaultModel
-    : (catalogEntry.defaults.text?.model || '');
-  const nextDefaults: AIProviderCatalogEntry['defaults'] = {
-    ...catalogEntry.defaults,
-    embedding: embeddingDefaultModel ? { baseUrl: '/api/ai', model: embeddingDefaultModel } : undefined,
-    audio: aceDefaultModels?.audio || catalogEntry.defaults.audio?.model ? { ...(catalogEntry.defaults.audio || fallbackDefault), model: aceDefaultModels?.audio || catalogEntry.defaults.audio?.model || '' } : catalogEntry.defaults.audio,
-    text: aceDefaultModels?.chat || textDefaultModel || catalogEntry.defaults.text?.model
-      ? { ...(catalogEntry.defaults.text || fallbackDefault), model: aceDefaultModels?.chat || textDefaultModel || catalogEntry.defaults.text?.model || '' }
-      : catalogEntry.defaults.text,
-    video: videoDefaultModel ? { ...(catalogEntry.defaults.video || fallbackDefault), model: videoDefaultModel } : catalogEntry.defaults.video,
-    document: textDefaultModel || catalogEntry.defaults.document?.model
-      ? { ...(catalogEntry.defaults.document || fallbackDefault), model: textDefaultModel || catalogEntry.defaults.document?.model || '' }
-      : catalogEntry.defaults.document,
-  };
-  if (imageDefaultModel || catalogEntry.defaults.image?.model) {
-    nextDefaults.image = { ...(catalogEntry.defaults.image || fallbackDefault), model: imageDefaultModel || catalogEntry.defaults.image?.model || '' };
-  } else {
-    delete nextDefaults.image;
+  const defaults: AIProviderCatalogEntry['defaults'] = {};
+  const popularModels: AIProviderCatalogEntry['popularModels'] = {};
+  for (const key of Object.keys(models) as Array<keyof typeof models>) {
+    const model = models[key]?.trim();
+    if (!model) continue;
+    defaults[key] = { baseUrl: '/api/ai', model };
+    popularModels[key] = [model];
   }
   return {
-    ...catalogEntry,
-    key: providerKey,
-    label: provider.label || catalogEntry.label,
-    family: provider.family || catalogEntry.family,
-    hidden: Boolean(provider.hidden),
+    key: providerKey, label: provider.label, family: provider.family,
+    hidden: Boolean(provider.hidden), defaults, popularModels,
     unavailableReason: provider.accessAllowed === false ? '当前会员不可用' : undefined,
-    defaults: nextDefaults,
-    popularModels: {
-      text: textDefaultModel ? [textDefaultModel] : [],
-      image: imageDefaultModel ? [imageDefaultModel] : [],
-      video: videoDefaultModel ? [videoDefaultModel] : [],
-      audio: [],
-      embedding: embeddingDefaultModel ? [embeddingDefaultModel] : [],
-      document: textDefaultModel ? [textDefaultModel] : [],
-    },
-    sortOrder: typeof provider.sortOrder === 'number' ? provider.sortOrder : 999,
+    sortOrder: provider.sortOrder ?? 999,
   };
 }
 
 function getProviderDefaultsFromOptions(provider: AIProvider, type: AIModelType, providerOptions: AIProviderOption[]) {
-  const entry = providerOptions.find((item) => item.key === provider) || getProviderCatalogEntry(provider);
+  const entry = providerOptions.find((item) => item.key === provider);
   const catalogType = type === 'tts' || type === 'stt' ? 'audio' : type;
-  return entry.defaults[catalogType] || { baseUrl: '', model: '' };
+  return entry?.defaults[catalogType] || { baseUrl: '', model: '' };
 }
 
 export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {}) {
@@ -876,7 +840,6 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
     [officialProvidersRequestKey, officialProvidersState.items, officialProvidersState.key],
   );
   const officialProvidersError = officialProvidersState.key === officialProvidersRequestKey ? officialProvidersState.error : null;
-  const officialProvidersLoading = officialProvidersState.key !== officialProvidersRequestKey;
   const modelInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const fetchingModelKeysRef = useRef<Record<string, string>>({});
   const [snackbar, setSnackbar] = useState<{ open: boolean; message: string; severity: 'success' | 'error' }>({
@@ -885,17 +848,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
     severity: 'success',
   });
 
-  const modelTypeLabels: Record<AIModelType, string> = {
-    embedding: i18n.language.startsWith('zh') ? '向量' : 'Embedding',
-    text: i18n.language.startsWith('zh') ? '文本' : 'Text',
-    image: i18n.language.startsWith('zh') ? '图片' : 'Image',
-    video: i18n.language.startsWith('zh') ? '视频' : 'Video',
-    call: i18n.language.startsWith('zh') ? '通话' : 'Call',
-    tts: i18n.language.startsWith('zh') ? '语音（TTS）' : 'Speech (TTS)',
-    stt: i18n.language.startsWith('zh') ? '语音（STT）' : 'Speech (STT)',
-    audio: i18n.language.startsWith('zh') ? '语音' : 'Audio',
-    document: i18n.language.startsWith('zh') ? '文档' : 'Document',
-  };
+  const modelTypeLabels = modelLabels(i18n.language.startsWith('zh'));
   const imageCapabilityLabels: Array<{ key: keyof AIModelImageCapabilities; label: string; tooltip: string }> = i18n.language.startsWith('zh')
     ? [
         { key: 'referenceImage', label: '参考图', tooltip: '模型接口支持把图片作为参考输入，而不是只在提示词里描述形象。' },
@@ -937,15 +890,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
   const isOfficialProxyProviderKey = useCallback((provider: string) => (
     isOfficialProviderKey(provider) || isOnlineOfficialProviderKey(provider)
   ), [isOnlineOfficialProviderKey]);
-  const getProviderOptionsForType = useCallback((type: AIModelType, selectedProvider?: string): AIProviderOption[] => {
-    if (type === 'call') {
-      const options = onlineOfficialProviderOptions.filter((item) => item.defaults.call && !item.hidden);
-      if (options.length) return options;
-      return [{
-        ...getProviderCatalogEntry('official-vidu'),
-        unavailableReason: i18n.language.startsWith('zh') ? '后台通话平台尚未启用或当前账号不可用' : 'Call provider is disabled or unavailable to this account',
-      }];
-    }
+  const getProviderOptionsForType = useCallback((type: AIModelType): AIProviderOption[] => {
     const speechPlatform = (type === 'tts' || type === 'stt')
       ? speechPlatforms.items.find((item) => item.capability === type)
       : null;
@@ -973,69 +918,16 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
         .map((item) => ({ ...item, family: i18n.language.startsWith('zh') ? '自定义' : 'Custom' }));
       return [...managedSpeechOptions, ...directOptions];
     }
-    const nonOfficialOptions = getProvidersForType(type)
-      .filter((item) => !isOfficialProviderKey(item.key) && !onlineOfficialProviderKeySet.has(item.key));
-    const visibleOfficialOptions = !canUseOfficialProviders
-      ? onlineOfficialProviderOptions
-        .filter((item) => {
-          const resolvedSelected = resolveLegacyOfficialProviderKey(selectedProvider || '');
-          const isSelected = item.key === selectedProvider || item.key === resolvedSelected;
-          return (
-            providerSupportsType(item, type)
-            || isSelected
-          ) && (!item.hidden || isSelected);
-        })
-        .map((item) => ({
-          ...item,
-          label: `${item.label}（登录后可用）`,
-          unavailableReason: i18n.language.startsWith('zh') ? '登录后可用' : 'sign in required',
-        }))
-      : officialProvidersError
-        ? []
-        : onlineOfficialProviderOptions.filter((item) => {
-          const resolvedSelected = resolveLegacyOfficialProviderKey(selectedProvider || '');
-          const isSelected = item.key === selectedProvider || item.key === resolvedSelected;
-          return (
-            providerSupportsType(item, type)
-            || isSelected
-          ) && (!item.hidden || isSelected);
-        });
-    const resolvedSelectedProvider = selectedProvider ? resolveLegacyOfficialProviderKey(selectedProvider) : '';
-    const selectedOfficialKey = selectedProvider && (isOfficialProviderKey(selectedProvider) || onlineOfficialProviderKeySet.has(resolvedSelectedProvider as AIProvider))
-      ? resolvedSelectedProvider
-      : '';
-    const selectedOfficialOption = selectedOfficialKey
-      ? onlineOfficialProviderOptions.find((item) => item.key === selectedOfficialKey)
-        || getProvidersForType(type, { includeHidden: true }).find((item) => item.key === selectedProvider)
-        || getProviderCatalogEntry(selectedProvider as AIProvider)
-      : null;
-    const selectedOfficialIsListed = selectedOfficialKey
-      ? visibleOfficialOptions.some((item) => item.key === selectedOfficialKey || item.key === selectedProvider)
-      : true;
-    if (selectedOfficialOption && !selectedOfficialIsListed) {
-      const reason = officialProvidersLoading
-        ? (i18n.language.startsWith('zh') ? '正在确认可用性' : 'checking availability')
-        : !canUseOfficialProviders
-          ? (i18n.language.startsWith('zh') ? '登录后可用' : 'sign in required')
-          : officialProvidersError
-          ? (i18n.language.startsWith('zh') ? '在线列表获取失败' : 'online list failed')
-          : (i18n.language.startsWith('zh') ? '后台未启用' : 'disabled by backend');
-      return [
-        {
-          ...selectedOfficialOption,
-          hidden: false,
-          label: selectedOfficialOption.label,
-          unavailableReason: reason,
-        },
-        ...visibleOfficialOptions,
-        ...nonOfficialOptions,
-      ];
-    }
-    return [
-      ...visibleOfficialOptions,
-      ...nonOfficialOptions,
-    ];
-  }, [canUseOfficialProviders, i18n.language, officialProvidersError, officialProvidersLoading, onlineOfficialProviderKeySet, onlineOfficialProviderOptions, speechPlatforms.items]);
+    const nonOfficialOptions = type === 'call' ? [] : getProvidersForType(type)
+      .filter(item => !isOfficialProviderKey(item.key) && !onlineOfficialProviderKeySet.has(item.key));
+    const visibleOfficialOptions = officialProvidersError ? [] : onlineOfficialProviderOptions
+      .filter(item => !item.hidden && providerSupportsType(item, type))
+      .map(item => canUseOfficialProviders ? item : {
+        ...item,
+        unavailableReason: i18n.language.startsWith('zh') ? '登录后可用' : 'sign in required',
+      });
+    return [...visibleOfficialOptions, ...nonOfficialOptions];
+  }, [canUseOfficialProviders, i18n.language, officialProvidersError, onlineOfficialProviderKeySet, onlineOfficialProviderOptions, speechPlatforms.items]);
 
   useEffect(() => {
     if (embedded) return undefined;
@@ -1087,6 +979,29 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
       active = false;
     };
   }, [canUseOfficialProviders, i18n.language, officialProvidersRequestKey]);
+
+  useEffect(() => {
+    for (const profile of aiProfiles) {
+      if (profile.type !== 'video' && profile.type !== 'image') continue;
+      const options = officialProviders.find(item => item.code === profile.provider)?.mediaOptions?.[profile.model];
+      if (options?.imageOptions && profile.type === 'image') {
+        const caps = normalizeImageCapabilities(profile.imageCapabilities);
+        if (!caps.textToImage || caps.referenceImage || caps.multiReferenceImage || caps.negativePrompt || caps.seed) {
+          updateAIProfile(profile.id, { imageCapabilities: { textToImage: true, referenceImage: false, multiReferenceImage: false, negativePrompt: false, seed: false } });
+        }
+      }
+      const video = readVideoModelOptions(options?.videoOptions);
+      const defaults = profile.videoDefaults;
+      if (!video || !defaults || profile.type !== 'video') continue;
+      if ((defaults.resolution && !video.resolutions.includes(defaults.resolution))
+        || (defaults.aspectRatio && !video.aspectRatios.includes(defaults.aspectRatio))
+        || (defaults.duration && video.duration && (defaults.duration < (video.duration.min ?? 1) || defaults.duration > (video.duration.max ?? Infinity)))) {
+        updateAIProfile(profile.id, { videoDefaults: {
+          ...(defaults.aspectRatio && video.aspectRatios.includes(defaults.aspectRatio) ? { aspectRatio: defaults.aspectRatio } : {}),
+        } });
+      }
+    }
+  }, [aiProfiles, officialProviders, updateAIProfile]);
 
   const commitModelValue = useCallback((profileId: string, value: string) => {
     const { aiProfiles: currentProfiles, updateAIProfile: updateCurrentAIProfile } = useSettingsStore.getState();
@@ -1311,7 +1226,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
     const profile = aiProfiles.find((item) => item.id === profileId);
     if (!profile) return false;
     const activeType = profile.type || 'text';
-    const providerOptions = getProviderOptionsForType(activeType, profile.provider);
+    const providerOptions = getProviderOptionsForType(activeType);
     const effectiveProvider = resolveSelectableProviderKey(profile.provider, activeType, providerOptions);
     const providerDefaults = getProviderDefaultsFromOptions(effectiveProvider, activeType, providerOptions);
     const effectiveProfile = {
@@ -1456,9 +1371,12 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
               <SurfaceCard key={profile.id} sx={modelCardSx()} contentSx={{ display: 'flex', flexDirection: 'column', gap: 1.75 }}>
                   {(() => {
                     const activeType = profile.type || 'text';
-                    const providerOptions = getProviderOptionsForType(activeType, profile.provider);
+                    const providerOptions = getProviderOptionsForType(activeType);
                     const selectedProviderKey = resolveSelectableProviderKey(profile.provider, activeType, providerOptions);
-                    const selectedProvider = providerOptions.find((item) => item.key === selectedProviderKey) || getProviderCatalogEntry(selectedProviderKey);
+                    const selectedProvider: AIProviderOption = providerOptions.find(item => item.key === selectedProviderKey) || {
+                      key: selectedProviderKey, label: '', family: '', defaults: {}, popularModels: {},
+                      unavailableReason: i18n.language.startsWith('zh') ? '暂无可用服务商' : 'No provider available',
+                    };
                     const selectedProviderUnavailable = Boolean((selectedProvider as AIProviderOption).unavailableReason);
                     const providerDefaults = getProviderDefaultsFromOptions(selectedProvider.key, activeType, providerOptions);
                     const providerGroups = providerOptions.reduce<Array<{ label: string; options: AIProviderOption[] }>>((groups, option) => {
@@ -1475,18 +1393,13 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                     const usesOfficialProxy = usesManagedSpeech || isOfficialProxyProviderKey(selectedProvider.key) || providerDefaults.baseUrl.replace(/\/+$/, '') === '/api/ai';
                     const fetchedModels = remoteModelOptions[profile.id] || [];
                     const catalogType = activeType === 'tts' || activeType === 'stt' ? 'audio' : activeType;
-                    const speechModelOptions: ModelDropdownOption[] = (activeType === 'tts' || activeType === 'stt')
-                      ? [...(speechPlatforms.items.find((item) => item.capability === activeType)?.providers || [])]
-                        .filter((item) => item.available)
-                        .sort((left, right) => Number(right.official) - Number(left.official))
-                        .filter((item, index, items) => items.findIndex((candidate) => candidate.modelId === item.modelId) === index)
-                        .map((item) => ({
-                          value: item.modelId,
-                          label: item.modelName || item.modelId,
-                          group: i18n.language.startsWith('zh') ? '可用语音模型' : 'Available speech models',
-                        }))
-                      : [];
-                    const providerPopularModels = selectedProvider.popularModels[catalogType] || getPopularModels(selectedProvider.key, activeType);
+                    const speechModelOptions = speechPlatforms.items.find((item) => item.capability === activeType)?.providers
+                      .filter((item) => item.available && (item.official ? 'official' : MANAGED_SPEECH_PROVIDER_PREFIX + item.providerCode) === selectedProvider.key)
+                      .flatMap((item) => [
+                        ...(item.versions || []).map(version => ({ value: version.id, label: version.name, group: item.displayName })),
+                        { value: item.modelId, label: item.modelName || item.displayName, priceLabel: item.billingDisplay, group: item.displayName },
+                      ]) || [];
+                    const providerPopularModels = selectedProvider.popularModels[catalogType] || (usesOfficialProxy ? [] : getPopularModels(selectedProvider.key, activeType));
                     const popularModels = usesOfficialProxy && fetchedModels.length > 0 ? [] : providerPopularModels;
                     const popularModelSet = new Set(popularModels);
                     const remoteModels = fetchedModels.filter((item) => !popularModelSet.has(item.value));
@@ -1505,11 +1418,15 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                       })),
                       ...remoteModels,
                     ];
+                    const mediaOptions = officialProviders.find(item => item.code === profile.provider)?.mediaOptions?.[profile.model];
+                    const fixedImage = activeType === 'image' ? mediaOptions?.imageOptions : undefined;
                     const selectedVideoOptions = activeType === 'video'
-                      ? modelOptions.find((option) => option.value === profile.model)?.videoOptions
+                      ? readVideoModelOptions(mediaOptions?.videoOptions) ?? modelOptions.find(option => option.value === profile.model)?.videoOptions
                       : undefined;
-                    const isAceVideoProvider = activeType === 'video' && ['official-acedata', 'official-ace'].includes(String(profile.provider));
-                    const isSeedanceMini = isAceVideoProvider && profile.model === 'doubao-seedance-2-0-mini-260615';
+                    const catalogVideo = activeType === 'video' && (Boolean(selectedVideoOptions) || ['official-acedata', 'official-ace'].includes(String(profile.provider)));
+                    const fixedDuration = selectedVideoOptions?.duration?.min !== undefined && selectedVideoOptions.duration.min === selectedVideoOptions.duration.max
+                      ? selectedVideoOptions.duration.min : undefined;
+                    const isSeedanceMini = catalogVideo && profile.model === 'doubao-seedance-2-0-mini-260615';
                     return (
                       <>
                   <Box sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
@@ -1541,7 +1458,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                                 return; // The permission dialog displays the failure.
                               }
                             }
-                            const nextProviderOptions = getProviderOptionsForType(type, profile.provider);
+                            const nextProviderOptions = getProviderOptionsForType(type);
                             const nextProvider = resolveSelectableProviderKey(profile.provider, type, nextProviderOptions);
                             const selectableProvider = nextProviderOptions.find((item) => item.key === nextProvider);
                             if (!selectableProvider || !providerSupportsType(selectableProvider, type) || (type !== 'call' && selectableProvider.unavailableReason)) {
@@ -1624,7 +1541,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                   <FormControl fullWidth size="small" sx={fieldSx()}>
                     <InputLabel>{t('settings.provider')}</InputLabel>
                     <Select
-                      value={selectedProvider.key}
+                      value={providerOptions.length ? selectedProvider.key : ''}
                       label={t('settings.provider')}
                       MenuProps={{ slotProps: { paper: { sx: solidPopupPaperSx() } } }}
                       onChange={(e) => {
@@ -1743,13 +1660,17 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                   ) : (activeType === 'tts' || activeType === 'stt') && usesManagedSpeech ? (
                     <TextField
                       label={i18n.language.startsWith('zh') ? '语音模型' : 'Speech model'}
-                      value={speechModelOptions.find((item) => item.value === profile.model)?.label || profile.model}
+                      select
+                      value={speechModelOptions.some(item => item.value === profile.model) ? profile.model : ''}
+                      onChange={event => commitModelValue(profile.id, event.target.value)}
                       size="small"
                       fullWidth
-                      disabled
-                      helperText={i18n.language.startsWith('zh') ? '由后台语音平台配置管理，切换服务商时自动更新。' : 'Managed by the backend speech platform and updated when the provider changes.'}
+                      disabled={speechModelOptions.length <= 1 && speechModelOptions.some(item => item.value === profile.model)}
+                      helperText={profile.model.endsWith(':seed3') ? (i18n.language.startsWith('zh') ? '请使用豆包 3.0 专属音色。' : 'Select a Seed 3.0 voice.') : undefined}
                       sx={fieldSx()}
-                    />
+                    >
+                      {speechModelOptions.map(item => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}
+                    </TextField>
                   ) : (
                     <Box sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
                       <ModelAutocomplete
@@ -1923,36 +1844,36 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                           label={i18n.language.startsWith('zh') ? '默认宽高比' : 'Default aspect ratio'}
                           value={profile.videoDefaults?.aspectRatio ?? ''}
                           onChange={(event) => updateAIProfile(profile.id, { videoDefaults: { ...profile.videoDefaults, aspectRatio: event.target.value } })}
-                          disabled={isAceVideoProvider && !selectedVideoOptions?.aspectRatios.length}
+                          disabled={catalogVideo && !selectedVideoOptions?.aspectRatios.length}
                           sx={fieldSx()}
                         >
                           <MenuItem value="">{i18n.language.startsWith('zh') ? '使用后台默认' : 'Use backend default'}</MenuItem>
-                          {(selectedVideoOptions?.aspectRatios || (!isAceVideoProvider ? ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'] : [])).map((value) => <MenuItem key={value} value={value}>{value}</MenuItem>)}
+                          {(selectedVideoOptions?.aspectRatios || (!catalogVideo ? ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'] : [])).map((value) => <MenuItem key={value} value={value}>{value}</MenuItem>)}
                         </TextField>
                         <TextField
                           select
                           size="small"
                           label={i18n.language.startsWith('zh') ? '默认分辨率（画质）' : 'Default resolution (quality)'}
-                          value={profile.videoDefaults?.resolution ?? ''}
+                          value={mediaOptions?.videoOptions ? selectedVideoOptions?.resolutions[0] ?? '' : profile.videoDefaults?.resolution ?? ''}
                           onChange={(event) => updateAIProfile(profile.id, { videoDefaults: { ...profile.videoDefaults, resolution: event.target.value } })}
-                          disabled={isAceVideoProvider && !selectedVideoOptions?.resolutions.length}
+                          disabled={Boolean(mediaOptions?.videoOptions) || (catalogVideo && !selectedVideoOptions?.resolutions.length)}
                           sx={fieldSx()}
                         >
                           <MenuItem value="">{i18n.language.startsWith('zh') ? '使用后台或模型默认' : 'Use backend or model default'}</MenuItem>
-                          {(selectedVideoOptions?.resolutions || (!isAceVideoProvider ? ['480p', '720p', '1080p', '4k'] : [])).map((value) => <MenuItem key={value} value={value}>{value}</MenuItem>)}
+                          {(selectedVideoOptions?.resolutions || (!catalogVideo ? ['480p', '720p', '1080p', '4k'] : [])).map((value) => <MenuItem key={value} value={value}>{value}</MenuItem>)}
                         </TextField>
                         <TextField
                           size="small"
                           type="number"
                           label={i18n.language.startsWith('zh') ? '默认时长（秒）' : 'Default duration (seconds)'}
-                          value={profile.videoDefaults?.duration ?? ''}
+                          value={fixedDuration ?? profile.videoDefaults?.duration ?? ''}
                           onChange={(event) => {
                             const duration = Number(event.target.value);
                             updateAIProfile(profile.id, { videoDefaults: { ...profile.videoDefaults, duration: event.target.value && Number.isInteger(duration) && duration > 0 ? duration : undefined } });
                           }}
-                          disabled={isAceVideoProvider && !selectedVideoOptions?.duration}
+                          disabled={fixedDuration !== undefined || (catalogVideo && !selectedVideoOptions?.duration)}
                           slotProps={{ htmlInput: { min: selectedVideoOptions?.duration?.min ?? 1, max: selectedVideoOptions?.duration?.max, step: 1 } }}
-                          helperText={selectedVideoOptions?.duration
+                          helperText={fixedDuration !== undefined ? (i18n.language.startsWith('zh') ? '固定时长（秒）' : 'Fixed duration in seconds') : selectedVideoOptions?.duration
                             ? `${selectedVideoOptions.duration.min ?? 1}–${selectedVideoOptions.duration.max ?? '∞'} ${i18n.language.startsWith('zh') ? '秒' : 'seconds'}`
                             : undefined}
                           error={Boolean(profile.videoDefaults?.duration && selectedVideoOptions?.duration && (
@@ -1969,7 +1890,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                             : 'Live test: Seedance Mini succeeded at 480p and returned bad_request at 720p. Parameters are not changed automatically; 480p is recommended.'}
                         </Typography>
                       ) : null}
-                      {!selectedVideoOptions && isAceVideoProvider ? (
+                      {!selectedVideoOptions && catalogVideo ? (
                         <Typography variant="caption" color="text.secondary">
                           {i18n.language.startsWith('zh') ? '拉取模型列表后显示该模型支持的参数。' : 'Fetch models to see supported parameters.'}
                         </Typography>
@@ -1977,7 +1898,11 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                     </Box>
                   ) : null}
 
-                  {activeType === 'image' ? (
+                  {fixedImage ? (
+                      <Typography variant="body2" color="text.secondary">
+                        {i18n.language.startsWith('zh') ? '文生图 · 单张 · ' : 'Text to image · Single image · '}{fixedImage.size}
+                      </Typography>
+                    ) : activeType === 'image' ? (
                     <Box sx={{
                       display: 'grid',
                       gap: 1,

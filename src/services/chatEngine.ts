@@ -848,11 +848,7 @@ function logAiGenerationFailure(params: {
   const detailed = isDeveloperModeEnabled();
   const failureDetails = Object.fromEntries(Object.entries(params.details || {}).filter(([key]) => key !== 'rawResponse'));
   const payload = {
-    chatId: params.chat.id,
-    chatName: params.chat.name,
     scenarioId: resolveSessionDefinition(params.chat).kind.scenarioId,
-    speakerId: params.speaker.id,
-    speakerName: params.speaker.name,
     reason: params.reason,
     message: params.message,
     attempt: params.attempt,
@@ -862,7 +858,7 @@ function logAiGenerationFailure(params: {
   const diagnosticJson = JSON.stringify(payload, (_key, value: unknown) => typeof value === 'string'
     ? redactAiDiagnosticText(value, Infinity) : value, 2);
   log('[ai-generation-failure]', JSON.parse(diagnosticJson));
-  log('[ai-generation-failure:json]', diagnosticJson);
+  if (detailed) log('[ai-generation-failure:json]', diagnosticJson);
 }
 
 function buildRetryPrompt(basePrompt: string, priorAttempt: string) {
@@ -3630,7 +3626,9 @@ async function generateNonDuplicateResponse(params: {
       logAiGenerationFailure({
         chat: params.chat, speaker: params.speaker, reason: generated.protocolError,
         details: generated.diagnostic,
-        message: unsupportedTool ? 'AI 返回了不支持的工具调用协议，本次生成未提交。'
+        message: unsupportedTool ? (attempt < 2
+          ? '模型尝试调用当前不可用的工具，正在重新生成回复。'
+          : '模型多次尝试调用当前不可用的工具，未生成有效回复。')
           : invalidStateEvidence ? 'AI 状态更新的证据不属于本轮发言，本次生成未提交。'
             : invalidMemberReference ? 'AI 输出引用了无效的成员对象，本次生成未提交。'
               : invalidDelivery ? 'AI 返回了不允许或相互矛盾的发送状态，本次生成未提交。'
@@ -3640,7 +3638,7 @@ async function generateNonDuplicateResponse(params: {
             : 'AI 回复缺少有效的结构化输出，本次生成未提交。', attempt: attempt + 1,
       });
       if (attempt < 2) {
-        const failure = unsupportedTool ? 'unsupported tool-call markup'
+        const failure = unsupportedTool ? 'unsupported tool-call markup. No tools are available for this reply. Write the character’s reply directly using the supplied JSON contract. Do not emit DSML, function calls, or memory lookup requests'
           : invalidStateEvidence ? 'a state update whose evidenceText was not an exact quote from one of this response\'s visible sends'
             : invalidMemberReference ? 'a state update referencing an id outside the supplied member list, or outgoing routing referencing an unknown member or the current speaker'
               : invalidDelivery ? 'an invalid delivery state or fields that contradict it'

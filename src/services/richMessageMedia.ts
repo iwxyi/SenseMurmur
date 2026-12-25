@@ -1,3 +1,4 @@
+import { modelVoiceName } from './modelVoice';
 import { characterVoiceStyle } from './characterVoiceStyle';
 import type { AICharacter } from '../types/character';
 import type { Message, MessageAttachment, MessageAttachmentKind, MessageMetadata } from '../types/message';
@@ -890,7 +891,7 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
 
     const profile = findGenerationProfile(entry.aiProfiles, 'audio', entry.character?.modelProfileIds?.tts || entry.character?.modelProfileIds?.audio);
     if (!profile) throw new Error('语音模型未配置');
-    const voice = attachment.ttsVoice || entry.character?.voiceConfig?.voiceName
+    const voice = attachment.ttsVoice || modelVoiceName(entry.character?.voiceConfig, profile)
       || (profile.provider === 'microsoft' ? profile.model : undefined);
     const speechText = attachment.promptText || workingMessage.content;
     const localOnly = isLocalOnlyMediaMode();
