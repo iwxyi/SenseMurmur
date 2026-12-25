@@ -1,3 +1,7 @@
+import SvgIcon from '@mui/material/SvgIcon';
+import { ensureCharacterDirectChat } from '../../services/directChatCreation';
+import { avatarCallProfile } from '../../services/avatarCall';
+import { useAuthStore } from '../../stores/useAuthStore';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
@@ -229,7 +233,7 @@ interface CharacterFormProps {
     bubbleStyle?: BubbleStyleDefinition | null;
     bubbleStyleId?: string | null;
     visualIdentity?: CharacterVisualIdentity | null;
-  }) => void;
+  }) => Promise<string | undefined>;
   onCancel: () => void;
 }
 
@@ -434,7 +438,8 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const [autoError, setAutoError] = useState<string | null>(null);
   const [tabTransitionDirection, setTabTransitionDirection] = useState<-1 | 1>(1);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
-  const modelDefaultsAppliedRef = useRef(false);
+  const savedId = useRef(initial?.id);
+  const generatedAvatar = useRef<string | null>(null);
   const characters = useCharacterStore((state) => state.characters);
   const artifactItems = useCharacterArtifactStore((state) => state.items);
   const markArtifactRead = useCharacterArtifactStore((state) => state.markArtifactRead);
@@ -584,19 +589,6 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   }, [configTab, isEditingExistingCharacter]);
 
   useEffect(() => {
-    if (initial?.id || modelDefaultsAppliedRef.current) return;
-    setModelProfileIds((current) => {
-      const next = { ...current };
-      for (const type of MODEL_TYPE_ORDER) {
-        if (next[type]) continue;
-        next[type] = profilesByType[type].find((profile) => profile.isDefault)?.id || profilesByType[type][0]?.id || null;
-      }
-      return next;
-    });
-    modelDefaultsAppliedRef.current = true;
-  }, [initial?.id, profilesByType]);
-
-  useEffect(() => {
     if (!initial) return;
     const initialSignature = `${initial.id || 'draft'}:${initial.updatedAt || 0}:${initial.characterDetailLoaded ? 'detail' : 'summary'}`;
     if (loadedInitialSignatureRef.current === initialSignature) return;
@@ -644,7 +636,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       setAvatarTaskId(current.status === 'queued' || current.status === 'running' ? current.id : null);
       setAvatarTaskStatus(current.status);
       setAvatarTaskError(current.error ? avatarFailure : null);
-      if (current.status === 'succeeded' && current.imageDataUrl) {
+      if (!initial?.id && current.status === 'succeeded' && current.imageDataUrl) {
         setAvatar(current.imageDataUrl);
       }
     }
@@ -653,11 +645,12 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       setAvatarTaskStatus(state.status);
       setAvatarTaskError(state.error ? avatarFailure : null);
       setAvatarTaskId(state.status === 'queued' || state.status === 'running' ? state.id : null);
-      if (state.status === 'succeeded' && state.imageDataUrl) {
+      if (state.status === 'succeeded' && state.imageDataUrl && !initial?.id) {
+        generatedAvatar.current = state.imageDataUrl;
         setAvatar(state.imageDataUrl);
       }
     });
-  }, [avatarTaskTargetKey, avatarFailure]);
+  }, [avatarTaskTargetKey, avatarFailure, initial?.id]);
 
   const commitVisualAssets = useCallback((assets: CharacterVisualReferenceImage[], requestedPrimaryId?: string) => {
     const dedupedAssets = dedupeVisualAssets(assets);
@@ -683,12 +676,12 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       setVisualImageTaskStatus(current.status);
     }
 
-    return avatarGenerationQueue.subscribeTarget(visualImageTargetKey, async (state) => {
+    return avatarGenerationQueue.subscribeTarget(visualImageTargetKey, (state) => {
       setVisualImageTaskStatus(state.status);
       setVisualImageTaskError(state.error ? (i18n.language.startsWith('zh') ? '形象图生成失败，请检查图片模型后重试。' : 'Portrait generation failed. Check the image model and retry.') : null);
       setVisualImageTaskId(state.status === 'queued' || state.status === 'running' ? state.id : null);
       if (state.status === 'succeeded' && state.imageDataUrl) {
-        if (processedVisualImageTaskIdsRef.current.has(state.id)) return;
+        if (initial?.id || processedVisualImageTaskIdsRef.current.has(state.id)) return;
         processedVisualImageTaskIdsRef.current.add(state.id);
         const shouldBePrimary = !state.isVariation && visualAssetsRef.current.length === 0;
         const localAsset: CharacterVisualReferenceImage = {
@@ -702,45 +695,6 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
           isPrimary: shouldBePrimary,
           createdAt: Date.now(),
         };
-        if (initial?.id && !isLocalOnlyMode()) {
-          try {
-            setVisualImageTaskStatus('running');
-            const prepared = await prepareAvatarUploadDataUrl(state.imageDataUrl, { maxSize: 1024, quality: 0.9 });
-            const saved = await api.createCharacterVisualAsset(initial.id, {
-              dataUrl: prepared,
-              generationPrompt: state.generationPrompt,
-              label: state.description || (i18n.language.startsWith('zh') ? '形象图' : 'Visual identity'),
-              source: 'generated',
-              isPrimary: shouldBePrimary,
-            });
-            const savedAsset: CharacterVisualReferenceImage = {
-              id: saved.id,
-              assetId: saved.assetId || saved.id,
-              url: saved.url,
-              mimeType: saved.mimeType,
-              sizeBytes: saved.sizeBytes,
-              checksum: saved.checksum,
-              label: saved.label || undefined,
-              generationPrompt: saved.generationPrompt || state.generationPrompt,
-              source: saved.source,
-              isPrimary: saved.isPrimary,
-              createdAt: saved.createdAt,
-            };
-            const currentAssets = visualAssetsRef.current;
-            const nextAssets = savedAsset.isPrimary
-              ? [...currentAssets.map((item) => ({ ...item, isPrimary: false })), savedAsset]
-              : [...currentAssets, savedAsset];
-            avatarGenerationQueue.acknowledgeGalleryImage(visualImageTargetKey, state.id);
-            commitVisualAssets(nextAssets, savedAsset.isPrimary ? savedAsset.id : undefined);
-            setVisualImageTaskStatus('succeeded');
-            return;
-          } catch (error) {
-            setVisualImageTaskStatus('failed');
-            console.warn('[visual-save]', error instanceof Error ? error.name : 'Upload failed');
-            setVisualImageTaskError(i18n.language.startsWith('zh') ? '形象图保存失败，请检查网络后重试。' : 'Could not save the image. Check your connection and retry.');
-            return;
-          }
-        }
         commitVisualAssets([...visualAssetsRef.current, localAsset], localAsset.isPrimary ? localAsset.id : undefined);
       }
     });
@@ -800,11 +754,11 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       setTabTransitionDirection(1);
       setConfigTab(0);
       if (generateAvatar && canGenerateImage) {
-        await handleAvatarAutoGenerate(generated);
+        void handleAvatarAutoGenerate(generated);
       }
       if (generateImage && canGenerateImage) {
         setVisualIdentityExpanded(true);
-        await handleGenerateVisualImage({ name: generatedName, ...profile });
+        void handleGenerateVisualImage({ name: generatedName, ...profile });
       }
     } catch (error) {
       console.warn('[character-generation]', error instanceof Error ? error.name : 'Generation failed');
@@ -942,6 +896,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       isZh ? 'zh' : 'en', settings.avatarGeneration, {
         targetKey: avatarTaskTargetKey,
         characterId: initial?.id || null,
+        getSavedId: () => savedId.current,
       });
     } catch (error) {
       console.warn('[avatar-queue]', error instanceof Error ? error.name : 'Enqueue failed');
@@ -1066,7 +1021,8 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     }
     try {
       avatarGenerationQueue.enqueue(imageProfile, visualPlan.prompt, {
-        targetKey: visualImageTargetKey,
+        targetKey: savedId.current ? `character-visual:${savedId.current}` : visualImageTargetKey,
+        galleryCharacterId: savedId.current,
         negativePrompt: visualPlan.negativePrompt,
         description: variationLabel,
         referenceImage: variationLabel ? { url: primaryVisual.url, mimeType: primaryVisual.mimeType } : undefined,
@@ -1084,9 +1040,46 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const normalizedLive2DModelUrl = normalizeLive2DModelUrl(visualIdentity.live2dModelUrl);
   const invalidLive2DModelUrl = SHOW_LIVE2D_MODEL_FIELD && Boolean(visualIdentity.live2dModelUrl?.trim() && !normalizedLive2DModelUrl);
 
+  const contactIconProps = {
+    sx: { fill: 'none' },
+    stroke: 'currentColor',
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+  } as const;
+  const [contactAction, setContactAction] = useState<'message' | 'call' | null>(null);
+  const [contactNotice, setContactNotice] = useState<string | null>(null);
+
+  const canVideoCall = Boolean(initial?.id && avatarCallProfile(
+    characters.find((item) => item.id === initial.id), settings.aiProfiles,
+  ));
+
+  const openContact = async (action: 'message' | 'call') => {
+    if (!initial?.id || contactAction) return;
+    if (action === 'call') {
+      const auth = useAuthStore.getState();
+      if (!canVideoCall) return;
+      if (auth.authMode !== 'cloud' || !auth.isLoggedIn) {
+        setContactNotice(isZh ? '请先登录生息' : 'Sign in to Sense Murmur first.');
+        return;
+      }
+    }
+    setContactNotice(null);
+    setContactAction(action);
+    try {
+      const chatId = await ensureCharacterDirectChat(initial.id);
+      navigate(`/chats/${chatId}?fromTab=1${action === 'call' ? '&call=1' : ''}`);
+    } catch (error) {
+      console.warn('[character-contact]', error instanceof Error ? error.name : 'Open failed');
+      setContactNotice(isZh ? '无法打开单聊，请重试。' : 'Could not open the chat. Please retry.');
+    } finally {
+      setContactAction(null);
+    }
+  };
+
   const handleSubmit = async () => {
     const normalizedName = name.trim();
-    if (!normalizedName || avatarBusy || imageBusy || generating || isSaving || invalidLive2DModelUrl) return;
+    if (!normalizedName || generating || isSaving || invalidLive2DModelUrl) return;
     const isSameAsInitial = initial?.name?.trim().toLowerCase() === normalizedName.toLowerCase();
     const duplicated = !isSameAsInitial && existingNames.some((item) => item.trim().toLowerCase() === normalizedName.toLowerCase());
     if (duplicated) {
@@ -1106,6 +1099,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     };
     setIsSaving(true);
     try {
+      generatedAvatar.current = null;
       let preparedAvatar: string;
       try {
         preparedAvatar = await prepareAvatarUploadDataUrl(avatar);
@@ -1114,15 +1108,18 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         setAvatarTaskError(isZh ? '头像处理失败，请重新选择头像。' : 'Could not process the avatar. Choose another image.');
         return;
       }
-      await onSave({
+      const id = await onSave({
         name: normalizedName,
-        avatar: preparedAvatar,
+        avatar: generatedAvatar.current && generatedAvatar.current !== avatar ? generatedAvatar.current : preparedAvatar,
         personality,
         behavior,
         expertise,
         speakingStyle,
         background,
-        visualIdentity: normalizedVisualIdentity,
+        visualIdentity: visualAssetsRef.current === visualAssets ? normalizedVisualIdentity : {
+          ...normalizedVisualIdentity, referenceImages: visualAssetsRef.current,
+          primaryReferenceImageId: visualAssetsRef.current.find((item) => item.isPrimary)?.id || null,
+        },
         speechProfile,
         voiceConfig,
         relationships: relationshipNotes,
@@ -1147,6 +1144,10 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         bubbleStyle: { ...bubbleStyle, id: bubbleStyleId || bubbleStyle.id || DEFAULT_AI_BUBBLE_STYLE_ID },
         bubbleStyleId,
       });
+      if (id && !initial?.id) {
+        savedId.current = id;
+        avatarGenerationQueue.bindDraft(avatarTaskTargetKey, visualImageTargetKey, id);
+      }
     } finally {
       setIsSaving(false);
     }
@@ -1353,7 +1354,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         ) : undefined}>{isZh ? '正在生成头像…' : 'Generating avatar…'}</Alert>}
         {avatarTaskError && <Alert severity="error">{avatarTaskError}</Alert>}
         {duplicateNameWarning ? <Alert severity="warning">{duplicateNameWarning}</Alert> : null}
-        <Box sx={{ display: 'grid', gridTemplateColumns: '84px minmax(0, 1fr)', gap: { xs: 1.25, sm: 1.5 }, alignItems: 'center' }}>
+        <Box sx={{ display: 'grid', gridTemplateColumns: isEditingExistingCharacter ? '84px minmax(0, 1fr) auto' : '84px minmax(0, 1fr)', gap: { xs: 1.25, sm: 1.5 }, alignItems: 'center' }}>
           <Box onClick={() => setAvatarPickerOpen(true)} sx={{ width: 84, height: 84, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '2.15rem', borderRadius: 1.25, cursor: 'pointer', position: 'relative', overflow: 'hidden', bgcolor: (theme) => theme.palette.mode === 'light' ? 'rgba(255,255,255,0.38)' : 'rgba(255,255,255,0.045)', transition: 'transform 160ms ease, background-color 160ms ease', '&::after': { content: '""', position: 'absolute', inset: 3, borderRadius: 1, border: '1px dashed', borderColor: 'primary.main', opacity: 0, pointerEvents: 'none', transition: 'opacity 160ms ease' }, '&::before': { content: '""', position: 'absolute', inset: 0, bgcolor: (theme) => theme.palette.mode === 'light' ? 'rgba(255,255,255,0.28)' : 'rgba(0,0,0,0.18)', opacity: 0, pointerEvents: 'none', transition: 'opacity 160ms ease' }, '&:hover': { transform: 'translateY(-1px)', bgcolor: (theme) => theme.palette.mode === 'light' ? 'rgba(255,255,255,0.58)' : 'rgba(255,255,255,0.07)' }, '&:hover::after, &:hover::before': { opacity: 1 } }}>
             {isImageAvatar ? <Box component="img" src={avatar} alt={name || 'avatar'} sx={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : avatar}
           </Box>
@@ -1479,7 +1480,39 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
               )}
             />
           </Box>
+          {isEditingExistingCharacter && (
+            <Stack direction="row" spacing={0.5} sx={{ alignSelf: 'center', alignItems: 'center' }}>
+              <Tooltip title={isZh ? '发消息' : 'Message'}>
+                <IconButton size="large" sx={{ width: 48, height: 48 }} aria-label={isZh ? '发消息' : 'Message'}
+                  loading={contactAction === 'message'} disabled={Boolean(contactAction) || isSaving}
+                  onClick={() => void openContact('message')}>
+                  <SvgIcon fontSize="small" {...contactIconProps}>
+                    <path d="M5 3.5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8L3 21V5.5a2 2 0 0 1 2-2Z" />
+                  </SvgIcon>
+                </IconButton>
+              </Tooltip>
+              <Tooltip title={canVideoCall
+                ? (isZh ? '视频通话' : 'Video call')
+                : (isZh ? '请先设置通话模型' : 'Set up a call model first.')}>
+                <span style={{ display: 'inline-flex' }}>
+                  <IconButton size="large" sx={{ width: 48, height: 48 }} aria-label={isZh ? '视频通话' : 'Video call'}
+                    loading={contactAction === 'call'} disabled={!canVideoCall || Boolean(contactAction) || isSaving}
+                    onClick={() => void openContact('call')}>
+                    <SvgIcon fontSize="small" {...contactIconProps}>
+                      <rect x="2" y="5" width="14" height="14" rx="2" />
+                      <path d="M16 10 22 6v12l-6-4" />
+                    </SvgIcon>
+                  </IconButton>
+                </span>
+              </Tooltip>
+            </Stack>
+          )}
         </Box>
+        {contactNotice && (
+          <Alert sx={{ gridColumn: '1 / -1' }} severity="info" onClose={() => setContactNotice(null)}>
+            {contactNotice}
+          </Alert>
+        )}
       </Box>
 
       <Card variant="outlined" sx={{ ...buildEditorCardSx(), width: '100%' }}>
@@ -1761,10 +1794,10 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
               <Box sx={{ display: 'grid', gap: 1, pt: 0.5 }}>
                 {MODEL_TYPE_ORDER.map((type) => (
                   <FormControl key={type} size="small" fullWidth>
-                    <InputLabel id={`${modelLabelPrefix}-${type}`} shrink={type === 'call' ? true : undefined}>{modelTypeLabels[type]}</InputLabel>
+                    <InputLabel id={`${modelLabelPrefix}-${type}`} shrink>{modelTypeLabels[type]}</InputLabel>
                     <Select
                       labelId={`${modelLabelPrefix}-${type}`}
-                      displayEmpty={type === 'call'}
+                      displayEmpty
                       value={modelProfileIds[type] || ''}
                       label={modelTypeLabels[type]}
                       onChange={(e) => {
@@ -1775,9 +1808,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                         }));
                       }}
                     >
-                      <MenuItem value="">{type === 'call'
-                        ? (i18n.language.startsWith('zh') ? '跟随全局' : 'Follow global')
-                        : (i18n.language.startsWith('zh') ? '无' : 'None')}</MenuItem>
+                      <MenuItem value="">{isZh ? '继承全局' : 'Inherit global'}</MenuItem>
                       {profilesByType[type].map((profile) => (
                         <MenuItem key={profile.id} value={profile.id}>{profile.name}</MenuItem>
                       ))}
@@ -1964,6 +1995,11 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         />
       </Box>
 
+      {!initial?.id && (avatarBusy || imageBusy || isImageAvatar || visualAssets.length > 0) && (
+        <Alert severity="info">{isZh
+          ? '保存角色后，图片会在后台继续生成。未保存就离开，草稿和图片会丢失。'
+          : 'Save to finish image generation in the background. Leaving without saving discards the draft and images.'}</Alert>
+      )}
       <AnimatedTabContent
         value={configTab}
         direction={tabTransitionDirection}
@@ -2200,7 +2236,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         label={t('character.save')}
         ariaLabel={t('character.save')}
         onClick={handleSubmit}
-        disabled={!name.trim() || avatarBusy || imageBusy || generating || isSaving || invalidLive2DModelUrl}
+        disabled={!name.trim() || generating || isSaving || invalidLive2DModelUrl}
         sx={{ position: 'fixed', right: { xs: 24, sm: 32, md: 36 }, bottom: { xs: 24, sm: 32, md: 36 } }}
         expandedWidth={132}
       />}

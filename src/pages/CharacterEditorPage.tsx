@@ -232,15 +232,17 @@ export default function CharacterEditorPage() {
         onSave={async (data) => {
           setSaveError(null);
           try {
+            let savedId = editId;
             if (editId) {
               await updateCharacter(editId, data);
             } else {
-              await addCharacter({
+              const created = await addCharacter({
                 ...data,
                 sourceMarketItemId: importedCharacterInitial?.sourceMarketItemId,
                 sourceMarketItemVersion: importedCharacterInitial?.sourceMarketItemVersion,
                 sourceMarketKind: importedCharacterInitial?.sourceMarketKind,
               });
+              savedId = created.id;
               if (marketImportDraft?.item.id) {
                 void marketApi.recordImported(marketImportDraft.item.id).catch((error) => {
                   console.warn('[market:record-imported:error]', error);
@@ -250,6 +252,7 @@ export default function CharacterEditorPage() {
             // In the desktop master-detail layout, a successful edit should
             // leave the selected role open for continued work.
             if (!editId || !isSplitDetailPane) goBack();
+            return savedId || undefined;
           } catch (error) {
             if (error instanceof Error && error.message === 'DUPLICATE_CHARACTER_NAME') {
               setSaveError(duplicateNameErrorText);

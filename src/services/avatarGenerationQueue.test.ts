@@ -6,12 +6,30 @@ import { initializeWorkspaceLifecycle, stopWorkspace } from './workspaceLifecycl
 import { DEFAULT_AI_PROFILE, DEFAULT_IMAGE_AI_PROFILE } from '../types/settings';
 
 vi.mock('./aiGenerationAdapter', () => ({ generateImageWithAdapter: vi.fn() }));
-vi.mock('../stores/useCharacterStore', () => ({ useCharacterStore: { getState: () => ({ characters: [{ id: 'character-a' }] }) } }));
+const store = vi.hoisted(() => ({
+  characters: [{ id: 'character-a' }], pendingOperations: [], updateCharacter: vi.fn(), applyLocalCharacterVisualAssets: vi.fn(),
+}));
+vi.mock('../stores/useCharacterStore', () => ({ useCharacterStore: { getState: () => store } }));
+vi.mock('../stores/storeSyncHelpers', () => ({ isLocalOnlyMode: () => true }));
 vi.mock('../stores/useAuthStore', () => ({ useAuthStore: { getState: vi.fn() } }));
 vi.mock('./api', () => ({ api: { updateCharacter: vi.fn() } }));
-vi.mock('../utils/avatarUpload', () => ({ prepareAvatarUploadDataUrl: vi.fn() }));
+vi.mock('../utils/avatarUpload', () => ({ prepareAvatarUploadDataUrl: vi.fn(async (url: string) => url) }));
 
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
+
+it('binds running and queued images to the created character without an editor subscriber', async () => {
+  const avatar = { dataUrl: 'data:image/png;base64,AQID', mimeType: 'image/png' };
+  const portrait = { ...avatar, dataUrl: 'data:image/png;base64,BAUG' };
+  vi.mocked(generateImageWithAdapter).mockResolvedValueOnce([avatar]).mockResolvedValueOnce([portrait]);
+  const first = avatarGenerationQueue.enqueue(DEFAULT_IMAGE_AI_PROFILE, 'avatar', { targetKey: 'draft-a' });
+  const second = avatarGenerationQueue.enqueue(DEFAULT_IMAGE_AI_PROFILE, 'portrait', { targetKey: 'draft-p' });
+  avatarGenerationQueue.bindDraft('draft-a', 'draft-p', 'character-a');
+  await Promise.all([first, second].map((id) => avatarGenerationQueue.waitForTask(id)));
+  expect(store.updateCharacter).toHaveBeenCalledWith('character-a', { avatar: avatar.dataUrl });
+  expect(store.applyLocalCharacterVisualAssets).toHaveBeenCalledWith('character-a',
+    [expect.objectContaining({ url: portrait.dataUrl, isPrimary: true, generationPrompt: 'portrait' })], expect.any(String));
+  expect(avatarGenerationQueue.getLatestTaskForTarget('draft-a')).toBeNull();
+});
 
 describe('gallery variations', () => {
   it('requests one image from the actual primary reference and never changes the avatar', async () => {

@@ -1,7 +1,9 @@
+import { isLocalOnlyMode } from '../stores/storeSyncHelpers';
 import type { AIModelProfile } from '../types/settings';
 import { generateImageWithAdapter, type ImageReferenceInput } from './aiGenerationAdapter';
 import { useCharacterStore } from '../stores/useCharacterStore';
 import { useAuthStore } from '../stores/useAuthStore';
+import type { CharacterVisualReferenceImage } from '../types/character';
 import { api } from './api';
 import { logRecoverableError } from './diagnostics';
 import { prepareAvatarUploadDataUrl } from '../utils/avatarUpload';
@@ -27,6 +29,7 @@ export interface AvatarGenerationTaskState {
 
 interface AvatarGenerationTask extends AvatarGenerationTaskState {
   errorReporting?: 'queue' | 'caller';
+  galleryCharacterId?: string;
   referenceImage?: ImageReferenceInput;
   prompt: string;
   profile: AIModelProfile;
@@ -64,7 +67,7 @@ class AvatarGenerationQueueService {
   private dismissedErrorIds = new Set<string>();
   private runningTaskId: string | null = null;
 
-  enqueue(profile: AIModelProfile, prompt: string, options: { targetKey: string; referenceImage?: ImageReferenceInput; characterId?: string | null; accountAvatar?: boolean; negativePrompt?: string; seed?: string | number | null; description?: string; errorReporting?: 'queue' | 'caller' }) {
+  enqueue(profile: AIModelProfile, prompt: string, options: { galleryCharacterId?: string; targetKey: string; referenceImage?: ImageReferenceInput; characterId?: string | null; accountAvatar?: boolean; negativePrompt?: string; seed?: string | number | null; description?: string; errorReporting?: 'queue' | 'caller' }) {
     assertWorkspaceActive();
     if (options.referenceImage && (!profile.imageCapabilities?.referenceImage || !options.referenceImage.url.trim())) {
       throw new Error('A primary image and reference-image support are required.');
@@ -79,6 +82,7 @@ class AvatarGenerationQueueService {
       id,
       createdAt: Date.now(),
       targetKey: options.targetKey,
+      galleryCharacterId: options.galleryCharacterId,
       characterId: options.characterId || null,
       accountAvatar: options.accountAvatar === true,
       prompt,
@@ -101,6 +105,68 @@ class AvatarGenerationQueueService {
     this.emit(task);
     void this.processNext();
     return id;
+  }
+
+  bindDraft(avatarKey: string, portraitKey: string, id: string) {
+    for (const key of [avatarKey, portraitKey]) {
+      const task = this.tasks.get(this.latestTaskIdByTarget.get(key) || '');
+      if (!task) continue;
+      this.latestTaskIdByTarget.delete(key);
+      if (task.status !== 'queued' && task.status !== 'running') continue;
+      if (key === avatarKey) {
+        task.characterId = id;
+        task.targetKey = `character:${id}`;
+      } else {
+        task.galleryCharacterId = id;
+        task.targetKey = `character-visual:${id}`;
+      }
+      this.latestTaskIdByTarget.set(task.targetKey, task.id);
+      this.emit(task);
+    }
+  }
+
+  private async savePortrait(id: string, task: AvatarGenerationTask, url: string, signal: AbortSignal) {
+    const current = () => useCharacterStore.getState().characters.find((item) => item.id === id && !item.deletedAt);
+    if (!current()) return;
+    const pending = () => useCharacterStore.getState().pendingOperations.find((op) => op.kind === 'create' && op.entityId === id);
+    if (!isLocalOnlyMode() && pending()) {
+      await new Promise<void>((resolve, reject) => {
+        const stop = useCharacterStore.subscribe(check);
+        function check() {
+          const operation = pending();
+          if (!signal.aborted && operation && operation.status !== 'failed' && current()) return;
+          stop();
+          signal.removeEventListener('abort', check);
+          if (operation?.status === 'failed') reject(new Error('角色同步失败，无法保存形象图'));
+          else resolve();
+        }
+        signal.addEventListener('abort', check);
+        check();
+      });
+    }
+    signal.throwIfAborted();
+    if (!current()) return;
+    const assets = () => current()?.visualIdentity?.referenceImages || current()?.visualReferenceImages || [];
+    const isPrimary = !task.isVariation && !assets().length;
+    const localId = 'local-visual-' + task.id;
+    let asset: CharacterVisualReferenceImage = {
+      id: localId, assetId: localId, url, mimeType: 'image/png', source: 'generated',
+      label: task.description, generationPrompt: task.prompt, isPrimary, createdAt: Date.now(),
+    };
+    if (!isLocalOnlyMode()) {
+      const dataUrl = await prepareAvatarUploadDataUrl(url, { maxSize: 1024, quality: 0.9 });
+      signal.throwIfAborted();
+      if (!current()) return;
+      const saved = await api.createCharacterVisualAsset(id, {
+        dataUrl, generationPrompt: task.prompt, label: task.description || '形象图', source: 'generated', isPrimary,
+      });
+      asset = { ...saved, assetId: saved.assetId || saved.id, label: saved.label || undefined, generationPrompt: saved.generationPrompt || task.prompt };
+    }
+    signal.throwIfAborted();
+    if (!current()) return;
+    useCharacterStore.getState().applyLocalCharacterVisualAssets(id,
+      [...assets().filter((item) => item.id !== asset.id), asset],
+      asset.isPrimary ? asset.id : current()?.visualIdentity?.primaryReferenceImageId || null);
   }
 
   getLatestTaskForTarget(targetKey: string) {
@@ -289,14 +355,11 @@ class AvatarGenerationQueueService {
         if (stillExists) {
           const avatarForUpload = await prepareAvatarUploadDataUrl(firstImage.dataUrl);
           task.controller.signal.throwIfAborted();
-          await api.updateCharacter(task.characterId, {
-            avatar: avatarForUpload,
-          });
-          // `loadCharacters` may retain a fresh summary scope and skip the
-          // just-written avatar. Force the authoritative summary merge so
-          // historical message bubbles immediately resolve the new avatar.
-          await useCharacterStore.getState().refreshCharacterSummaryFromCloud();
+          await useCharacterStore.getState().updateCharacter(task.characterId, { avatar: avatarForUpload });
         }
+      }
+      if (task.galleryCharacterId) {
+        await this.savePortrait(task.galleryCharacterId, task, firstImage.dataUrl, task.controller.signal);
       }
       if (task.accountAvatar) {
         const avatarForUpload = await prepareAvatarUploadDataUrl(firstImage.dataUrl);

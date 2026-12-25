@@ -206,7 +206,7 @@ export async function enqueueAvatarGenerationForCharacter(
   aiProfiles: AIModelProfile[],
   language: 'zh' | 'en',
   settings: AvatarGenerationSettings,
-  options?: { targetKey?: string; characterId?: string | null; errorReporting?: 'queue' | 'caller' },
+  options?: { getSavedId?: () => string | undefined; targetKey?: string; characterId?: string | null; errorReporting?: 'queue' | 'caller' },
 ): Promise<string> {
   const imageProfile = getPreferredAIProfile(aiProfiles, 'image');
   if (!isAIProfileUsable(imageProfile)) {
@@ -233,12 +233,13 @@ export async function enqueueAvatarGenerationForCharacter(
       location: 'avatar-generation:visual-plan',
     });
   }
+  const savedId = options?.getSavedId?.();
   return avatarGenerationQueue.enqueue(
     imageProfile,
     plan.prompt,
     {
-      targetKey: options?.targetKey || `character:${character.id}`,
-      characterId: options?.characterId === undefined ? character.id : options.characterId,
+      targetKey: savedId ? `character:${savedId}` : options?.targetKey || `character:${character.id}`,
+      characterId: savedId || (options?.characterId === undefined ? character.id : options.characterId),
       description: `${character.name.trim() || '未命名角色'} · 头像${plan.fallbackUsed ? '（基础模板）' : ''}`,
       negativePrompt: plan.negativePrompt,
       errorReporting: options?.errorReporting,
