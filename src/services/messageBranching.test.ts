@@ -128,6 +128,30 @@ describe('messageBranching v2', () => {
     expect(projectActiveBranchMessages(current, reloaded).map((item) => item.id)).toEqual(['a1', 'u2', 'a2']);
   });
 
+  it('continues a fresh direct chat from the saved replies when the main head lags behind', () => {
+    const current = chat({ type: 'direct', messageBranchState: buildBranchStateWithHead(null, 'u1') });
+    const messages = [message('u1', 'user', null, 1), message('a1', 'ai', 'u1', 2), message('a2', 'ai', 'a1', 3)];
+    expect(projectActiveBranchMessages(current, [...messages].reverse())).toEqual(messages);
+    const next = attachMessageToActiveBranch(current, messages, { id: 'u2', type: 'user' });
+    expect(next.metadata?.branching?.parentNodeId).toBe('a2');
+    current.messageBranchState = forkBranchState(current.messageBranchState, 'a2', 'saved');
+    expect(projectActiveBranchMessages(current, messages)).toEqual(messages.slice(0, 1));
+  });
+
+  it('restores alternating turns after reload without crossing revisions or pending previews', () => {
+    const current = chat({ type: 'direct', messageBranchState: buildBranchStateWithHead(null, 'u1') });
+    const history = [message('u1', 'user', null, 1), message('a1', 'ai', 'u1', 2),
+      message('u2', 'user', 'a1', 3), message('a2', 'ai', 'u2', 4)];
+    const reloaded: Message[] = JSON.parse(JSON.stringify(history)).reverse();
+    const preview = { ...message('preview', 'ai', 'a2', 5), isStreaming: true };
+    expect(projectActiveBranchMessages(current, [...reloaded, preview])).toEqual(history);
+    expect(attachMessageToActiveBranch(current, reloaded, { id: 'u3' }).metadata?.branching?.parentNodeId).toBe('a2');
+    const alternate = message('alt', 'ai', 'u1', 6, 'other', 'a1');
+    current.messageBranchState = buildBranchStateWithHead(current.messageBranchState, 'alt');
+    expect(projectActiveBranchMessages(current, [...reloaded, alternate])).toEqual([history[0], alternate]);
+    expect(attachMessageToActiveBranch(current, [...reloaded, alternate], { id: 'u3' }).metadata?.branching?.parentNodeId).toBe('alt');
+  });
+
   it('projects only the active ref ancestor path', () => {
     const messages = [message('u1', 'user', null, 1), message('a1', 'ai', 'u1', 2), message('u2', 'user', 'a1', 3), message('a2', 'ai', 'u2', 4)];
     const state = buildBranchStateWithHead({ enabled: true }, 'a2');

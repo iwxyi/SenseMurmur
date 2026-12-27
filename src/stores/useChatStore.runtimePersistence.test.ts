@@ -833,6 +833,26 @@ describe('chat runtime persistence', () => {
     expect(useChatStore.getState().pendingOperations[0]?.patch.relationshipLedger).toEqual([nextEntry, concurrentEntry]);
   });
 
+  it('keeps the AI reply visible when an older branch arrives in a newer chat snapshot', async () => {
+    const { __chatRuntimePersistenceForTests: { mergeChats } } = await import('./useChatStore');
+    const { buildBranchStateWithHead, projectActiveBranchMessages } = await import('../services/messageBranching');
+    const question = buildBranchStateWithHead(null, 'question');
+    const reply = buildBranchStateWithHead(question, 'reply');
+    const fieldVersions = { messageBranchState: 1000 };
+    const earlier = chat({ updatedAt: 3000, fieldVersions, messageBranchState: question });
+    const later = chat({ updatedAt: 2000, fieldVersions, messageBranchState: reply });
+    const messages = (['user', 'ai'] as const).map((type, index) => ({
+      id: index ? 'reply' : 'question', chatId: later.id, type, timestamp: index + 1,
+      senderId: type, senderName: type, content: type, emotion: 0, isDeleted: false,
+      metadata: { branching: { nodeId: index ? 'reply' : 'question', parentNodeId: index ? 'question' : null, rootNodeId: 'question' } },
+    }));
+    for (const [local, remote] of [[later, earlier], [earlier, later]]) {
+      const [merged] = mergeChats([local], [remote]);
+      expect(merged.messageBranchState?.activeLeafNodeId).toBe('reply');
+      expect(projectActiveBranchMessages(merged, messages).map(message => message.id)).toEqual(['question', 'reply']);
+    }
+  });
+
   it('merges a stale remote chat when only message branch state has a newer field version', async () => {
     const { __chatRuntimePersistenceForTests } = await import('./useChatStore');
     const { mergeChats } = __chatRuntimePersistenceForTests;

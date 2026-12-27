@@ -153,7 +153,27 @@ function defaultHead(nodes: ResolvedBranchingNode[]) {
 function getActiveHeadNodeId(chat: BranchableChat | null | undefined, nodes: ResolvedBranchingNode[]) {
   const state = normalizeBranchState(chat?.messageBranchState);
   const activeRef = state.refs?.[state.activeBranchName || 'main'];
-  return normalizeId(activeRef?.headNodeId) || normalizeId(state.activeLeafNodeId) || defaultHead(nodes);
+  const head = normalizeId(activeRef?.headNodeId) || normalizeId(state.activeLeafNodeId);
+  if (!head) return defaultHead(nodes);
+  if (state.activeBranchName !== 'main' || Object.keys(state.refs || {}).some(name => name !== 'main')
+    || Object.keys(state.selectedRevisionByRootId || {}).length || Object.keys(state.activeChildByParentNodeId || {}).length) return head;
+  const children = new Map<string, ResolvedBranchingNode>();
+  let current: ResolvedBranchingNode | undefined;
+  for (const node of nodes) {
+    if (node.revisionOfMessageId) return head;
+    if (node.nodeId === head || node.message.id === head || node.message.clientKey === head || node.message.serverId === head) current = node;
+    if (!node.parentNodeId) continue;
+    if (children.has(node.parentNodeId)) return head;
+    children.set(node.parentNodeId, node);
+  }
+  if (!current) return head;
+  for (let count = 0; count < nodes.length; count++) {
+    const child = children.get(current.nodeId);
+    if (!child || child.message.isStreaming || child.message.isDeleted
+      || (child.message.type !== 'ai' && child.message.type !== 'user')) return current.nodeId;
+    current = child;
+  }
+  return head;
 }
 
 export function buildBranchStateWithHead(
@@ -409,7 +429,7 @@ export function attachMessageToActiveBranch<const T extends { metadata?: Message
     && typeof message.metadata.branching.nodeId === 'string'
     && message.metadata.branching.nodeId.trim()
   ) return message;
-  const nodes = resolveMessageBranchNodes(activeMessages);
+  const nodes = resolveMessageBranchNodes(activeMessages, { includeDeleted: true });
   const headId = getActiveHeadNodeId(chat, nodes);
   const parent = headId ? nodeLookup(nodes).get(headId) : null;
   const existingBranching = message.metadata?.branching;

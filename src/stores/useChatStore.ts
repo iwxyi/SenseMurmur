@@ -398,17 +398,17 @@ function mergeFieldVersionsForSync(local: GroupChat | undefined, remote: GroupCh
   return result;
 }
 
-function isRemoteChatFieldNewer(local: GroupChat | undefined, remote: GroupChat, field: keyof GroupChat & string) {
-  if (!local) return true;
-  return (remote.fieldVersions?.[field] || 0) > (local.fieldVersions?.[field] || 0);
+function compareBranchVersions(local: GroupChat, remote: GroupChat) {
+  const fieldDifference = (remote.fieldVersions?.messageBranchState || 0) - (local.fieldVersions?.messageBranchState || 0);
+  if (fieldDifference || !local.messageBranchState || !remote.messageBranchState) return fieldDifference;
+  return (remote.messageBranchState.stateVersion || 0) - (local.messageBranchState.stateVersion || 0);
 }
 
 function mergeMessageBranchStateForSync(local: GroupChat | undefined, remote: GroupChat, fallback: 'local' | 'remote') {
   if (!local) return remote.messageBranchState ?? null;
-  const localVersion = local.fieldVersions?.messageBranchState || 0;
-  const remoteVersion = remote.fieldVersions?.messageBranchState || 0;
-  if (remoteVersion > localVersion) return remote.messageBranchState ?? null;
-  if (localVersion > remoteVersion) return local.messageBranchState ?? null;
+  const difference = compareBranchVersions(local, remote);
+  if (difference > 0) return remote.messageBranchState ?? null;
+  if (difference < 0) return local.messageBranchState ?? null;
   if (local.messageBranchState && !remote.messageBranchState) return local.messageBranchState;
   if (remote.messageBranchState && !local.messageBranchState) return remote.messageBranchState;
   return fallback === 'remote' ? remote.messageBranchState ?? null : local.messageBranchState ?? null;
@@ -827,7 +827,7 @@ function mergeChats(localChats: GroupChat[], remoteChats: GroupChat[], pendingOp
     const local = merged.get(remote.id);
     const fillsMissingDetail = Boolean(remote.runtimeDetailLoaded && !isChatRuntimeDetailLoaded(local));
     const fillsMissingWorldRuntime = Boolean(remote.worldRuntimeLoaded && !local?.worldRuntimeLoaded);
-    const remoteBranchStateNewer = isRemoteChatFieldNewer(local, remote, 'messageBranchState');
+    const remoteBranchStateNewer = !local || compareBranchVersions(local, remote) > 0;
     if (!local || remote.updatedAt > local.updatedAt || fillsMissingDetail || fillsMissingWorldRuntime || remoteBranchStateNewer) {
       merged.set(remote.id, normalizeConversation(mergeChatRecord(local, remote)));
     }
