@@ -88,7 +88,7 @@ import { getStoryChoiceGateState, resolveStoryReaderRole, sanitizeStoryChoicePro
 import { resolveSessionScrollCapabilities } from '../services/sessionScrollCapabilities';
 import { buildStoryRoomOpeningPreview, type StoryRoomOpeningPreview } from '../services/storyRoomOpeningPreview';
 import { motion, prefersReducedMotion, transition } from '../styles/motion';
-import { attachMessageToActiveBranch, buildBranchStateWithHead, buildMessageBranchVersionInfoByMessageId, createMessageRevisionDraft, forkBranchState, isMessageBranchingEnabled, projectActiveBranchMessages, resolveMessageBranchNodes, resolveMessageNodeId } from '../services/messageBranching';
+import { attachMessageToActiveBranch, buildBranchStateWithHead, buildMessageBranchVersionInfoByMessageId, createMessageRevisionDraft, forkBranchState, isMessageBranchingEnabled, projectActiveBranchMessages, resolveMessageBranchNodes, resolveMessageNodeId, resolveBranchHead, storedBranchHead, switchRevisionState } from '../services/messageBranching';
 import { getLatestChatPreviewMessage } from '../services/chatLatestMessage';
 import { pendingAgentTeamMediaMessages, projectChatMessageViews, projectMergedChatMessages } from '../services/currentChatMessages';
 import { overlayTransientMessages, releaseConfirmedTransientMessages, removeTransientMessage, upsertTransientMessage } from '../services/transientMessageOverlay';
@@ -2589,10 +2589,7 @@ export default function ChatDetailPage() {
       const createdRevision = await addAnchoredMessage(revisionDraft);
       const revisionNodeId = createdRevision.metadata?.branching?.nodeId || createdRevision.id;
       const activeBranchName = chat.messageBranchState?.activeBranchName || 'main';
-      const currentHeadNodeId = chat.messageBranchState?.refs?.[activeBranchName]?.headNodeId
-        || currentChatMessages.at(-1)?.metadata?.branching?.nodeId
-        || currentChatMessages.at(-1)?.id
-        || null;
+      const currentHeadNodeId = resolveBranchHead(chat, currentChatAllMessages);
       const preservedState = currentHeadNodeId && currentHeadNodeId !== sourceNode.parentNodeId
         ? forkBranchState(chat.messageBranchState, currentHeadNodeId, `${activeBranchName}-before-edit-${Date.now()}`)
         : chat.messageBranchState;
@@ -2822,7 +2819,7 @@ export default function ChatDetailPage() {
           const contextMessages = sourceIndex >= 0 ? activeMessages.slice(0, sourceIndex) : activeMessages;
           const state = chat.messageBranchState;
           const activeName = state?.activeBranchName || 'main';
-          const activeRefHead = state?.refs?.[activeName]?.headNodeId || activeMessages.at(-1)?.metadata?.branching?.nodeId || activeMessages.at(-1)?.id || null;
+          const activeRefHead = resolveBranchHead(chat, currentChatAllMessages);
           let nextState = state;
           if (activeRefHead && activeRefHead !== sourceNode.parentNodeId) {
             nextState = forkBranchState(nextState, activeRefHead, `${activeName}-before-regenerate-${Date.now()}`);
@@ -2830,7 +2827,6 @@ export default function ChatDetailPage() {
           nextState = buildBranchStateWithHead(nextState, sourceNode.parentNodeId, activeName);
           const nextChat: GroupChat = { ...chat, messageBranchState: nextState };
           const runInBackground = chat.type === 'assistant' && !shouldResume && canContinueConversationsInBackground();
-          if (!runInBackground) await updateChat(id, { messageBranchState: nextState });
           if (!shouldContinue()) return;
           if (runInBackground) {
             const sourceUserMessage = [...contextMessages].reverse().find((message) => message.type === 'user' || message.type === 'god');
@@ -2847,7 +2843,7 @@ export default function ChatDetailPage() {
               replySender: { id: sourceMessage.senderId, name: sourceMessage.senderName },
               branchRegeneration: {
                 branchName: activeName,
-                expectedActiveLeafNodeId: activeRefHead,
+                expectedActiveLeafNodeId: storedBranchHead(state),
                 rewoundState: nextState,
               },
             })).then((result) => {
@@ -2868,14 +2864,19 @@ export default function ChatDetailPage() {
             selectedArtifactId: selectedAssistantArtifactId,
             timestamp: getNextMessageTimestamp(),
             upsertMessage: upsertMessageStable,
-            updateChat,
+            updateChat: async (chatId, patch) => {
+              if (!patch.messageBranchState) await updateChat(chatId, patch);
+            },
             signal: controller.signal,
             replySender: { id: sourceMessage.senderId, name: sourceMessage.senderName },
             revisionOfNodeId: sourceNode.nodeId,
             shouldContinue,
           });
           if (!shouldContinue()) return;
-          const regeneratedNodeId = regenerated.metadata?.branching?.nodeId || regenerated.clientKey || regenerated.id;
+          const live = useChatStore.getState().chats.find(item => item.id === id);
+          if (!live || storedBranchHead(live.messageBranchState) !== storedBranchHead(state)
+            || (live.messageBranchState?.stateVersion || 0) !== (state?.stateVersion || 0)) return;
+          const regeneratedNodeId = resolveMessageNodeId(regenerated);
           const branchUpdates: Partial<GroupChat> = {
             messageBranchState: buildBranchStateWithHead(nextState, regeneratedNodeId, activeName),
             lastMessageAt: regenerated.timestamp,
@@ -2914,6 +2915,8 @@ export default function ChatDetailPage() {
     const nodeById = new Map(allNodes.map((node) => [node.nodeId, node]));
     const targetNode = nodeById.get(targetNodeId);
     if (!targetNode) return;
+    const nextBranchState = switchRevisionState(chat, allNodes, targetNodeId);
+    if (!nextBranchState) return showErrorToast('分支记录不完整，请加载历史消息后重试');
     cancelReplyOperation();
     const cancelledRunningLoop = isRunningRef.current;
     if (cancelledRunningLoop) cancelActiveConversationLoop('message_revision_switched');
@@ -2928,17 +2931,11 @@ export default function ChatDetailPage() {
       }
       return false;
     };
-    const branchTail = allNodes
-      .filter((node) => !node.message.isDeleted && (node.nodeId === targetNodeId || isDescendantOfTarget(node)))
-      .sort((left, right) => (right.sequence - left.sequence) || (right.message.timestamp - left.message.timestamp))[0];
-    const activeHeadId = branchTail?.nodeId || targetNodeId;
-    const nextBranchState: MessageBranchState = buildBranchStateWithHead(chat.messageBranchState, activeHeadId);
     const nextChat: GroupChat = {
       ...chat,
       messageBranchState: nextBranchState,
     };
     const activeBranchMessages = projectActiveBranchMessages(nextChat, currentChatAllMessages);
-    const activeTail = activeBranchMessages.at(-1);
     const activePreviewTail = getLatestChatPreviewMessage(activeBranchMessages);
     // Branch switching is a local projection change first. Do not block the
     // message list/scroll feedback on cloud persistence or workspace hooks.
@@ -2948,10 +2945,7 @@ export default function ChatDetailPage() {
     // causes a late 18 -> 30 item jump. queuePatch applies locally first and
     // flushes to the cloud asynchronously.
     void useChatStore.getState().syncPatch(id, {
-      messageBranchState: {
-        ...nextBranchState,
-        activeLeafNodeId: activeTail?.metadata?.branching?.nodeId || activeTail?.id || targetNodeId,
-      },
+      messageBranchState: nextBranchState,
       ...(activePreviewTail ? {
         lastMessageAt: activePreviewTail.timestamp,
         latestMessage: activePreviewTail,
@@ -5387,10 +5381,10 @@ export default function ChatDetailPage() {
                 }
                 if (command === 'fork' && isMessageBranchingEnabled(chat)) {
                   const current = useChatStore.getState().chats.find((entry) => entry.id === chat.id) || chat;
-                  const head = current.messageBranchState?.activeLeafNodeId;
+                  const head = resolveBranchHead(current, currentChatAllMessages);
                   if (!head) { showErrorToast('发送一条消息后即可创建分支'); return; }
                   const name = `branch-${Date.now()}`;
-                  const branch = forkBranchState(current.messageBranchState, head, name);
+                  const branch = forkBranchState(buildBranchStateWithHead(current.messageBranchState, head), head, name);
                   return updateChat(chat.id, { messageBranchState: { ...branch, activeBranchName: name } });
                 }
               }

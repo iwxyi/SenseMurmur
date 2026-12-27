@@ -427,14 +427,14 @@ try {
     deviceScaleFactor: 1,
     mobile: false,
   });
-  await navigate(cdp, '/chats/message-branching-browser-smoke');
-  await wait(600);
+  await navigate(cdp, '/chats');
+  await waitFor(cdp, `document.querySelector('#root > *')`, 90000);
   const seeded = await evaluate(cdp, seedMessageBranchingExpression, true);
   // Seed after the initial route hydration. Navigating immediately after a
   // store injection can race the persistence rehydrate and replace the
   // deterministic fixture with the pre-seed snapshot.
   await wait(900);
-  await navigate(cdp, `/chats/${seeded.chatId}`);
+  await evaluate(cdp, `history.pushState({}, '', '/chats/${seeded.chatId}'); dispatchEvent(new PopStateEvent('popstate'))`);
   await waitFor(cdp, `document.body.innerText.includes('原始版本消息') && document.body.innerText.includes('1/2')`, 45000);
   const result = await evaluate(cdp, smokeAssertionsExpression, true);
   await deleteFromMenu(cdp, '待删除的普通消息');
@@ -447,6 +447,8 @@ try {
   await clickRevision(cdp, 'nested-root', '父分支的上一版');
   await waitFor(cdp, `document.body.innerText.includes('原始版本后续') && !document.body.innerText.includes('新版本下的默认子分支')`);
   await clickRevision(cdp, 'branch-root', '下一版');
+  await waitFor(cdp, `document.body.innerText.includes('新版本下的默认子分支') && !document.body.innerText.includes('恢复子分支后的后续')`);
+  await clickRevision(cdp, 'nested-root', '下一版');
   await waitFor(cdp, `${childTailOnly} && !document.body.innerText.includes('待删除的普通消息') && !document.body.innerText.includes('新版本消息')`);
   await evaluate(cdp, disabledModeAssertionExpression, true);
   const runtimeErrors = findRuntimeErrors(cdp.events);

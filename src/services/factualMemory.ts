@@ -6,7 +6,7 @@ import { publishedMomentCue } from './publishedMomentMemory';
 import { warmHistoryVectors } from './historyVectorIndex';
 import { aceHistoryOptions, aceHistoryRanker } from './aceHistorySearch';
 import { mergeHistoryWindows } from './historySearch';
-import { collectActiveBranchEvidence } from './messageBranching';
+import { collectActiveBranchEvidence, resolveBranchHead, storedBranchHead } from './messageBranching';
 import { canUseChatFacts, recallScope } from './recallScope';
 import { getChatMemoryRuntimeConfig } from './chatMemoryRuntimeConfig';
 import { historyTerms, semanticText, safeExcerpt, historyPrompt, semanticAssociation, warmHistoryTexts, type HistoryRequest, type HistoryWitness, type HistoryExcerpt, type MentionOrder } from './memoryHistory';
@@ -434,7 +434,7 @@ export function recallLocalFacts(actorId?: string, destination?: GroupChat, incl
     const archive = archives[chat.id];
     if (!archive) return [];
     const state = chat.messageBranchState;
-    const head = state?.refs?.[state.activeBranchName || 'main']?.headNodeId || state?.activeLeafNodeId;
+    const head = storedBranchHead(state) && resolveBranchHead(chat, currentRoomRows(chat));
     const active = new Set<string>();
     let node = head || null;
     while (node) {
@@ -644,7 +644,7 @@ function visibleRoomMessages(chat: GroupChat, rows: Message[], actor: string, au
   const reserved = new Set(Object.values(archive?.entries || {}).flatMap(entry =>
     entry.facts.flatMap((fact, index) => allowed.has(`${entry.messageId}:${index}`) ? [] : fact.sourceIds)));
   const branch = chat.messageBranchState;
-  const head = branch?.refs?.[branch.activeBranchName || 'main']?.headNodeId || branch?.activeLeafNodeId;
+  const head = storedBranchHead(branch);
   const active = collectActiveBranchEvidence(chat, rows, () => true);
   const eligible = rows.filter(m => {
     if (m.chatId !== chat.id || m.isDeleted || m.isStreaming || m.isOptimistic || m.metadata?.withdrawal?.withdrawn
@@ -748,7 +748,7 @@ export function currentActivityMessages(chat: GroupChat, actor: string, before: 
   // The live window may have rolled forward by months. Walk the captured
   // branch, never borrow a missing link or override a loaded deletion.
   const branch = chat.messageBranchState;
-  const head = branch?.refs?.[branch.activeBranchName || 'main']?.headNodeId || branch?.activeLeafNodeId;
+  const head = storedBranchHead(branch) && resolveBranchHead(chat, rows);
   const current = new Map(rows.map(m => [m.metadata?.branching?.nodeId || m.clientKey || m.id, m]));
   const included = new Set(visible.map(m => m.id));
   let reserved: Set<string> | undefined;
@@ -804,7 +804,7 @@ async function outingRows(chat: GroupChat, actor: string, before: number, releva
   if (!relevant || !cloudMode() || chat.type !== 'group' || chat.deletedAt || recallScope(chat) !== 'history'
     || !chat.memberIds.includes(actor) || blockedHistorySources().has(chat.id)) return visible;
   const branch = chat.messageBranchState;
-  const head = branch?.refs?.[branch.activeBranchName || 'main']?.headNodeId || branch?.activeLeafNodeId || null;
+  const head = storedBranchHead(branch);
   const audience = [...new Set(['user', ...chat.memberIds])];
   const workspace = getWorkspaceSignal();
   const current = () => useChatStore.getState().chats.find(c => c.id === chat.id);

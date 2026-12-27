@@ -8,6 +8,9 @@ import {
   attachMessageToActiveBranch,
   forkBranchState,
   getRevisionSiblingIndex,
+  collectActiveBranchEvidence,
+  switchRevisionState,
+  storedBranchHead,
   isMessageBranchingEnabled,
   projectActiveBranchMessages,
   resolveMessageBranchNodes,
@@ -37,6 +40,28 @@ function message(id: string, type: Message['type'], parentNodeId: string | null,
 }
 
 describe('messageBranching v2', () => {
+  it('uses the same committed tail for memory and the next append, ignoring stale leaf aliases', () => {
+    const state = { ...buildBranchStateWithHead(null, 'u'), activeLeafNodeId: 'obsolete' };
+    const current = chat({ messageBranchState: state });
+    const rows = [message('u', 'user', null, 1), message('a', 'ai', 'u', 2)];
+    expect([...collectActiveBranchEvidence(current, rows, () => true)]).toEqual(['a', 'u']);
+    expect(attachMessageToActiveBranch(current, rows, { id: 'next' }).metadata?.branching).toMatchObject({ parentNodeId: 'a', appendBranch: 'main' });
+    expect(buildBranchStateWithHead(state, 'u').stateVersion).toBe(state.stateVersion);
+    expect(storedBranchHead(buildBranchStateWithHead(state, null))).toBeNull();
+  });
+
+  it('returns to the chosen nested revision after reload and refuses a missing saved child', () => {
+    const rows = [message('root', 'user', null, 1), message('left', 'ai', 'root', 2),
+      message('chosen', 'user', 'left', 3), message('newer', 'user', 'left', 4, 'edit', 'chosen'),
+      message('right', 'ai', 'root', 5, 'alternate', 'left')];
+    const current = chat({ messageBranchState: buildBranchStateWithHead(null, 'chosen') });
+    const nodes = resolveMessageBranchNodes(rows);
+    current.messageBranchState = JSON.parse(JSON.stringify(switchRevisionState(current, nodes, 'right')));
+    expect(storedBranchHead(current.messageBranchState)).toBe('right');
+    expect(switchRevisionState(current, nodes.filter(node => node.nodeId !== 'chosen'), 'left')).toBeNull();
+    expect(storedBranchHead(switchRevisionState(current, nodes.reverse(), 'left'))).toBe('chosen');
+  });
+
   it('keeps a linear group conversation with standalone events and an unbranched opening without reporting disconnected history', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {

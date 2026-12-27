@@ -1472,7 +1472,7 @@ export async function runAssistantChatReplyFlow(params: {
   toolTurn?: { result: Awaited<ReturnType<typeof prepareAssistantToolTurn>> };
 }) {
   ensureAssistantReplyStillCurrent(params);
-  params = { ...params, chat: useChatStore.getState().chats.find((chat) => chat.id === params.chatId) || params.chat };
+  if (!params.revisionOfNodeId) params = { ...params, chat: useChatStore.getState().chats.find((chat) => chat.id === params.chatId) || params.chat };
   const { api: resolvedApi, inputCapabilities } = resolveTextProfile(params.api, params.aiProfiles);
   const skillResult = params.toolTurn ? params.toolTurn.result : await prepareAssistantToolTurn(params);
   if (isAssistantSkillsEnabled(params.chat) && !allowsAssistantSkill(params.chat, 'attachments')) {

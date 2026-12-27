@@ -340,6 +340,7 @@ export interface MessageMetadata {
     result?: { applied: number; failed: number; error?: string };
   };
   branching?: {
+    appendBranch?: string;
     nodeId?: string;
     parentNodeId?: string | null;
     unresolvedParentNodeId?: string | null;

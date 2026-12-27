@@ -1,7 +1,7 @@
 import type { Message } from '../types/message';
 import type { MessageBranchState } from '../types/chat';
 import { projectCurrentChatMessages, projectMergedChatMessages } from './currentChatMessages';
-import { attachMessageToActiveBranch, buildBranchStateWithHead, isMessageBranchingEnabled } from './messageBranching';
+import { attachMessageToActiveBranch, buildBranchStateWithHead, isMessageBranchingEnabled, storedBranchHead } from './messageBranching';
 import { advanceTeamConversation, captureTeamSourceBranch, teamConversationContext } from './agentTeamConversation';
 import { persistLocalFirstMessage } from './chatCommitMessage';
 import { getWorkspaceSignal } from './workspaceLifecycle';
@@ -91,12 +91,11 @@ async function executeAssistantReplyUnlocked(task: WorkflowTask, signal: AbortSi
   const expectedBranchLeafNodeId = input.branchRegeneration
     ? input.branchRegeneration.expectedActiveLeafNodeId
     : input.expectedBranchLeafNodeId;
-  if (expectedBranchLeafNodeId !== undefined && chat.messageBranchState?.activeLeafNodeId !== expectedBranchLeafNodeId) {
+  const originalState = chat.messageBranchState;
+  if (expectedBranchLeafNodeId !== undefined && storedBranchHead(originalState) !== expectedBranchLeafNodeId) {
     throw new WorkflowPreflightError('消息分支已切换，已停止这条助手回复');
   }
   if (input.branchRegeneration) {
-    await useChatStore.getState().updateChat(chatId, { messageBranchState: input.branchRegeneration.rewoundState });
-    flushBufferedPersistenceWrites();
     chat = { ...chat, messageBranchState: input.branchRegeneration.rewoundState };
   }
   const allMessages = messagesForChat(chatId);
@@ -108,7 +107,8 @@ async function executeAssistantReplyUnlocked(task: WorkflowTask, signal: AbortSi
   const settings = useSettingsStore.getState();
   const { prepareAssistantToolTurn, runAssistantChatReplyFlow } = await import('./assistantChatFlow');
   const shouldContinue = () => !signal.aborted && useChatStore.getState().chats.some((item) => item.id === chatId && item.deletedAt == null
-    && (!input.branchRegeneration || item.messageBranchState?.activeLeafNodeId === input.branchRegeneration.rewoundState.activeLeafNodeId));
+    && (!input.branchRegeneration || (storedBranchHead(item.messageBranchState) === expectedBranchLeafNodeId
+      && (item.messageBranchState?.stateVersion || 0) === (originalState?.stateVersion || 0))));
   const toolResult = await prepareAssistantToolTurn({ api: settings.api, aiProfiles: settings.aiProfiles, chat, currentMessages: messages, signal, shouldContinue });
   if (!input.branchRegeneration && !input.revisionOfNodeId && !input.selectedArtifactId
     && !toolResult?.reply && !toolResult?.context
@@ -129,7 +129,9 @@ async function executeAssistantReplyUnlocked(task: WorkflowTask, signal: AbortSi
     selectedArtifactId: input.selectedArtifactId,
     timestamp: input.replyTimestamp ?? userMessage.timestamp + 1,
     upsertMessage: upsertAssistantBackgroundMessage,
-    updateChat: (id, patch) => useChatStore.getState().updateChat(id, patch),
+    updateChat: async (id, patch) => {
+      if (!input.branchRegeneration || !patch.messageBranchState) await useChatStore.getState().updateChat(id, patch);
+    },
     revisionOfNodeId: input.revisionOfNodeId,
     replySender: input.replySender,
     signal,
@@ -140,8 +142,8 @@ async function executeAssistantReplyUnlocked(task: WorkflowTask, signal: AbortSi
     const latestChat = useChatStore.getState().chats.find((item) => item.id === chatId);
     const regeneratedNodeId = result.metadata?.branching?.nodeId || result.clientKey || result.id;
     if (latestChat?.type === 'assistant' && latestChat.deletedAt == null
-      && latestChat.messageBranchState?.activeLeafNodeId === input.branchRegeneration.rewoundState.activeLeafNodeId) {
-      const messageBranchState = buildBranchStateWithHead(latestChat.messageBranchState, regeneratedNodeId, input.branchRegeneration.branchName);
+      && shouldContinue()) {
+      const messageBranchState = buildBranchStateWithHead(input.branchRegeneration.rewoundState, regeneratedNodeId, input.branchRegeneration.branchName);
       await useChatStore.getState().updateChat(chatId, { messageBranchState, lastMessageAt: result.timestamp, latestMessage: result });
     }
   }
@@ -445,9 +447,12 @@ async function reconcileCommittedAssistantReply(runId: string) {
     const input = task.input as AssistantReplyInput;
     const reply = committedAssistantReply(chat.id, task.id, input.replyRunId);
     if (!reply) return false;
-    if (input.branchRegeneration && chat.messageBranchState?.activeLeafNodeId === input.branchRegeneration.rewoundState.activeLeafNodeId) {
+    if (input.branchRegeneration && (storedBranchHead(chat.messageBranchState) === input.branchRegeneration.expectedActiveLeafNodeId
+      || (storedBranchHead(chat.messageBranchState) === storedBranchHead(input.branchRegeneration.rewoundState)
+        && chat.messageBranchState?.stateVersion === input.branchRegeneration.rewoundState.stateVersion))
+      && (chat.messageBranchState?.activeBranchName || 'main') === input.branchRegeneration.branchName) {
       const nodeId = reply.metadata?.branching?.nodeId || reply.clientKey || reply.id;
-      const messageBranchState = buildBranchStateWithHead(chat.messageBranchState, nodeId, input.branchRegeneration.branchName);
+      const messageBranchState = buildBranchStateWithHead(input.branchRegeneration.rewoundState, nodeId, input.branchRegeneration.branchName);
       await useChatStore.getState().updateChat(chat.id, { messageBranchState, lastMessageAt: reply.timestamp, latestMessage: reply });
       flushBufferedPersistenceWrites();
     }

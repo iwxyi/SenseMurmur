@@ -221,7 +221,10 @@ describe('assistant background reply', () => {
       metadata: { branching: { nodeId: 'assistant-new', parentNodeId: 'user-node', sequence: 2 } } };
     useChatStore.setState({ chats: [chat] });
     useMessageStore.setState({ activeChatId: chatId, messages: [userMessage, oldReply], messageWindowsByChatId: {} });
-    reply.mockResolvedValue(newReply);
+    reply.mockImplementationOnce(async () => {
+      expect(useChatStore.getState().chats[0].messageBranchState).toEqual(oldState);
+      return newReply;
+    });
     const runId = `${chatId}\nregenerate\nassistant-old\nattempt-one`;
     const result = await startAssistantBackgroundReply({ chatId, userMessageId: userMessage.id, runId, replyRunId: runId,
       replyTimestamp: 3, revisionOfNodeId: 'assistant-old', replySender: { id: 'assistant', name: '助手' },

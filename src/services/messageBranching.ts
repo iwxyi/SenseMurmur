@@ -150,11 +150,20 @@ function defaultHead(nodes: ResolvedBranchingNode[]) {
   return nodes.slice().sort(compareNodeOrder).at(-1)?.nodeId || null;
 }
 
+export function storedBranchHead(state: MessageBranchState | null | undefined) {
+  const ref = state?.refs?.[state.activeBranchName || 'main'];
+  return ref ? normalizeId(ref.headNodeId) : normalizeId(state?.activeLeafNodeId);
+}
+
+export function resolveBranchHead(chat: BranchableChat, messages: Message[]) {
+  return getActiveHeadNodeId(chat, resolveMessageBranchNodes(messages, { includeDeleted: true }));
+}
+
 function getActiveHeadNodeId(chat: BranchableChat | null | undefined, nodes: ResolvedBranchingNode[]) {
   const state = normalizeBranchState(chat?.messageBranchState);
   const activeRef = state.refs?.[state.activeBranchName || 'main'];
-  const head = normalizeId(activeRef?.headNodeId) || normalizeId(state.activeLeafNodeId);
-  if (!head) return defaultHead(nodes);
+  const head = storedBranchHead(state);
+  if (!head) return activeRef ? null : defaultHead(nodes.filter(node => !node.message.isDeleted && !node.message.isStreaming && node.message.type !== 'event'));
   if (state.activeBranchName !== 'main' || Object.keys(state.refs || {}).some(name => name !== 'main')
     || Object.keys(state.selectedRevisionByRootId || {}).length || Object.keys(state.activeChildByParentNodeId || {}).length) return head;
   const children = new Map<string, ResolvedBranchingNode>();
@@ -185,6 +194,9 @@ export function buildBranchStateWithHead(
   const name = branchName || current.activeBranchName || 'main';
   const now = Date.now();
   const existing = current.refs?.[name];
+  if (existing && existing.headNodeId === headNodeId && current.activeBranchName === name && current.enabled) {
+    return { ...current, activeLeafNodeId: headNodeId };
+  }
   return {
     ...current,
     enabled: true,
@@ -227,6 +239,40 @@ export function forkBranchState(
     stateVersion: (current.stateVersion || 0) + 1,
     updatedAt: now,
   };
+}
+
+export function switchRevisionState(chat: BranchableChat, nodes: ResolvedBranchingNode[], targetId: string) {
+  const lookup = nodeLookup(nodes);
+  const target = lookup.get(targetId);
+  if (!target || target.message.isStreaming) return null;
+  const remembered = { ...chat.messageBranchState?.activeChildByParentNodeId };
+  let cursor = lookup.get(getActiveHeadNodeId(chat, nodes) || '');
+  const visited = new Set<string>();
+  while (cursor?.parentNodeId && !visited.has(cursor.nodeId)) {
+    visited.add(cursor.nodeId);
+    remembered[cursor.parentNodeId] = cursor.nodeId;
+    cursor = lookup.get(cursor.parentNodeId);
+  }
+  const children = new Map<string, ResolvedBranchingNode[]>();
+  for (const node of nodes) {
+    if (!node.parentNodeId || node.message.isStreaming || node.message.type === 'event') continue;
+    const group = children.get(node.parentNodeId) || [];
+    group.push(node);
+    children.set(node.parentNodeId, group);
+  }
+  if (target.parentNodeId) remembered[target.parentNodeId] = target.nodeId;
+  let tail = target;
+  visited.clear();
+  while (!visited.has(tail.nodeId)) {
+    visited.add(tail.nodeId);
+    const options = children.get(tail.nodeId) || [];
+    const selected = remembered[tail.nodeId];
+    const next = selected ? options.find(node => node.nodeId === selected) : options.sort(compareNodeOrder).at(-1);
+    if (selected && !next) return null;
+    if (!next) return buildBranchStateWithHead({ ...chat.messageBranchState, activeChildByParentNodeId: remembered }, tail.nodeId);
+    tail = next;
+  }
+  return null;
 }
 
 function sharedBranchMessages(messages: Message[]) {
@@ -387,12 +433,13 @@ export function collectActiveBranchEvidence(
   excludedBranchHeads?: Set<string>,
 ) {
   const branch = chat.messageBranchState;
-  const head = branch?.refs?.[branch.activeBranchName || 'main']?.headNodeId || branch?.activeLeafNodeId;
+  const resolved = resolveMessageBranchNodes(messages, { includeDeleted: true });
+  const head = storedBranchHead(branch) && getActiveHeadNodeId(chat, resolved);
   const evidence = new Set<string>();
   if (!head || !messages.length) return evidence;
   const identities = (message: Message) => [message.id, message.clientKey, message.serverId, message.metadata?.branching?.nodeId]
     .filter((id): id is string => Boolean(id));
-  const nodes = nodeLookup(resolveMessageBranchNodes(messages, { includeDeleted: true }));
+  const nodes = nodeLookup(resolved);
   const visited = new Set<string>();
   let cursor: string | null = head;
   while (cursor) {
@@ -447,6 +494,8 @@ export function attachMessageToActiveBranch<const T extends { metadata?: Message
       ...(message.metadata || {}),
       branching: {
         ...(message.metadata?.branching || {}),
+        ...(!existingBranching?.revisionOfNodeId && !existingBranching?.revisionOfMessageId
+          ? { appendBranch: chat?.messageBranchState?.activeBranchName || 'main' } : {}),
         nodeId,
         parentNodeId,
         rootNodeId: rootNodeId || nodeId,
