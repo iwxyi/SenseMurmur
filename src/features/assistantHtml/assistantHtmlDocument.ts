@@ -1,3 +1,5 @@
+import svgEditorSource from './svgEditor.js?raw';
+import { exportDrawingRuntime, mediaMenuRuntime, mediaPreviewRuntime } from './assistantMediaPreview';
 import type { AssistantHtmlRuntimeManifest } from '../../types/assistantArtifact';
 
 function escapeScriptJson(value: unknown) {
@@ -19,6 +21,10 @@ export function buildAssistantHtmlDocument(params: {
   versionId: string;
   interactionState?: Record<string, unknown>;
   readOnly?: boolean;
+  mediaPreview?: boolean;
+  svgEditor?: boolean;
+  mediaMenu?: boolean;
+  closeOnEscape?: boolean;
   displayMode?: 'light' | 'dark';
   applicationOrigin?: string;
 }) {
@@ -64,7 +70,7 @@ document.addEventListener('click',(event)=>{const node=event.target;const target
 document.addEventListener('submit',(event)=>{event.preventDefault();submit(event.target,event.submitter);});
 // The root scrollHeight includes the iframe viewport, so it cannot shrink a short fragment.
 const contentHeight=()=>{const body=document.body;if(!body)return 160;const style=getComputedStyle(body);return Math.min(Math.max(body.scrollHeight+(parseFloat(style.marginTop)||0)+(parseFloat(style.marginBottom)||0),160),1600);};
-const report=()=>send('resize',{height:contentHeight()});
+const report=()=>send('resize',{height:contentHeight()${params.mediaPreview ? ',mediaRatio' : ''}});
 const normalizeReason=(reason,fallback)=>{if(reason instanceof Error)return reason;try{if(reason&&typeof reason==='object'){const error=new Error(typeof reason.message==='string'?reason.message:JSON.stringify(reason));if(typeof reason.name==='string')error.name=reason.name;if(typeof reason.stack==='string')error.stack=reason.stack;return error;}}catch{}return new Error(String(reason||fallback||'HTML运行时错误'));};
 const describeError=(kind,error,source,line,column)=>{const normalized=normalizeReason(error);send('error',{error:normalized.message,errorInfo:{kind,message:normalized.message,stack:normalized.stack||'',source:source||'',line:Number(line)||0,column:Number(column)||0}});};
 window.addEventListener('error',(event)=>{if(config.quietRuntimeErrors)event.preventDefault();if(event.target&&event.target!==window){const target=event.target;describeError('resource',target.tagName+'资源加载失败',target.src||target.href||'',0,0);return;}describeError('runtime',event.error||event.message,event.filename,event.lineno,event.colno);},true);
@@ -72,7 +78,13 @@ window.addEventListener('unhandledrejection',(event)=>{if(config.quietRuntimeErr
 try{const originalConsoleError=console.error.bind(console);console.error=(...args)=>{if(!config.quietRuntimeErrors)originalConsoleError(...args);const original=args.find((item)=>item instanceof Error);const message=args.map((item)=>typeof item==='string'?item:(item&&item.message)||String(item)).join(' ');send('error',{error:message,errorInfo:{kind:'console',message,stack:original&&original.stack||'',source:'console.error',line:0,column:0}});};}catch(error){describeError('runtime',error,'',0,0);}
 const reportAuthoredError=(error,context)=>{const normalized=normalizeReason(error,'页面运行失败');send('error',{error:normalized.message,errorInfo:{kind:'runtime',message:normalized.message,stack:normalized.stack||'',source:context?'页面主动上报：'+String(context).slice(0,160):'页面主动上报',line:0,column:0}});};
 window.pneumataReportError=reportAuthoredError;
-const initialize=()=>{try{restore();applyDisplayMode();if(typeof ResizeObserver==='function'){const observer=new ResizeObserver(report);observer.observe(document.documentElement);if(document.body)observer.observe(document.body);}else window.addEventListener('resize',report);report();send('ready',{height:contentHeight()});}catch(error){describeError('runtime',error,'运行时初始化',0,0);}};
+let selectedSvgObject;
+${params.svgEditor ? svgEditorSource : ''}
+${params.mediaMenu || /<(?:canvas|svg)\b/i.test(source) ? exportDrawingRuntime : ''}
+${params.mediaMenu ? mediaMenuRuntime : ''}
+${params.closeOnEscape ? "window.addEventListener('keydown',event=>{if(event.key==='Escape'&&!event.isComposing&&!event.repeat)setTimeout(()=>{if(!event.defaultPrevented)send('close',{});},0);});" : ''}
+${params.mediaPreview ? mediaPreviewRuntime : ''}
+const initialize=()=>{try{restore();applyDisplayMode();${params.svgEditor ? 'selectedSvgObject=installSvgEditor(send);' : ''}${params.mediaPreview ? 'fitMediaPreview();' : ''}if(typeof ResizeObserver==='function'){const observer=new ResizeObserver(report);observer.observe(document.documentElement);if(document.body)observer.observe(document.body);}else window.addEventListener('resize',report);report();send('ready',{height:contentHeight()});}catch(error){describeError('runtime',error,'运行时初始化',0,0);}};
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',initialize,{once:true});else initialize();})();`;
   // Keep the authored document intact. This must stay a minimal wrapper so
   // third-party libraries, canvas apps and normal browser APIs behave exactly

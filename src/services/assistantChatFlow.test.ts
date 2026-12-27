@@ -9,7 +9,7 @@ import { buildAssistantChatDraft } from './chatDraftBuilder';
 import { generateResponse } from './aiClient';
 import { api } from './api';
 import { buildBranchStateWithHead, forkBranchState } from './messageBranching';
-import { buildAgentArtifactReplyContent, markAssistantMediaAttachmentsFailed, maybeGenerateAssistantChatTitle, runAssistantChatReplyFlow } from './assistantChatFlow';
+import { regenerateAssistantDrawing, buildAgentArtifactReplyContent, markAssistantMediaAttachmentsFailed, maybeGenerateAssistantChatTitle, runAssistantChatReplyFlow } from './assistantChatFlow';
 
 const agentOrchestratorMock = vi.hoisted(() => ({
   planAssistantAgentChange: vi.fn(),
@@ -32,13 +32,11 @@ vi.mock('./sessionNetworkResourceStore', () => ({
   getSessionNetworkResourceContexts: vi.fn(async () => []),
 }));
 
+const drawingStore = vi.hoisted(() => ({ getArtifactsForChat: vi.fn((): unknown[] => []), commitPatchSet: vi.fn((): unknown[] => []) }));
 vi.mock('../stores/useAssistantArtifactStore', () => ({
   ensureAssistantArtifactStoreHydrated: vi.fn(async () => undefined),
   useAssistantArtifactStore: {
-    getState: () => ({
-      getArtifactsForChat: vi.fn(() => []),
-      commitPatchSet: vi.fn(() => []),
-    }),
+    getState: () => drawingStore,
   },
 }));
 
@@ -67,11 +65,46 @@ function assistantChat(id = 'assistant-chat-1'): GroupChat {
 }
 
 beforeEach(() => {
+  drawingStore.getArtifactsForChat.mockReset();
+  drawingStore.commitPatchSet.mockReset();
   generateResponseMock.mockReset();
   agentOrchestratorMock.planAssistantAgentChange.mockReset();
   agentOrchestratorMock.writeAssistantAgentPatchSet.mockReset();
   networkTransferMock.executeNetworkTransferTask.mockReset();
   useChatStore.setState({ chats: [] });
+});
+
+describe('regenerateAssistantDrawing', () => {
+  it.each(['svg', 'canvas', 'stale', 'invalid'] as const)('redraws the original format and guards the base version (%s)', async scenario => {
+    const mode = scenario === 'canvas' ? 'canvas' : 'svg';
+    const drawingPrompt = { promptText: '画一只猫', imageModel: 'text' };
+    const version = { id: 'v1', sourceMessageId: 'original', content: '<' + mode + '></' + mode + '>', drawingPrompt };
+    const drawing = { kind: 'html', title: '猫', id: 'a', currentVersionId: 'v1', versions: [version] };
+    drawingStore.getArtifactsForChat.mockReturnValueOnce([drawing]).mockReturnValueOnce(scenario === 'stale' ? [] : [drawing]);
+    drawingStore.commitPatchSet.mockReturnValueOnce([{ ...drawing, currentVersionId: 'v2' }]);
+    const content = scenario === 'invalid' ? '<canvas/>' : '<' + mode + ' width="600"></' + mode + '>';
+    agentOrchestratorMock.writeAssistantAgentPatchSet.mockResolvedValueOnce({ patches: [{
+      kind: 'html', action: 'update', artifactId: 'a', htmlRuntime: {}, content, drawingPrompt,
+    }] });
+    const result = await regenerateAssistantDrawing({
+      chatId: 'c', artifactId: 'a', versionId: 'v1', api: useSettingsStore.getState().api, aiProfiles: [],
+      signal: new AbortController().signal, shouldContinue: () => true,
+    });
+    expect(agentOrchestratorMock.planAssistantAgentChange).not.toHaveBeenCalled();
+    expect(agentOrchestratorMock.writeAssistantAgentPatchSet).toHaveBeenCalledWith(expect.objectContaining({
+      plan: expect.objectContaining({ intent: 'update', responseExperience: mode }),
+      userMessage: expect.objectContaining({ content: drawingPrompt.promptText }), existingArtifacts: [drawing],
+    }));
+    if (scenario === 'stale' || scenario === 'invalid') {
+      expect(result).toBe(scenario);
+      expect(drawingStore.commitPatchSet).not.toHaveBeenCalled();
+    } else {
+      expect(result).toBe('saved');
+      expect(drawingStore.commitPatchSet).toHaveBeenCalledWith(expect.objectContaining({
+        messageId: 'original', patches: [expect.objectContaining({ artifactId: 'a', baseVersionId: 'v1', content, versionStage: 'ai_result' })],
+      }));
+    }
+  });
 });
 
 describe('assistantChatFlow failed regeneration', () => {
@@ -114,6 +147,36 @@ describe('assistantChatFlow failed regeneration', () => {
 });
 
 describe('assistant reply display', () => {
+  it.each([
+    ['quick_image', '画一只坐在窗边的猫', true],
+    ['final_image', '按这个版本交付', false],
+    ['quick_image', '确认构图，正式出图', false],
+  ] as const)('dispatches %s for %s', async (responseExperience, content, quickImage) => {
+    const chat = assistantChat();
+    chat.name = '配图测试';
+    generateResponseMock.mockResolvedValue('{"intent":"chat"}');
+    chat.modeState.assistantCapabilities = { ...chat.modeState.assistantCapabilities, agent: true, artifacts: true };
+    const userMessage: Message = { id: 'user-image', chatId: chat.id, type: 'user', senderId: 'user', senderName: '用户', content, emotion: 0, timestamp: 1001, isDeleted: false };
+    agentOrchestratorMock.planAssistantAgentChange.mockResolvedValue({
+      intent: 'create', responseExperience, scope: { targetMode: 'unknown', artifactIds: [] },
+      operations: [{ kind: 'create', instruction: content }], requiresConfirmation: false, confidence: 1,
+    });
+    agentOrchestratorMock.writeAssistantAgentPatchSet.mockResolvedValue({
+      assistantMessage: '![小猫](attachment:image-1)', patches: [],
+      mediaTasks: [{ kind: 'image', slotId: 'image-1', prompt: '窗边的小猫', altText: '小猫' }],
+    });
+    const upsertMessage = vi.fn();
+    processRichMessageMediaMock.mockClear();
+    await runAssistantChatReplyFlow({
+      api: { provider: 'openai', apiKey: 'k', baseUrl: '', model: 'text' }, aiProfiles: [],
+      chat, chatId: chat.id, currentMessages: [userMessage], toolTurn: { result: undefined },
+      upsertMessage, updateChat: vi.fn(async () => undefined),
+    });
+    await vi.waitFor(() => expect(processRichMessageMediaMock).toHaveBeenCalled());
+    const queued = upsertMessage.mock.calls.map(([message]) => message as Message).find(message => message.metadata?.attachments?.[0]?.kind === 'image');
+    expect(queued?.metadata?.attachments?.[0]).toMatchObject({ quickImage, imageSize: quickImage ? '1K' : undefined });
+  });
+
   it('persists video placeholders and dispatches media processing without image authorization', async () => {
     const chat = assistantChat();
     chat.name = '视频测试';

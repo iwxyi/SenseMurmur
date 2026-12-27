@@ -1,3 +1,4 @@
+import { chatImageOptions } from './visualChat';
 import type { GroupChat } from '../types/chat';
 import type { Message, MessageAttachment, MessageMetadata } from '../types/message';
 import type { AssistantAgentChangePlan, AssistantAgentLocalFileContext, AssistantAgentPatchSet, AssistantArtifactDataResult } from '../types/assistantArtifact';
@@ -477,7 +478,7 @@ async function generateAssistantGeneralAnswer(params: {
   return parseAssistantVisionReply(raw, promptImageState.imageSourceMessage, promptImageState.projectedImageAttachments);
 }
 
-function createAssistantMediaAttachments(patchSet: AssistantAgentPatchSet, timestamp: number, aiProfiles: AIModelProfile[]): MessageAttachment[] {
+function createAssistantMediaAttachments(patchSet: AssistantAgentPatchSet, timestamp: number, aiProfiles: AIModelProfile[], request: string, experience: AssistantAgentChangePlan['responseExperience']): MessageAttachment[] {
   const defaultVideoProfile = getUsablePreferredAIProfile(aiProfiles, 'video');
   const videoDefaults = normalizeVideoGenerationDefaults(defaultVideoProfile?.videoDefaults);
   return (patchSet.mediaTasks || []).map((task, index) => ({
@@ -489,7 +490,7 @@ function createAssistantMediaAttachments(patchSet: AssistantAgentPatchSet, times
     altText: task.altText || (task.kind === 'video' ? 'AI 视频' : 'AI 图片'),
     caption: task.userCaption || task.altText,
     aspectRatio: task.aspectRatio || (task.kind === 'video' ? videoDefaults?.aspectRatio : undefined),
-    imageSize: task.imageSize,
+    ...(task.kind === 'image' ? chatImageOptions(request, task.imageSize, experience) : {}),
     videoResolution: task.videoResolution,
     videoDuration: task.videoDuration,
     targetArtifactId: task.targetArtifactId,
@@ -930,7 +931,7 @@ async function persistAssistantArtifactsFromReply(params: {
         mediaAuthorizationError = error instanceof Error && error.message ? error.message : fallback;
       }
     }
-    const attachments = createAssistantMediaAttachments(patchSet, params.timestamp || Date.now(), params.aiProfiles)
+    const attachments = createAssistantMediaAttachments(patchSet, params.timestamp || Date.now(), params.aiProfiles, params.userMessage.content, plan.responseExperience)
       .filter((attachment) => !mediaAuthorizationError || attachment.kind !== 'image');
     if (mediaAuthorizationError) content = [content, mediaAuthorizationError].filter(Boolean).join('\n\n');
     const workspaceOperations = patchSet.workspaceOperations || [];
@@ -1701,4 +1702,52 @@ export async function runAssistantChatReplyFlow(params: {
   } finally {
     display.clear();
   }
+}
+
+// An explicit redraw already identifies the artifact and format. Skip planning and media generation.
+export async function regenerateAssistantDrawing(params: {
+  chatId: string;
+  artifactId: string;
+  versionId: string;
+  api: APIConfig;
+  aiProfiles: AIModelProfile[];
+  signal: AbortSignal;
+  shouldContinue: () => boolean;
+}) {
+  const [{ useAssistantArtifactStore }, { writeAssistantAgentPatchSet }, { drawingMode }] = await Promise.all([
+    import('../stores/useAssistantArtifactStore'), import('./assistantAgentOrchestrator'), import('../features/assistantHtml/svgDrawing'),
+  ]);
+  const current = () => useAssistantArtifactStore.getState().getArtifactsForChat(params.chatId)
+    .find(item => item.kind === 'html' && item.id === params.artifactId && item.currentVersionId === params.versionId && item.deletedAt == null);
+  const artifact = current();
+  const version = artifact?.versions.find(item => item.id === params.versionId);
+  const mode = drawingMode(version);
+  const request = version?.drawingPrompt?.promptText.trim();
+  if (!artifact || !version || !mode || !request) return 'stale';
+  ensureAssistantReplyStillCurrent(params);
+  const result = await writeAssistantAgentPatchSet({
+    api: resolveTextProfile(params.api, params.aiProfiles).api,
+    chatId: params.chatId, messages: [], existingArtifacts: [artifact], signal: params.signal,
+    userMessage: {
+      id: version.sourceMessageId, chatId: params.chatId, content: request, type: 'user',
+      senderId: 'user', senderName: '用户', timestamp: Date.now(), emotion: 0, isDeleted: false,
+    },
+    plan: {
+      intent: 'update', responseExperience: mode, scope: { targetMode: 'single', artifactIds: [artifact.id] },
+      operations: [{ kind: 'content_edit', instruction: '按原绘图请求和当前画面重新绘制同一幅图，保持主题与画幅，给出新的完整构图。只返回此作品的一个 update 补丁。' }],
+      requiresConfirmation: false, confidence: 1,
+    },
+  });
+  ensureAssistantReplyStillCurrent(params);
+  if (!current()) return 'stale';
+  const [patch] = result.patches;
+  if (result.patches.length !== 1 || patch.action !== 'update' || patch.artifactId !== artifact.id
+    || patch.kind !== 'html' || !patch.htmlRuntime || !patch.drawingPrompt
+    || drawingMode({ ...version, content: patch.content }) !== mode) return 'invalid';
+  if (patch.content.trim() === version.content.trim()) return 'unchanged';
+  const [saved] = useAssistantArtifactStore.getState().commitPatchSet({
+    chatId: params.chatId, messageId: version.sourceMessageId,
+    patches: [{ ...patch, title: artifact.title, baseVersionId: version.id, versionStage: 'ai_result', changeSummary: '重新生成此图' }],
+  });
+  return saved && saved.currentVersionId !== version.id ? 'saved' : 'invalid';
 }

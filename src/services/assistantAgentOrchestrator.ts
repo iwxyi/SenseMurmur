@@ -1,3 +1,4 @@
+import { svgObjectFocus } from '../features/assistantHtml/svgDrawing';
 import type {
   AssistantAgentChangePlan,
   AssistantAgentLocalFileContext,
@@ -286,9 +287,9 @@ function buildPlannerPrompt(options: { includeImages: boolean; includeLocalFiles
     '结合用户输入、最近对话、产物注册表和交互焦点判断，不要要求用户使用“HTML/产物”等技术词。',
     '普通问答=chat；创建结果=create；修改现有产物=update。先确定用户要整体交付、局部结果还是修订，优先复用已有材料和已确认的决定。',
     '会明显改变交付、且无法从已有信息确认的关键歧义使用 clarify。用户只指定结果并将细节委托给你时，自行决定影响小且可逆的细节，说明重要假设。简单问题用 direct_answer，可以在正文列出文字选项。',
-    '需要创建图片或图片变体=create。',
-    '视频生成能力由 toolCapabilities.videoGeneration 表示。用户要求生成视频（包括先写脚本再生成成片）且能力可用时，选择 create、responseExperience=direct_answer，由 writer 输出脚本和真实视频 mediaTasks；不要询问要脚本、提示词还是 HTML。禁止用 HTML 动画代替视频。能力不可用时明确提示配置视频模型，不得假装生成。只有用户明确要求网页动画时才选择 HTML。',
-    'structured_input 用于少量字段的小表单、单题投票/选择、简短反馈，以及汇率换算、单位换算等可在原地完成的轻量计算工具；是否提交给助手是独立选择，本地计算无需提交。interactive_workspace 用于多题试卷/问卷、多步骤配置、连续练习、审批及代码量较大的复杂工具；不能仅因为是计算器就选择完整页面。visual_explanation 用于复杂图表、对比表和公式。HTML 只是实现方式。',
+    '新图=create，改图沿用原媒介，优先用户指定，只做当前阶段。人物、动物、场景等插画默认 quick_image，明确正式出图才选 final_image；结构布局用 svg，重复图形、动态演示用 canvas。',
+    '要求视频（含先写脚本再成片）且 toolCapabilities.videoGeneration 可用时直接 create、direct_answer，writer 输出脚本和视频 mediaTasks，无需追问格式。禁止用 HTML 动画代替视频。不可用时提示配置视频模型，不得假装生成。',
+    'structured_input 用于小表单、单题投票、简短反馈和轻量计算工具，本地计算无需提交。interactive_workspace 用于多题问卷、试卷、多步配置、连续练习、审批及复杂工具。visual_explanation 用于图表、对比表和公式。',
     'source_code 只在用户明确要源码时使用，并输出 intent=chat；每轮必须选择 responseExperience。',
     'selectedArtifactId 存在且用户说“这个/当前产物/改一下”等相对指代时优先作为 update 目标；没有唯一目标则 clarify。',
   ];
@@ -300,7 +301,7 @@ function buildPlannerPrompt(options: { includeImages: boolean; includeLocalFiles
   if (options.includeData) sections.push('数据产物：已有 table/json 产物的筛选、统计、插入、更新或删除使用结构化数据操作；优先使用注册表中的字段、描述和统计摘要，不加载完整文件。');
   sections.push(
     '输出：',
-    '{"intent":"chat|create|update|clarify|search","assistantMessage":"chat/clarify 可见回复","responseExperience":"direct_answer|source_code|structured_input|interactive_workspace|visual_explanation","searchQuery":"","networkRequests":[{"url":"https://... 或 ftp://...","mode":"readable|source|binary","action":"read|store|export","recursive":false,"extractArchives":false,"destination":"session|workspace|device","workspaceId":"可选","destinationPath":"可选","fileName":"可选","conflictPolicy":"rename|skip|overwrite"}],"localFilePaths":[],"sessionResourceIds":[],"workspaceScan":{"directoryIds":[],"pathPrefix":"","nameContains":"","extension":"","minSizeBytes":0,"maxSizeBytes":0,"maxEntries":160,"maxDepth":4},"scope":{"targetMode":"single|multi|workspace|selection|unknown","artifactIds":[]},"operations":[{"kind":"style_change|content_edit|structure_edit|create|export|review|search|other","instruction":"..."}],"requiresConfirmation":false,"clarificationQuestion":"","confidence":0,"rationale":"..."}',
+    '{"intent":"chat|create|update|clarify|search","assistantMessage":"chat/clarify 可见回复","responseExperience":"direct_answer|source_code|structured_input|interactive_workspace|visual_explanation|svg|canvas|quick_image|final_image","searchQuery":"","networkRequests":[{"url":"https://... 或 ftp://...","mode":"readable|source|binary","action":"read|store|export","recursive":false,"extractArchives":false,"destination":"session|workspace|device","workspaceId":"可选","destinationPath":"可选","fileName":"可选","conflictPolicy":"rename|skip|overwrite"}],"localFilePaths":[],"sessionResourceIds":[],"workspaceScan":{"directoryIds":[],"pathPrefix":"","nameContains":"","extension":"","minSizeBytes":0,"maxSizeBytes":0,"maxEntries":160,"maxDepth":4},"scope":{"targetMode":"single|multi|workspace|selection|unknown","artifactIds":[]},"operations":[{"kind":"style_change|content_edit|structure_edit|create|export|review|search|other","instruction":"..."}],"requiresConfirmation":false,"clarificationQuestion":"","confidence":0,"rationale":"..."}',
   );
   return sections.join('\n');
 }
@@ -383,7 +384,7 @@ function normalizePlan(
     return [{ url, mode, action, recursive: Boolean(item.recursive), extractArchives: Boolean(item.extractArchives), destination, workspaceId, destinationPath: text(item.destinationPath, 480) || undefined, fileName: text(item.fileName, 180) || undefined, conflictPolicy }];
   }).slice(0, 4) : [];
   const normalizedIntent = intent === 'update' && artifactIds.length === 0 ? 'clarify' : intent;
-  const responseExperience = ['direct_answer', 'source_code', 'structured_input', 'interactive_workspace', 'visual_explanation'].includes(String(raw.responseExperience))
+  const responseExperience = ['direct_answer', 'source_code', 'structured_input', 'interactive_workspace', 'visual_explanation', 'svg', 'canvas', 'quick_image', 'final_image'].includes(String(raw.responseExperience))
     ? raw.responseExperience as NonNullable<AssistantAgentChangePlan['responseExperience']>
     : undefined;
   return {
@@ -404,7 +405,11 @@ function normalizePlan(
   };
 }
 
-function buildWriterPrompt(options: { includeImages: boolean; videoGeneration: boolean; videoModel?: string; includeLocalFiles: boolean; includeHtml: boolean; includeData: boolean; requiresHtmlRuntimeRepair?: boolean }) {
+function isDrawingMode(mode: AssistantAgentChangePlan['responseExperience']): mode is 'svg' | 'canvas' {
+  return mode === 'svg' || mode === 'canvas';
+}
+
+function buildWriterPrompt(options: { drawing?: 'svg' | 'canvas'; includeImages: boolean; videoGeneration: boolean; videoModel?: string; includeLocalFiles: boolean; includeHtml: boolean; includeData: boolean; requiresHtmlRuntimeRepair?: boolean }) {
   const sections = [
     '你是企业级 Artifact Patch Writer。',
     '输出由 JSON 元数据和独立正文块组成，不要在协议之外输出解释。JSON 内只放元数据，不要把完整源码转义后嵌入 JSON 字符串。',
@@ -431,7 +436,7 @@ function buildWriterPrompt(options: { includeImages: boolean; videoGeneration: b
     '当前使用 Seedance 视频模型：mediaTasks.kind=video 的 prompt 必须控制在 1000 个字符以内，建议不超过 900 字符。分镜脚本全文保存在 document/text 产物中；视频 prompt 只提炼成片所需的核心角色、场景、动作顺序、镜头和风格，不要复制完整脚本或逐镜详细表格。',
   );
   if (options.includeImages) sections.push(
-    '图片：如需生成图片必须输出 mediaTasks，不要把图片写成代码或 Markdown 正文；图片引用 ID 必须来自 registry，区分 target/reference/style；仅在需要图片时生成 prompt。单次数量由当前会员权益校验，超限时系统会拒绝整批任务。',
+    '图片：quick_image 和 final_image 必须用 mediaTasks 的 image 任务，仅生成当前阶段。不要把图片写成代码或 Markdown 正文；图片引用 ID 必须来自 registry，区分 target/reference/style；仅在需要图片时生成 prompt。单次数量由当前会员权益校验，超限时系统会拒绝整批任务。',
   );
   if (options.includeLocalFiles) sections.push(
     '本地文件：localFiles 是唯一授权内容；不得假装读取未提供的文件。',
@@ -441,7 +446,13 @@ function buildWriterPrompt(options: { includeImages: boolean; videoGeneration: b
     'CSV/JSON：已有数据产物优先使用 dataOperations 做本地增量 query/insert/update/delete/add_column，不要把完整大文件放入上下文；query 最多返回 100 行。创建新的 CSV/JSON 仍使用 patches，更新已有数据产物时只返回 dataOperations，不要伪造完整文件内容。增加 CSV 列使用 add_column（column/defaultValue）；JSON 没有固定列，要求增加字段时使用 update values 并配合 filter。筛选条件支持 field 的点路径（如 profile.name）、比较 eq/contains/startsWith/endsWith/gt/gte/lt/lte，以及 exists/notExists/isNull/isNotNull；顶层 filter 数组是 AND，可用 all/any/not 组合 AND/OR/NOT。',
     '版本管理：如用户要求恢复到指定版本，输出 versionOperations kind=restore；如要求仅保留最近 N 个版本，输出 kind=limit keepCount=N。restore 会以指定版本为当前版本并丢弃其后版本，limit 不得删除当前版本。',
   );
-  if (options.includeHtml) sections.push(
+  if (options.drawing) sections.push(
+    '只交付 kind=html 的自适应内联绘图片段，禁止 mediaTasks、外部资源、网络、表单、iframe、父窗口、Cookie 和存储。先画全主体，再补细节，控制在 12000 字符内。',
+    options.drawing === 'svg'
+      ? '用带 viewBox 的内联 SVG，每个独立对象用 <g aria-label="简短唯一名称"> 分组，保留已有分组、名称和 transform。若有 data-selected-object，仅修改指定对象并移除该临时标记。注意比例、标注和遮挡，无脚本。'
+      : '用 <canvas> 和本地 <script>，htmlRuntime.executionMode=sandboxed_web。用循环生成重复细节，动画用 requestAnimationFrame。',
+  );
+  else if (options.includeHtml) sections.push(
     'HTML：structured_input 生成小型交互控件，interactive_workspace 生成完整页面，visual_explanation 按规模选择。HTML 可使用外部 https/http 资源、脚本和网络请求；运行环境会阻止本应用、localhost、回环和内网地址。禁止 iframe/object/embed，以及 parent/top、Cookie 和应用存储访问。submission.fields 必须与 name 一致；提交回流必须 update 原产物并使用完整新版本。页面中的 catch 绝不能只更新“失败，请重试”或“查看详情”等 UI 文案：必须先保留原始异常，再调用 console.error(error) 或 window.pneumataReportError?.(error, “具体阶段”)，其中 error 必须包含真实 message/stack（未知值先用 new Error(String(reason)) 包装）；异步请求、初始化、关卡/游戏逻辑、提交和事件回调都必须遵守。若 UI 提供“查看详情”，详情内容必须来自同一个原始异常，并在捕获时主动上报，不能等运行时从页面文案猜测。颜色使用 --pneumata-* 变量，并提供 light/dark 属性主题和 prefers-color-scheme dark；HTML 只是交互手段，不在 assistantMessage 输出源码。',
   );
   if (options.requiresHtmlRuntimeRepair) sections.push(
@@ -470,6 +481,8 @@ function buildWriterPrompt(options: { includeImages: boolean; videoGeneration: b
   sections.push(
     '11. 如果 assistantMessage、patch content 或 files 中需要写应用内链接，必须使用跨平台 AppLink：ssmm://character/{id}?action=edit、ssmm://chat/{id}?action=open、ssmm://settings?action=open&tab=models&card=models。禁止输出 /characters/...、/chats/...、#/...、http://localhost/... 或任何平台私有路由。',
     '11.1 只有当 ID 来自用户输入、recentConversation、artifactRegistry、targetArtifacts、localFiles 或其他明确上下文时，才能写入 AppLink；禁止编造角色、会话、产物或文件 ID。外部网页来源继续使用 https:// 链接。',
+  );
+  if (options.includeHtml && !options.drawing) sections.push(
     '12. 遵循 changePlan.responseExperience。structured_input 生成简洁 HTML 表单或轻量计算工具片段（style、form/section 和必要脚本，不加 doctype/html/head/body 外壳）。单字段时把标签、短选项或控件与提交按钮排在同一行，使用可换行布局，省略重复标题。适配窄屏，不使用固定大宽度或 min-height:100vh。interactive_workspace 生成 <!doctype html>/<html> 完整交互文档；visual_explanation 根据内容规模生成 HTML 片段或完整文档，并优先可读、可比较的视觉表达。这三类使用 kind=html；需要提交时输出 htmlRuntime。不要在用户可见文案中谈论 HTML、网页、全屏、气泡、presentation 或 viewport。source_code 不应进入 Writer；若意外收到，必须返回 patches=[]。',
     '12.1 HTML 可以包含脚本、事件属性与外部 HTTP(S) src/href、请求或表单 action；禁止 iframe/object/embed、javascript: URL，以及访问 parent/top、Cookie 和应用存储。交互表单仍应使用标准 input/select/textarea/form 和 data-pneumata-action。任何被 catch 的初始化、网络、生成、游戏逻辑、提交或事件回调错误，必须先保留原始 error（必要时用 new Error(String(reason)) 包装），再执行 console.error(error) 或 window.pneumataReportError?.(error, “具体阶段”），最后才更新用户提示；不得只显示“失败，请重试”，不得把真实原因只藏在未上报的“查看详情”面板中。',
     '12.1a 当用户报告 HTML 工具“没有异常但行为不符合预期”时，必须直接检查目标产物的完整源码、状态流转、事件绑定、边界条件和数据处理逻辑，基于用户描述修复实际行为；不能要求先出现运行时异常，也不能只修改错误提示文案或凭空声称已修复。',
@@ -477,6 +490,8 @@ function buildWriterPrompt(options: { includeImages: boolean; videoGeneration: b
     '12.2a 本地计算按钮用 type="button"，自行更新结果，不需要 submission；汇率必须注明来源/时间或允许用户填写汇率，不能伪造实时数据。需要把填写结果交给助手时，提供明确的“提交”按钮（data-pneumata-action="submit"）及 htmlRuntime.submission={interactionId,label,resultType:"form",fields:[{name,type,label,required}]}。每个字段的 label 必须是面向用户的名称；程序按这些标签把校验后的输入整理为聊天消息并发给助手。使用标准 input/select/textarea 的 name 收集值；计算结果需要随提交发送时放入声明过的具名控件，不自行访问 parent 或调用应用接口。',
     '12.2b 片段和完整页面使用相同提交协议。默认提交写入聊天后关闭已打开页面；只有需要留在页面继续操作时，在提交按钮或 form 上设置 data-pneumata-after-submit="keep_open"。按用途选一种提交方式，不必同时放两个按钮；不要假设提交会同步返回 AI 结果。',
     '12.3 如果 userMessage.htmlSubmission 存在，本轮必须 update 其目标 HTML 产物，baseVersionId 使用提交版本，生成包含审批、批改、分析、结果或下一步交互的完整新版本；不得创建无关的新产物。',
+  );
+  sections.push(
     '12.4 HTML 正文只能放在 patches[].content，严禁放进 assistantMessage 的 Markdown 代码块或直接正文。assistantMessage 只保留一句简短说明；程序会提供产物打开入口。',
     '',
     '输出格式：',
@@ -783,11 +798,14 @@ function normalizePatchSet(raw: unknown, imageReferenceRegistry = new Map<string
     if (!isRecord(item)) return [];
     const action = item.action === 'update' ? 'update' : item.action === 'create' ? 'create' : null;
     const kind = normalizeKind(item.kind);
-    const content = text(item.content, MAX_CONTENT_CHARS);
+    const source = text(item.content, MAX_CONTENT_CHARS);
+    const content = plan?.responseExperience === 'svg'
+      ? source.replace(/\s+data-selected-object\s*=\s*(?:"[^"]*"|'[^']*')/gi, '') : source;
     const files = normalizeFiles(item.files);
     if (!action || !kind || (!content && !files?.length)) return [];
     if (kind === 'html' && plan?.responseExperience === 'source_code') return [];
-    const preferredMode = plan?.responseExperience === 'structured_input'
+    const drawing = kind === 'html' && (isDrawingMode(plan?.responseExperience) || plan?.responseExperience === 'visual_explanation') && /<(?:svg|canvas)\b/i.test(content) && !/<(?:html|form)\b/i.test(content);
+    const preferredMode = drawing || plan?.responseExperience === 'structured_input'
       ? 'inline_interaction'
       : plan?.responseExperience === 'interactive_workspace'
         ? 'artifact_page'
@@ -844,6 +862,18 @@ function normalizePatchSet(raw: unknown, imageReferenceRegistry = new Map<string
     text(raw.assistantMessage, MAX_ASSISTANT_VISIBLE_MESSAGE_CHARS),
     patches,
   );
+  // Even an accidental image task or implicit edit must not bill a code drawing.
+  if (isDrawingMode(plan?.responseExperience)) {
+    const tag = plan.responseExperience === 'svg' ? /<svg\b/i : /<canvas\b/i;
+    const drawings = patches.filter(patch => patch.kind === 'html' && tag.test(patch.content || ''));
+    return {
+      assistantMessage: drawings.length
+        ? visibleAssistantMessage.replace(INLINE_IMAGE_ATTACHMENT_PATTERN, '').trim()
+        : '未生成有效的示意图，请重试。没有调用图片模型。',
+      patches: drawings,
+      mediaTasks: [],
+    };
+  }
   const normalizedMediaTasks = normalizeMediaTasks(raw.mediaTasks, imageReferenceRegistry);
   const inlineSlots = inlineImageAttachmentSlots(visibleAssistantMessage);
   const normalizedSlots = new Set(normalizedMediaTasks.map((task) => task.slotId?.trim()).filter(Boolean));
@@ -991,6 +1021,11 @@ export async function planAssistantAgentChange(params: {
       rationale: '用户通过 HTML 交互提交了结构化数据，目标产物和基准版本已明确。',
     } satisfies AssistantAgentChangePlan;
   }
+  const selectedDrawing = params.userMessage.content.includes('中的 SVG 对象「')
+    ? params.existingArtifacts.find(item => item.id === params.interactionFocus?.selectedArtifactId
+      && item.chatId === params.chatId && item.deletedAt == null && item.kind === 'html')
+    : undefined;
+  const svgFocus = selectedDrawing && svgObjectFocus(selectedDrawing, params.userMessage.content);
   const payload = {
     skillContext: params.skillContext,
     chatId: params.chatId,
@@ -1012,7 +1047,9 @@ export async function planAssistantAgentChange(params: {
     localWorkspaceRegistry: (params.toolCapabilities?.localWorkspaceDirectories || []).slice(0, 12),
     localWorkspaceFileRegistry: (params.localWorkspaceFileRegistry || []).slice(0, MAX_LOCAL_WORKSPACE_FILES_IN_REGISTRY),
     sessionResourceRegistry: (params.sessionResourceRegistry || []).slice(0, 160),
-    interactionFocus: params.interactionFocus || {},
+    interactionFocus: svgFocus
+      ? { ...params.interactionFocus, selectedSvgObject: { name: svgFocus.name, source: svgFocus.source } }
+      : params.interactionFocus || {},
   };
   const raw = await generateResponse(
     params.api,
@@ -1050,6 +1087,10 @@ export async function planAssistantAgentChange(params: {
     new Set(workspaceDirectories.map((directory) => directory.id)),
     implicitWorkspaceId,
   );
+  if (selectedDrawing && svgFocus && (plan.intent === 'update' || plan.intent === 'create')) {
+    return { ...plan, intent: 'update' as const, responseExperience: 'svg' as const,
+      scope: { targetMode: 'single' as const, artifactIds: [selectedDrawing.id] } };
+  }
   const namedDownloadNeedsDiscovery = /(?:帮我|请|给我|替我)?\s*(?:下载|获取).+(?:到|至|进|保存|文件夹|目录)|\b(?:download|fetch)\b.+\b(?:to|into|folder|downloads?)\b/i.test(params.userMessage.content);
   if (
     namedDownloadNeedsDiscovery
@@ -1128,7 +1169,8 @@ export async function writeAssistantAgentPatchSet(params: {
       const files = currentVersion?.files || [];
       const contentBudget = files.length ? Math.floor(perTargetBudget * 0.25) : perTargetBudget;
       const fileBudget = files.length ? Math.max(2000, Math.floor((perTargetBudget - contentBudget) / files.length)) : 0;
-      const compactedContent = compactContextText(currentVersion?.content || '', contentBudget);
+      const focus = params.plan.responseExperience === 'svg' && svgObjectFocus(artifact, params.userMessage.content);
+      const compactedContent = compactContextText(focus ? focus.markedContent() : currentVersion?.content || '', contentBudget);
       let hasTruncatedContext = compactedContent.truncated;
       const currentVersionFiles = files.map((file) => {
         const compactedFile = compactContextText(file.content, fileBudget);
@@ -1167,20 +1209,24 @@ export async function writeAssistantAgentPatchSet(params: {
     workspaceRegistry: params.workspaceDirectories || [],
     toolCapabilities: { videoGeneration: Boolean(params.videoGeneration) },
   };
+  const mode = params.plan.responseExperience;
+  const drawing = isDrawingMode(mode) ? mode : undefined;
   const writerPromptOptions = {
+      drawing,
       videoGeneration: Boolean(params.videoGeneration),
       videoModel: params.videoModel,
-      includeImages: Boolean(
-        imageReferenceRegistry.size
+      includeImages: !drawing && Boolean(
+        mode === 'quick_image' || mode === 'final_image'
+        || imageReferenceRegistry.size
         || userImageAttachments.length
-        || /图片|照片|插画|海报|头像|生图|生成.*图|画一张|参考图/i.test(params.userMessage.content)
+        || /出图|草图|构图预览|quick (?:image|sketch)|图片|照片|插画|海报|头像|生图|生成.*图|画一张|参考图/i.test(params.userMessage.content)
         || params.plan.operations.some((operation) => /图片|照片|插画|海报|生图|图像/i.test(operation.instruction)),
       ),
       includeLocalFiles: Boolean(params.localFiles?.length),
       includeData: activeTargetArtifacts.some((artifact) => artifact.kind === 'table' || artifact.kind === 'json')
         || /\b(csv|json)\b|表格|数据集|数据文件|记录|字段|行|列/i.test(params.userMessage.content)
         || params.plan.operations.some((operation) => /\b(csv|json)\b|表格|数据|记录|字段|行|列/i.test(operation.instruction)),
-      includeHtml: Boolean(params.plan.responseExperience === 'structured_input' || params.plan.responseExperience === 'interactive_workspace' || params.plan.responseExperience === 'visual_explanation' || params.userMessage.metadata?.assistantHtmlSubmission || activeTargetArtifacts.some((artifact) => artifact.kind === 'html')),
+      includeHtml: Boolean(drawing || params.plan.responseExperience === 'structured_input' || params.plan.responseExperience === 'interactive_workspace' || params.plan.responseExperience === 'visual_explanation' || params.userMessage.metadata?.assistantHtmlSubmission || activeTargetArtifacts.some((artifact) => artifact.kind === 'html')),
       requiresHtmlRuntimeRepair: Boolean(params.userMessage.metadata?.assistantHtmlRuntimeError),
   };
   const raw = await generateResponse(
@@ -1211,10 +1257,19 @@ export async function writeAssistantAgentPatchSet(params: {
       + `\nAI原始回复:\n${redactAiDiagnosticText(raw, Infinity)}`);
     throw new AssistantAgentFormatError();
   }
-  return validateAssistantAgentPatchSet({
+  const result = validateAssistantAgentPatchSet({
     patchSet: normalizePatchSet(parsed, imageReferenceRegistry, params.userMessage, params.plan, (params.workspaceDirectories || []).map((directory) => directory.id)),
     plan: params.plan,
     existingArtifacts: params.existingArtifacts,
     blockedUpdateArtifactIds,
   });
+  for (const patch of result.patches) {
+    if (patch.kind === 'html' && /<(?:svg|canvas)\b/i.test(patch.content) && (drawing || mode === 'visual_explanation')) {
+      patch.drawingPrompt = {
+        promptText: redactAiDiagnosticText(params.userMessage.content.trim(), 8000),
+        imageModel: params.api.model,
+      };
+    }
+  }
+  return result;
 }

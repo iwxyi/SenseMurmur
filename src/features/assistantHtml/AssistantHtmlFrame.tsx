@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Button, CircularProgress, Typography } from '@mui/material';
 import ContentCopyOutlinedIcon from '@mui/icons-material/ContentCopyOutlined';
 import type { AssistantArtifactVersion, AssistantHtmlRuntimeManifest } from '../../types/assistantArtifact';
+import { parseSvgEdit, type SvgEdit } from './svgDrawing';
 import { buildAssistantHtmlDocument } from './assistantHtmlDocument';
 import { parseAssistantHtmlBridgeEvent } from './assistantHtmlBridge';
 import { validateAssistantHtmlPayload } from './assistantHtmlValidation';
@@ -10,6 +11,15 @@ import { logDeveloperDiagnostic } from '../../services/developerDiagnostics';
 import { getAssistantHtmlRuntimeError, rememberAssistantHtmlRuntimeError } from './assistantHtmlRuntimeErrorCache';
 import { copyTextToClipboard } from '../../utils/clipboard';
 import { CopyTextDialog } from '../../components/common/CopyTextDialog';
+
+export interface HtmlMediaPoint {
+  frame: HTMLIFrameElement;
+  objectIndex?: number;
+  left: number;
+  top: number;
+  u: number;
+  v: number;
+}
 
 export interface AssistantHtmlInteractionPayload {
   artifactId: string;
@@ -52,6 +62,10 @@ export default function AssistantHtmlFrame({
   readOnly = false,
   onAutosave,
   onSubmit,
+  onSvgEdit,
+  onMediaMenu,
+  onCloseFrame,
+  onMediaRatio,
   onOpenFullscreen,
   onRuntimeError,
   onRequestRepair,
@@ -65,6 +79,10 @@ export default function AssistantHtmlFrame({
   readOnly?: boolean;
   onAutosave?: (input: AssistantHtmlInteractionPayload) => void | Promise<void>;
   onSubmit?: (input: AssistantHtmlInteractionPayload) => void | Promise<void>;
+  onSvgEdit?: (edit: SvgEdit) => void;
+  onMediaMenu?: (point: HtmlMediaPoint) => void;
+  onCloseFrame?: () => void;
+  onMediaRatio?: (ratio: number) => void;
   onOpenFullscreen?: () => void;
   onRuntimeError?: (error: AssistantHtmlRuntimeError) => void;
   onRequestRepair?: (error: AssistantHtmlRuntimeError) => void | Promise<void>;
@@ -84,8 +102,13 @@ export default function AssistantHtmlFrame({
   const [copyFallback, setCopyFallback] = useState<string | null>(null);
   const interactionId = manifest.submission?.interactionId || '';
   const baseVersionId = version.stage === 'autosave' && version.baseVersionId ? version.baseVersionId : version.id;
+  const svgEditor = Boolean(onSvgEdit && !readOnly);
+  const mediaMenu = Boolean(onMediaMenu);
+  const closeOnEscape = Boolean(onCloseFrame);
   const srcDoc = useMemo(() => buildAssistantHtmlDocument({
     html: version.content,
+    mediaPreview: Boolean(onMediaRatio),
+    mediaMenu, closeOnEscape, svgEditor,
     manifest,
     channelToken,
     artifactId,
@@ -94,7 +117,7 @@ export default function AssistantHtmlFrame({
     readOnly,
     displayMode: theme.palette.mode,
     applicationOrigin: window.location.origin,
-  }), [artifactId, channelToken, manifest, readOnly, theme.palette.mode, version]);
+  }), [artifactId, channelToken, closeOnEscape, manifest, mediaMenu, onMediaRatio, readOnly, svgEditor, theme.palette.mode, version]);
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
@@ -109,6 +132,8 @@ export default function AssistantHtmlFrame({
       if (!message) return;
       if (message.type === 'ready' || message.type === 'resize') {
         bridgeReadyRef.current = true;
+        const ratio = message.mediaRatio;
+        if (typeof ratio === 'number' && Number.isFinite(ratio) && ratio > 0) onMediaRatio?.(ratio);
         const nextHeight = Number(message.height || 0);
         if (Number.isFinite(nextHeight) && nextHeight > 0) {
           const maxHeight = inline ? manifest.viewport?.maxInlineHeight || 480 : 1600;
@@ -144,6 +169,27 @@ export default function AssistantHtmlFrame({
         if (effectiveError === runtimeError) onRuntimeError?.(runtimeError);
         return;
       }
+      if (message.type === 'close') {
+        onCloseFrame?.();
+        return;
+      }
+      if (message.type === 'svg_edit') {
+        const edit = parseSvgEdit(message.payload);
+        if (!readOnly && edit) onSvgEdit?.(edit);
+        return;
+      }
+      if (message.type === 'media_menu') {
+        const frame = frameRef.current;
+        if (!frame) return;
+        const rect = frame.getBoundingClientRect();
+        const { x, y, u, v, objectIndex } = message.payload || {};
+        if (!rect || typeof x !== 'number' || typeof y !== 'number' || typeof u !== 'number' || typeof v !== 'number'
+          || ![x, y, u, v].every(Number.isFinite) || x < 0 || y < 0 || x > rect.width || y > rect.height
+          || u < 0 || v < 0 || u > 1 || v > 1) return;
+        onMediaMenu?.({ frame, left: rect.left + x, top: rect.top + y, u, v,
+          objectIndex: typeof objectIndex === 'number' && Number.isSafeInteger(objectIndex) ? objectIndex : undefined });
+        return;
+      }
       if (message.type === 'open_fullscreen') {
         onOpenFullscreen?.();
         return;
@@ -172,7 +218,7 @@ export default function AssistantHtmlFrame({
     };
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [artifactId, baseVersionId, channelToken, inline, interactionId, manifest, onAutosave, onOpenFullscreen, onRuntimeError, onSubmit, readOnly, version.id]);
+  }, [artifactId, baseVersionId, channelToken, inline, interactionId, manifest, onAutosave, onCloseFrame, onMediaMenu, onMediaRatio, onOpenFullscreen, onRuntimeError, onSubmit, onSvgEdit, readOnly, version.id]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {

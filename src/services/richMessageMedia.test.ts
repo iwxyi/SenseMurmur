@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AICharacter } from '../types/character';
 import type { Message } from '../types/message';
 import type { AIModelProfile } from '../types/settings';
-import { getRecentRichMediaGenerationErrors, getRichMediaQueueSnapshot, processRichMessageMedia, resetRichMediaQueueForTests, retryRichMessageMedia, scrubLocalMediaUrlsForCloud, subscribeRichMediaQueue } from './richMessageMedia';
+import { getRecentRichMediaGenerationErrors, getRichMediaQueueSnapshot, processRichMessageMedia, resetRichMediaQueueForTests, regenerateChatImage, retryRichMessageMedia, scrubLocalMediaUrlsForCloud, subscribeRichMediaQueue } from './richMessageMedia';
 import { generateAudioWithAdapter, generateImageWithAdapter, generateVideoWithAdapter, synthesizeSpeechWithAdapter } from './aiGenerationAdapter';
 import { submitPreparedAiMediaTask, waitForAiMediaTask } from './aiClient';
 import { readApprovedWorkflowMedia } from './workflowApprovedMedia';
@@ -670,6 +670,68 @@ describe('processRichMessageMedia', () => {
     expect(api.getAiMediaTaskByRequestKey).toHaveBeenCalledWith('media-gen-recovery');
     expect(generateVideoWithAdapter).not.toHaveBeenCalled();
     expect(upserts.some((item) => item.metadata?.attachments?.[0]?.mediaTaskId === 'saved-task')).toBe(true);
+  });
+
+  it('does not regenerate uploads, promptless images or approved workflow results', async () => {
+    const message = buildQueuedImageMessage();
+    const attachment = { ...message.metadata!.attachments![0], status: 'ready' as const, url: '/original.png' };
+    const upsertMessage = vi.fn();
+    for (const [type, image] of [
+      ['user', attachment],
+      ['ai', { ...attachment, promptText: ' ' }],
+      ['ai', { ...attachment, executionQuoteId: 'completed' }],
+    ] as const) {
+      expect(await regenerateChatImage({
+        message: { ...message, type, metadata: { attachments: [image] } },
+        attachmentId: image.id, aiProfiles: [imageProfile], upsertMessage,
+      })).toBe(false);
+    }
+    expect(upsertMessage).not.toHaveBeenCalled();
+    expect(generateImageWithAdapter).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('regenerates only the selected image in place, retaining the original on failure (%s)', async success => {
+    const message = buildQueuedImageMessage();
+    const original = { ...message.metadata!.attachments![0], status: 'ready' as const, url: '/old.png', quickImage: true };
+    const other = { ...original, id: 'other', url: '/other.png', promptText: '另一张图' };
+    message.metadata!.attachments = [other, original];
+    const updates: Message[] = [];
+    if (success) vi.mocked(generateImageWithAdapter).mockResolvedValueOnce([{ dataUrl: 'data:image/png;base64,AAAA', mimeType: 'image/png' }]);
+    else vi.mocked(generateImageWithAdapter).mockRejectedValueOnce(new Error('generation failed'));
+    const result = await regenerateChatImage({ message, attachmentId: original.id, aiProfiles: [imageProfile], upsertMessage: m => updates.push(m) });
+    expect(result).toBe(success);
+    expect(generateImageWithAdapter).toHaveBeenCalledTimes(1);
+    expect(generateImageWithAdapter).toHaveBeenCalledWith(expect.objectContaining({ prompt: original.promptText, imageSize: '1K' }));
+    expect(updates.at(-1)?.metadata?.attachments?.[0]).toEqual(other);
+    expect(updates.at(-1)?.metadata?.attachments?.[1]).toMatchObject({ id: original.id, status: 'ready', url: success ? 'data:image/png;base64,AAAA' : '/old.png' });
+  });
+
+  it.each([true, false])('records the dispatched quick image model (dedicated profile: %s)', async (dedicated) => {
+    const message = buildQueuedImageMessage({ id: 'quick-' + dedicated });
+    const attachment = message.metadata!.attachments![0];
+    attachment.quickImage = true;
+    const quick = { ...imageProfile, id: 'quick', model: 'sketch-model', isDefault: false, isQuickImage: true };
+    const updates: Message[] = [];
+    vi.mocked(generateImageWithAdapter).mockResolvedValueOnce([{ dataUrl: 'data:image/png;base64,AAAA', mimeType: 'image/png' }]);
+    await processRichMessageMedia({ message, aiProfiles: dedicated ? [imageProfile, quick] : [imageProfile],
+      upsertMessage: next => updates.push(next) });
+    const expected = dedicated ? quick : imageProfile;
+    expect(generateImageWithAdapter).toHaveBeenCalledWith(expect.objectContaining({ profile: expected, imageSize: '1K' }));
+    expect(updates.at(-1)?.metadata?.attachments?.[0]).toMatchObject({
+      status: 'ready', imageModel: expected.model, quickImageUsedDefault: !dedicated,
+    });
+  });
+
+  it('uses the default profile for final images even with a character override', async () => {
+    const message = buildQueuedImageMessage({ id: 'final-image' });
+    message.metadata!.attachments![0].quickImage = false;
+    const quick = { ...imageProfile, id: 'quick', model: 'sketch-model', isDefault: false, isQuickImage: true };
+    const updates: Message[] = [];
+    vi.mocked(generateImageWithAdapter).mockResolvedValueOnce([{ dataUrl: 'data:image/png;base64,AAAA', mimeType: 'image/png' }]);
+    await processRichMessageMedia({ message, aiProfiles: [quick, imageProfile],
+      character: { ...character, modelProfileIds: { image: quick.id } }, upsertMessage: next => updates.push(next) });
+    expect(generateImageWithAdapter).toHaveBeenCalledWith(expect.objectContaining({ profile: imageProfile }));
+    expect(updates.at(-1)?.metadata?.attachments?.[0]?.imageModel).toBe(imageProfile.model);
   });
 
   it('writes a concrete image failure after the generating metadata update completes', async () => {

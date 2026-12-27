@@ -54,6 +54,10 @@ export interface MessageAttachment {
   ttsStyle?: string;
   semanticSummary?: string;
   aspectRatio?: string;
+  /** true 为快速图，false 为正式图，未标记的历史任务沿用角色配置。 */
+  quickImage?: boolean;
+  imageModel?: string;
+  quickImageUsedDefault?: boolean;
   imageSize?: string;
   videoResolution?: string;
   videoDuration?: number;

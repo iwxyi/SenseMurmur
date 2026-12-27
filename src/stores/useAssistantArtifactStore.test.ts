@@ -34,6 +34,22 @@ describe('useAssistantArtifactStore', () => {
     useAssistantArtifactStore.setState({ items: [] });
   });
 
+  it('allows an intentional SVG edit to restore a prior geometry without changing the original', () => {
+    const store = useAssistantArtifactStore.getState();
+    const original = '<svg><circle r="8"/></svg>';
+    const [first] = store.commitPatchSet({ chatId: 'chat-a', messageId: 'm1',
+      patches: [{ action: 'create', kind: 'html', title: '圆', content: original, drawingPrompt: { promptText: '画一个圆', imageModel: 'text' } }] });
+    const update = (content: string) => store.commitPatchSet({ chatId: 'chat-a', messageId: 'm1',
+      patches: [{ action: 'update', kind: 'html', title: '圆', artifactId: first.id, versionStage: 'user_revision', content }] })[0];
+    const second = update('<svg><circle r="8" transform="translate(20 0)"/></svg>');
+    const restored = update(original);
+    expect(restored.versions).toHaveLength(3);
+    expect(restored.versions.at(-1)).toMatchObject({ baseVersionId: second.currentVersionId, stage: 'user_revision', content: original });
+    expect(restored.versions.at(-1)?.drawingPrompt).toEqual({ promptText: '画一个圆', imageModel: 'text' });
+    expect(restored.versions[0].content).toBe(original);
+    expect(update(original).versions).toHaveLength(3);
+  });
+
   it('does not merge new artifacts by title without an explicit update target', () => {
     const store = useAssistantArtifactStore.getState();
     store.commitPatchSet({

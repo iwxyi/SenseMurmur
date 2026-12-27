@@ -647,6 +647,9 @@ export const useSettingsStore = create<SettingsStore>()(
               };
             }
 
+            if (config.isQuickImage && nextType === 'image' && profile.isQuickImage) {
+              return { ...profile, isQuickImage: undefined, isDefault: shouldBecomeDefault ? false : profile.isDefault };
+            }
             if (shouldBecomeDefault && (profile.type || 'text') === nextType) {
               return {
                 ...profile,

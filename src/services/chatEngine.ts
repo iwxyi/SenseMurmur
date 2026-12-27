@@ -1,3 +1,4 @@
+import { chatImageOptions } from './visualChat';
 import { pairVoice } from './pairReplyStyle';
 import { deliveredCareFollowUp, planCareFollowUp, roomFollowUp } from './careFollowUp';
 import { readChatCareTopics } from './directCompanionshipCare';
@@ -2562,6 +2563,7 @@ function buildMessageMetadata(params: {
   const contextText = params.narrativeTurn?.blocks.map((block) => block.text).filter(Boolean).join('\n\n') || params.content;
   const attachments: MessageAttachment[] = [];
   const imageDecisions = decision?.images?.length ? decision.images : decision?.image ? [decision.image] : [];
+  const imageRequest = imageDecisions.length ? params.activeMessages?.findLast(m => !m.isDeleted && isHumanDirectedMessage(m))?.content : undefined;
   for (const imageDecision of imageDecisions) {
     if (!imageDecision?.shouldGenerate || !imageDecision.prompt || !imageDecision.altText) continue;
     const selectedReferenceImages = selectedDecisionReferenceImages(imageDecision, params.activeMessages || []);
@@ -2580,7 +2582,7 @@ function buildMessageMetadata(params: {
       altText: imageDecision.altText,
       promptText: enhanceImagePrompt(imageDecision.prompt, { subject: imageDecision.altText, caption: imageDecision.altText }),
       aspectRatio: imageDecision.aspectRatio,
-      imageSize: imageDecision.imageSize,
+      ...chatImageOptions(imageRequest || '', imageDecision.imageSize),
       targetImageIds: imageDecision.targetImageIds?.filter(Boolean),
       referenceImageIds: imageDecision.referenceImageIds?.filter(Boolean),
       styleImageIds: imageDecision.styleImageIds?.filter(Boolean),

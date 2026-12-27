@@ -1,3 +1,4 @@
+import { imageBlob, downloadImage } from '../../utils/downloadImage';
 import { useState, type MouseEvent } from 'react';
 import { Alert, Box, Button, Card, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Menu, MenuItem, Snackbar, Typography } from '@mui/material';
 import StarIcon from '@mui/icons-material/Star';
@@ -8,14 +9,6 @@ import { copyTextToClipboard } from '../../utils/clipboard';
 import ConfirmDialog from '../common/ConfirmDialog';
 
 type Asset = CharacterVisualReferenceImage;
-
-async function imageBlob(url: string) {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error('Image unavailable');
-  const blob = await response.blob();
-  if (!blob.type.startsWith('image/')) throw new Error('Invalid image');
-  return blob;
-}
 
 async function pngBlob(url: string) {
   const blob = await imageBlob(url);
@@ -34,16 +27,6 @@ async function pngBlob(url: string) {
   return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((png) => png ? resolve(png) : reject(new Error('Image conversion failed')), 'image/png');
   });
-}
-
-async function downloadImage(asset: Asset) {
-  const blob = await imageBlob(asset.url);
-  const link = document.createElement('a');
-  link.href = URL.createObjectURL(blob);
-  const extension = blob.type.split('/')[1].split(/[;+]/)[0];
-  link.download = `portrait-${asset.createdAt}.${extension}`;
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(link.href), 10000);
 }
 
 export default function VisualAssetGallery({ assets, busy, onPrimary, onDelete }: {
@@ -107,7 +90,7 @@ export default function VisualAssetGallery({ assets, busy, onPrimary, onDelete }
         }, zh ? '无法复制图片，请检查剪贴板权限或下载图片。' : 'Could not copy. Check clipboard permissions or download the image.', zh ? '已复制图片' : 'Image copied')}>
           {zh ? '复制' : 'Copy'}
         </MenuItem>
-        <MenuItem disabled={working} onClick={() => selected && void run(() => downloadImage(selected), zh ? '下载图片失败' : 'Download failed')}>
+        <MenuItem disabled={working} onClick={() => selected && void run(() => downloadImage(selected.url, `portrait-${selected.createdAt}`), zh ? '下载图片失败' : 'Download failed')}>
           {zh ? '下载' : 'Download'}
         </MenuItem>
         <MenuItem disabled={busy || working} sx={{ color: 'error.main' }} onClick={() => { setDeleting(selected || null); setMenu(null); }}>

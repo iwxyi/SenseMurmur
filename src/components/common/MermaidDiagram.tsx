@@ -9,7 +9,7 @@ interface MermaidDiagramProps {
   onOpenFullscreen?: (payload: { source: string; svg: string; dataUrl: string }) => void;
 }
 
-export function estimateMermaidDiagramHeight(source: string) {
+function estimateMermaidDiagramHeight(source: string) {
   return Math.min(420, Math.max(160, source.split('\n').length * 24 + 80));
 }
 
@@ -128,9 +128,9 @@ function MermaidDiagram({ source, hideLoading = false, displayMode = 'inline', o
     <Box
       sx={(theme) => ({
         my: inline ? 1 : 0,
-        p: 1,
+        p: inline && svg ? 0 : 1,
         borderRadius: 1.25,
-        border: '1px solid',
+        border: inline && svg ? 0 : '1px solid',
         borderColor: theme.palette.mode === 'light' ? 'rgba(15,23,42,0.10)' : 'rgba(226,232,240,0.14)',
         bgcolor: theme.palette.mode === 'light' ? 'rgba(255,255,255,0.74)' : 'rgba(15,23,42,0.48)',
         overflowX: 'auto',
@@ -152,6 +152,7 @@ function MermaidDiagram({ source, hideLoading = false, displayMode = 'inline', o
             width: svgSize
               ? `min(${Math.ceil(svgSize.width)}px, ${Math.ceil(maxWidth)}px, ${Math.ceil(widthLimitByHeight)}px)`
               : 'fit-content',
+            maxWidth: '100%',
             aspectRatio: `${svgRatio} / 1`,
             minWidth: 0,
             display: 'grid',

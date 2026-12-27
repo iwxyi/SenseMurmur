@@ -1,3 +1,12 @@
+import { drawingMode, messageHtmlVersion } from '../../features/assistantHtml/svgDrawing';
+import { canRegenerateImage } from '../../services/visualChat';
+import { useImageFileActions } from '../common/useImageFileActions';
+import ImageActionMenu from '../common/ImageActionMenu';
+import { useAssistantArtifactStore } from '../../stores/useAssistantArtifactStore';
+import { downloadImage } from '../../utils/downloadImage';
+import { backendUrl } from '../../services/backendUrl';
+import { consumeLongPressRelease } from '../../utils/consumeLongPress';
+import ImagePromptDialog from '../common/ImagePromptDialog';
 import { modelVoiceName } from '../../services/modelVoice';
 import { characterVoiceStyle } from '../../services/characterVoiceStyle';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -69,11 +78,13 @@ interface MessageBubbleProps {
   onOpenHtmlFullscreen?: (artifactId: string) => void;
   onHtmlAutosave?: (input: AssistantHtmlInteractionPayload) => void | Promise<void>;
   onHtmlSubmit?: (input: AssistantHtmlInteractionPayload) => void | Promise<void>;
+  onRegenerateDrawing?: (artifactId: string, versionId: string) => void;
   onHtmlRepair?: (error: AssistantHtmlRuntimeError) => void | Promise<void>;
   onConfirmWorkspaceMutationPlan?: (message: Message) => void | Promise<void>;
 }
 
 interface MenuPosition {
+  artifactId?: string;
   mouseX: number;
   mouseY: number;
 }
@@ -136,7 +147,7 @@ function buildWithdrawalDebugTitle(withdrawal: NonNullable<Message['metadata']>[
   );
 }
 
-function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = false, character, characters = [], onDelete, onWithdraw, onAnalyze, onExpressionFeedback, onRetryMedia, onOpenImage, onAddImagesToReference, onOpenDiagram, onCharacterAvatarClick, onMentionCharacter, pending = false, currentUser, selfMemberId = null, privateConversation = false, branchVersionInfo, onCreateRevision, onRegenerate, onSwitchRevision, onOpenArtifact, onOpenHtmlFullscreen, onHtmlAutosave, onHtmlSubmit, onHtmlRepair, onConfirmWorkspaceMutationPlan }: MessageBubbleProps) {
+function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = false, character, characters = [], onDelete, onWithdraw, onAnalyze, onExpressionFeedback, onRetryMedia, onOpenImage, onAddImagesToReference, onOpenDiagram, onCharacterAvatarClick, onMentionCharacter, pending = false, currentUser, selfMemberId = null, privateConversation = false, branchVersionInfo, onCreateRevision, onRegenerate, onSwitchRevision, onOpenArtifact, onOpenHtmlFullscreen, onHtmlAutosave, onHtmlSubmit, onHtmlRepair, onRegenerateDrawing, onConfirmWorkspaceMutationPlan }: MessageBubbleProps) {
   const outgoingBubbleRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const bubble = outgoingBubbleRef.current;
@@ -167,7 +178,11 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
   const navigate = useNavigate();
   const location = useLocation();
   const [viewerOpen, setViewerOpen] = useState(false);
+  const [drawingPrompt, setDrawingPrompt] = useState<Pick<MessageAttachment, 'promptText' | 'imageModel'> | null>(null);
   const [promptAttachment, setPromptAttachment] = useState<MessageAttachment | null>(null);
+  const drawingContainers = useRef(new Map<string, HTMLDivElement>());
+  const { fileActions, fileNotice } = useImageFileActions();
+  const [downloadFailed, setDownloadFailed] = useState(false);
   const [promptDialogOpen, setPromptDialogOpen] = useState(false);
   const [parametersDialogOpen, setParametersDialogOpen] = useState(false);
   const [menuPosition, setMenuPosition] = useState<MenuPosition | null>(null);
@@ -297,12 +312,13 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
     }
   };
 
-  const openMenuAt = (x: number, y: number) => {
+  const openMenuAt = (x: number, y: number, artifactId?: string) => {
     if (pending) return;
     // 普通消息菜单不应沿用上一次图片菜单留下的提示词附件。
+    setDrawingPrompt(null);
     setPromptAttachment(null);
     setPromptDialogOpen(false);
-    setMenuPosition({ mouseX: x, mouseY: y });
+    setMenuPosition({ mouseX: x, mouseY: y, artifactId });
   };
 
   const closeMenus = () => {
@@ -317,13 +333,8 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
 
   const closePromptDialog = () => {
     setPromptDialogOpen(false);
+    setDrawingPrompt(null);
     setPromptAttachment(null);
-  };
-
-  const handleCopyPrompt = async () => {
-    if (!promptAttachment?.promptText) return;
-    const copied = await copyTextToClipboard(promptAttachment.promptText);
-    setCopyStatus(copied ? 'success' : 'error');
   };
 
   const cancelLongPress = () => {
@@ -331,7 +342,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
     clearPressTimer();
   };
 
-  const handlePressStart = (x: number, y: number, target: EventTarget | null) => {
+  const handlePressStart = (x: number, y: number, target: EventTarget | null, artifactId?: string) => {
     clearPressTimer();
     const scrollElement = getScrollableAncestor(target);
     const scroll = getScrollSnapshot(scrollElement);
@@ -357,8 +368,11 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
       // Chrome's native text-selection gesture starts shortly after a long
       // press. Open our message menu first and suppress that competing gesture
       // until the menu is dismissed.
+      consumeLongPressRelease();
       setSuppressNativeTouchSelection(true);
-      openMenuAt(start.mouseX, start.mouseY);
+      openMenuAt(start.mouseX, start.mouseY, artifactId);
+      const attachmentId = target instanceof HTMLImageElement ? target.dataset.promptAttachment : undefined;
+      if (attachmentId) setPromptAttachment(message.metadata?.attachments?.find(item => item.id === attachmentId) || null);
       touchStartRef.current = null;
       pressTimerRef.current = null;
     }, LONG_PRESS_DELAY_MS);
@@ -385,6 +399,18 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
   const handleTouchEnd = () => {
     cancelLongPress();
     touchStartRef.current = null;
+  };
+
+  const drawingVersion = (artifactId: string) => {
+    const artifact = useAssistantArtifactStore.getState().items.find(item => item.id === artifactId && item.deletedAt == null);
+    const ref = htmlArtifactRefs.find(item => item.id === artifactId);
+    return artifact && messageHtmlVersion(artifact, ref?.versionId);
+  };
+  const copyDrawing = async (artifactId: string) => {
+    const source = drawingVersion(artifactId)?.content;
+    if (!source) { setCopyStatus('error'); return; }
+    if (await copyTextToClipboard(source)) setCopyStatus('success');
+    else setCopyFallback({ label: '源码', value: source });
   };
 
   const handleCopy = async () => {
@@ -467,13 +493,13 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
     }
   };
 
-  const bubbleHandlers = pending
+  const messageMenuHandlers = (artifactId?: string) => pending
     ? {}
     : {
-        onDoubleClick: () => setViewerOpen(true),
+        onDoubleClick: artifactId ? undefined : () => setViewerOpen(true),
         onContextMenu: (e: React.MouseEvent<HTMLElement>) => {
           e.preventDefault();
-          openMenuAt(e.clientX, e.clientY);
+          openMenuAt(e.clientX, e.clientY, artifactId);
         },
         onMouseDown: clearPressTimer,
         onMouseUp: clearPressTimer,
@@ -481,13 +507,19 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
         onMouseMove: clearPressTimer,
         onTouchStart: (e: React.TouchEvent<HTMLElement>) => {
           const touch = e.touches[0];
-          if (touch) handlePressStart(touch.clientX, touch.clientY, e.target);
+          if (e.touches.length !== 1) cancelLongPress();
+          else if (touch) handlePressStart(touch.clientX, touch.clientY, e.target, artifactId);
         },
         onTouchMove: handleTouchMove,
         onTouchEnd: handleTouchEnd,
         onTouchCancel: handleTouchEnd,
       };
 
+  const bubbleHandlers = messageMenuHandlers();
+  const drawingId = menuPosition?.artifactId;
+  const menuDrawing = drawingId ? drawingVersion(drawingId) : undefined;
+  const isDrawing = Boolean(menuDrawing && /<(?:svg|canvas)\b/i.test(menuDrawing.content));
+  const thumbnailMenu = Boolean(drawingId || promptAttachment);
   if (message.isDeleted) return null;
 
   const manualSpeaker = message.metadata?.manualSpeaker;
@@ -782,7 +814,14 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
             </Box>
           ) : null}
           {previewHtmlArtifactRefs.map((artifact) => (
-            <AssistantHtmlMessageBlock key={`${artifact.id}:${artifact.versionId || 'current'}`} artifactRef={artifact} onOpenFullscreen={onOpenHtmlFullscreen} onRequestRepair={onHtmlRepair} />
+            <Box key={`${artifact.id}:${artifact.versionId || 'current'}`} {...messageMenuHandlers(artifact.id)}
+              ref={(node: HTMLDivElement | null) => {
+                if (node) drawingContainers.current.set(artifact.id, node);
+                else drawingContainers.current.delete(artifact.id);
+              }}
+              sx={{ minWidth: 0, WebkitTouchCallout: 'none', userSelect: 'none' }}>
+              <AssistantHtmlMessageBlock artifactRef={artifact} onOpenFullscreen={onOpenHtmlFullscreen} onRequestRepair={onHtmlRepair} />
+            </Box>
           ))}
         </Box>
 
@@ -803,13 +842,21 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
         <Box sx={{ display: 'flex', justifyContent: 'center', px: { xs: 2, sm: 3 }, pb: 1, width: '100%' }}>
           <Box sx={{ width: '100%', maxWidth: '100%', display: 'grid', gap: 1 }}>
             {interactiveHtmlArtifactRefs.map((artifact) => (
-              <AssistantHtmlMessageBlock
-                key={`${artifact.id}:${artifact.versionId || 'current'}`}
-                artifactRef={artifact}
-                onAutosave={onHtmlAutosave}
-                onSubmit={onHtmlSubmit}
-                onRequestRepair={onHtmlRepair}
-              />
+              <Box key={`${artifact.id}:${artifact.versionId || 'current'}`} {...messageMenuHandlers(artifact.id)}
+              ref={(node: HTMLDivElement | null) => {
+                if (node) drawingContainers.current.set(artifact.id, node);
+                else drawingContainers.current.delete(artifact.id);
+              }}
+                sx={{ minWidth: 0, WebkitTouchCallout: 'none' }}>
+                <AssistantHtmlMessageBlock
+                  artifactRef={artifact}
+                  onOpenFullscreen={onOpenHtmlFullscreen}
+                  onMessageMenu={pending ? undefined : (x, y) => openMenuAt(x, y, artifact.id)}
+                  onAutosave={onHtmlAutosave}
+                  onSubmit={onHtmlSubmit}
+                  onRequestRepair={onHtmlRepair}
+                />
+              </Box>
             ))}
           </Box>
         </Box>
@@ -842,8 +889,49 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
         </MenuItem>
       </Menu>
 
+      {menuPosition && thumbnailMenu && <ImageActionMenu
+        position={{ left: menuPosition.mouseX, top: menuPosition.mouseY }}
+        onClose={closeMenus}
+        actions={[
+          ...(drawingId ? [{ label: '复制源码', run: () => void copyDrawing(drawingId) }] : []),
+          ...(promptAttachment || isDrawing ? [{
+            label: '查看提示词', run: () => {
+              if (menuDrawing) setDrawingPrompt(menuDrawing.drawingPrompt || {});
+              setPromptDialogOpen(true);
+            },
+          }] : []),
+          ...(drawingId && isDrawing ? fileActions(() => drawingContainers.current.get(drawingId)?.querySelector('iframe'), 'drawing', true) : []),
+          ...(promptAttachment?.url ? fileActions(() => {
+            const url = promptAttachment.url;
+            return url?.startsWith('/') ? backendUrl(url) : url;
+          }) : []),
+          ...(promptAttachment?.url ? [{ label: '保存图片', run: () => {
+            const url = promptAttachment.url;
+            if (url) void downloadImage(url.startsWith('/') ? backendUrl(url) : url, 'image').catch(() => setDownloadFailed(true));
+          } }] : []),
+          ...(promptAttachment?.kind === 'image' && canAddImagesToReference ? [{
+            label: '放到参考图', run: () => onAddImagesToReference?.(message, [promptAttachment]),
+          }] : []),
+          ...(onRegenerateDrawing && drawingId && menuDrawing && drawingMode(menuDrawing)
+            && useAssistantArtifactStore.getState().items.some(item => item.id === drawingId && item.currentVersionId === menuDrawing.id)
+            ? [{ label: '重新生成此图', run: () => onRegenerateDrawing(drawingId, menuDrawing.id) }] : []),
+          ...(onRetryMedia && promptAttachment && canRegenerateImage(message, promptAttachment) ? [{
+            label: '重新生成此图', run: () => void onRetryMedia(message, promptAttachment.id),
+          }] : []),
+        ]}
+        messageActions={[
+          ...(message.content.trim() ? [{ label: '复制消息', run: () => void handleCopy() }] : []),
+          ...(developerMode && message.type === 'ai' && !pending ? [{ label: '查看参数', run: () => setParametersDialogOpen(true) }] : []),
+          ...(canRegenerate ? [{ label: '重新回答', run: handleRegenerate }]
+            : canEditRevision ? [{ label: '编辑消息文字', run: openRevisionEditor }] : []),
+          ...(onAnalyze && message.content.trim() ? [{ label: 'AI 分析消息文字', run: handleAnalyze }] : []),
+          ...(canDelete ? [{ label: '删除整条消息', run: handleDelete }] : []),
+        ]}
+      />}
+      {fileNotice}
+      <AppSnackbar open={downloadFailed} severity="error" message="保存图片失败" onClose={() => setDownloadFailed(false)} />
       <Menu
-        open={Boolean(menuPosition)}
+        open={Boolean(menuPosition) && !thumbnailMenu}
         onClose={closeMenus}
         anchorReference="anchorPosition"
         anchorPosition={menuPosition ? { top: menuPosition.mouseY, left: menuPosition.mouseX } : undefined}
@@ -867,12 +955,6 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
           <ListItemIcon sx={{ minWidth: 32 }}><TuneIcon fontSize="small" /></ListItemIcon>
           查看参数
         </MenuItem> : null}
-        {promptAttachment?.promptText ? (
-          <MenuItem onClick={() => { closeMenus(); setPromptDialogOpen(true); }}>
-            <ListItemIcon sx={{ minWidth: 32 }}><InsightsIcon fontSize="small" /></ListItemIcon>
-            查看提示词
-          </MenuItem>
-        ) : null}
         {canRegenerate ? (
           <MenuItem onClick={handleRegenerate}>
             <ListItemIcon sx={{ minWidth: 32 }}><EditIcon fontSize="small" /></ListItemIcon>
@@ -897,7 +979,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
             清除语音缓存
           </MenuItem>
         ) : null}
-        {!canPlayVoice && !voiceUrl && (canRegenerate || canEditRevision || Boolean(promptAttachment?.promptText)) && (onAnalyze || canAddImagesToReference || canFeedback) ? <Divider sx={{ my: 0.5 }} /> : null}
+        {!canPlayVoice && !voiceUrl && (canRegenerate || canEditRevision) && (onAnalyze || canAddImagesToReference || canFeedback) ? <Divider sx={{ my: 0.5 }} /> : null}
         {(canPlayVoice || voiceUrl) && (onAnalyze || canAddImagesToReference || canFeedback || canDelete || canWithdraw) ? <Divider sx={{ my: 0.5 }} /> : null}
         {onAnalyze ? (
           <MenuItem onClick={handleAnalyze}>
@@ -932,29 +1014,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
         ) : null}
       </Menu>
       {developerMode && parametersDialogOpen ? <MessageParametersDialog message={message} members={characters} open onClose={() => setParametersDialogOpen(false)} /> : null}
-      <Dialog open={promptDialogOpen && Boolean(promptAttachment)} onClose={closePromptDialog} maxWidth="sm" fullWidth>
-        <DialogTitle>图片提示词</DialogTitle>
-        <DialogContent sx={{ pt: 0.5 }}>
-          <Typography
-            component="pre"
-            sx={{
-              m: 0,
-              whiteSpace: 'pre-wrap',
-              wordBreak: 'break-word',
-              userSelect: 'text',
-              WebkitUserSelect: 'text',
-              fontFamily: 'inherit',
-              lineHeight: 1.7,
-            }}
-          >
-            {promptAttachment?.promptText || ''}
-          </Typography>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={handleCopyPrompt} disabled={!promptAttachment?.promptText}>复制</Button>
-          <Button onClick={closePromptDialog}>关闭</Button>
-        </DialogActions>
-      </Dialog>
+      {promptDialogOpen && <ImagePromptDialog promptAttachment={promptAttachment ?? drawingPrompt} onClose={closePromptDialog} />}
       <Dialog open={feedbackDialogOpen} onClose={() => setFeedbackDialogOpen(false)} maxWidth="xs" fullWidth>
         <DialogTitle>表达反馈</DialogTitle>
         <DialogContent sx={{ pt: 0.5 }}>
@@ -1052,6 +1112,7 @@ function areMessageBubblePropsEqual(previous: MessageBubbleProps, next: MessageB
     && previous.onOpenHtmlFullscreen === next.onOpenHtmlFullscreen
     && previous.onHtmlAutosave === next.onHtmlAutosave
     && previous.onHtmlSubmit === next.onHtmlSubmit
+    && previous.onRegenerateDrawing === next.onRegenerateDrawing
     && previous.onHtmlRepair === next.onHtmlRepair;
 }
 

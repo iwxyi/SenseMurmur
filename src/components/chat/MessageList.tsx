@@ -1,3 +1,4 @@
+import type { PictureActions } from '../common/ImagePointActions';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import { useVirtualizer, type Range } from '@tanstack/react-virtual';
 import { Box, Chip, CircularProgress, Fab, Stack, Typography, keyframes } from '@mui/material';
@@ -21,6 +22,7 @@ import { resolveCharacterOrDeleted } from '../../utils/deletedEntity';
 import type { ChatRenderItem } from './chatRenderModel';
 import { getContinuousAiMessageKeys, isNarrativeRevealAllowed } from './messageListPresentation';
 import type { ExpressionFeedbackKind } from '../../services/characterExpressionFeedback';
+import { canRegenerateImage } from '../../services/visualChat';
 import ImageLightbox, { type LightboxImageItem } from '../common/ImageLightbox';
 import { getChatSendAnimation, useChatSendAnimation, useSettingsStore } from '../../stores/useSettingsStore';
 import { logDeveloperDiagnostic } from '../../services/developerDiagnostics';
@@ -109,6 +111,7 @@ interface MessageListProps {
   onNoticeAction?: (message: Message) => void | Promise<void>;
   pendingNoticeActionRunId?: string | null;
   noticeActionFeedback?: { runId: string; message: string; tone: 'info' | 'error' } | null;
+  pictureActionsFor?: (message: Message, attachment: MessageAttachment) => PictureActions;
   onAddImagesToReference?: (message: Message, attachments: MessageAttachment[]) => void;
   onCharacterAvatarClick?: (character: import('../../services/markdownCharacterMentions').MentionCharacter, anchorEl: HTMLElement) => void;
   onMentionCharacter?: (character: AICharacter) => void;
@@ -119,6 +122,7 @@ interface MessageListProps {
   onOpenHtmlFullscreen?: (artifactId: string) => void;
   onHtmlAutosave?: (input: AssistantHtmlInteractionPayload) => void | Promise<void>;
   onHtmlSubmit?: (input: AssistantHtmlInteractionPayload) => void | Promise<void>;
+  onRegenerateDrawing?: (artifactId: string, versionId: string) => void;
   onHtmlRepair?: (error: AssistantHtmlRuntimeError) => void | Promise<void>;
   onConfirmWorkspaceMutationPlan?: (message: Message) => void | Promise<void>;
   readOnly?: boolean;
@@ -544,6 +548,7 @@ export default function MessageList({
   onNoticeAction,
   pendingNoticeActionRunId,
   noticeActionFeedback,
+  pictureActionsFor,
   onAddImagesToReference,
   onCharacterAvatarClick,
   onMentionCharacter,
@@ -555,6 +560,7 @@ export default function MessageList({
   onHtmlAutosave,
   onHtmlSubmit,
   onHtmlRepair,
+  onRegenerateDrawing,
   onConfirmWorkspaceMutationPlan,
   readOnly = false,
   branchVersionInfoByMessageId,
@@ -815,6 +821,9 @@ export default function MessageList({
     return chatImageTimeline.map((item) => item.key === videoPoster.key ? { ...item, poster: videoPoster.src } : item);
   }, [chatImageTimeline, diagramViewerItem, videoPoster]);
   const viewerOpen = !viewerClosing && (Boolean(diagramViewerItem) || viewerIndex >= 0);
+  const selectedImage = !diagramViewerItem && viewerOpen && !readOnly ? chatImageTimeline[viewerIndex] : undefined;
+  const imageMessage = selectedImage?.kind === 'image' ? messages.find(message => message.id === selectedImage.messageId) : undefined;
+  const imageAttachment = imageMessage?.metadata?.attachments?.find(item => item.id === selectedImage?.attachmentId);
   const activeViewerIndex = diagramViewerItem ? 0 : Math.max(0, viewerIndex);
 
   const openChatImage = useCallback((message: Message, attachment: MessageAttachment, poster?: string, sourceRect?: DOMRect) => {
@@ -871,6 +880,7 @@ export default function MessageList({
       onOpenHtmlFullscreen={item.pending ? undefined : onOpenHtmlFullscreen}
       onHtmlAutosave={item.pending || readOnly ? undefined : onHtmlAutosave}
       onHtmlSubmit={item.pending || readOnly ? undefined : onHtmlSubmit}
+      onRegenerateDrawing={item.pending || readOnly || options?.historical ? undefined : onRegenerateDrawing}
       onHtmlRepair={item.pending || readOnly ? undefined : onHtmlRepair}
       onConfirmWorkspaceMutationPlan={item.pending || readOnly ? undefined : onConfirmWorkspaceMutationPlan}
       branchVersionInfo={branchVersionInfoByMessageId?.[options?.message?.id || item.message.id]}
@@ -878,7 +888,7 @@ export default function MessageList({
       selfMemberId={selfMemberId}
       privateConversation={privateConversation}
     />
-  ), [branchVersionInfoByMessageId, characters, continuousAiMessageKeys, currentUser, onAddImagesToReference, onAnalyzeMessage, onCharacterAvatarClick, onMentionCharacter, onConfirmWorkspaceMutationPlan, onCreateRevision, onDeleteMessage, onExpressionFeedback, onHtmlAutosave, onHtmlRepair, onHtmlSubmit, onOpenArtifact, onOpenHtmlFullscreen, onRegenerate, onRetryMedia, onSwitchRevision, onWithdrawMessage, openChatDiagram, openChatImage, outgoingMessageMotion, privateConversation, readOnly, selfMemberId]);
+  ), [branchVersionInfoByMessageId, characters, continuousAiMessageKeys, currentUser, onAddImagesToReference, onAnalyzeMessage, onCharacterAvatarClick, onMentionCharacter, onConfirmWorkspaceMutationPlan, onCreateRevision, onDeleteMessage, onExpressionFeedback, onHtmlAutosave, onHtmlRepair, onRegenerateDrawing, onHtmlSubmit, onOpenArtifact, onOpenHtmlFullscreen, onRegenerate, onRetryMedia, onSwitchRevision, onWithdrawMessage, openChatDiagram, openChatImage, outgoingMessageMotion, privateConversation, readOnly, selfMemberId]);
 
   const renderMessageItem = useCallback((item: MessageListRenderItem) => {
     const anchorProps = {
@@ -2357,6 +2367,11 @@ export default function MessageList({
         </Fab>
       ) : null}
       <ImageLightbox
+        enableImageMenu
+        imageAttachment={imageAttachment}
+        onRegenerateImage={onRetryMedia && imageMessage && imageAttachment && canRegenerateImage(imageMessage, imageAttachment)
+          ? () => void onRetryMedia(imageMessage, imageAttachment.id) : undefined}
+        pictureActions={imageMessage && imageAttachment && pictureActionsFor?.(imageMessage, imageAttachment)}
         open={viewerOpen}
         images={viewerImages}
         index={activeViewerIndex}

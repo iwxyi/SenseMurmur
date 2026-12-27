@@ -100,6 +100,11 @@ describe('assistant HTML safety', () => {
       interactionId: 'exam-1',
     });
 
+    const menu = { ...validData, type: 'media_menu', payload: { x: 4, y: 6, u: 0.1, v: 0.3 } };
+    expect(parse(menu)?.type).toBe('media_menu');
+    expect(parse(menu, {} as Window)).toBeNull();
+    expect(parse({ ...menu, versionId: 'stale' })).toBeNull();
+    expect(parse({ ...validData, type: 'close' })?.type).toBe('close');
     expect(parse(validData)?.type).toBe('submit');
     expect(parse({ ...validData, closeOnSubmit: false })?.closeOnSubmit).toBe(false);
     expect(parse({ ...validData, closeOnSubmit: true })?.closeOnSubmit).toBe(true);

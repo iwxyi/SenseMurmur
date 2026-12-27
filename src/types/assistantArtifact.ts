@@ -123,7 +123,13 @@ export interface AssistantHtmlRuntimeManifest {
   };
 }
 
+export interface DrawingPrompt {
+  promptText: string;
+  imageModel?: string;
+}
+
 export interface AssistantArtifactVersion {
+  drawingPrompt?: DrawingPrompt;
   id: string;
   artifactId: string;
   content: string;
@@ -163,6 +169,7 @@ export interface AssistantArtifactItem {
 }
 
 export interface AssistantArtifactDraft {
+  drawingPrompt?: DrawingPrompt;
   kind: AssistantArtifactKind;
   title: string;
   content: string;
@@ -181,7 +188,7 @@ export interface AssistantArtifactDraft {
 
 export type AssistantAgentIntent = 'chat' | 'create' | 'update' | 'clarify' | 'search';
 export type AssistantAgentTargetMode = 'single' | 'multi' | 'workspace' | 'selection' | 'unknown';
-export type AssistantResponseExperience = 'direct_answer' | 'source_code' | 'structured_input' | 'interactive_workspace' | 'visual_explanation';
+export type AssistantResponseExperience = 'direct_answer' | 'source_code' | 'structured_input' | 'interactive_workspace' | 'visual_explanation' | 'svg' | 'canvas' | 'quick_image' | 'final_image';
 
 export interface AssistantAgentLocalFileRef {
   directoryId: string;
@@ -245,6 +252,7 @@ export interface AssistantAgentChangePlan {
 }
 
 export interface AssistantAgentPatch {
+  drawingPrompt?: DrawingPrompt;
   action: 'create' | 'update';
   artifactId?: string | null;
   kind: AssistantArtifactKind;

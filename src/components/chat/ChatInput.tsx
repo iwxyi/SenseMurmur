@@ -1,3 +1,4 @@
+import { clipboardImages } from '../../utils/clipboardImages';
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ChangeEvent, type DragEvent, type ReactNode, type Ref } from 'react';
 import { Box, ButtonBase, IconButton, Chip, CircularProgress, Tooltip, Alert, Paper, Typography } from '@mui/material';
 import SendIcon from '@mui/icons-material/Send';
@@ -30,7 +31,8 @@ import { shouldUseRichMarkdown } from '../common/MarkdownText';
 
 export interface ChatInputHandle {
   focus: () => void;
-  insertText: (value: string) => void;
+  insertImageRequest: (image: MessageAttachment, request: string) => boolean;
+  insertText: (value: string) => boolean;
   insertMention: (character: AICharacter) => boolean;
 }
 
@@ -201,8 +203,18 @@ export default function ChatInput({ slashCommands, inputHandleRef, mentionCharac
 
   useImperativeHandle(inputHandleRef, () => ({
     focus: () => textInputRef.current?.focus({ preventScroll: true }),
+    insertImageRequest: (image, request) => {
+      if (!canAttachImages || disabled || isSending || (effectiveDisabled && !composerState?.canDraft)) return false;
+      if (attachments.some(item => item.url !== image.url) || !image.url || !maxAttachments) return false;
+      const nextText = text ? text + '\n' + request : request;
+      if (!attachments.length) setAttachments([image]);
+      setText(nextText);
+      pendingInsertionCaretRef.current = nextText.length;
+      publishDraftActivity(nextText, true);
+      return true;
+    },
     insertText: (value) => {
-      if (disabled || (effectiveDisabled && !composerState?.canDraft) || isSending) return;
+      if (disabled || (effectiveDisabled && !composerState?.canDraft) || isSending) return false;
       const input = textInputRef.current;
       const start = input?.selectionStart ?? text.length;
       const end = input?.selectionEnd ?? start;
@@ -214,6 +226,7 @@ export default function ChatInput({ slashCommands, inputHandleRef, mentionCharac
       setText(nextText);
       setMentions(bindCompletedMentions(nextText, result.mentions, mentionCharacters));
       publishDraftActivity(nextText, true);
+      return true;
     },
     insertMention: (character) => {
       if (disabled || (effectiveDisabled && !composerState?.canDraft) || isSending) return false;
@@ -231,7 +244,7 @@ export default function ChatInput({ slashCommands, inputHandleRef, mentionCharac
       setText(result.text); setMentions(result.mentions); publishDraftActivity(result.text, true);
       return true;
     },
-  }), [disabled, effectiveDisabled, composerState?.canDraft, isSending, publishDraftActivity, text, mentions, mentionCharacters]);
+  }), [disabled, effectiveDisabled, composerState?.canDraft, isSending, publishDraftActivity, text, mentions, mentionCharacters, canAttachImages, attachments, maxAttachments]);
 
   const speechInput = useSpeechInput({
     profile: sttModel,
@@ -649,6 +662,17 @@ export default function ChatInput({ slashCommands, inputHandleRef, mentionCharac
         onDragOver={handleImageDragOver}
         onDragLeave={handleImageDragLeave}
         onDrop={handleImageDrop}
+        onPaste={event => {
+          if (event.defaultPrevented || disabled || isSending || showStopReply) return;
+          try {
+            const files = clipboardImages(event.clipboardData, maxAttachments);
+            if (!files.length) return;
+            event.preventDefault();
+            void addImageFiles(files);
+          } catch {
+            onSendError?.('无法读取剪贴板图片，请尝试上传图片文件');
+          }
+        }}
         sx={{
           width: '100%',
           maxWidth: 760,

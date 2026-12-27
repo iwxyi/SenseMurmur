@@ -2365,6 +2365,8 @@ describe('chatEngine streaming preview', () => {
     expect(metadata?.attachments?.[0]).toMatchObject({
       kind: 'image',
       status: 'queued',
+      quickImage: true,
+      imageSize: '1K',
       promptText: 'A cute WeChat-style photo of mango pomelo sago dessert on a table',
       altText: '一杯杨枝甘露甜品',
     });

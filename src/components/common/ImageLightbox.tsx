@@ -1,3 +1,5 @@
+import type { MessageAttachment } from '../../types/message';
+import ImagePointActions, { type PictureActions } from './ImagePointActions';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Box, CircularProgress, Dialog, Fade, IconButton, Typography, Zoom } from '@mui/material';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
@@ -18,6 +20,10 @@ export interface LightboxImageItem {
 }
 
 interface ImageLightboxProps {
+  imageAttachment?: MessageAttachment;
+  enableImageMenu?: boolean;
+  onRegenerateImage?: () => void;
+  pictureActions?: PictureActions;
   open: boolean;
   images: LightboxImageItem[];
   index: number;
@@ -89,7 +95,8 @@ function animateFromThumbnail(node: HTMLElement, rect: { x: number; y: number; w
   });
 }
 
-export default function ImageLightbox({ open, images, index, onIndexChange, resolveImageSrc, onReachStart, reachStartVersion, maxReachStartAttempts = 20, onClose, onExited, sourceRect }: ImageLightboxProps) {
+export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imageAttachment, pictureActions, open, images, index, onIndexChange, resolveImageSrc, onReachStart, reachStartVersion, maxReachStartAttempts = 20, onClose, onExited, sourceRect }: ImageLightboxProps) {
+  const imageRef = useRef<HTMLImageElement | null>(null);
   const [dragOffset, setDragOffset] = useState(0);
   const [zoomScale, setZoomScale] = useState(1);
   const [resolvedActiveSrc, setResolvedActiveSrc] = useState<{ request: string; src: string } | null>(null);
@@ -206,6 +213,7 @@ export default function ImageLightbox({ open, images, index, onIndexChange, reso
   }, [activeSrcRequest, open, resolveImageSrc]);
 
   const handlePointerDown = (event: React.PointerEvent<HTMLElement>) => {
+    if (event.button !== 0) return;
     const target = event.target;
     if (target instanceof HTMLVideoElement && event.clientY >= target.getBoundingClientRect().bottom - 56) return;
     activePointerIdsRef.current.add(event.pointerId);
@@ -394,6 +402,9 @@ export default function ImageLightbox({ open, images, index, onIndexChange, reso
           </Box>
         ) : null}
 
+        {open && activeImage && activeImage.kind !== 'video' && (enableImageMenu || pictureActions) && (
+          <ImagePointActions regenerate={onRegenerateImage} key={activeImage.key || activeSrc} image={imageRef} attachment={imageAttachment} actions={pictureActions} close={onClose} />
+        )}
         {activeImage ? (
           <Box
             sx={{
@@ -463,10 +474,12 @@ export default function ImageLightbox({ open, images, index, onIndexChange, reso
                     }}
                   >
                     <Box
+                      ref={imageRef}
                       component="img"
                       src={activeSrc}
                       alt={activeImage.alt || ''}
                       draggable={false}
+                      style={enableImageMenu || pictureActions ? { pointerEvents: 'auto', WebkitTouchCallout: 'none' } : undefined}
                       sx={{
                         width: sourceRect ? '100%' : undefined,
                         height: sourceRect ? '100%' : undefined,

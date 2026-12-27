@@ -74,6 +74,7 @@ export interface AIModelProfile extends APIConfig {
   type: AIModelType;
   audioCapability?: AudioModelCapability;
   isDefault?: boolean;
+  isQuickImage?: boolean;
   imageCapabilities?: Partial<AIModelImageCapabilities>;
   defaultImageSize?: ImageGenerationSize;
   videoDefaults?: VideoGenerationDefaults;
@@ -513,11 +514,14 @@ export function normalizeAIProfiles(aiProfiles?: AIModelProfile[], api?: APIConf
         isDefault: true,
       }];
 
+  let hasQuickImage = false;
   const seenDefaultTypes = new Set<AIModelType>();
   const normalized: AIModelProfile[] = sourceProfiles.map((profile, index) => {
     const type = profile.type || 'text';
     const isDefault = Boolean(profile.isDefault) && !seenDefaultTypes.has(type);
     if (isDefault) seenDefaultTypes.add(type);
+    const isQuickImage = type === 'image' && profile.isQuickImage === true && !hasQuickImage;
+    if (isQuickImage) hasQuickImage = true;
     const migrateDefaultImage = profile.id === 'default-image' && type === 'image' && profile.isDefault === true
       && profile.provider === 'official-nanobanana' && profile.baseUrl === '/api/ai'
       && profile.model === 'gemini-3-pro-image-preview';
@@ -535,6 +539,7 @@ export function normalizeAIProfiles(aiProfiles?: AIModelProfile[], api?: APIConf
       name: profile.name || (index === 0 ? 'Default' : `Model ${index + 1}`),
       type,
       isDefault,
+      isQuickImage: isQuickImage || undefined,
       imageCapabilities: type === 'image' ? normalizeImageCapabilities(profile.imageCapabilities) : undefined,
       defaultImageSize: type === 'image' ? normalizeImageGenerationSize(profile.defaultImageSize) : undefined,
       videoDefaults: type === 'video' ? normalizeVideoGenerationDefaults(profile.videoDefaults) : undefined,

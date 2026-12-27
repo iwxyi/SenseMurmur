@@ -128,6 +128,7 @@ function draftFromPatch(patch: AssistantAgentPatch): AssistantArtifactDraft {
     changeSummary: patch.changeSummary,
     media: patch.media,
     htmlRuntime: patch.htmlRuntime,
+    drawingPrompt: patch.drawingPrompt,
     versionStage: patch.versionStage,
     dataDescriptor: patch.dataDescriptor,
   };
@@ -363,6 +364,8 @@ export const useAssistantArtifactStore = create<AssistantArtifactStore>()(
               changeSummary: draft.changeSummary,
               media: draft.media,
               htmlRuntime: draft.htmlRuntime,
+              drawingPrompt: draft.versionStage === 'user_revision' && existing
+                ? currentArtifactVersion(existing)?.drawingPrompt : draft.drawingPrompt,
               dataDescriptor: draft.dataDescriptor,
               stage: draft.versionStage || (draft.kind === 'html' ? (existing ? 'ai_result' : 'generated') : undefined),
               updatedAt: now + index,
@@ -370,7 +373,10 @@ export const useAssistantArtifactStore = create<AssistantArtifactStore>()(
               createdAt: now + index,
             };
             if (existing) {
-              const previousVersion = existing.versions.find((item) => item.content.trim() === draft.content.trim());
+              // Editing or regenerating a drawing may intentionally restore an older composition.
+              const previousVersion = draft.versionStage === 'user_revision' || Boolean(draft.drawingPrompt)
+                ? currentArtifactVersion(existing)?.content.trim() === draft.content.trim()
+                : existing.versions.some(item => item.content.trim() === draft.content.trim());
               const updated = previousVersion ? {
                 ...existing,
                 summary: draft.summary || existing.summary,

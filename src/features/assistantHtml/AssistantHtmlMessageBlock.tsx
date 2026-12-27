@@ -1,16 +1,16 @@
+import { useCallback, useMemo, useState } from 'react';
 import { Box, Chip } from '@mui/material';
 import type { Message } from '../../types/message';
 import type { AssistantArtifactItem } from '../../types/assistantArtifact';
 import { useAssistantArtifactStore } from '../../stores/useAssistantArtifactStore';
 import AssistantHtmlFrame, { type AssistantHtmlInteractionPayload, type AssistantHtmlRuntimeError } from './AssistantHtmlFrame';
+import { messageHtmlVersion, svgDrawing } from './svgDrawing';
 import { logDeveloperDiagnostic } from '../../services/developerDiagnostics';
 
 type ArtifactRef = NonNullable<NonNullable<NonNullable<Message['metadata']>['assistant']>['artifacts']>[number];
 
 function resolveInlineVersion(artifact: AssistantArtifactItem, ref: ArtifactRef) {
-  const referenced = artifact.versions.find((version) => version.id === ref.versionId)
-    || artifact.versions.find((version) => version.id === artifact.currentVersionId)
-    || artifact.versions.at(-1);
+  const referenced = messageHtmlVersion(artifact, ref.versionId);
   if (!referenced) return null;
   const attempt = artifact.versions
     .filter((version) => version.baseVersionId === referenced.id && (version.stage === 'autosave' || version.stage === 'submitted'))
@@ -18,9 +18,10 @@ function resolveInlineVersion(artifact: AssistantArtifactItem, ref: ArtifactRef)
   return attempt || referenced;
 }
 
-export default function AssistantHtmlMessageBlock({ artifactRef, previewArtifact, onAutosave, onSubmit, onOpenFullscreen, onRequestRepair }: {
+export default function AssistantHtmlMessageBlock({ artifactRef, previewArtifact, onMessageMenu, onAutosave, onSubmit, onOpenFullscreen, onRequestRepair }: {
   artifactRef: ArtifactRef;
   previewArtifact?: AssistantArtifactItem;
+  onMessageMenu?: (x: number, y: number) => void;
   onAutosave?: (input: AssistantHtmlInteractionPayload) => void | Promise<void>;
   onSubmit?: (input: AssistantHtmlInteractionPayload) => void | Promise<void>;
   onOpenFullscreen?: (artifactId: string) => void;
@@ -28,13 +29,20 @@ export default function AssistantHtmlMessageBlock({ artifactRef, previewArtifact
 }) {
   const storedArtifact = useAssistantArtifactStore((state) => state.items.find((item) => item.id === artifactRef.id && item.deletedAt == null) || null);
   const artifact = previewArtifact ?? storedArtifact;
-  if (!artifact || artifact.kind !== 'html') return null;
-  const version = resolveInlineVersion(artifact, artifactRef);
+  const version = artifact?.kind === 'html' ? resolveInlineVersion(artifact, artifactRef) : null;
+  const [media, setMedia] = useState<{ versionId: string; ratio: number } | null>(null);
+  const versionId = version?.id;
+  const onMediaRatio = useCallback((ratio: number) => {
+    if (versionId) setMedia(previous => previous?.versionId === versionId && previous.ratio === ratio ? previous : { versionId, ratio });
+  }, [versionId]);
+  const preview = media && media.versionId === versionId ? media : null;
   const manifest = version?.htmlRuntime;
-  if (!version || !manifest) return null;
+  const openableSvg = useMemo(() => Boolean(onOpenFullscreen && version && artifactRef.presentation !== 'fullscreen_html'
+    && svgDrawing(version.content)), [artifactRef.presentation, onOpenFullscreen, version]);
+  if (!artifact || !version || !manifest) return null;
   const isCurrentVersion = version.id === artifact.currentVersionId;
   const hasNewerVersion = !isCurrentVersion;
-  const interactive = artifactRef.presentation !== 'fullscreen_html'
+  const interactive = !openableSvg && artifactRef.presentation !== 'fullscreen_html'
     && (manifest.presentation === 'inline' || manifest.presentation === 'both');
   const readOnly = !isCurrentVersion;
   if (interactive) {
@@ -47,6 +55,7 @@ export default function AssistantHtmlMessageBlock({ artifactRef, previewArtifact
           manifest={manifest}
           inline
           readOnly={readOnly}
+          onMediaMenu={onMessageMenu ? point => onMessageMenu(point.left, point.top) : undefined}
           onAutosave={onAutosave}
           onSubmit={onSubmit}
           onOpenFullscreen={() => onOpenFullscreen?.(artifact.id)}
@@ -76,18 +85,30 @@ export default function AssistantHtmlMessageBlock({ artifactRef, previewArtifact
       }}
       sx={{
         position: 'relative',
-        width: 'min(100%, 560px)',
-        border: '1px solid',
+        width: preview ? `min(100%, 560px, ${220 * preview.ratio}px)` : 'min(100%, 560px)',
+        aspectRatio: preview?.ratio,
+        border: preview ? 0 : '1px solid',
         borderColor: 'divider',
         borderRadius: 1,
         overflow: 'hidden',
         bgcolor: 'background.paper',
         cursor: onOpenFullscreen ? 'pointer' : 'default',
-        '&:hover': onOpenFullscreen ? { borderColor: 'primary.main' } : undefined,
+        '&:hover': onOpenFullscreen ? (preview ? { outline: '1px solid', outlineColor: 'primary.main' } : { borderColor: 'primary.main' }) : undefined,
       }}
     >
       {hasNewerVersion ? <Chip label="已更新" size="small" color="primary" sx={{ position: 'absolute', top: 8, right: 8, zIndex: 1, pointerEvents: 'none' }} /> : null}
-      <AssistantHtmlFrame artifactId={artifact.id} version={version} manifest={previewManifest} inline readOnly interactive={false} onOpenFullscreen={() => onOpenFullscreen?.(artifact.id)} onRequestRepair={isCurrentVersion ? onRequestRepair : undefined} />
+      <AssistantHtmlFrame
+        artifactId={artifact.id}
+        version={version}
+        onMediaRatio={onMediaRatio}
+        manifest={previewManifest}
+        inline
+        fillContainer={Boolean(preview)}
+        readOnly
+        interactive={false}
+        onOpenFullscreen={() => onOpenFullscreen?.(artifact.id)}
+        onRequestRepair={isCurrentVersion ? onRequestRepair : undefined}
+      />
     </Box>
   );
 }

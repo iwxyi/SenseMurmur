@@ -217,6 +217,7 @@ function MessageImageAttachment({
             key={loadAttempt}
             component="img"
             src={imageSource}
+            data-prompt-attachment={attachment.id}
             alt={attachment.altText}
             loading="lazy"
             decoding="async"
@@ -243,7 +244,7 @@ function MessageImageAttachment({
               : { source: imageSource, size: knownSize, status: 'failed' })}
             onClick={(event) => onOpenImage?.(message, attachment, undefined, event.currentTarget.getBoundingClientRect())}
             onContextMenu={(event) => {
-              if (!attachment.promptText || !onOpenPrompt) return;
+              if (!onOpenPrompt) return;
               event.preventDefault();
               event.stopPropagation();
               onOpenPrompt(attachment, event);
@@ -258,6 +259,7 @@ function MessageImageAttachment({
               maxHeight: isSticker ? `min(56vh, 240px${displaySize ? `, ${displaySize.height}px` : ''})` : 'min(56vh, 520px)',
               objectFit: 'contain',
               display: imageStatus === 'failed' ? 'none' : 'block',
+              WebkitTouchCallout: 'none',
               cursor: onOpenImage ? 'zoom-in' : 'default',
               borderRadius: 1.5,
               border: '1px solid',

@@ -851,25 +851,25 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
   const modelTypeLabels = modelLabels(i18n.language.startsWith('zh'));
   const imageCapabilityLabels: Array<{ key: keyof AIModelImageCapabilities; label: string; tooltip: string }> = i18n.language.startsWith('zh')
     ? [
-        { key: 'referenceImage', label: '参考图', tooltip: '模型接口支持把图片作为参考输入，而不是只在提示词里描述形象。' },
-        { key: 'multiReferenceImage', label: '多参考图', tooltip: '模型接口支持一次传入多张参考图。' },
-        { key: 'seed', label: 'Seed', tooltip: '模型接口支持传入 seed 或等价的随机种子参数。' },
-        { key: 'negativePrompt', label: '避免内容', tooltip: '模型接口支持单独的 negative prompt 参数。' },
+        { key: 'referenceImage', label: '参考图', tooltip: '用图片作为生成参考。' },
+        { key: 'multiReferenceImage', label: '多参考图', tooltip: '一次使用多张参考图。' },
+        { key: 'seed', label: 'Seed', tooltip: '用随机种子控制生成结果。' },
+        { key: 'negativePrompt', label: '避免内容', tooltip: '单独指定不希望出现的内容。' },
       ]
     : [
-        { key: 'referenceImage', label: 'Reference image', tooltip: 'The image API accepts an image as reference input, not only text prompt descriptions.' },
-        { key: 'multiReferenceImage', label: 'Multiple refs', tooltip: 'The image API accepts multiple reference images in one request.' },
-        { key: 'seed', label: 'Seed', tooltip: 'The image API accepts a seed or equivalent randomness control parameter.' },
-        { key: 'negativePrompt', label: 'Negative prompt', tooltip: 'The image API supports a separate negative prompt parameter.' },
+        { key: 'referenceImage', label: 'Reference image', tooltip: 'Use an image as a reference.' },
+        { key: 'multiReferenceImage', label: 'Multiple refs', tooltip: 'Use multiple reference images at once.' },
+        { key: 'seed', label: 'Seed', tooltip: 'Use a seed to control randomness.' },
+        { key: 'negativePrompt', label: 'Negative prompt', tooltip: 'Specify what to exclude.' },
       ];
   const inputCapabilityLabels: Array<{ key: keyof Pick<AIModelInputCapabilities, 'imageInput' | 'multiImageInput'>; label: string; tooltip: string }> = i18n.language.startsWith('zh')
     ? [
-        { key: 'imageInput', label: '图片输入', tooltip: '允许在聊天输入框选择图片并发送给文本模型。' },
-        { key: 'multiImageInput', label: '多图输入', tooltip: '允许一次选择并发送多张图片。' },
+        { key: 'imageInput', label: '图片输入', tooltip: '向文本模型发送图片。' },
+        { key: 'multiImageInput', label: '多图输入', tooltip: '一次发送多张图片。' },
       ]
     : [
-        { key: 'imageInput', label: 'Image input', tooltip: 'Allow selecting images in chat and sending them to the text model.' },
-        { key: 'multiImageInput', label: 'Multi-image input', tooltip: 'Allow selecting and sending multiple images at once.' },
+        { key: 'imageInput', label: 'Image input', tooltip: 'Send images to the text model.' },
+        { key: 'multiImageInput', label: 'Multi-image input', tooltip: 'Send multiple images at once.' },
       ];
   const groupedModelLabels = {
     popular: i18n.language.startsWith('zh') ? '推荐模型' : 'Recommended models',
@@ -1506,7 +1506,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                           <MenuItem value="embedding">{modelTypeLabels.embedding}</MenuItem>
                         </Select>
                       </FormControl>
-                      <Tooltip title={i18n.language.startsWith('zh') ? '设为该类型默认的模型' : 'Set as the default model for this type'}>
+                      <Tooltip title={i18n.language.startsWith('zh') ? '设为此类型的默认模型' : 'Set as the default model for this type'}>
                         <FormControlLabel
                           sx={{ mr: 0, ml: 0, whiteSpace: 'nowrap' }}
                           control={(
@@ -1534,7 +1534,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
 
                   {activeType === 'embedding' ? (
                     <Typography variant="body2" color="text.secondary">
-                      {i18n.language.startsWith('zh') ? '将文本转换为向量，用于语义检索。连接测试会实际请求向量并检查维度；此配置不会替换聊天模型。' : 'Convert text to vectors for semantic search. The connection test checks an actual vector and its dimensions; this profile does not replace the chat model.'}
+                      {i18n.language.startsWith('zh') ? '用于语义检索。测试会请求向量并检查维度。' : 'For semantic search. Testing requests an embedding and checks its dimensions.'}
                     </Typography>
                   ) : null}
 
@@ -1584,7 +1584,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                   <TextField
                     label={t('settings.apiKey')}
                     placeholder={usesOfficialProxy
-                      ? (i18n.language.startsWith('zh') ? '使用当前登录账号，无需填写密钥' : 'Uses your signed-in account; no key required')
+                      ? (i18n.language.startsWith('zh') ? '使用登录账号，免填 Key' : 'Use account login, no key needed')
                       : t('settings.apiKeyPlaceholder')}
                     value={usesOfficialProxy ? '' : (showKey ? maskSecret(profile.apiKey) : profile.apiKey)}
                     onChange={(e) => {
@@ -1594,9 +1594,6 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                     size="small"
                     fullWidth
                     disabled={usesOfficialProxy}
-                    helperText={usesOfficialProxy
-                      ? (i18n.language.startsWith('zh') ? '官方服务商会通过后台账号权益获取中转 Key。' : 'Official provider uses your account entitlement through the backend proxy.')
-                      : undefined}
                     sx={fieldSx()}
                     slotProps={{
                       input: {
@@ -1641,7 +1638,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                     fullWidth
                     disabled={usesOfficialProxy}
                     helperText={usesOfficialProxy
-                      ? (i18n.language.startsWith('zh') ? '请求固定发送到本程序后台中转。' : 'Requests are routed through this app backend.')
+                      ? (i18n.language.startsWith('zh') ? '通过应用服务器转发' : 'Routed through the app server')
                       : undefined}
                     sx={fieldSx()}
                   />
@@ -1654,7 +1651,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                       fullWidth
                       disabled
                       helperText={(selectedProvider as AIProviderOption).unavailableReason
-                        || (i18n.language.startsWith('zh') ? '连接测试验证 Vidu API 鉴权，无需发起付费通话。' : 'The connection test checks Vidu API authentication without starting a billable call.')}
+                        || (i18n.language.startsWith('zh') ? '仅验证 Vidu 授权，不发起付费通话。' : 'Tests Vidu authentication without a paid call.')}
                       sx={fieldSx()}
                     />
                   ) : (activeType === 'tts' || activeType === 'stt') && usesManagedSpeech ? (
@@ -1745,7 +1742,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                               ? locks.multiImageInput || !capabilities.imageInput
                               : false;
                           return (
-                            <Tooltip key={item.key} title={disabled ? (i18n.language.startsWith('zh') ? '当前模型未识别到该输入能力，不能手动开启。' : 'This model was not identified as supporting this input capability, so it cannot be enabled manually.') : item.tooltip}>
+                            <Tooltip key={item.key} title={disabled ? (i18n.language.startsWith('zh') ? '未检测到此能力，无法开启。' : 'Unavailable because support was not detected.') : item.tooltip}>
                               <FormControlLabel
                                 sx={{ mr: 1, ml: 0, opacity: disabled ? 0.58 : 1 }}
                                 control={(
@@ -1853,7 +1850,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                         <TextField
                           select
                           size="small"
-                          label={i18n.language.startsWith('zh') ? '默认分辨率（画质）' : 'Default resolution (quality)'}
+                          label={i18n.language.startsWith('zh') ? '默认分辨率' : 'Default resolution'}
                           value={mediaOptions?.videoOptions ? selectedVideoOptions?.resolutions[0] ?? '' : profile.videoDefaults?.resolution ?? ''}
                           onChange={(event) => updateAIProfile(profile.id, { videoDefaults: { ...profile.videoDefaults, resolution: event.target.value } })}
                           disabled={Boolean(mediaOptions?.videoOptions) || (catalogVideo && !selectedVideoOptions?.resolutions.length)}
@@ -1873,7 +1870,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                           }}
                           disabled={fixedDuration !== undefined || (catalogVideo && !selectedVideoOptions?.duration)}
                           slotProps={{ htmlInput: { min: selectedVideoOptions?.duration?.min ?? 1, max: selectedVideoOptions?.duration?.max, step: 1 } }}
-                          helperText={fixedDuration !== undefined ? (i18n.language.startsWith('zh') ? '固定时长（秒）' : 'Fixed duration in seconds') : selectedVideoOptions?.duration
+                          helperText={fixedDuration !== undefined ? (i18n.language.startsWith('zh') ? '时长固定' : 'Fixed duration') : selectedVideoOptions?.duration
                             ? `${selectedVideoOptions.duration.min ?? 1}–${selectedVideoOptions.duration.max ?? '∞'} ${i18n.language.startsWith('zh') ? '秒' : 'seconds'}`
                             : undefined}
                           error={Boolean(profile.videoDefaults?.duration && selectedVideoOptions?.duration && (
@@ -1886,18 +1883,26 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                       {isSeedanceMini ? (
                         <Typography variant="caption" color="warning.main">
                           {i18n.language.startsWith('zh')
-                            ? '实机验证：Seedance Mini 的 480p 生成成功，720p 返回 bad_request。参数不会自动修改；建议将默认分辨率设为 480p。'
-                            : 'Live test: Seedance Mini succeeded at 480p and returned bad_request at 720p. Parameters are not changed automatically; 480p is recommended.'}
+                            ? 'Seedance Mini 建议用 480p，720p 测试失败。'
+                            : 'Use 480p for Seedance Mini. The 720p test failed.'}
                         </Typography>
                       ) : null}
                       {!selectedVideoOptions && catalogVideo ? (
                         <Typography variant="caption" color="text.secondary">
-                          {i18n.language.startsWith('zh') ? '拉取模型列表后显示该模型支持的参数。' : 'Fetch models to see supported parameters.'}
+                          {i18n.language.startsWith('zh') ? '获取模型列表后可查看支持的参数。' : 'Fetch models to see supported parameters.'}
                         </Typography>
                       ) : null}
                     </Box>
                   ) : null}
 
+                  {activeType === 'image' && (
+                    <FormControlLabel
+                      sx={{ mx: 0 }}
+                      control={<Checkbox checked={Boolean(profile.isQuickImage)}
+                        onChange={event => updateAIProfile(profile.id, { isQuickImage: event.target.checked })} />}
+                      label={<Typography variant="body2">{i18n.language.startsWith('zh') ? '快速出图（1K）' : 'Quick images (1K)'}</Typography>}
+                    />
+                  )}
                   {fixedImage ? (
                       <Typography variant="body2" color="text.secondary">
                         {i18n.language.startsWith('zh') ? '文生图 · 单张 · ' : 'Text to image · Single image · '}{fixedImage.size}
@@ -2037,10 +2042,10 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
 
       <ConfirmDialog
         open={Boolean(confirmAssignProfileId)}
-        title={i18n.language.startsWith('zh') ? '确认批量配置角色模型' : 'Confirm Bulk Character Model Update'}
+        title={i18n.language.startsWith('zh') ? '批量更换模型' : 'Change character models'}
         message={i18n.language.startsWith('zh')
-          ? '这会将所有可编辑角色对应类型的模型统一改为当前模型。此操作影响范围较大，请确认继续。'
-          : 'This will update the matching model type for all editable characters to the selected model. This affects many characters.'}
+          ? '将所有可编辑角色的同类型模型换成当前模型？'
+          : 'Replace the model of this type for all editable characters?'}
         onConfirm={async () => {
           if (!confirmAssignProfileId) return;
           const targetId = confirmAssignProfileId;

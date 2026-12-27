@@ -1,3 +1,4 @@
+import { canRegenerateImage, quickImageProfile } from './visualChat';
 import { modelVoiceName } from './modelVoice';
 import { characterVoiceStyle } from './characterVoiceStyle';
 import type { AICharacter } from '../types/character';
@@ -606,6 +607,7 @@ async function pollImageOrMusicTask(params: { entry: RichMediaQueueEntry; messag
   const durationMs = kind === 'audio' && isLocalOnlyMediaMode() && asset.url.startsWith('data:') ? await getAudioDurationMs(asset.url) : undefined;
   const saved = updateRichMediaMessage({ message: latestMessage, attachmentId: params.attachment.id,
     patch: { status: 'ready', error: undefined, mediaTaskId: undefined, assetId: asset.id, url: asset.url, mimeType: asset.mimeType,
+      ...(kind === 'image' ? { imageModel: task.model } : {}),
       sizeBytes: asset.sizeBytes, checksum: asset.checksum, durationMs, generationJobId: params.generationJobId }, upsertMessage: params.entry.upsertMessage });
   if (kind === 'image') await attachAssistantImageArtifact({ message: saved, attachmentId: params.attachment.id, upsertMessage: params.entry.upsertMessage });
   });
@@ -684,7 +686,8 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
       return;
     }
     if (attachment.kind === 'image' && !isAsyncImageAttachment(attachment)) {
-      const profile = findGenerationProfile(entry.aiProfiles, 'image', entry.character?.modelProfileIds?.image);
+      const quickProfile = attachment.quickImage ? quickImageProfile(entry.aiProfiles) : undefined;
+      const profile = quickProfile || findGenerationProfile(entry.aiProfiles, 'image', attachment.quickImage === undefined ? entry.character?.modelProfileIds?.image : undefined);
       if (!profile || !attachment.promptText) throw new Error('图片模型未配置');
       const referenceCharacters = (attachment.referenceCharacterIds || [])
         .map((id) => entry.characters?.find((character) => character.id === id))
@@ -703,7 +706,7 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
         characters: referenceCharacters,
         referenceImages,
         aspectRatio: attachment.aspectRatio,
-        imageSize: attachment.imageSize,
+        imageSize: attachment.quickImage ? '1K' : attachment.imageSize,
         allowCharacterReferenceImages: true,
         useCharacterReferenceImages: true,
         negativePrompt: visualCharacter?.visualIdentity?.negativePrompt,
@@ -712,7 +715,7 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
         aiUsage: {
           type: 'image_generation',
           workflow: workingMessage.metadata?.workflowUsage,
-          label: '聊天图片生成',
+          label: attachment.quickImage ? '快速出图' : '聊天图片生成',
           scope: 'chat',
           resourceId: workingMessage.chatId,
         },
@@ -739,6 +742,9 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
         attachmentId: attachment.id,
         patch: {
           status: 'ready',
+          imageModel: profile.model,
+          width: undefined, height: undefined, thumbnailAssetId: undefined,
+          quickImageUsedDefault: attachment.quickImage && !quickProfile,
           assetId: asset.id,
           url: asset.url || dataUrl,
           mimeType: asset.mimeType,
@@ -1178,6 +1184,51 @@ export async function processRichMessageMedia(params: {
       richMediaMessageUsers.delete(messageId);
       releaseRichMediaMessageIfIdle(messageId);
     }
+  }
+}
+
+// A replacement keeps the previous asset available for rollback and retains the slot order.
+const regeneratingImages = new Set<string>();
+
+export async function regenerateChatImage(params: Parameters<typeof retryRichMessageMedia>[0]) {
+  const { message, attachmentId } = params;
+  const key = richMediaQueueEntryId(message.id, attachmentId);
+  const target = message.metadata?.attachments?.find(item => item.id === attachmentId);
+  if (!target || !canRegenerateImage(message, target) || regeneratingImages.has(key)
+    || (!isLocalOnlyMediaMode() && !message.serverId)) return false;
+  regeneratingImages.add(key);
+  try {
+    if (!isLocalOnlyMediaMode()) await api.authorizeImageGenerationBatch(1);
+    const current = getLatestRichMediaMessage(message.id, message);
+    const original = current.metadata?.attachments?.find(item => item.id === attachmentId);
+    if (!original || original.url !== target.url || !canRegenerateImage(current, original)) return false;
+    const generationJobId = createGenerationJobId();
+    let latest: Message = { ...current, metadata: updateAttachment(current.metadata, attachmentId, {
+      status: 'queued', error: undefined, generationJobId,
+    }) };
+    params.upsertMessage(latest);
+    try {
+      await processRichMessageMedia({
+        ...params, message: latest, attachmentIds: [attachmentId], priority: 'next',
+        upsertMessage: next => {
+          latest = next;
+          params.upsertMessage(next);
+        },
+      });
+    } finally {
+      const merged = getLatestRichMediaMessage(message.id, latest);
+      const result = merged.metadata?.attachments?.find(item => item.id === attachmentId);
+      if (result?.generationJobId === generationJobId && result.status !== 'ready') {
+        updateRichMediaMessage({ message: merged, attachmentId, patch: {
+          ...original, status: 'ready', error: undefined, generationJobId: original.generationJobId,
+        }, upsertMessage: params.upsertMessage });
+        releaseRichMediaMessageIfIdle(message.id);
+      }
+    }
+    return latest.metadata?.attachments?.some(item => item.id === attachmentId
+      && item.generationJobId === generationJobId && item.status === 'ready') ?? false;
+  } finally {
+    regeneratingImages.delete(key);
   }
 }
 

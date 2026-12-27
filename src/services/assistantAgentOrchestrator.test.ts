@@ -45,6 +45,42 @@ describe('assistantAgentOrchestrator validation', () => {
     generateResponseMock.mockReset();
   });
 
+  it.each(['svg', 'canvas', 'quick_image', 'final_image'] as const)('passes the planned %s route to the existing writer', async (mode) => {
+    const params = {
+      api: { provider: 'openai' as const, apiKey: 'k', baseUrl: '', model: 'text' },
+      chatId: 'chat-a', messages: [], existingArtifacts: [],
+      userMessage: { id: 'u', chatId: 'chat-a', type: 'user' as const, senderId: 'user', senderName: '用户', content: '就按刚才的来', emotion: 0, timestamp: 1, isDeleted: false },
+    };
+    const drawing = mode === 'svg' || mode === 'canvas';
+    generateResponseMock.mockResolvedValueOnce(JSON.stringify({
+      intent: 'create', responseExperience: mode, operations: [{ kind: 'create', instruction: '继续' }],
+    })).mockResolvedValueOnce(JSON.stringify({
+      assistantMessage: drawing ? '完成了 ![多余图片](attachment:image-1)' : '完成了',
+      patches: drawing ? [{ action: 'create', kind: 'html', title: '示意图',
+        content: mode === 'svg' ? '<svg viewBox="0 0 20 20"><circle r="10"/></svg>' : '<canvas></canvas><script>document.querySelector("canvas").getContext("2d").fillRect(1,1,2,2)</script>',
+        htmlRuntime: { executionMode: mode === 'svg' ? 'declarative' : 'sandboxed_web' } }] : [],
+      mediaTasks: [{ kind: 'image', prompt: '窗边捧咖啡的少女', altText: '人物插画' }],
+    }));
+    const plan = await planAssistantAgentChange(params);
+    expect(plan.responseExperience).toBe(mode);
+    const output = await writeAssistantAgentPatchSet({ ...params, plan });
+    expect(generateResponseMock).toHaveBeenCalledTimes(2);
+    const [planner, writer] = generateResponseMock.mock.calls.map(call => call[1] as string);
+    expect(planner).not.toContain('requestAnimationFrame');
+    expect(planner).not.toContain('viewBox');
+    expect(planner).not.toContain('data-selected-object');
+    expect(writer.includes('data-selected-object')).toBe(mode === 'svg');
+    expect(writer.includes('viewBox')).toBe(mode === 'svg');
+    expect(writer.includes('requestAnimationFrame')).toBe(mode === 'canvas');
+    expect(writer.includes('7.2 以下图片规则')).toBe(!drawing);
+    expect(output.mediaTasks).toHaveLength(drawing ? 0 : 1);
+    if (drawing) {
+      expect(output.patches[0]?.drawingPrompt).toEqual({ promptText: params.userMessage.content, imageModel: 'text' });
+      expect(output.patches[0]?.htmlRuntime?.presentation).toBe('inline');
+      expect(output.assistantMessage).toBe('完成了');
+    }
+  });
+
   it('limits network requests to four and rejects unsupported URL schemes', async () => {
     generateResponseMock.mockResolvedValue(JSON.stringify({
       intent: 'chat',
@@ -258,10 +294,14 @@ describe('assistantAgentOrchestrator validation', () => {
     expect(patchSet.patches[0]?.htmlRuntime?.submission).toBeUndefined();
   });
 
-  it('allows a read-only HTML visualization without a submission schema', async () => {
+  it.each([
+    ['<section><ol><li>RTX 5090</li><li>RTX 5080</li></ol></section>', 'declarative'],
+    ['<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="15"/></svg>', 'declarative'],
+    ['<canvas></canvas><script>document.querySelector("canvas").getContext("2d").fillRect(1,1,10,10)</script>', 'sandboxed_web'],
+  ])('keeps the read-only visualization inline without a submission schema: %s', async (content, executionMode) => {
     generateResponseMock.mockResolvedValue(JSON.stringify({
       assistantMessage: '这是当前显卡性能分层。',
-      patches: [{ action: 'create', kind: 'html', title: '显卡天梯图', content: '<section><ol><li>RTX 5090</li><li>RTX 5080</li></ol></section>' }],
+      patches: [{ action: 'create', kind: 'html', title: '显卡天梯图', content, htmlRuntime: executionMode === 'sandboxed_web' ? { executionMode } : undefined }],
     }));
     const plan: AssistantAgentChangePlan = {
       intent: 'create',
@@ -280,7 +320,8 @@ describe('assistantAgentOrchestrator validation', () => {
       chatId: 'chat-a', messages: [], userMessage, plan, existingArtifacts: [],
     });
 
-    expect(patchSet.patches[0]?.htmlRuntime).toMatchObject({ executionMode: 'declarative', presentation: 'inline' });
+    expect(patchSet.patches[0]?.htmlRuntime).toMatchObject({ executionMode, presentation: 'inline' });
+    expect(patchSet.patches[0]?.content).toContain(content.split('>')[0]);
     expect(patchSet.patches[0]?.htmlRuntime?.submission).toBeUndefined();
   });
 

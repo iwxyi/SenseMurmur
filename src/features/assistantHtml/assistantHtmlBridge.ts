@@ -1,4 +1,4 @@
-export type AssistantHtmlBridgeEventType = 'ready' | 'resize' | 'autosave' | 'submit' | 'open_fullscreen' | 'close' | 'error';
+export type AssistantHtmlBridgeEventType = 'ready' | 'resize' | 'autosave' | 'submit' | 'open_fullscreen' | 'media_menu' | 'svg_edit' | 'close' | 'error';
 
 export interface AssistantHtmlBridgeEvent {
   type: AssistantHtmlBridgeEventType;
@@ -7,6 +7,7 @@ export interface AssistantHtmlBridgeEvent {
   versionId: string;
   interactionId: string;
   height?: number;
+  mediaRatio?: number;
   payload?: Record<string, unknown>;
   closeOnSubmit?: boolean;
   error?: string;
@@ -32,7 +33,7 @@ export function parseAssistantHtmlBridgeEvent(params: {
   const data = params.event.data;
   if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
   const record = data as Record<string, unknown>;
-  if (!['ready', 'resize', 'autosave', 'submit', 'open_fullscreen', 'close', 'error'].includes(String(record.type))) return null;
+  if (!['ready', 'resize', 'autosave', 'submit', 'open_fullscreen', 'media_menu', 'svg_edit', 'close', 'error'].includes(String(record.type))) return null;
   if (record.channelToken !== params.channelToken || record.artifactId !== params.artifactId || record.versionId !== params.versionId || record.interactionId !== params.interactionId) return null;
   if (record.closeOnSubmit !== undefined && typeof record.closeOnSubmit !== 'boolean') return null;
   return record as unknown as AssistantHtmlBridgeEvent;

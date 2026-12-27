@@ -169,6 +169,21 @@ describe('assistant HTML viewer display mode', () => {
     expect(document).toContain("source:'console.error'");
   });
 
+  it('fits a live drawing only in the thumbnail and preserves the original animation', () => {
+    const html = '<canvas width="900" height="400"></canvas><script>requestAnimationFrame(paint)</script>';
+    const params = { html, manifest, channelToken: 'channel', artifactId: 'art', versionId: 'v' };
+    const thumbnail = buildAssistantHtmlDocument({ ...params, mediaPreview: true });
+    expect(thumbnail).toContain(html);
+    expect(thumbnail).toContain('fitMediaPreview();');
+    expect(thumbnail).toContain('height:contentHeight(),mediaRatio');
+    expect(thumbnail).not.toContain("send('media_menu'");
+    const fullscreen = buildAssistantHtmlDocument({ ...params, mediaMenu: true, closeOnEscape: true });
+    expect(fullscreen).not.toContain('fitMediaPreview');
+    expect(fullscreen).toContain("send('media_menu'");
+    expect(fullscreen).toContain("if(!event.defaultPrevented)send('close'");
+    expect(buildAssistantHtmlDocument(params)).not.toContain("event.key==='Escape'");
+  });
+
   it('buffers initialization diagnostics until the host handshake', () => {
     const document = buildAssistantHtmlDocument({
       html: '<script>throw new Error("initial failure")</script>',
