@@ -8,7 +8,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useTranslation } from 'react-i18next';
 import type { AIModelProfile } from '../types/settings';
 import type { AICharacter } from '../types/character';
-import { enqueueAvatarGenerationForCharacters } from '../services/avatarGeneration';
+import { enqueuePortraitsForNewCharacters } from '../services/avatarGeneration';
 import { buildDefaultRelationshipSuggestions, initializeDefaultRelationshipsForCreatedCharacters, planDefaultRelationshipPatchesFromSuggestions, type DefaultRelationshipSuggestion, type DefaultRelationshipSuggestionSkipReason } from '../services/defaultRelationshipInitializer';
 import { generateResponse } from '../services/aiClient';
 import { generateCharacterProfilesSafe } from '../services/characterGenerator';
@@ -245,27 +245,11 @@ async function processCharacterBatch(params: {
       allCreatedCharacters.push(...createdCharacters);
       if (useSettingsStore.getState().avatarGeneration.autoGenerateCharacterAvatar) {
         try {
-          await enqueueAvatarGenerationForCharacters(
-            createdCharacters.map((character) => ({
-              id: character.id,
-              name: character.name,
-              group: character.group || '',
-              background: character.background || '',
-              speakingStyle: character.speakingStyle || '',
-              expertise: character.expertise || [],
-              personality: character.personality,
-              speechProfile: character.speechProfile,
-              coreProfile: character.coreProfile,
-              visualIdentity: character.visualIdentity,
-            })),
-            useSettingsStore.getState().aiProfiles,
-            params.language,
-            useSettingsStore.getState().avatarGeneration,
-          );
+          await enqueuePortraitsForNewCharacters(createdCharacters, useSettingsStore.getState().aiProfiles, params.language);
         } catch (error) {
           const reason = error instanceof Error ? error.message : params.getErrorMessage(error);
           createdCharacters.forEach((character) => {
-            appendProgressItem(params.setProgress, { name: character.name, status: 'failed', reason: `${params.language === 'zh' ? '头像生成未启动：' : 'Avatar generation did not start: '}${reason}` });
+            appendProgressItem(params.setProgress, { name: character.name, status: 'failed', reason: `${params.language === 'zh' ? '形象图生成未启动：' : 'Portrait generation did not start: '}${reason}` });
           });
         }
       }

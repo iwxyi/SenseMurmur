@@ -11,7 +11,7 @@ interface HotTopicDialogContainerProps {
   language: string;
   apiConfig: APIConfig;
   aiProfiles: AIModelProfile[];
-  autoGenerateCharacterAvatar?: boolean;
+  autoGeneratePortrait?: boolean;
   characters: AICharacter[];
   name: string;
   topic: string;

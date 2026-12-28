@@ -1642,23 +1642,6 @@ export default function CreateChatPage() {
         sourceMarketItemVersion: marketImportDraft?.item.payloadVersion,
         sourceMarketKind: marketImportDraft?.item.kind,
       });
-      // Keep automatic avatar generation consistent with the character setting:
-      // a newly created group gets a themed group avatar in the same background
-      // image queue, while creation itself remains fast and non-blocking.
-      if (chat.type === 'group' && useSettingsStore.getState().avatarGeneration.autoGenerateCharacterAvatar) {
-        const generationMembers = [
-          ...characters,
-          ...marketBundleCharacterPreviews.filter((character) => !characters.some((item) => item.id === character.id)),
-        ].filter((character) => chat.memberIds.includes(character.id));
-        enqueueGroupVisualGeneration({
-          chat,
-          members: generationMembers,
-          profiles: aiProfiles,
-          settings: useSettingsStore.getState().avatarGeneration,
-          language: isZh ? 'zh' : 'en',
-          kind: 'avatar',
-        });
-      }
       if (draftContext.nextMemberIds.length) {
         const memberNames = baseDraft.memberIds.map((memberId) => (
           memberId === 'user' ? 'User' : characters.find((char) => char.id === memberId)?.name || marketBundleCharacterPreviews.find((char) => creationIdMap.get(char.id) === memberId || char.id === memberId)?.name || memberId
@@ -2204,7 +2187,7 @@ export default function CreateChatPage() {
             language={i18n.language}
             apiConfig={api}
             aiProfiles={aiProfiles}
-            autoGenerateCharacterAvatar={useSettingsStore.getState().avatarGeneration.autoGenerateCharacterAvatar}
+            autoGeneratePortrait={useSettingsStore.getState().avatarGeneration.autoGenerateCharacterAvatar}
             characters={characters}
             name={name}
             topic={topic}

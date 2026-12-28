@@ -3,7 +3,7 @@ import type { SxProps, Theme } from '@mui/material/styles';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import type { AICharacter } from '../../types/character';
 import type { GroupChat } from '../../types/chat';
-import { isImageAvatar } from '../../utils/avatar';
+import { characterAvatarSrc } from '../../utils/avatar';
 import GroupsIcon from '@mui/icons-material/Groups';
 import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
 
@@ -203,8 +203,8 @@ function CharacterPreview({ character }: { character: AICharacter }) {
             transformOrigin: '50% 50%',
           }}
         >
-          {isImageAvatar(character.avatar) ? (
-            <Avatar src={character.avatar} alt={character.name} sx={{ width: 64, height: 64 }} />
+          {characterAvatarSrc(character) ? (
+            <Avatar src={characterAvatarSrc(character)} alt={character.name} sx={{ width: 64, height: 64 }} />
           ) : (
             <Avatar sx={{ width: 64, height: 64, bgcolor: 'primary.main', fontSize: 26, fontWeight: 800 }}>{initials}</Avatar>
           )}
@@ -242,9 +242,9 @@ function ChatPreview({ chat, members = [], statusLabel }: { chat: NonNullable<Pr
       <Stack direction="row" spacing={1.1} sx={{ alignItems: 'center', minWidth: 0, minHeight: 44 }}>
         <Stack direction="row" spacing={-0.9} sx={{ flexShrink: 0 }}>
           {isDirect && directMembers.length ? directMembers.map((member) => (
-            <Avatar key={member.id} src={isImageAvatar(member.avatar) ? member.avatar : undefined} alt={member.name}
+            <Avatar key={member.id} src={characterAvatarSrc(member)} alt={member.name}
               sx={{ width: 44, height: 44, border: '2px solid', borderColor: 'background.paper', bgcolor: 'primary.main' }}>
-              {isImageAvatar(member.avatar) ? member.name.slice(0, 1) : member.avatar || member.name.slice(0, 1)}
+              {characterAvatarSrc(member) ? member.name.slice(0, 1) : member.avatar || member.name.slice(0, 1)}
             </Avatar>
           )) : (
             <Avatar src={avatarUrl} alt={chat.name} sx={{ width: 44, height: 44, bgcolor: 'primary.main' }}>
@@ -276,7 +276,7 @@ function ChatPreview({ chat, members = [], statusLabel }: { chat: NonNullable<Pr
             {visibleMembers.map((member) => (
               <Avatar
                 key={member.id}
-                src={isImageAvatar(member.avatar) ? member.avatar : undefined}
+                src={characterAvatarSrc(member)}
                 alt={member.name}
                 sx={{ width: 34, height: 34, border: '2px solid', borderColor: 'background.paper', bgcolor: 'primary.main', fontSize: 14 }}
               >
@@ -301,7 +301,7 @@ function ChatPreview({ chat, members = [], statusLabel }: { chat: NonNullable<Pr
                   }}
                 >
                   <Avatar
-                    src={isImageAvatar(member.avatar) ? member.avatar : undefined}
+                    src={characterAvatarSrc(member)}
                     alt={member.name}
                     sx={{ width: 28, height: 28, bgcolor: 'primary.main', fontSize: 13 }}
                   >
@@ -768,8 +768,8 @@ export default function ProfilePreviewOverlay({
             transformOrigin: '0 0',
           }}
         >
-          {isImageAvatar(character.avatar) ? (
-            <Avatar src={character.avatar} alt="" sx={{ width: '100%', height: '100%' }} />
+          {characterAvatarSrc(character) ? (
+            <Avatar src={characterAvatarSrc(character)} alt="" sx={{ width: '100%', height: '100%' }} />
           ) : (
             <Avatar sx={{ width: '100%', height: '100%', bgcolor: 'primary.main', fontSize: 26, fontWeight: 800 }}>{character.name.slice(0, 1)}</Avatar>
           )}

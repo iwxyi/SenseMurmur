@@ -1,3 +1,4 @@
+import { getCharacterAvatar, getPrimaryVisualReferenceImage } from '../../types/character';
 import { useEffect, useRef, useState } from 'react';
 import { Avatar, Box, Button, Card, CardActionArea, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, Menu, MenuItem, Typography } from '@mui/material';
 import MoreIcon from '@mui/icons-material/MoreVert';
@@ -35,13 +36,6 @@ interface CharacterShowcaseCardProps {
   selected?: boolean;
   selectable?: boolean;
   selectionMode?: boolean;
-}
-
-function getPrimaryVisualImage(character: AICharacter) {
-  const images = Array.isArray(character.visualIdentity?.referenceImages) && character.visualIdentity.referenceImages.length
-    ? character.visualIdentity.referenceImages
-    : Array.isArray(character.visualReferenceImages) ? character.visualReferenceImages : [];
-  return images.find((image) => image.id === character.visualIdentity?.primaryReferenceImageId || image.isPrimary) || images[0] || null;
 }
 
 function VisualPlaceholder({ name }: { name: string }) {
@@ -149,6 +143,7 @@ function VisualPlaceholder({ name }: { name: string }) {
 }
 
 export default function CharacterShowcaseCard({ character, onEdit, onDelete, onStartDirectChat, onStartCall, callDisabled, onClick, onLongPress, selected, selectable, selectionMode }: CharacterShowcaseCardProps) {
+  const avatar = getCharacterAvatar(character);
   const { t, i18n } = useTranslation();
   const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
   const [visualGenerationStatus, setVisualGenerationStatus] = useState<AvatarGenerationStatus | null>(null);
@@ -159,7 +154,7 @@ export default function CharacterShowcaseCard({ character, onEdit, onDelete, onS
   const [detailsOpen, setDetailsOpen] = useState(false);
   const pressTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef(false);
-  const visualImage = getPrimaryVisualImage(character);
+  const visualImage = getPrimaryVisualReferenceImage(character);
   const visualSrc = generatedVisualUrl || (visualImage && isImageAvatar(visualImage.url) ? resolveSafeAvatarSrc(visualImage.url) : null);
   const visualGenerating = visualGenerationStatus === 'queued' || visualGenerationStatus === 'running'
     || visualCompletionStatus === 'queued' || visualCompletionStatus === 'running';
@@ -340,11 +335,11 @@ export default function CharacterShowcaseCard({ character, onEdit, onDelete, onS
               <Box sx={{ position: 'relative', width: 34, height: 34, flexShrink: 0 }}>
                 <Avatar
                   className="character-showcase-avatar"
-                  src={isImageAvatar(character.avatar) ? resolveSafeAvatarSrc(character.avatar) : undefined}
-                  slotProps={{ img: { onError: () => rememberFailedAvatarUrl(character.avatar), loading: 'lazy', decoding: 'async' } }}
+                  src={isImageAvatar(avatar) ? resolveSafeAvatarSrc(avatar) : undefined}
+                  slotProps={{ img: { onError: () => rememberFailedAvatarUrl(avatar), loading: 'lazy', decoding: 'async' } }}
                   sx={{ width: 34, height: 34, fontSize: '1rem', bgcolor: 'primary.light', viewTransitionName: `character-avatar-${character.id}` }}
                 >
-                  {isImageAvatar(character.avatar) ? undefined : character.avatar}
+                  {isImageAvatar(avatar) ? undefined : avatar}
                 </Avatar>
                 {avatarGenerating ? (
                   <Box sx={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', borderRadius: '50%', bgcolor: 'rgba(10,15,25,0.52)', color: 'common.white' }}>
@@ -446,8 +441,8 @@ export default function CharacterShowcaseCard({ character, onEdit, onDelete, onS
         <DialogTitle sx={{ pb: 1 }}>{character.name}</DialogTitle>
         <DialogContent dividers sx={{ display: 'grid', gap: 1.5 }}>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25 }}>
-            <Avatar src={isImageAvatar(character.avatar) ? resolveSafeAvatarSrc(character.avatar) : undefined} sx={{ width: 44, height: 44, bgcolor: 'primary.light' }}>
-              {isImageAvatar(character.avatar) ? undefined : character.avatar}
+            <Avatar src={isImageAvatar(avatar) ? resolveSafeAvatarSrc(avatar) : undefined} sx={{ width: 44, height: 44, bgcolor: 'primary.light' }}>
+              {isImageAvatar(avatar) ? undefined : avatar}
             </Avatar>
             <Box sx={{ minWidth: 0 }}>
               <Typography variant="body2" color="text.secondary">{character.group || (i18n.language.startsWith('zh') ? '未分组' : 'Ungrouped')}</Typography>

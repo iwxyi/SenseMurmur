@@ -54,7 +54,7 @@ import { motion, transition } from '../styles/motion';
 import { formatAiAmount } from '../utils/aiPoints';
 import { dismissAllRichMediaGenerationErrors, dismissRichMediaGenerationError, getRecentRichMediaGenerationErrors, getRichMediaQueueSnapshot, subscribeRichMediaQueue } from '../services/richMessageMedia';
 import { dismissAllChatCompletionErrors, dismissChatCompletionError, getChatCompletionSummary, subscribeChatCompletionQueue, type ChatCompletionSummary } from '../services/chatCompletionQueue';
-import { isImageAvatar } from '../utils/avatar';
+import { characterAvatarProps } from '../utils/avatar';
 import { buildCardAvatarHoverMotionSx } from '../styles/avatarHoverMotion';
 import type { BackgroundExecutionOverview } from '../services/backgroundExecutionOverview';
 
@@ -1468,12 +1468,10 @@ export default function HomePage() {
                 >
                   <Box className="home-recent-character-avatar-motion" sx={{ display: 'flex', borderRadius: '50%' }}>
                     <Avatar
-                      src={isImageAvatar(character.avatar) ? character.avatar : undefined}
+                      {...characterAvatarProps(character, character.name.slice(0, 1))}
                       slotProps={{ img: { loading: 'lazy' } }}
                       sx={{ width: 54, height: 54, bgcolor: 'primary.light', fontSize: '1.15rem' }}
-                    >
-                      {isImageAvatar(character.avatar) ? undefined : (character.avatar?.trim() || character.name.slice(0, 1))}
-                    </Avatar>
+                    />
                   </Box>
                   <Typography variant="caption" noWrap sx={{ width: '100%', textAlign: 'center', fontWeight: 650, overflow: 'hidden', textOverflow: 'ellipsis' }}>
                     {character.name}

@@ -131,6 +131,7 @@ export function visualImageDescription(image?: CharacterVisualReferenceImage) {
 
 export interface CharacterVisualIdentityDefaults {
   useReferenceImages?: boolean;
+  usePrimaryAsAvatar?: boolean;
 }
 
 export interface CharacterVisualIdentity {
@@ -142,6 +143,24 @@ export interface CharacterVisualIdentity {
   primaryReferenceImageId?: string | null;
   defaults?: CharacterVisualIdentityDefaults;
   live2dModelUrl?: string | null;
+}
+
+type CharacterImages = Pick<AICharacter, 'visualIdentity' | 'visualReferenceImages'>;
+
+export function getPrimaryVisualReferenceImage(character: CharacterImages) {
+  const identity = character.visualIdentity;
+  const images = identity?.referenceImages?.length ? identity.referenceImages : character.visualReferenceImages || [];
+  return images.find(image => image.id === identity?.primaryReferenceImageId)
+    || images.find(image => image.isPrimary) || images[0];
+}
+
+// Keep avatar as the user's own choice. The primary image is only a display override.
+export function getCharacterAvatar(character: CharacterImages & { avatar?: string } | null | undefined) {
+  if (character?.visualIdentity?.defaults?.usePrimaryAsAvatar) {
+    const primary = getPrimaryVisualReferenceImage(character);
+    if (primary?.url) return primary.url;
+  }
+  return character?.avatar || '';
 }
 
 export function normalizeLive2DModelUrl(value: unknown): string | null {
@@ -192,6 +211,7 @@ export function normalizeCharacterVisualIdentity(input?: CharacterVisualIdentity
     primaryReferenceImageId: input?.primaryReferenceImageId ?? null,
     defaults: {
       useReferenceImages: Boolean(input?.defaults?.useReferenceImages),
+      usePrimaryAsAvatar: input?.defaults?.usePrimaryAsAvatar === true,
     },
     live2dModelUrl: normalizeLive2DModelUrl(input?.live2dModelUrl),
   };

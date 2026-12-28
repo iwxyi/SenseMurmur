@@ -108,3 +108,16 @@ it('keeps private generation prompts out of both market image lists', () => {
   expect(payload.character.visualReferenceImages[0].url).toBe(image.url);
   expect(image.generationPrompt).toBe('Private shot request');
 });
+
+it('shares the current portrait without exposing the hidden custom avatar', () => {
+  const character = characterFixture('one', 'One');
+  character.avatar = '/uploads/avatars/private.webp';
+  character.visualIdentity = {
+    defaults: { usePrimaryAsAvatar: true }, primaryReferenceImageId: 'main',
+    referenceImages: [{ id: 'main', url: '/uploads/visual-identity/main.webp', createdAt: 1 }],
+  };
+  const result = buildCharacterMarketPayload(character);
+  expect(result.character.avatar).toBe('/uploads/visual-identity/main.webp');
+  expect(JSON.stringify(result)).not.toContain('private.webp');
+  expect(character.avatar).toBe('/uploads/avatars/private.webp');
+});

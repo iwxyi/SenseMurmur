@@ -351,7 +351,9 @@ function syncState(state: Partial<AppSettings> & { api?: APIConfig; aiProfiles?:
     avatarGeneration: {
       ...DEFAULT_AVATAR_GENERATION_SETTINGS,
       ...(state.avatarGeneration || {}),
-      autoGenerateCharacterAvatar: state.avatarGeneration?.autoGenerateCharacterAvatar ?? Boolean((state as { autoGenerateCharacterAvatar?: boolean }).autoGenerateCharacterAvatar),
+      autoGenerateCharacterAvatar: state.avatarGeneration?.autoGenerateCharacterAvatar
+        ?? (state as { autoGenerateCharacterAvatar?: boolean }).autoGenerateCharacterAvatar
+        ?? DEFAULT_AVATAR_GENERATION_SETTINGS.autoGenerateCharacterAvatar,
       preferNonPhotorealAvatar: state.avatarGeneration?.preferNonPhotorealAvatar ?? false,
     },
     aiGeneration: {
@@ -528,7 +530,8 @@ export const useSettingsStore = create<SettingsStore>()(
                 ...DEFAULT_AVATAR_GENERATION_SETTINGS,
                 ...((settings as { avatarGeneration?: AvatarGenerationSettings }).avatarGeneration || {}),
                 autoGenerateCharacterAvatar: ((settings as { avatarGeneration?: AvatarGenerationSettings }).avatarGeneration?.autoGenerateCharacterAvatar)
-                  ?? Boolean((settings as { autoGenerateCharacterAvatar?: boolean }).autoGenerateCharacterAvatar),
+                  ?? (settings as { autoGenerateCharacterAvatar?: boolean }).autoGenerateCharacterAvatar
+                  ?? DEFAULT_AVATAR_GENERATION_SETTINGS.autoGenerateCharacterAvatar,
               },
               aiGeneration: {
                 ...DEFAULT_AI_GENERATION_SETTINGS,

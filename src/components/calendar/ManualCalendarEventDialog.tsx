@@ -29,7 +29,7 @@ import type { WorldCalendarItem } from '../../services/worldRuntimeProjection';
 import { generateId } from '../../utils/id';
 import MemberSelectionDialog from '../createChat/MemberSelectionDialog';
 import FloatingSegmentedTabs from '../common/FloatingSegmentedTabs';
-import { isImageAvatar } from '../../utils/avatar';
+import { characterAvatarSrc } from '../../utils/avatar';
 import { buildInteractiveSurfaceSx } from '../../styles/interaction';
 
 interface ManualCalendarEventDialogProps {
@@ -565,7 +565,7 @@ export default function ManualCalendarEventDialog({
                   <Chip
                     key={character.id}
                     size="small"
-                    avatar={isImageAvatar(character.avatar) ? <Avatar src={character.avatar} /> : undefined}
+                    avatar={characterAvatarSrc(character) ? <Avatar src={characterAvatarSrc(character)} /> : undefined}
                     label={character.name}
                   />
                 ))}

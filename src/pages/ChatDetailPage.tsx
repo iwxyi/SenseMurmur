@@ -47,7 +47,7 @@ import { buildPrivateSessionEvent } from '../services/directSessionHelpers';
 import { resolveCharacterOrDeleted } from '../utils/deletedEntity';
 import type { CharacterMention, Message, MessageAttachment } from '../types/message';
 import { trimMentionDraft } from '../services/characterMentions';
-import type { AICharacter } from '../types/character';
+import { getCharacterAvatar, type AICharacter } from '../types/character';
 import { readChatNavigationPosition, saveChatNavigationPosition } from '../services/chatNavigationPosition';
 import { getLocalDataUserId } from '../services/authStorageScope';
 import { buildExpressionFeedbackPatch, getExpressionFeedbackLabel, type ExpressionFeedbackKind } from '../services/characterExpressionFeedback';
@@ -3738,7 +3738,7 @@ export default function ChatDetailPage() {
           manualSpeaker: {
             actorId: char.id,
             actorName: char.name,
-            avatar: char.avatar,
+            avatar: getCharacterAvatar(char),
           },
           ...(mentions.length ? { mentions } : {}),
           ...(attachments.length ? { attachments } : {}),
@@ -5075,7 +5075,7 @@ export default function ChatDetailPage() {
             }}>
               <Suspense fallback={<CircularProgress size={18} aria-label={t('common.loading')} />}>
                 <Live2DCharacterPortrait key={callCharacter.id} modelUrl={live2dModelUrl} name={callCharacter.name}
-                  avatar={callCharacter.avatar} active={!callRequested} level={live2dPlayback.voice.level} language={i18n.language} />
+                  avatar={getCharacterAvatar(callCharacter)} active={!callRequested} level={live2dPlayback.voice.level} language={i18n.language} />
               </Suspense>
             </Box>
           ) : null}

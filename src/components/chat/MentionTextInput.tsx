@@ -1,3 +1,4 @@
+import { characterAvatarSrc } from '../../utils/avatar';
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { Avatar, Box, List, ListItemAvatar, ListItemButton, ListItemText, Paper, TextareaAutosize } from '@mui/material';
 import type { AICharacter } from '../../types/character';
@@ -62,7 +63,7 @@ export default function MentionTextInput({ value, mentions, characters, inputRef
       <List id={id} role="listbox" aria-label="群成员" dense>
         {candidates.map((character, index) => <ListItemButton key={character.id} id={`${id}-${index}`} role="option" aria-selected={index === activeIndex} selected={index === activeIndex}
           onMouseDown={(event) => event.preventDefault()} onClick={() => choose(character)}>
-          <ListItemAvatar sx={{ minWidth: 36 }}><Avatar src={character.avatar} sx={{ width: 28, height: 28 }}>{character.name[0]}</Avatar></ListItemAvatar>
+          <ListItemAvatar sx={{ minWidth: 36 }}><Avatar src={characterAvatarSrc(character)} sx={{ width: 28, height: 28 }}>{character.name[0]}</Avatar></ListItemAvatar>
           <ListItemText primary={character.name} slotProps={{ primary: { sx: { overflowWrap: 'anywhere' } } }} />
         </ListItemButton>)}
       </List>

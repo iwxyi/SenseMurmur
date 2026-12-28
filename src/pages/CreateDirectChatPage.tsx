@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Alert, Box, Typography, IconButton, Avatar, TextField, InputAdornment, Button, Stack } from '@mui/material';
-import { isImageAvatar } from '../utils/avatar';
+import { characterAvatarProps } from '../utils/avatar';
 import SearchIcon from '@mui/icons-material/Search';
 import ChatIcon from '@mui/icons-material/ChatBubbleOutlined';
 import { useNavigate } from 'react-router-dom';
@@ -161,7 +161,7 @@ export default function CreateDirectChatPage() {
                 cursor: 'pointer',
               }}
             >
-              <Avatar src={isImageAvatar(character.avatar) ? character.avatar : undefined} sx={{ width: 44, height: 44, bgcolor: 'primary.light' }}>{isImageAvatar(character.avatar) ? undefined : character.avatar}</Avatar>
+              <Avatar {...characterAvatarProps(character)} sx={{ width: 44, height: 44, bgcolor: 'primary.light' }} />
               <Box sx={{ flex: 1, minWidth: 0 }}>
                 <Typography variant="subtitle2" sx={{ fontWeight: 700 }} noWrap>{character.name}</Typography>
                 {character.group ? <Typography variant="caption" color="text.secondary" noWrap>{character.group}</Typography> : null}

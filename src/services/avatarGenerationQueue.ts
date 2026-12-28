@@ -1,4 +1,4 @@
-import { isLocalOnlyMode } from '../stores/storeSyncHelpers';
+import { shouldSkipCloudSync } from '../stores/storeSyncHelpers';
 import type { AIModelProfile } from '../types/settings';
 import { generateImageWithAdapter, type ImageReferenceInput } from './aiGenerationAdapter';
 import { useCharacterStore } from '../stores/useCharacterStore';
@@ -131,7 +131,7 @@ class AvatarGenerationQueueService {
     const current = () => useCharacterStore.getState().characters.find((item) => item.id === id && !item.deletedAt);
     if (!current()) return;
     const pending = () => useCharacterStore.getState().pendingOperations.find((op) => op.kind === 'create' && op.entityId === id);
-    if (!isLocalOnlyMode() && pending()) {
+    if (!shouldSkipCloudSync() && pending()) {
       await new Promise<void>((resolve, reject) => {
         const stop = useCharacterStore.subscribe(check);
         function check() {
@@ -155,7 +155,7 @@ class AvatarGenerationQueueService {
       id: localId, assetId: localId, url, mimeType: 'image/png', source: 'generated',
       label: task.description, generationPrompt: task.prompt, isPrimary, createdAt: Date.now(),
     };
-    if (!isLocalOnlyMode()) {
+    if (!shouldSkipCloudSync()) {
       const dataUrl = await prepareAvatarUploadDataUrl(url, { maxSize: 1024, quality: 0.9 });
       signal.throwIfAborted();
       if (!current()) return;
@@ -354,12 +354,17 @@ class AvatarGenerationQueueService {
       task.error = null;
 
       if (task.characterId) {
-        const currentCharacters = useCharacterStore.getState().characters;
-        const stillExists = currentCharacters.some((character) => character.id === task.characterId);
-        if (stillExists) {
-          const avatarForUpload = await prepareAvatarUploadDataUrl(firstImage.dataUrl);
-          task.controller.signal.throwIfAborted();
-          await useCharacterStore.getState().updateCharacter(task.characterId, { avatar: avatarForUpload });
+        const avatarForUpload = await prepareAvatarUploadDataUrl(firstImage.dataUrl);
+        task.controller.signal.throwIfAborted();
+        const character = useCharacterStore.getState().characters.find(item => item.id === task.characterId && !item.deletedAt);
+        if (character) {
+          const identity = character.visualIdentity;
+          await useCharacterStore.getState().updateCharacter(task.characterId, {
+            avatar: avatarForUpload,
+            ...(identity?.defaults?.usePrimaryAsAvatar ? {
+              visualIdentity: { ...identity, defaults: { ...identity.defaults, usePrimaryAsAvatar: false } },
+            } : {}),
+          });
         }
       }
       if (task.galleryCharacterId) {

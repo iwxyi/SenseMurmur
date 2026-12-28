@@ -657,7 +657,7 @@ export default function CharacterLibraryPage() {
   };
 
   const isCompletionMissing = (character: AICharacter, field: CharacterCompletionField) => {
-    if (field === 'avatar') return !isImageAvatar(character.avatar);
+    if (field === 'avatar') return !character.visualIdentity?.defaults?.usePrimaryAsAvatar && !isImageAvatar(character.avatar);
     // 形象描述和形象图是两份独立数据：已有描述时，仍应为没有图片的角色生成形象图。
     if (field === 'visual') return !(character.visualIdentity?.referenceImages?.length);
     if (field === 'bubble') return !character.bubbleStyle && !character.bubbleStyleId;

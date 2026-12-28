@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AICharacter } from '../types/character';
+import { getCharacterAvatar, normalizeCharacter, type AICharacter } from '../types/character';
 import type { MemoryItem } from '../services/memoryTypes';
 import { storageKey } from '../constants/brand';
 
@@ -143,6 +143,48 @@ describe('character runtime persistence', () => {
     expect(persisted.characters[0].layeredMemories).toHaveLength(limits.layeredMemories);
     expect(persisted.characters[0].runtimeTimeline).toHaveLength(limits.runtimeTimeline);
     expect(persisted.characters[0].characterDetailLoaded).toBe(true);
+  });
+
+  it('uses the selected image without replacing the custom avatar, even after switching and deleting images', async () => {
+    const { projectLocalCharacterVisualAssets } = await import('./useCharacterStore');
+    const custom = '/uploads/avatars/custom.webp';
+    const one = { id: 'a', url: '/uploads/visual-identity/one.webp', createdAt: 1 };
+    const two = { id: 'b', url: '/uploads/visual-identity/two.webp', createdAt: 2 };
+    const legacy = normalizeCharacter(character({ avatar: custom, visualIdentity: { referenceImages: [one] } }));
+    expect(getCharacterAvatar(legacy)).toBe(custom);
+    const linked = normalizeCharacter({ ...legacy, visualIdentity: { defaults: { usePrimaryAsAvatar: true } } });
+    expect(getCharacterAvatar(linked)).toBe(custom);
+    const first = projectLocalCharacterVisualAssets(linked, [one, two], one.id);
+    expect(getCharacterAvatar(first)).toBe(one.url);
+    const next = projectLocalCharacterVisualAssets(first, [one, two], two.id);
+    expect(getCharacterAvatar(next)).toBe(two.url);
+    expect(next.avatar).toBe(custom);
+    expect(getCharacterAvatar({ ...next, visualIdentity: { ...next.visualIdentity, defaults: { usePrimaryAsAvatar: false } } })).toBe(custom);
+    expect(getCharacterAvatar(projectLocalCharacterVisualAssets(next, [], null))).toBe(custom);
+  });
+
+  it('updates a cached avatar from a newer summary and restores the original when the other device unlinks it', async () => {
+    const { useCharacterStore } = await import('./useCharacterStore');
+    const one = { id: 'a', url: '/uploads/one.webp', createdAt: 1 };
+    const two = { id: 'b', url: '/uploads/two.webp', createdAt: 2 };
+    const original = character({ avatar: '🌙', characterDetailLoaded: true, visualIdentity: {
+      description: '短发', referenceImages: [one], defaults: { useReferenceImages: true },
+    } });
+    useCharacterStore.setState({ characters: [original], pendingOperations: [] });
+    const current = () => useCharacterStore.getState().getCharacter(original.id)!;
+    const summary = (updatedAt: number, linked: boolean) => character({
+      avatar: '🌙', updatedAt, characterDetailLoaded: false, visualIdentity: {
+        defaults: { usePrimaryAsAvatar: linked }, primaryReferenceImageId: two.id, referenceImages: [two],
+      },
+    });
+    useCharacterStore.getState().hydrateCharacterSummaries([summary(2, true)]);
+    expect(getCharacterAvatar(current())).toBe(two.url);
+    expect(current().visualIdentity?.referenceImages).toHaveLength(2);
+    expect(current().visualIdentity?.description).toBe('短发');
+    expect(current().visualIdentity?.defaults?.useReferenceImages).toBe(true);
+    useCharacterStore.getState().hydrateCharacterSummaries([summary(3, false)]);
+    expect(getCharacterAvatar(current())).toBe('🌙');
+    expect(current().visualIdentity?.referenceImages).toHaveLength(2);
   });
 
   it('projects visual asset changes locally without creating a character sync patch', async () => {

@@ -5,7 +5,8 @@ import type { normalizeGeneratedProfile } from './characterGenerator';
 export function buildGeneratedCharacterDraft(name: string, profile: ReturnType<typeof normalizeGeneratedProfile>) {
   const { avatar, personality, behavior, expertise, speakingStyle, background, speechProfile, coreProfile, visualIdentity } = profile;
   return {
-    name, avatar, personality, behavior, expertise, speakingStyle, background, speechProfile, coreProfile, visualIdentity,
+    name, avatar, personality, behavior, expertise, speakingStyle, background, speechProfile, coreProfile,
+    visualIdentity: { ...visualIdentity, defaults: { usePrimaryAsAvatar: true } },
     voiceConfig: { ...profile.voiceConfig, enabled: Boolean(profile.voiceConfig?.enabled), voiceProfile: profile.voiceProfile },
     bubbleStyle: { ...profile.bubbleStyle, id: createCharacterBubbleStyleId() },
     relationships: [],

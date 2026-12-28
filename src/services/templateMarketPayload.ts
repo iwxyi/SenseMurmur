@@ -1,3 +1,4 @@
+import { getCharacterAvatar, getPrimaryVisualReferenceImage } from '../types/character';
 import type { AICharacter, CharacterRelationshipPreset, CharacterVisualReferenceImage } from '../types/character';
 import type { GroupChat } from '../types/chat';
 import type { RuntimeEventV2 } from '../types/runtimeEvent';
@@ -15,7 +16,7 @@ function publicVisualImage(image: CharacterVisualReferenceImage) {
 function pickCharacterTemplate(character: AICharacter) {
   return {
     name: character.name,
-    avatar: character.avatar,
+    avatar: getCharacterAvatar(character),
     personality: character.personality,
     coreProfile: character.coreProfile || {},
     visualIdentity: character.visualIdentity ? {
@@ -34,15 +35,6 @@ function pickCharacterTemplate(character: AICharacter) {
     bubbleStyleId: character.bubbleStyleId || null,
     generationPreferences: character.generationPreferences,
   };
-}
-
-function getPrimaryVisualReferenceImage(character: AICharacter) {
-  const visualIdentity = character.visualIdentity || null;
-  const images = [
-    ...(visualIdentity?.referenceImages || []),
-    ...((character as AICharacter & { visualReferenceImages?: Array<{ url?: string; isPrimary?: boolean; id?: string }> }).visualReferenceImages || []),
-  ].filter((image) => typeof image?.url === 'string' && image.url);
-  return images.find((image) => image.isPrimary || image.id === visualIdentity?.primaryReferenceImageId) || images[0] || null;
 }
 
 export function getMarketCoverForCharacter(character: AICharacter) {

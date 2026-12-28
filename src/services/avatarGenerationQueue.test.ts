@@ -7,10 +7,12 @@ import { DEFAULT_AI_PROFILE, DEFAULT_IMAGE_AI_PROFILE } from '../types/settings'
 
 vi.mock('./aiGenerationAdapter', () => ({ generateImageWithAdapter: vi.fn() }));
 const store = vi.hoisted(() => ({
-  characters: [{ id: 'character-a' }], pendingOperations: [], updateCharacter: vi.fn(), applyLocalCharacterVisualAssets: vi.fn(),
+  characters: [{ id: 'character-a' }, { id: 'linked', visualIdentity: {
+    defaults: { usePrimaryAsAvatar: true, useReferenceImages: true }, primaryReferenceImageId: 'saved',
+  } }], pendingOperations: [], updateCharacter: vi.fn(), applyLocalCharacterVisualAssets: vi.fn(),
 }));
 vi.mock('../stores/useCharacterStore', () => ({ useCharacterStore: { getState: () => store } }));
-vi.mock('../stores/storeSyncHelpers', () => ({ isLocalOnlyMode: () => true }));
+vi.mock('../stores/storeSyncHelpers', () => ({ shouldSkipCloudSync: () => true }));
 vi.mock('../stores/useAuthStore', () => ({ useAuthStore: { getState: vi.fn() } }));
 vi.mock('./api', () => ({ api: { updateCharacter: vi.fn() } }));
 vi.mock('../utils/avatarUpload', () => ({ prepareAvatarUploadDataUrl: vi.fn(async (url: string) => url) }));
@@ -29,6 +31,21 @@ it('binds running and queued images to the created character without an editor s
   expect(store.applyLocalCharacterVisualAssets).toHaveBeenCalledWith('character-a',
     [expect.objectContaining({ url: portrait.dataUrl, isPrimary: true, generationPrompt: 'portrait' })], expect.any(String));
   expect(avatarGenerationQueue.getLatestTaskForTarget('draft-a')).toBeNull();
+});
+
+it('switches to the separate avatar only when manual generation succeeds', async () => {
+  const profile = DEFAULT_IMAGE_AI_PROFILE;
+  const options = { targetKey: 'character:linked', characterId: 'linked', errorReporting: 'caller' } as const;
+  vi.mocked(generateImageWithAdapter).mockRejectedValueOnce(new Error('declined'));
+  await expect(avatarGenerationQueue.waitForTask(avatarGenerationQueue.enqueue(profile, 'avatar', options))).rejects.toThrow();
+  expect(store.updateCharacter).not.toHaveBeenCalled();
+  const result = { dataUrl: 'data:image/png;base64,AQID', mimeType: 'image/png' };
+  vi.mocked(generateImageWithAdapter).mockResolvedValueOnce([result]);
+  await avatarGenerationQueue.waitForTask(avatarGenerationQueue.enqueue(profile, 'avatar', options));
+  expect(store.updateCharacter).toHaveBeenCalledWith('linked', {
+    avatar: result.dataUrl,
+    visualIdentity: { defaults: { usePrimaryAsAvatar: false, useReferenceImages: true }, primaryReferenceImageId: 'saved' },
+  });
 });
 
 describe('gallery variations', () => {

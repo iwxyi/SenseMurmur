@@ -1,7 +1,7 @@
 import { Box, Typography, Avatar, IconButton, Menu, MenuItem, List, ListItem, ListItemAvatar, Chip, Stack, Dialog, DialogTitle, DialogContent, DialogActions, Button, Tooltip } from '@mui/material';
 import type { Theme } from '@mui/material/styles';
 import { formatEmotionStateLabel, getAffectChipColor, getRuntimeAxisLabel } from '../../services/personalityDrift';
-import { isImageAvatar } from '../../utils/avatar';
+import { characterAvatarProps } from '../../utils/avatar';
 import MoreIcon from '@mui/icons-material/MoreVert';
 import DragIndicatorIcon from '@mui/icons-material/DragIndicator';
 import { useMemo, useState } from 'react';
@@ -238,9 +238,7 @@ export default function MemberList({ members, thinkingId, chat, onRemove, onSpea
               sx={buildMemberRowSx(thinkingId === member.id)}
             >
               <ListItemAvatar sx={{ minWidth: 0, flex: '0 0 auto' }}>
-                <Avatar src={isImageAvatar(member.avatar) ? member.avatar : undefined} sx={{ width: 32, height: 32, fontSize: '1rem', bgcolor: 'primary.light' }}>
-                  {isImageAvatar(member.avatar) ? undefined : buildMemberAvatarFallback(member)}
-                </Avatar>
+                <Avatar {...characterAvatarProps(member, buildMemberAvatarFallback(member))} sx={{ width: 32, height: 32, fontSize: '1rem', bgcolor: 'primary.light' }} />
               </ListItemAvatar>
               <Box sx={{ flex: 1, minWidth: 0 }}>
                 <Typography

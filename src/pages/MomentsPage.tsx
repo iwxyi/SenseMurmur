@@ -1,3 +1,4 @@
+import { getCharacterAvatar } from '../types/character';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Avatar, Box, Button, Chip, Link, Snackbar, Stack, Typography } from '@mui/material';
 import { Link as RouterLink, useLocation } from 'react-router-dom';
@@ -130,7 +131,7 @@ export default function MomentsPage() {
     void prefetchCharacters();
   }, [markCharactersWarm, markChatsWarm, prefetchCharacters, prefetchWorldRuntime]);
 
-  const characterAvatars = useMemo(() => new Map(characters.map((character) => [character.id, character.avatar])), [characters]);
+  const characterAvatars = useMemo(() => new Map(characters.map((character) => [character.id, getCharacterAvatar(character)])), [characters]);
   const textMembers = useMemo(() => characters.map((character) => ({ id: character.id, name: character.name })), [characters]);
   const moments = useMemo(() => projectWorldMoments(chats, characters, { includeCandidates: developerMode && showMomentDebug }).filter((moment) => moment.kind === 'post_moment'), [characters, chats, developerMode, showMomentDebug]);
   const visibleMoments = useMemo(() => moments.slice(0, visibleCount), [moments, visibleCount]);

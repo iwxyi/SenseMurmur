@@ -20,7 +20,7 @@ import { pendingWorkflowApproval } from '../../services/workflowApproval';
 import { WORKFLOW_CAPABILITY_RECOVERY } from '../../services/workflowCapability';
 import { useCharacterStore } from '../../stores/useCharacterStore';
 import ProfilePreviewOverlay from './ProfilePreviewOverlay';
-import { isImageAvatar } from '../../utils/avatar';
+import { characterAvatarSrc } from '../../utils/avatar';
 
 interface Props {
   open: boolean;
@@ -304,7 +304,7 @@ export default function AssistantTeamWorkbench({ open, onClose, runs, canRun, is
                 {details.characterId && characters.some((item) => item.id === details.characterId && item.deletedAt == null)
                   ? <Button size="small" color="primary" onClick={(event) => setCharacterPreview({ characterId: details.characterId, anchorRect: event.currentTarget.getBoundingClientRect() })}
                     sx={{ p: 0.25, minWidth: 0, gap: 0.75, textTransform: 'none' }}>
-                    <Avatar src={isImageAvatar(characters.find((item) => item.id === details.characterId)?.avatar) ? characters.find((item) => item.id === details.characterId)?.avatar : undefined}
+                    <Avatar src={characterAvatarSrc(characters.find((item) => item.id === details.characterId))}
                       sx={{ width: 24, height: 24, fontSize: 12 }}>{details.character.slice(0, 1)}</Avatar>
                     {details.character}
                   </Button>
@@ -398,7 +398,7 @@ export default function AssistantTeamWorkbench({ open, onClose, runs, canRun, is
                   {collaborator.characterId && characters.some((item) => item.id === collaborator.characterId && item.deletedAt == null)
                     ? <Button size="small" color="primary" onClick={(event) => setCharacterPreview({ characterId: collaborator.characterId, anchorRect: event.currentTarget.getBoundingClientRect() })}
                       sx={{ justifyContent: 'flex-start', width: 'fit-content', minWidth: 0, gap: 0.75, px: 0.5, textTransform: 'none' }}>
-                      <Avatar src={isImageAvatar(characters.find((item) => item.id === collaborator.characterId)?.avatar) ? characters.find((item) => item.id === collaborator.characterId)?.avatar : undefined}
+                      <Avatar src={characterAvatarSrc(characters.find((item) => item.id === collaborator.characterId))}
                         sx={{ width: 24, height: 24, fontSize: 12 }}>{collaborator.character.slice(0, 1)}</Avatar>
                       {collaborator.character}
                     </Button>

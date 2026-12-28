@@ -1,3 +1,4 @@
+import { getCharacterAvatar } from '../types/character';
 import type { AICharacter } from '../types/character';
 import type { GroupChat, RoomRelationshipSharedFact } from '../types/chat';
 import type { RelationshipAxes } from '../types/runtimeEvent';
@@ -88,7 +89,7 @@ export function projectGroupRelationshipGraphs(chat: GroupChat, members: AIChara
   const memberIds = new Set(chat.memberIds.filter((id) => id !== 'user'));
   const nodes = members
     .filter((member) => memberIds.has(member.id) && !member.deletedAt)
-    .map((member) => ({ id: member.id, name: member.name, avatar: member.avatar }));
+    .map((member) => ({ id: member.id, name: member.name, avatar: getCharacterAvatar(member) }));
   const nodeIds = new Set(nodes.map((node) => node.id));
   const edgeByKey = new Map<string, GroupRelationshipGraphEdge>();
   const sharedFacts = projectSharedFacts(chat, nodeIds);

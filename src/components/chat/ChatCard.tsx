@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Card, CardContent, CardActionArea, Box, Typography, Avatar, Chip, Checkbox, CircularProgress, Tooltip } from '@mui/material';
 import type { SxProps, Theme } from '@mui/material/styles';
-import { isImageAvatar } from '../../utils/avatar';
+import { characterAvatarProps } from '../../utils/avatar';
 import DirectIcon from '@mui/icons-material/ChatBubbleOutlined';
 import GroupIcon from '@mui/icons-material/Groups';
 import AssistantIcon from '@mui/icons-material/SmartToyOutlined';
@@ -66,12 +66,10 @@ function ExpandableMemberAvatars({ members, onMemberClick }: { members: AICharac
             sx={{ display: 'inline-flex', flexShrink: 0, cursor: onMemberClick ? 'pointer' : 'default', borderRadius: '50%', '&:hover .MuiAvatar-root': { transform: 'translateY(-1px) scale(1.08) rotate(1deg)' } }}
           >
             <Avatar
-              src={isImageAvatar(member.avatar) ? member.avatar : undefined}
+              {...characterAvatarProps(member)}
               slotProps={{ img: CHAT_CARD_AVATAR_IMG_PROPS }}
               sx={{ width: 26, height: 26, fontSize: '0.78rem', bgcolor: 'primary.light', border: '2px solid', borderColor: 'background.paper', transition: 'transform 360ms cubic-bezier(0.16, 1, 0.3, 1)' }}
-            >
-              {isImageAvatar(member.avatar) ? undefined : member.avatar}
-            </Avatar>
+            />
           </Box>
         </Tooltip>
       ))}
@@ -150,12 +148,10 @@ function ChatCard({ chat, characters, onClick, onPrefetch, selected = false, sel
   const gameplayLabel = getChatGameplayShortLabel(chat);
   const directAvatarContent = directMember ? (
     <Avatar
-      src={isImageAvatar(directMember.avatar) ? directMember.avatar : undefined}
+      {...characterAvatarProps(directMember)}
       slotProps={{ img: CHAT_CARD_AVATAR_IMG_PROPS }}
       sx={{ width: 46, height: 46, fontSize: '1.05rem', bgcolor: 'primary.light', flexShrink: 0 }}
-    >
-      {isImageAvatar(directMember.avatar) ? undefined : directMember.avatar}
-    </Avatar>
+    />
   ) : (
     <Avatar sx={{ width: 46, height: 46, fontSize: '1.05rem', bgcolor: 'primary.light', flexShrink: 0 }}>
       <DirectIcon sx={{ fontSize: 18 }} />
@@ -190,9 +186,7 @@ function ChatCard({ chat, characters, onClick, onPrefetch, selected = false, sel
             ...(onAvatarClick ? buildAvatarDirectHoverSx() : undefined),
           }}
         >
-          <Avatar src={isImageAvatar(member.avatar) ? member.avatar : undefined} slotProps={{ img: CHAT_CARD_AVATAR_IMG_PROPS }} sx={{ width: 46, height: 46, fontSize: '1.05rem', bgcolor: 'primary.light' }}>
-            {isImageAvatar(member.avatar) ? undefined : member.avatar}
-          </Avatar>
+          <Avatar {...characterAvatarProps(member)} slotProps={{ img: CHAT_CARD_AVATAR_IMG_PROPS }} sx={{ width: 46, height: 46, fontSize: '1.05rem', bgcolor: 'primary.light' }} />
         </Box>
       ))}
     </Box>

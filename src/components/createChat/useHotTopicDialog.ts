@@ -6,8 +6,7 @@ import type { AICharacter } from '../../types/character';
 import type { ChatStyle } from '../../types/chat';
 import type { APIConfig, AIModelProfile } from '../../types/settings';
 import { getPreferredAIProfile, isAIProfileUsable } from '../../types/settings';
-import { enqueueAvatarGenerationForCharacters } from '../../services/avatarGeneration';
-import { useSettingsStore } from '../../stores/useSettingsStore';
+import { enqueuePortraitsForNewCharacters } from '../../services/avatarGeneration';
 import { chooseRandomBubbleStyleId } from '../../utils/bubbleStyle';
 
 const BATCH_GENERATE_GROUP_SIZE = 10;
@@ -74,7 +73,7 @@ export function useHotTopicDialog(params: {
   language: string;
   apiConfig: APIConfig;
   aiProfiles: AIModelProfile[];
-  autoGenerateCharacterAvatar?: boolean;
+  autoGeneratePortrait?: boolean;
   characters: AICharacter[];
   name: string;
   topic: string;
@@ -393,29 +392,13 @@ export function useHotTopicDialog(params: {
         const createdCharacters = await params.addCharacters(payloads);
         if (!createdCharacters.length) return;
         createdIds.push(...createdCharacters.map((character) => character.id));
-        if (params.autoGenerateCharacterAvatar) {
+        if (params.autoGeneratePortrait) {
           try {
-            await enqueueAvatarGenerationForCharacters(
-              createdCharacters.map((character) => ({
-                id: character.id,
-                name: character.name,
-                background: character.background || '',
-                speakingStyle: character.speakingStyle || '',
-                group: character.group || '',
-                expertise: character.expertise || [],
-                personality: character.personality,
-                speechProfile: character.speechProfile,
-                coreProfile: character.coreProfile,
-                visualIdentity: character.visualIdentity,
-              })),
-              params.aiProfiles,
-              isZh ? 'zh' : 'en',
-              useSettingsStore.getState().avatarGeneration,
-            );
+            await enqueuePortraitsForNewCharacters(createdCharacters, params.aiProfiles, isZh ? 'zh' : 'en');
           } catch (error) {
             params.setSnackbar({
               open: true,
-              message: error instanceof Error ? error.message : (isZh ? '头像生成未启动' : 'Avatar generation did not start'),
+              message: error instanceof Error ? error.message : (isZh ? '形象图生成未启动' : 'Portrait generation did not start'),
               severity: 'error',
             });
           }

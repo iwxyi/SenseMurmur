@@ -25,7 +25,7 @@ import RateReviewIcon from '@mui/icons-material/RateReview';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { Message, MessageAttachment } from '../../types/message';
 import { resolveMessageNodeId, type MessageBranchVersionInfo } from '../../services/messageBranching';
-import type { AICharacter } from '../../types/character';
+import { getCharacterAvatar, type AICharacter } from '../../types/character';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 import { buildBubblePreview, resolveCharacterBubbleStyle } from '../../utils/bubbleStyle';
 import { isImageAvatar } from '../../utils/avatar';
@@ -553,7 +553,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
   const bubblePreview = useCompactBubble
     ? { borderRadius: '18px', background: '#ffffff', color: '#111827', border: '1px solid rgba(15, 23, 42, 0.08)', boxShadow: '0 8px 24px rgba(15, 23, 42, 0.08)' }
     : (resolvedStyle ? buildBubblePreview(resolvedStyle, isUser) : (resolvedUserStyle ? buildBubblePreview(resolvedUserStyle, true) : null));
-  const avatar = effectiveCharacter?.avatar;
+  const avatar = getCharacterAvatar(effectiveCharacter);
   const roleAvatarHandlers = message.type === 'ai' && !pending ? {
     onClick: handleAvatarClick,
     onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
@@ -581,7 +581,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
     },
   } : {};
   const normalizedCurrentUserAvatar = currentUser?.avatar?.trim() === '🍵' ? '' : currentUser?.avatar?.trim();
-  const selfAvatarValue = isGuidanceBubble ? '' : (isPerspectiveSelf ? effectiveCharacter?.avatar?.trim() : (isManualSpeaker ? manualSpeaker?.avatar?.trim() : normalizedCurrentUserAvatar));
+  const selfAvatarValue = isGuidanceBubble ? '' : (isPerspectiveSelf ? avatar.trim() : (isManualSpeaker ? manualSpeaker?.avatar?.trim() : normalizedCurrentUserAvatar));
   const selfAvatarText = isGuidanceBubble ? message.senderName : ((isPerspectiveSelf ? effectiveCharacter?.name : (isManualSpeaker ? manualSpeaker?.actorName : currentUser?.nickname))?.trim() || message.senderName);
   const selfAvatar = selfAvatarValue || selfAvatarText.slice(0, 1);
   const selfAvatarAlt = selfAvatarText || message.senderName;

@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { latestEntityChanges } from '../services/syncChanges';
 import { persist } from 'zustand/middleware';
 import type { AICharacter, CharacterVisualReferenceImage } from '../types/character';
-import { normalizeCharacter, normalizeCharacterGroup } from '../types/character';
+import { getPrimaryVisualReferenceImage, normalizeCharacter, normalizeCharacterGroup } from '../types/character';
 import { api, type SyncChangeScope } from '../services/api';
 import { buildApiErrorUserMessage } from '../services/apiErrorMessage';
 import { reportRecoverableError, reportRecoverableWarning } from '../services/diagnostics';
@@ -435,6 +435,22 @@ function assertUniqueCharacterNameBatch(characters: AICharacter[], charsData: Ar
   assertUniqueCharacterNames(characters, charsData.map((item) => item.name));
 }
 
+// A summary carries only the linked primary. Keep the full gallery and the independent avatar.
+function mergeSummaryVisualIdentity(local: AICharacter, remote: AICharacter) {
+  const identity = local.visualIdentity;
+  const linked = remote.visualIdentity?.defaults?.usePrimaryAsAvatar === true;
+  if (!linked && !identity?.defaults?.usePrimaryAsAvatar) return identity;
+  const defaults = { ...identity?.defaults, usePrimaryAsAvatar: linked };
+  if (!linked) return { ...identity, defaults };
+  const primary = getPrimaryVisualReferenceImage(remote);
+  const images = identity?.referenceImages || local.visualReferenceImages || [];
+  const referenceImages = primary
+    ? [images.find(image => image.id === primary.id) || primary, ...images.filter(image => image.id !== primary.id)]
+      .map(image => ({ ...image, isPrimary: image.id === primary.id }))
+    : [];
+  return { ...identity, defaults, primaryReferenceImageId: primary?.id || null, referenceImages };
+}
+
 function mergeCharacterRecord(local: AICharacter | undefined, remote: AICharacter) {
   const remoteHasDetail = isCharacterDetailLoaded(remote);
   const localHasDetail = isCharacterDetailLoaded(local);
@@ -451,11 +467,14 @@ function mergeCharacterRecord(local: AICharacter | undefined, remote: AICharacte
         characterDetailLoaded: false,
       };
     }
+    const visualIdentity = mergeSummaryVisualIdentity(local, remote);
     return {
       ...local,
       id: remote.id,
       name: remote.name,
       avatar: remote.avatar,
+      visualIdentity,
+      visualReferenceImages: visualIdentity?.referenceImages ?? local.visualReferenceImages,
       personality: remote.personality,
       generationPreferences: remote.generationPreferences,
       expertise: remote.expertise,

@@ -3,7 +3,7 @@ import type { AIModelProfile, APIConfig, AvatarGenerationSettings } from '../typ
 import { getPreferredAIProfile, isAIProfileUsable } from '../types/settings';
 import { avatarGenerationQueue } from './avatarGenerationQueue';
 import { generateResponse } from './aiClient';
-import { parseGeneratedJsonPayload } from './characterGenerator';
+import { buildFallbackCharacterVisualGenerationPlan, generateCharacterVisualGenerationPlan, parseGeneratedJsonPayload } from './characterGenerator';
 import { notifyDiagnosticToast } from './diagnostics';
 
 export interface AvatarPromptCharacterInput {
@@ -247,15 +247,35 @@ export async function enqueueAvatarGenerationForCharacter(
   );
 }
 
-export async function enqueueAvatarGenerationForCharacters(
+export async function enqueuePortraitsForNewCharacters(
   characters: AvatarPromptCharacterInput[],
   aiProfiles: AIModelProfile[],
   language: 'zh' | 'en',
-  settings: AvatarGenerationSettings,
-): Promise<string[]> {
-  const taskIds: string[] = [];
+) {
+  const configured = (type: 'image' | 'text') => aiProfiles.find(profile => profile.type === type && profile.isDefault)
+    || aiProfiles.find(profile => profile.type === type);
+  const imageProfile = configured('image');
+  if (!isAIProfileUsable(imageProfile) || imageProfile.imageCapabilities?.textToImage === false) return;
+  const textProfile = configured('text');
   for (const character of characters) {
-    taskIds.push(await enqueueAvatarGenerationForCharacter(character, aiProfiles, language, settings));
+    if (character.visualIdentity?.referenceImages?.length) continue;
+    const input = { ...character, visualIdentity: character.visualIdentity ?? undefined };
+    let plan = buildFallbackCharacterVisualGenerationPlan(input, language);
+    if (isAIProfileUsable(textProfile)) {
+      try {
+        plan = await generateCharacterVisualGenerationPlan(textProfile, input, language);
+      } catch (error) {
+        console.warn('[portrait-plan]', error instanceof Error ? error.name : 'Generation failed');
+        notifyDiagnosticToast({
+          message: language === 'zh' ? '未能生成视觉方案，已使用基础模板继续生成。' : 'Using a basic portrait template because planning failed.',
+          severity: 'warning', location: 'character-generation:visual-plan',
+        });
+      }
+    }
+    avatarGenerationQueue.enqueue(imageProfile, plan.prompt, {
+      targetKey: `character-visual:${character.id}`, galleryCharacterId: character.id,
+      description: plan.portraitLabel, portrait: true, negativePrompt: plan.negativePrompt,
+      seed: character.visualIdentity?.seed,
+    });
   }
-  return taskIds;
 }

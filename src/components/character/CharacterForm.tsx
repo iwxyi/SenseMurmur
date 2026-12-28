@@ -43,11 +43,11 @@ import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import type { Theme } from '@mui/material/styles';
 import type { AICharacter, PersonalityParams, CharacterBehaviorParams, CharacterMemoryConfig, CharacterInterventionConfig, CharacterSpeechProfile, CharacterVoiceConfig, CharacterCoreProfile, CharacterGenerationPreferences, CharacterGenerationOverride } from '../../types/character';
-import { getCharacterGroupList, normalizeCharacterGroup, normalizeCharacterModelProfileIds, getDuplicateCharacterNameKeys, getDuplicateCharacterWarningText, hasDuplicateCharacterName, normalizeLive2DModelUrl } from '../../types/character';
+import { getCharacterAvatar, getPrimaryVisualReferenceImage, getCharacterGroupList, normalizeCharacterGroup, normalizeCharacterModelProfileIds, getDuplicateCharacterNameKeys, getDuplicateCharacterWarningText, hasDuplicateCharacterName, normalizeLive2DModelUrl } from '../../types/character';
 import type { BubbleStyleDefinition } from '../../types/bubbleStyle';
 import { DEFAULT_PERSONALITY, DEFAULT_CHARACTER_BEHAVIOR, DEFAULT_CHARACTER_MEMORY, DEFAULT_CHARACTER_INTERVENTION, DEFAULT_CORE_PROFILE } from '../../types/character';
 import VisualAssetGallery from './VisualAssetGallery';
-import { isLocalOnlyMode } from '../../stores/storeSyncHelpers';
+import { shouldSkipCloudSync } from '../../stores/storeSyncHelpers';
 import VisualAssetActions from './VisualAssetActions';
 import { buildFallbackCharacterVisualGenerationPlan, generateCharacterFromDescription, generateCharacterProfileDraft, generateCharacterVisualGenerationPlan, generateCharacterVisualIdentityDraft, generateCharacterVoiceProfileDraft } from '../../services/characterGenerator';
 import { buildGeneratedCharacterDraft } from '../../services/generatedCharacterDraft';
@@ -81,11 +81,11 @@ import ExpandableFab from '../common/ExpandableFab';
 import WorldCalendarPanel from '../calendar/WorldCalendarPanel';
 import { AUTO_TAB, buildCharacterFormTabs } from './characterFormTabs';
 
-function useGenerationPreference(option: 'avatar' | 'voice' | 'image', defaultChecked = false) {
-  const key = scopedStorageKey(`character-generation-${option}-${getLocalDataUserId()}`);
+function useVoiceGenerationPreference() {
+  const key = scopedStorageKey(`character-generation-voice-${getLocalDataUserId()}`);
   const [checked, setChecked] = useState(() => {
     const saved = localStorage.getItem(key);
-    return saved === null ? defaultChecked : saved === '1';
+    return saved === '1';
   });
   return [checked, (next: boolean) => {
     setChecked(next);
@@ -170,7 +170,7 @@ function getHelperText(_language: string, error: string | null) {
 }
 function renderAvatarPreview(avatar: string, isImageAvatar: boolean, size: number) {
   return (
-    <Box sx={{ width: size, height: size, borderRadius: '50%', bgcolor: 'action.hover', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, overflow: 'hidden' }}>
+    <Box sx={{ width: size, height: size, fontSize: size * 0.48, borderRadius: '50%', bgcolor: 'action.hover', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, overflow: 'hidden' }}>
       {isImageAvatar
         ? <Box component="img" src={avatar} alt="avatar" sx={{ width: '100%', height: '100%', objectFit: 'cover' }} />
         : avatar}
@@ -386,7 +386,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const showSpeechStyle = settings.developerMode && settings.developerUI.showSpeechStyle;
   const isEditingExistingCharacter = Boolean(initial?.id);
   const [name, setName] = useState(initial?.name || '');
-  const [avatar, setAvatar] = useState(initial?.avatar || '🤖');
+  const [customAvatar, setCustomAvatar] = useState(initial?.avatar || '🤖');
   const [personality, setPersonality] = useState<PersonalityParams>(initial?.personality || DEFAULT_PERSONALITY);
   const [behavior, setBehavior] = useState<CharacterBehaviorParams>(initial?.behavior || DEFAULT_CHARACTER_BEHAVIOR);
   const [expertise, setExpertise] = useState<string[]>(initial?.expertise || []);
@@ -399,7 +399,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     seed: initial?.visualIdentity?.seed ?? null,
     referenceImages: initial?.visualIdentity?.referenceImages || initial?.visualReferenceImages || [],
     primaryReferenceImageId: initial?.visualIdentity?.primaryReferenceImageId ?? null,
-    defaults: initial?.visualIdentity?.defaults || { useReferenceImages: false },
+    defaults: { usePrimaryAsAvatar: !initial, ...initial?.visualIdentity?.defaults },
     live2dModelUrl: initial?.visualIdentity?.live2dModelUrl,
   }));
   const [speechProfile, setSpeechProfile] = useState<CharacterSpeechProfile | undefined>(initial?.speechProfile);
@@ -441,9 +441,9 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const [description, setDescription] = useState('');
   const [examples, setExamples] = useState(() => pickCharacterExamples());
   const lastExample = useRef('');
-  const [generateAvatar, setGenerateAvatar] = useGenerationPreference('avatar', settings.avatarGeneration.autoGenerateCharacterAvatar);
-  const [configureVoice, setConfigureVoice] = useGenerationPreference('voice');
-  const [generateImage, setGenerateImage] = useGenerationPreference('image');
+  const [configureVoice, setConfigureVoice] = useVoiceGenerationPreference();
+  const [generateImageOverride, setGenerateImage] = useState<boolean>();
+  const generateImage = generateImageOverride ?? settings.avatarGeneration.autoGenerateCharacterAvatar;
   const [confirmReplace, setConfirmReplace] = useState(false);
   const [autoError, setAutoError] = useState<string | null>(null);
   const [tabTransitionDirection, setTabTransitionDirection] = useState<-1 | 1>(1);
@@ -571,8 +571,17 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const canConfigureVoice = isAIProfileUsable(selectedTtsProfile) && Boolean(selectedTtsProfile.provider);
   const canGenerateImage = isAIProfileUsable(selectedImageProfile) && selectedImageProfile.imageCapabilities?.textToImage !== false;
   const avatarBusy = avatarTaskStatus === 'queued' || avatarTaskStatus === 'running';
-  const primaryVisual = visualAssets.find((asset) => asset.id === visualIdentity.primaryReferenceImageId)
-    || visualAssets.find((asset) => asset.isPrimary) || visualAssets[0];
+  const primaryVisual = getPrimaryVisualReferenceImage({ visualIdentity });
+  const usePrimaryAsAvatar = Boolean(visualIdentity.defaults?.usePrimaryAsAvatar);
+  const avatar = getCharacterAvatar({ avatar: customAvatar, visualIdentity });
+  const setUsePrimaryAsAvatar = useCallback((enabled: boolean) => {
+    setVisualDraft(prev => ({ ...prev, defaults: { ...prev.defaults, usePrimaryAsAvatar: enabled } }));
+  }, []);
+  const chooseCustomAvatar = useCallback((value: string) => {
+    setCustomAvatar(value);
+    setUsePrimaryAsAvatar(false);
+    setAvatarTaskError(null);
+  }, [setUsePrimaryAsAvatar]);
   const imageBusy = visualImageTaskStatus === 'queued' || visualImageTaskStatus === 'running';
   const variationDisabledReason = !primaryVisual?.url
     ? (isZh ? '请先上传或生成主图' : 'Upload or generate a primary image first')
@@ -613,7 +622,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     if (loadedInitialSignatureRef.current === initialSignature) return;
     loadedInitialSignatureRef.current = initialSignature;
     setModelProfileIds(normalizeCharacterModelProfileIds(initial.modelProfileIds, initial.modelProfileId || null));
-    setAvatar(initial.avatar || '🤖');
+    setCustomAvatar(initial.avatar || '🤖');
     setGenerationPreferences({
       moments: initial.generationPreferences?.moments || 'follow_global',
       diaries: initial.generationPreferences?.diaries || 'follow_global',
@@ -655,7 +664,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       setAvatarTaskStatus(current.status);
       setAvatarTaskError(current.error ? avatarFailure : null);
       if (!initial?.id && current.status === 'succeeded' && current.imageDataUrl) {
-        setAvatar(current.imageDataUrl);
+        chooseCustomAvatar(current.imageDataUrl);
       }
     }
 
@@ -665,10 +674,10 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       setAvatarTaskId(state.status === 'queued' || state.status === 'running' ? state.id : null);
       if (state.status === 'succeeded' && state.imageDataUrl && !initial?.id) {
         generatedAvatar.current = state.imageDataUrl;
-        setAvatar(state.imageDataUrl);
+        chooseCustomAvatar(state.imageDataUrl);
       }
     });
-  }, [avatarTaskTargetKey, avatarFailure, initial?.id]);
+  }, [avatarTaskTargetKey, avatarFailure, initial?.id, chooseCustomAvatar]);
 
   const commitVisualAssets = useCallback((assets: CharacterVisualReferenceImage[], requestedPrimaryId?: string) => {
     const dedupedAssets = dedupeVisualAssets(assets);
@@ -735,7 +744,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       const { name: generatedName, profile } = await generateCharacterFromDescription(selectedTextProfile, description, language, group);
       const generated = buildGeneratedCharacterDraft(generatedName, profile);
       setName(generatedName);
-      setAvatar(generated.avatar);
+      if (customAvatar === '🤖') setCustomAvatar(generated.avatar);
       setAvatarTaskError(null);
       setPersonality(generated.personality);
       setBehavior(generated.behavior);
@@ -760,15 +769,12 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         setVoiceConfig(voiceDraft);
       }
       setCoreProfile(generated.coreProfile);
-      setVisualDraft((prev) => ({ ...prev, ...generated.visualIdentity }));
+      setVisualDraft((prev) => ({ ...prev, ...profile.visualIdentity }));
       setBubbleStyleId(generated.bubbleStyle.id);
       setBubbleStyle(generated.bubbleStyle);
       setGeneratedByAI(true);
       setTabTransitionDirection(1);
       setConfigTab(0);
-      if (generateAvatar && canGenerateImage) {
-        void handleAvatarAutoGenerate(generated);
-      }
       if (generateImage && canGenerateImage) {
         setVisualIdentityExpanded(true);
         void handleGenerateVisualImage({ name: generatedName, ...profile });
@@ -919,7 +925,29 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     }
   };
 
-  const handleAvatarAutoGenerate = async (draft?: ReturnType<typeof buildGeneratedCharacterDraft>) => {
+  const handleAvatarUpload = (file: File | undefined) => {
+    if (!file) return;
+    const reader = new FileReader();
+    const failed = () => setAvatarTaskError(isZh ? '无法读取头像，请选择有效图片。' : 'Choose a valid image for the avatar.');
+    reader.onerror = failed;
+    reader.onload = async () => {
+      try {
+        const dataUrl = String(reader.result);
+        if (!dataUrl.startsWith('data:image/')) return failed();
+        const image = new Image();
+        image.src = dataUrl;
+        await image.decode();
+        chooseCustomAvatar(dataUrl);
+        setAvatarPickerOpen(false);
+      } catch (error) {
+        console.warn('[avatar-upload]', error instanceof Error ? error.name : 'Invalid image');
+        failed();
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleAvatarAutoGenerate = async () => {
     if (avatarTaskId) {
       avatarGenerationQueue.cancel(avatarTaskId);
       return;
@@ -932,9 +960,8 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     setAvatarTaskError(null);
     setAvatarTaskStatus('queued');
     try {
-      const source = draft || { name, background, speakingStyle, expertise, personality, speechProfile, coreProfile, visualIdentity };
       await enqueueAvatarGenerationForCharacter({
-        ...source, id: initial?.id || 'draft-character', group,
+        name, background, speakingStyle, expertise, personality, speechProfile, coreProfile, visualIdentity, id: initial?.id || 'draft-character', group,
       }, selectedTextProfile ? [selectedImageProfile, selectedTextProfile] : [selectedImageProfile],
       isZh ? 'zh' : 'en', settings.avatarGeneration, {
         targetKey: avatarTaskTargetKey,
@@ -957,7 +984,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         const dataUrl = String(reader.result || '');
         const prepared = await prepareAvatarUploadDataUrl(dataUrl, { maxSize: 1024, quality: 0.9 });
         const shouldBePrimary = visualAssets.length === 0;
-        if (initial?.id && !isLocalOnlyMode()) {
+        if (initial?.id && !shouldSkipCloudSync()) {
           const saved = await api.createCharacterVisualAsset(initial.id, {
             dataUrl: prepared,
             source: 'uploaded',
@@ -1004,14 +1031,14 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   };
 
   const handleDescribeVisualAsset = async (assetId: string, label: string) => {
-    if (initial?.id && !isLocalOnlyMode() && !assetId.startsWith('local-')) {
+    if (initial?.id && !shouldSkipCloudSync() && !assetId.startsWith('local-')) {
       await api.updateCharacterVisualAsset(initial.id, assetId, { label });
     }
     commitVisualAssets(visualAssetsRef.current.map(asset => asset.id === assetId ? { ...asset, label: label || undefined } : asset));
   };
 
   const handleSetPrimaryVisualAsset = async (assetId: string) => {
-    if (initial?.id && !isLocalOnlyMode() && !assetId.startsWith('local-')) {
+    if (initial?.id && !shouldSkipCloudSync() && !assetId.startsWith('local-')) {
       await api.updateCharacterVisualAsset(initial.id, assetId, { isPrimary: true });
     }
     const next = dedupeVisualAssets(visualAssets.map((asset) => ({ ...asset, isPrimary: asset.id === assetId })));
@@ -1019,7 +1046,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   };
 
   const handleDeleteVisualAsset = async (assetId: string) => {
-    if (initial?.id && !isLocalOnlyMode() && !assetId.startsWith('local-')) {
+    if (initial?.id && !shouldSkipCloudSync() && !assetId.startsWith('local-')) {
       await api.deleteCharacterVisualAsset(initial.id, assetId);
       const next = visualAssets.filter((asset) => asset.id !== assetId);
       const nextPrimary = next.find((asset) => asset.isPrimary)?.id || next[0]?.id || null;
@@ -1152,7 +1179,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       generatedAvatar.current = null;
       let preparedAvatar: string;
       try {
-        preparedAvatar = await prepareAvatarUploadDataUrl(avatar);
+        preparedAvatar = customAvatar === initial?.avatar ? customAvatar : await prepareAvatarUploadDataUrl(customAvatar);
       } catch (error) {
         console.warn('[avatar-prepare]', error instanceof Error ? error.name : 'Invalid image');
         setAvatarTaskError(isZh ? '头像处理失败，请重新选择头像。' : 'Could not process the avatar. Choose another image.');
@@ -1160,7 +1187,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       }
       const id = await onSave({
         name: normalizedName,
-        avatar: generatedAvatar.current && generatedAvatar.current !== avatar ? generatedAvatar.current : preparedAvatar,
+        avatar: generatedAvatar.current && generatedAvatar.current !== customAvatar ? generatedAvatar.current : preparedAvatar,
         personality,
         behavior,
         expertise,
@@ -1405,7 +1432,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         {avatarTaskError && <Alert severity="error">{avatarTaskError}</Alert>}
         {duplicateNameWarning ? <Alert severity="warning">{duplicateNameWarning}</Alert> : null}
         <Box sx={{ display: 'grid', gridTemplateColumns: isEditingExistingCharacter ? '84px minmax(0, 1fr) auto' : '84px minmax(0, 1fr)', gap: { xs: 1.25, sm: 1.5 }, alignItems: 'center' }}>
-          <Box onClick={() => setAvatarPickerOpen(true)} sx={{ width: 84, height: 84, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '2.15rem', borderRadius: 1.25, cursor: 'pointer', position: 'relative', overflow: 'hidden', bgcolor: (theme) => theme.palette.mode === 'light' ? 'rgba(255,255,255,0.38)' : 'rgba(255,255,255,0.045)', transition: 'transform 160ms ease, background-color 160ms ease', '&::after': { content: '""', position: 'absolute', inset: 3, borderRadius: 1, border: '1px dashed', borderColor: 'primary.main', opacity: 0, pointerEvents: 'none', transition: 'opacity 160ms ease' }, '&::before': { content: '""', position: 'absolute', inset: 0, bgcolor: (theme) => theme.palette.mode === 'light' ? 'rgba(255,255,255,0.28)' : 'rgba(0,0,0,0.18)', opacity: 0, pointerEvents: 'none', transition: 'opacity 160ms ease' }, '&:hover': { transform: 'translateY(-1px)', bgcolor: (theme) => theme.palette.mode === 'light' ? 'rgba(255,255,255,0.58)' : 'rgba(255,255,255,0.07)' }, '&:hover::after, &:hover::before': { opacity: 1 } }}>
+          <Box component="button" type="button" aria-label={isZh ? '设置头像' : 'Choose avatar'} onClick={() => setAvatarPickerOpen(true)} sx={{ p: 0, border: 0, color: 'inherit', width: 84, height: 84, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '2.15rem', borderRadius: 1.25, cursor: 'pointer', position: 'relative', overflow: 'hidden', bgcolor: (theme) => theme.palette.mode === 'light' ? 'rgba(255,255,255,0.38)' : 'rgba(255,255,255,0.045)', transition: 'transform 160ms ease, background-color 160ms ease', '&::after': { content: '""', position: 'absolute', inset: 3, borderRadius: 1, border: '1px dashed', borderColor: 'primary.main', opacity: 0, pointerEvents: 'none', transition: 'opacity 160ms ease' }, '&::before': { content: '""', position: 'absolute', inset: 0, bgcolor: (theme) => theme.palette.mode === 'light' ? 'rgba(255,255,255,0.28)' : 'rgba(0,0,0,0.18)', opacity: 0, pointerEvents: 'none', transition: 'opacity 160ms ease' }, '&:hover': { transform: 'translateY(-1px)', bgcolor: (theme) => theme.palette.mode === 'light' ? 'rgba(255,255,255,0.58)' : 'rgba(255,255,255,0.07)' }, '&:hover::after, &:hover::before': { opacity: 1 } }}>
             {isImageAvatar ? <Box component="img" src={avatar} alt={name || 'avatar'} sx={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : avatar}
           </Box>
           <Box sx={{ display: 'grid', gap: 0.35, minWidth: 0 }}>
@@ -2057,15 +2084,11 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const regenerateBubbleLabel = i18n.language.startsWith('zh') ? 'AI生成' : 'AI generate';
 
   const avatarPlanResolving = !avatarTaskId && avatarTaskStatus === 'queued';
-  const avatarGenerateLabel = avatarPlanResolving
-    ? (i18n.language.startsWith('zh') ? '设计头像中' : 'Designing avatar')
-    : avatarTaskId
-    ? (avatarTaskStatus === 'running'
-        ? (i18n.language.startsWith('zh') ? '正在生成' : 'Generating')
-        : (i18n.language.startsWith('zh') ? '等待生成' : 'Queued'))
-    : (i18n.language.startsWith('zh') ? '自动生成' : 'Auto generate');
+  const avatarGenerateLabel = avatarTaskId ? (isZh ? '取消' : 'Cancel')
+    : avatarPlanResolving ? (isZh ? '设计中' : 'Designing') : (isZh ? '生成' : 'Generate');
   const canGenerateAvatar = canAutoGenerateAvatarDraft({ name, background });
-  const avatarGenerateDisabledReason = i18n.language.startsWith('zh') ? '要先设置角色' : 'Set the character first';
+  const avatarGenerateDisabledReason = !canGenerateImage ? (isZh ? '请先配置文生图模型' : 'Configure a text-to-image model first.')
+    : !canGenerateAvatar ? (isZh ? '要先设置角色' : 'Set the character first') : '';
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.75, position: 'relative', flex: '1 0 auto', pb: configTab === AUTO_TAB ? 0 : 10 }}>
@@ -2084,10 +2107,10 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         />
       </Box>
 
-      {!initial?.id && (avatarBusy || imageBusy || isImageAvatar || visualAssets.length > 0) && (
+      {!initial?.id && (avatarBusy || imageBusy) && (
         <Alert severity="info">{isZh
-          ? '保存角色后，图片会在后台继续生成。未保存就离开，草稿和图片会丢失。'
-          : 'Save to finish image generation in the background. Leaving without saving discards the draft and images.'}</Alert>
+          ? '可以先保存角色，图片会在后台继续生成。'
+          : 'You can save now. Image generation will continue in the background.'}</Alert>
       )}
       <AnimatedTabContent
         value={configTab}
@@ -2127,8 +2150,6 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
               </Stack>
               <Box>
                 <Stack direction="row" sx={{ flexWrap: 'wrap', columnGap: 2 }}>
-                  <FormControlLabel disabled={!canGenerateImage || generating} label={isZh ? '生成头像' : 'Generate avatar'}
-                    control={<Checkbox checked={canGenerateImage && generateAvatar} onChange={(_, checked) => setGenerateAvatar(checked)} />} />
                   <FormControlLabel disabled={!canGenerateImage || generating} label={isZh ? '生成形象图' : 'Generate portrait'}
                     control={<Checkbox checked={canGenerateImage && generateImage} onChange={(_, checked) => setGenerateImage(checked)} />} />
                   <FormControlLabel disabled={!canConfigureVoice || generating} label={isZh ? '配置语音' : 'Configure voice'}
@@ -2248,27 +2269,38 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         onConfirm={() => { setConfirmReplace(false); return handleGenerate(true); }}
       />
       <Dialog open={avatarPickerOpen} onClose={() => setAvatarPickerOpen(false)} maxWidth="xs" fullWidth>
-        <DialogTitle sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
-          <Box component="span">{t('character.avatar')}</Box>
-          <Tooltip title={!canGenerateAvatar && !avatarTaskId ? avatarGenerateDisabledReason : ''}>
-            <Box component="span">
-              <Button
-                variant="outlined"
-                startIcon={<AutoAwesomeIcon />}
-                onClick={() => void handleAvatarAutoGenerate()}
-                disabled={avatarPlanResolving || (!avatarTaskId && (!canGenerateAvatar || generating))}
-                sx={{ whiteSpace: 'nowrap' }}
-              >
-                {avatarGenerateLabel}
-              </Button>
-            </Box>
-          </Tooltip>
+        <DialogTitle sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          {t('character.avatar')}
+          <Button size="small" onClick={() => setAvatarPickerOpen(false)}>{isZh ? '完成' : 'Done'}</Button>
         </DialogTitle>
-        <DialogContent
-          sx={{
-            bgcolor: (theme) => theme.palette.mode === 'light' ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.03)',
-          }}
-        >
+        <DialogContent>
+          <Stack direction="row" spacing={2} sx={{ alignItems: 'center', mb: 2 }}>
+            {renderAvatarPreview(avatar, isImageAvatar, 72)}
+            <Stack spacing={0.75} sx={{ minWidth: 0 }}>
+              <FormControlLabel
+                label={isZh ? '使用主形象图' : 'Use primary portrait'}
+                control={<Switch size="small" checked={usePrimaryAsAvatar} disabled={avatarBusy}
+                  onChange={(_, checked) => setUsePrimaryAsAvatar(checked)} />}
+              />
+              <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 1 }}>
+                <Button component="label" size="small" variant="outlined" disabled={avatarBusy}>
+                  {isZh ? '上传' : 'Upload'}
+                  <input type="file" accept="image/*" hidden disabled={avatarBusy} onChange={(event) => {
+                    handleAvatarUpload(event.target.files?.[0]);
+                    event.target.value = '';
+                  }} />
+                </Button>
+                <Tooltip title={!avatarTaskId ? avatarGenerateDisabledReason : ''}>
+                  <Box component="span">
+                    <Button size="small" variant="outlined" onClick={() => void handleAvatarAutoGenerate()}
+                      disabled={avatarPlanResolving || (!avatarTaskId && (!!avatarGenerateDisabledReason || generating))}>
+                      {avatarGenerateLabel}
+                    </Button>
+                  </Box>
+                </Tooltip>
+              </Stack>
+            </Stack>
+          </Stack>
           {avatarTaskStatus === 'running' ? (
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
               {i18n.language.startsWith('zh') ? '正在生成头像…' : 'Generating avatar...'}
@@ -2284,14 +2316,11 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
               {avatarTaskError}
             </Typography>
           ) : null}
-          {isImageAvatar ? (
-            <Box sx={{ display: 'flex', justifyContent: 'center', mb: 1.5 }}>
-              <Box component="img" src={avatar} alt={name || 'avatar'} sx={{ width: 132, height: 132, objectFit: 'cover', borderRadius: 1, border: '1px solid', borderColor: (theme) => theme.palette.mode === 'light' ? 'rgba(15,23,42,0.08)' : 'rgba(226,232,240,0.12)', boxShadow: (theme) => theme.palette.mode === 'light' ? '0 16px 36px rgba(15,23,42,0.10)' : '0 18px 42px rgba(0,0,0,0.35)' }} />
-            </Box>
-          ) : null}
           <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 1 }}>
             {AVATAR_OPTIONS.map((emoji) => (
-              <Box key={emoji} onClick={() => { if (avatarBusy) return; setAvatar(emoji); setAvatarTaskError(null); setAvatarPickerOpen(false); }} sx={buildAvatarOptionSx(avatar === emoji)}>{emoji}</Box>
+              <Box key={emoji} component="button" type="button" disabled={avatarBusy}
+                onClick={() => { chooseCustomAvatar(emoji); setAvatarPickerOpen(false); }}
+                sx={buildAvatarOptionSx(!usePrimaryAsAvatar && customAvatar === emoji)}>{emoji}</Box>
             ))}
           </Box>
         </DialogContent>
