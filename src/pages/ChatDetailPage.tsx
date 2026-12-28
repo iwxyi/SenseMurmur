@@ -4971,8 +4971,8 @@ export default function ChatDetailPage() {
                 <InfoIcon />
               </IconButton> : null}
               {!isAssistantChat ? (
-                <IconButton onClick={toggleRightPanel}>
-                <PeopleIcon />
+                <IconButton onClick={toggleRightPanel} aria-label={rightPanelOpen ? '收起聊天侧栏' : '打开聊天侧栏'}>
+                  <PeopleIcon />
                 </IconButton>
               ) : null}
               {!isAssistantChat ? <IconButton onClick={() => navigate(`/chats/${chat.id}/edit`)}>

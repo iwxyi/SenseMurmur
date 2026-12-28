@@ -50,7 +50,7 @@ type ReplayableAudio = Pick<AvatarCallPerformance, 'voiceStyle' | 'voiceDelivery
   sessionId: string;
   branchName: string;
   text: string;
-  pcm?: string;
+  buffer?: AudioBuffer;
   delivery?: AvatarCallReplyDelivery;
   voiceStillCurrent?: () => boolean;
 };
@@ -1023,13 +1023,13 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
   }, []);
   // Overlap synthesis with sync after the reviewed message is written locally. Playback still waits for commit.
   const requestReply = async (prompt: string, signal: AbortSignal, record: CallRecord, branch: string, scene?: string) => {
-    let prepared: { text: string; takeAudio: () => Promise<string> } | undefined;
+    let prepared: { text: string; takeAudio: () => Promise<AudioBuffer> } | undefined;
     const result = await onSend(prompt, signal, record, scene, previousTone(branch), (line, expression) => {
       const text = speechTextFromMessage(line).slice(0, 1600);
       if (!tts || prepared || !text || signal.aborted || readBranchName() !== branch) return;
-      const audio = import('../../services/avatarCallAudio').then(({ synthesizeAvatarPcm }) => {
+      const audio = import('../../services/avatarCallAudio').then(({ synthesizeAvatarAudio }) => {
         signal.throwIfAborted();
-        return synthesizeAvatarPcm(tts, character, text, language, signal, expression);
+        return synthesizeAvatarAudio(tts, character, text, language, signal, expression);
       });
       const settled = Promise.allSettled([audio]);
       prepared = { text, takeAudio: async () => {
@@ -1042,7 +1042,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     return { ...result, takeAudio: prepared?.text === text ? prepared.takeAudio : undefined };
   };
   const speak = async (prompt: string, existingReply?: ReplayableAudio, planned?: {
-    reaction: AvatarCallReaction; pcm: string; backgroundKey?: string; stillRelevant?: ReactionValidity; actionStillRelevant?: ReactionValidity; actionId?: string;
+    reaction: AvatarCallReaction; buffer: AudioBuffer; backgroundKey?: string; stillRelevant?: ReactionValidity; actionStillRelevant?: ReactionValidity; actionId?: string;
     opening?: boolean;
   }) => {
     const active = session.current;
@@ -1091,7 +1091,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     let interruptedAudio: ReturnType<typeof monitorInterruptedAudioTail> | undefined;
     let earlyAction = Boolean(preparedAction);
     let replyAccepted = false;
-    let takeAudio: (() => Promise<string>) | undefined;
+    let takeAudio: (() => Promise<AudioBuffer>) | undefined;
     let takeReviewedAction: AvatarCallPerformance['takeReviewedAction'];
     let delivery = existingReply?.delivery;
     const cancelStaleSpeech = async (delivery: AvatarCallReplyDelivery) => {
@@ -1218,17 +1218,17 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       const staleVoice = discardStaleVoice();
       if (persisted && (!existingReply || staleVoice)) saveReplayAudio({ ...recording });
       const textReadyMs = performance.now() - replyStartedAt;
-      const synthesize = async () => {
+      const { synthesizeAvatarAudio, encodeAvatarPcm } = await audioModule ?? await import('../../services/avatarCallAudio');
+      const synthesize = () => {
         setReplyStage('synthesizing');
-        const { synthesizeAvatarPcm } = await audioModule ?? await import('../../services/avatarCallAudio');
         abort.signal.throwIfAborted();
-        return synthesizeAvatarPcm(tts, character, response, language, abort.signal, recording);
+        return synthesizeAvatarAudio(tts, character, response, language, abort.signal, recording);
       };
       if (playbackSuppressed.current && audio.current && audioEnabled.current) {
         interruptedAudio = monitorInterruptedAudioTail(() => audio.current?.getVolumeLevel() ?? 0);
       }
       if (takeAudio && !staleVoice) setReplyStage('synthesizing');
-      const pcmSource = planned?.pcm ?? (staleVoice ? undefined : existingReply?.pcm ?? takeAudio?.()) ?? synthesize();
+      const bufferSource = planned?.buffer ?? (staleVoice ? undefined : existingReply?.buffer ?? takeAudio?.()) ?? synthesize();
       const actionStillCurrent = () => readBranchName() === branchName && callVideoAvailable() &&
         delivery?.stillCurrent() !== false && visualStillCurrent?.() !== false && replyVisualStillCurrent?.() !== false &&
         planned?.actionStillRelevant?.(ownSpeechClientKey) !== false;
@@ -1246,7 +1246,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
           logDeveloperDiagnostic('avatar-call:reply-action-send-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
         });
       }
-      let pcm = await pcmSource;
+      let buffer = await bufferSource;
       let pcmReadyMs = performance.now() - replyStartedAt;
       abort.signal.throwIfAborted();
       if (readBranchName() !== branchName) return;
@@ -1289,20 +1289,22 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         if (message && session.current === active) setError(message);
         return false;
       };
-      saveReplayAudio({ ...recording, pcm, delivery: replayDelivery });
+      saveReplayAudio({ ...recording, buffer, delivery: replayDelivery });
       if (!await waitForCurrentSpeech()) return;
       if (discardStaleVoice()) {
         saveReplayAudio({ ...recording, delivery: replayDelivery });
-        pcm = await synthesize();
+        buffer = await synthesize();
         pcmReadyMs = performance.now() - replyStartedAt;
         abort.signal.throwIfAborted();
-        saveReplayAudio({ ...recording, pcm, delivery: replayDelivery });
+        saveReplayAudio({ ...recording, buffer, delivery: replayDelivery });
         if (!await waitForCurrentSpeech()) return;
       }
       if (interruptedAudio) {
         await interruptedAudio.wait(abort.signal);
         if (!await waitForCurrentSpeech()) return;
       }
+      // Only the video provider needs signed PCM on the wire.
+      const pcm = encodeAvatarPcm(buffer.getChannelData(0));
       setReplyStage('sending');
       let firstAudibleAt: number | undefined;
       let lastAudibleAt: number | undefined;
@@ -1421,7 +1423,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         controller: abort, turnId, text: response, blocked: autoplayBlocked.current, trackLost: false,
       };
       // Once submitted, replay reproduces the same audio the caller heard.
-      if (recording.voiceStillCurrent) saveReplayAudio({ ...recording, pcm, delivery: replayDelivery, voiceStillCurrent: undefined });
+      if (recording.voiceStillCurrent) saveReplayAudio({ ...recording, buffer, delivery: replayDelivery, voiceStillCurrent: undefined });
       playbackRequest.current = playback;
       if (playbackSuppressed.current) {
         playbackSuppressed.current = false;
@@ -1589,23 +1591,23 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       abort.signal.throwIfAborted();
       const text = speechTextFromMessage(result.text).slice(0, 1600);
       if (!text) throw new Error('角色没有生成可朗读的回复');
-      const { synthesizeAvatarPcm, playAvatarCallPcm } = await import('../../services/avatarCallAudio');
+      const { synthesizeAvatarAudio, playAvatarCallAudio } = await import('../../services/avatarCallAudio');
       let saved: ReplayableAudio = {
         sessionId: record.id, branchName, text, delivery,
         voiceStyle: result.voiceStyle, voiceDelivery: result.voiceDelivery,
         voiceStillCurrent: replay?.voiceStillCurrent ?? delivery?.voiceStillCurrent,
       };
       setReplyStage('synthesizing');
-      let pcm = replay?.pcm;
+      let buffer = replay?.buffer;
       let takeAudio = 'takeAudio' in result ? result.takeAudio : undefined;
       do {
         if (hasStaleVoice(saved)) {
           saved = { sessionId: record.id, branchName, text, delivery };
-          pcm = undefined;
+          buffer = undefined;
           takeAudio = undefined;
         }
         saveReplayAudio(saved);
-        pcm ??= await (takeAudio?.() ?? synthesizeAvatarPcm(tts, character, text, language, abort.signal, saved));
+        buffer ??= await (takeAudio?.() ?? synthesizeAvatarAudio(tts, character, text, language, abort.signal, saved));
         abort.signal.throwIfAborted();
         if (readBranchName() !== branchName || delivery?.stillCurrent() === false) {
           saveReplayAudio(null);
@@ -1613,7 +1615,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
           return;
         }
       } while (hasStaleVoice(saved));
-      saveReplayAudio({ ...saved, pcm });
+      saveReplayAudio({ ...saved, buffer });
       setSubtitle(text);
       if (output.context.state !== 'running') {
         setSoundBlocked(true);
@@ -1621,7 +1623,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       }
       setReplyStage('playing');
       playbackStarted = true;
-      await playAvatarCallPcm(output.context, output.gain, pcm, abort.signal);
+      await playAvatarCallAudio(output.context, output.gain, buffer, abort.signal);
       if (audioEnabled.current) {
         priorSpeech.current = { branchName, voiceStyle: saved.voiceStyle, voiceDelivery: saved.voiceDelivery };
         if (!replay) lastUserReply.current = { at: Date.now(), branch: branchName };
@@ -1772,12 +1774,12 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       if (!review?.speech || (opening && !openingGreetingAvailable.current) || !tts || !response || awaitingReplay() || (reaction.transition && !transitionCompleted.current)) {
         return { action: approvedAction, actionStillRelevant: reviewedActionStillRelevant };
       }
-      const { synthesizeAvatarPcm } = await import('../../services/avatarCallAudio');
+      const { synthesizeAvatarAudio } = await import('../../services/avatarCallAudio');
       if (!valid()) return;
-      const pcmSource = synthesizeAvatarPcm(tts, character, response, language, signal, reaction);
+      const bufferSource = synthesizeAvatarAudio(tts, character, response, language, signal, reaction);
       if (!active) {
         // Keep listening during preparation. Only commit a line we can play now.
-        const pcm = await pcmSource;
+        const buffer = await bufferSource;
         if (!valid() || awaitingReplay()) return;
         const branchName = readBranchName();
         const key = `call-speech-${record.id}-${++speechSequence.current}`;
@@ -1791,7 +1793,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         setLiveTranscript('');
         if (opening) openingGreetingAvailable.current = false;
         await speakVoice(response, {
-          sessionId: record.id, branchName, text: response, pcm,
+          sessionId: record.id, branchName, text: response, buffer,
           voiceStyle: reaction.voiceStyle, voiceDelivery: reaction.voiceDelivery,
           delivery: { ...delivery, stillCurrent: () => stillRelevant(key) },
         });
@@ -1818,7 +1820,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       prepareAction();
       // A scene-dependent gesture can still become eligible during synthesis.
       if (referenceReady) void referenceReady.then(prepareAction);
-      const pcm = await pcmSource;
+      const buffer = await bufferSource;
       voiceReady = true;
       // The approved opening gesture can share the audio when its requested background is nearly ready.
       if (opening && approvedAction && reaction.actionRequiresScene && referencePending && referenceReady &&
@@ -1836,7 +1838,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       if (valid() && !awaitingReplay()) {
         handedOff = true;
         await speak(response, undefined, {
-          reaction: { ...reaction, action: approvedAction }, pcm, backgroundKey, stillRelevant,
+          reaction: { ...reaction, action: approvedAction }, buffer, backgroundKey, stillRelevant,
           actionStillRelevant: reviewedActionStillRelevant, actionId, opening,
         });
       }

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { avatarCallVoiceGain, readAvatarCallPerformance } from './avatarCall';
-import { avatarCallSpeechSpeed, encodeAvatarPcm, playAvatarCallPcm, synthesizeAvatarPcm } from './avatarCallAudio';
+import { applyAvatarVoiceGain, avatarCallSpeechSpeed, encodeAvatarPcm, playAvatarCallAudio, synthesizeAvatarAudio } from './avatarCallAudio';
 import type { AICharacter } from '../types/character';
 import type { AIModelProfile } from '../types/settings';
 
@@ -13,15 +13,14 @@ function samplesFromPcm(pcm: string) {
 }
 
 describe('video call voice delivery', () => {
-  it('plays the same signed samples locally and stops immediately when interrupted', async () => {
-    const samples = new Float32Array(3);
+  it('plays the decoded buffer directly and stops immediately when interrupted', async () => {
+    const buffer = { duration: 0.5 } as AudioBuffer;
     const source = { connect: vi.fn(), start: vi.fn(), stop: vi.fn(), disconnect: vi.fn(), onended: null as (() => void) | null };
-    const context = { createBuffer: vi.fn(() => ({ getChannelData: () => samples })), createBufferSource: () => source };
+    const context = { createBufferSource: () => source };
     const output = {} as AudioNode;
     const abort = new AbortController();
-    const playback = playAvatarCallPcm(context as unknown as AudioContext, output, 'AAD/fwCA', abort.signal);
-    expect(context.createBuffer).toHaveBeenCalledWith(1, 3, 24_000);
-    expect([...samples]).toEqual([0, 32767 / 32768, -1]);
+    const playback = playAvatarCallAudio(context as unknown as AudioContext, output, buffer, abort.signal);
+    expect(source).toHaveProperty('buffer', buffer);
     expect(source.connect).toHaveBeenCalledWith(output);
     expect(source.start).toHaveBeenCalledOnce();
     abort.abort();
@@ -44,9 +43,14 @@ describe('video call voice delivery', () => {
 
   it('encodes a quieter or firmer PCM from the same samples without changing its length or clipping the louder signal', () => {
     const samples = new Float32Array([0.5, -0.5, 0, 0.95, -0.95]);
-    const normal = samplesFromPcm(encodeAvatarPcm(samples, avatarCallVoiceGain()));
-    const soft = samplesFromPcm(encodeAvatarPcm(samples, avatarCallVoiceGain({ loudness: 'soft' })));
-    const firm = samplesFromPcm(encodeAvatarPcm(samples, avatarCallVoiceGain({ loudness: 'firm' })));
+    const convert = (gain: number) => {
+      const clip = samples.slice();
+      applyAvatarVoiceGain(clip, gain);
+      return samplesFromPcm(encodeAvatarPcm(clip));
+    };
+    const normal = convert(avatarCallVoiceGain());
+    const soft = convert(avatarCallVoiceGain({ loudness: 'soft' }));
+    const firm = convert(avatarCallVoiceGain({ loudness: 'firm' }));
     expect(soft).toHaveLength(normal.length);
     expect(firm).toHaveLength(normal.length);
     expect(soft[0] / normal[0]).toBeCloseTo(0.72, 3);
@@ -78,8 +82,9 @@ describe('video call voice delivery', () => {
     const controller = new AbortController();
     const profile = { type: 'tts', provider: 'google', baseUrl: 'https://example.test/v1beta',
       model: 'gemini-tts', apiKey: 'fixture' } as AIModelProfile;
-    const result = await synthesizeAvatarPcm(profile, {} as AICharacter, '晚点见。', 'zh', controller.signal, {});
-    expect(samplesFromPcm(result)).toEqual([0, 32767, -32768]);
+    const result = await synthesizeAvatarAudio(profile, {} as AICharacter, '晚点见。', 'zh', controller.signal, {});
+    expect([...result.getChannelData(0)]).toEqual([0, 1, -1]);
+    expect(samplesFromPcm(encodeAvatarPcm(result.getChannelData(0)))).toEqual([0, 32767, -32768]);
     expect(decodeAudioData).not.toHaveBeenCalled();
     expect(JSON.parse(String(fetch.mock.calls[0][1]?.body)).contents[0].parts[0].text).toBe('晚点见。');
     controller.abort();
