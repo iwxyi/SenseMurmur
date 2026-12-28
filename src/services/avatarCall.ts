@@ -1,4 +1,5 @@
-import { getCharacterModelProfileId, type AICharacter } from '../types/character';
+import { getCharacterModelProfileId, visualImageDescription, type AICharacter, type CharacterVisualReferenceImage } from '../types/character';
+import { isImageAvatar } from '../utils/avatar';
 import { getUsablePreferredAIProfile, isAIProfileUsable, type AIModelProfile, type AIModelType, type APIConfig } from '../types/settings';
 import type { Message } from '../types/message';
 import { redactAiDiagnosticText } from './aiDiagnosticText';
@@ -106,21 +107,29 @@ export function avatarCallProfile(character: AICharacter | undefined, profiles: 
   return assigned && isAIProfileUsable(assigned) ? assigned : getUsablePreferredAIProfile(profiles, type);
 }
 
-function avatarCallReference(character: AICharacter) {
-  const references = character.visualIdentity?.referenceImages || [];
-  return references.find((image) => image.isPrimary)
-    ?? references.find((image) => image.id === character.visualIdentity?.primaryReferenceImageId)
-    ?? references[0];
+export function avatarCallImages(character: AICharacter) {
+  const identity = character.visualIdentity;
+  const references = identity?.referenceImages?.length ? identity.referenceImages : character.visualReferenceImages ?? [];
+  const primary = references.find(image => image.id === identity?.primaryReferenceImageId)
+    ?? references.find(image => image.isPrimary);
+  return primary && primary !== references[0] ? [primary, ...references.filter(image => image !== primary)] : references;
 }
 
-export function avatarCallCamera(character: AICharacter, currentAppearance?: { description?: string }) {
-  const description = currentAppearance ? currentAppearance.description : avatarCallReference(character)?.label;
+export function avatarCallCamera(reference?: CharacterVisualReferenceImage, currentAppearance?: { description?: string }) {
+  const description = currentAppearance ? currentAppearance.description : visualImageDescription(reference);
   if (!description) return;
   const text = sanitizeUserFacingText(redactAiDiagnosticText(description)
     .replace(/(?:https?:\/\/|blob:|file:|\/?(?:api|uploads)\/)[^\s，。；、]+/gi, ' ')).replace(/\s+/g, ' ').trim();
   return text.slice(0, 180) || undefined;
 }
 
-export function avatarCallPreview(character: AICharacter) {
-  return avatarCallReference(character)?.url || character.avatar;
+export function avatarCallPreview(character: AICharacter, reference = avatarCallImages(character)[0]) {
+  return reference?.url || (isImageAvatar(character.avatar) ? character.avatar : undefined);
+}
+
+export function avatarCallImageIssue(image?: CharacterVisualReferenceImage) {
+  if (!image) return '请先在角色的「视觉形象」里保存一张单人参考图，再开启视频。';
+  if (!image.id || image.id.startsWith('local-visual-')) return '形象还未同步，请先保存并同步角色，再开启视频。';
+  if (image.mimeType && !['image/png', 'image/jpeg', 'image/webp'].includes(image.mimeType)) return '请选择 PNG、JPEG 或 WebP 格式的形象图。';
+  if (image.sizeBytes && image.sizeBytes >= 20_000_000) return '形象图需小于 20 MB，请压缩后重试。';
 }

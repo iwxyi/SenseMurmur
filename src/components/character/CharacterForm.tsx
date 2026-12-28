@@ -781,7 +781,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     }
   };
 
-  const matchVoiceForProfile = async (profile: NonNullable<CharacterVoiceConfig['voiceProfile']>) => {
+  const matchVoiceForProfile = useCallback(async (profile: NonNullable<CharacterVoiceConfig['voiceProfile']>) => {
     if (!selectedTtsProfile?.provider) return false;
     const request = ++matchRequest.current;
     setAssigningVoice(true);
@@ -798,7 +798,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         return false;
       }
       if (!result.voiceConfig.voiceName) {
-        setVoiceAssignmentError(i18n.language.startsWith('zh') ? '当前语音画像没有匹配到可用音色' : 'No available voice matches this profile');
+        setVoiceAssignmentError(isZh ? '当前语音画像没有匹配到可用音色' : 'No available voice matches this profile');
         return false;
       }
       setVoiceConfig((prev) => ({ ...prev, ...result.voiceConfig, enabled: true, voiceProfile: profile }));
@@ -806,7 +806,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     } finally {
       if (request === matchRequest.current) setAssigningVoice(false);
     }
-  };
+  }, [characters, initial?.id, isZh, name, selectedTtsProfile]);
 
   const matchProfile = voiceConfig.voiceProfile;
   const hasVoiceCriteria = Boolean(
@@ -960,7 +960,6 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         if (initial?.id && !isLocalOnlyMode()) {
           const saved = await api.createCharacterVisualAsset(initial.id, {
             dataUrl: prepared,
-            label: file.name,
             source: 'uploaded',
             isPrimary: shouldBePrimary,
           });
@@ -971,7 +970,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
             mimeType: saved.mimeType,
             sizeBytes: saved.sizeBytes,
             checksum: saved.checksum,
-            label: saved.label || file.name,
+            label: saved.label || undefined,
             source: saved.source,
             isPrimary: saved.isPrimary,
             createdAt: saved.createdAt,
@@ -986,7 +985,6 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
           assetId: `local-visual-${Date.now()}`,
           url: prepared,
           mimeType: file.type || 'image/webp',
-          label: file.name,
           source: 'uploaded',
           isPrimary: shouldBePrimary,
           createdAt: Date.now(),
@@ -1003,6 +1001,13 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       setVisualImageTaskError(i18n.language.startsWith('zh') ? '读取图片失败' : 'Failed to read image');
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleDescribeVisualAsset = async (assetId: string, label: string) => {
+    if (initial?.id && !isLocalOnlyMode() && !assetId.startsWith('local-')) {
+      await api.updateCharacterVisualAsset(initial.id, assetId, { label });
+    }
+    commitVisualAssets(visualAssetsRef.current.map(asset => asset.id === assetId ? { ...asset, label: label || undefined } : asset));
   };
 
   const handleSetPrimaryVisualAsset = async (assetId: string) => {
@@ -1698,7 +1703,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
               </Collapse>
               {visualAssets.length ? (
                 <VisualAssetGallery assets={visualAssets} busy={imageBusy}
-                  onPrimary={handleSetPrimaryVisualAsset} onDelete={handleDeleteVisualAsset} />
+                  onPrimary={handleSetPrimaryVisualAsset} onDescribe={handleDescribeVisualAsset} onDelete={handleDeleteVisualAsset} />
               ) : null}
             </Box>
           </Collapse>

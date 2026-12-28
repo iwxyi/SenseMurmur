@@ -3,7 +3,7 @@ import { collectAvatarSceneAssets, planAvatarScene, prepareAvatarCallBackground,
 import { generateJsonResponse } from './aiClient';
 import { generateImageWithAdapter, generateJsonWithAdapter } from './aiGenerationAdapter';
 import { buildAvatarCallSituation } from './avatarCallSituation';
-import { avatarCallCamera, avatarCallPreview } from './avatarCall';
+import { avatarCallCamera, avatarCallImageIssue, avatarCallImages, avatarCallPreview } from './avatarCall';
 import { directConversationInitiative } from './recallOpportunity';
 import { rememberRecallHold } from './recentRecallHold';
 import { getWorkspaceSignal } from './workspaceLifecycle';
@@ -695,14 +695,36 @@ describe('avatar call reactions', () => {
   it('uses the reference actually selected for the camera and does not retain an old framing after a switch', () => {
     const character = createTestCharacter({ visualIdentity: {
       primaryReferenceImageId: 'selected', referenceImages: [
-        { id: 'alternate', assetId: 'alternate', url: '/uploads/alternate.jpg', label: '近景', createdAt: 1 },
+        { id: 'alternate', assetId: 'asset-alt', isPrimary: true, url: '/uploads/alternate.jpg', label: '近景', createdAt: 1 },
         { id: 'selected', assetId: 'selected', url: '/uploads/selected.jpg', label: '双手在桌上的半身照 https://example.test/signed?token=secret', createdAt: 2 },
       ],
     } });
     expect(avatarCallPreview(character)).toBe('/uploads/selected.jpg');
-    expect(avatarCallCamera(character)).toBe('双手在桌上的半身照');
-    expect(avatarCallCamera(character, { description: '仅脸部特写' })).toBe('仅脸部特写');
-    expect(avatarCallCamera(character, {})).toBeUndefined();
+    const [primary, other] = avatarCallImages(character);
+    expect(avatarCallCamera(primary)).toBe('双手在桌上的半身照');
+    expect(avatarCallPreview(character, other)).toBe('/uploads/alternate.jpg');
+    expect(avatarCallCamera(other)).toBe('近景');
+    const upload = { ...other, isPrimary: false, label: 'IMG_9981 private.JPEG' };
+    expect(avatarCallCamera(upload)).toBeUndefined();
+    expect(collectAvatarSceneAssets([], { referenceImages: [upload] })).toEqual([]);
+    expect(avatarCallCamera(primary, { description: '仅脸部特写' })).toBe('仅脸部特写');
+    expect(avatarCallCamera(primary, {})).toBeUndefined();
+    expect(collectAvatarSceneAssets([], character.visualIdentity, other.assetId)).toEqual([{
+      url: '/uploads/selected.jpg', description: '双手在桌上的半身照', appearanceAssetId: 'selected',
+    }]);
+    expect(character.visualIdentity?.referenceImages?.[0].id).toBe('alternate');
+  });
+
+  it('keeps a voice avatar separate from a synchronized picture suitable for video', () => {
+    const character = createTestCharacter({ avatar: '/uploads/voice.png', visualIdentity: { referenceImages: [] } });
+    expect(avatarCallPreview(character)).toBe('/uploads/voice.png');
+    expect(avatarCallImageIssue(avatarCallImages(character)[0])).toContain('单人参考图');
+    const image = { id: 'image', assetId: 'image', url: '/uploads/still.png', mimeType: 'image/png', createdAt: 1 };
+    expect(avatarCallImages({ ...character, visualReferenceImages: [image] })).toEqual([image]);
+    expect(avatarCallImageIssue({ ...image, id: 'local-visual-1' })).toContain('同步');
+    expect(avatarCallImageIssue({ ...image, mimeType: 'image/gif' })).toContain('PNG');
+    expect(avatarCallImageIssue({ ...image, sizeBytes: 20_000_000 })).toContain('20 MB');
+    expect(avatarCallImageIssue({ ...image, sizeBytes: 19_999_999 })).toBeUndefined();
   });
 
   it('separately checks the current situation before applying a clothing reference', async () => {

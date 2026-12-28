@@ -1076,12 +1076,12 @@ class ApiClient {
     return this.request<{ maxSeconds: number; reservedPoints: number; availablePoints: number }>('GET', `/calls/quote?${params}`, undefined, { signal });
   }
 
-  async startAvatarCall(chatId: string, provider: string, model: string, signal?: AbortSignal) {
+  async startAvatarCall(chatId: string, provider: string, model: string, options: { referenceAssetId?: string; signal?: AbortSignal } = {}) {
     return this.request<{
       id: string;
       rtc: { provider: string; appId: string; channelId: string; token: string; userId: string };
       expiresAt: number;
-    }>('POST', '/calls/sessions', { chatId, provider, model }, { signal });
+    }>('POST', '/calls/sessions', { chatId, provider, model, referenceAssetId: options.referenceAssetId }, { signal: options.signal });
   }
 
   async keepAvatarCallAlive(id: string, connected: boolean) {
@@ -1606,7 +1606,7 @@ class ApiClient {
     return this.request<{ id: string; assetId?: string; characterId: string; url: string; mimeType: string; sizeBytes: number; checksum?: string; label?: string | null; generationPrompt?: string; source: 'uploaded' | 'generated'; isPrimary: boolean; createdAt: number }>('POST', `/characters/${characterId}/visual-assets`, data);
   }
 
-  async updateCharacterVisualAsset(characterId: string, assetId: string, data: { isPrimary?: boolean }) {
+  async updateCharacterVisualAsset(characterId: string, assetId: string, data: { isPrimary?: boolean; label?: string }) {
     return this.request<{ success: boolean }>('PATCH', `/characters/${characterId}/visual-assets/${assetId}`, data);
   }
 

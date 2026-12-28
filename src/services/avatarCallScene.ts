@@ -1,7 +1,7 @@
 import { generateImageWithAdapter, generateJsonWithAdapter } from './aiGenerationAdapter';
 import { api } from './api';
 import { generateJsonResponse, type PublicAiRequestError } from './aiClient';
-import { avatarCallSpeakingBoundaryPrompt, avatarCallVisualEffectPrompt, avatarCallVoiceDeliveryPrompt, isSharedAvatarCallMessage, readAvatarCallPerformance, type AvatarCallPerformance, type AvatarCallReplyReviewer } from './avatarCall';
+import { avatarCallCamera, avatarCallSpeakingBoundaryPrompt, avatarCallVisualEffectPrompt, avatarCallVoiceDeliveryPrompt, isSharedAvatarCallMessage, readAvatarCallPerformance, type AvatarCallPerformance, type AvatarCallReplyReviewer } from './avatarCall';
 import type { buildAvatarCallSituation } from './avatarCallSituation';
 import { assertMultimediaGenerationPermission } from './multimediaPermission';
 import { sanitizeUserFacingText } from './displayTextSanitizer';
@@ -579,7 +579,7 @@ const backgroundGenerationSessions = new WeakMap<AbortSignal, {
   exhaustedProfiles: Set<string>;
 }>();
 
-export function collectAvatarSceneAssets(messages: Message[], identity?: CharacterVisualIdentity | null): AvatarSceneAsset[] {
+export function collectAvatarSceneAssets(messages: Message[], identity?: CharacterVisualIdentity | null, currentAssetId?: string): AvatarSceneAsset[] {
   const assets = new Map<string, AvatarSceneAsset>();
   const transitions = new Map<string, AvatarSceneAsset>();
   for (const message of messages.slice(-30).reverse()) {
@@ -598,11 +598,13 @@ export function collectAvatarSceneAssets(messages: Message[], identity?: Charact
     }
   }
   for (const reference of identity?.referenceImages || []) {
-    const description = reference.label?.trim();
-    if (!description || !reference.url || reference.isPrimary || reference.id === identity?.primaryReferenceImageId) continue;
+    const description = avatarCallCamera(reference);
+    const active = currentAssetId ? (reference.assetId || reference.id) === currentAssetId
+      : reference.isPrimary || reference.id === identity?.primaryReferenceImageId;
+    if (!description || !reference.url || active) continue;
     assets.set(reference.url, {
       url: reference.url,
-      description: description.slice(0, 180),
+      description,
       appearanceAssetId: reference.assetId || reference.id,
     });
     if (assets.size >= 8) break;

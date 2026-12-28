@@ -1,10 +1,12 @@
 import { v4 as uuidv4 } from 'uuid';
 import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref, type RefObject } from 'react';
 import type { IAgoraRTCClient, IAgoraRTCRemoteUser, IRemoteAudioTrack, IRemoteTrack, IRemoteVideoTrack } from 'agora-rtc-sdk-ng';
-import { Alert, Box, Button, Checkbox, CircularProgress, Dialog, IconButton, Menu, MenuItem, Stack, TextField, Tooltip, Typography, useEventCallback } from '@mui/material';
+import { Alert, Box, Button, ButtonBase, Checkbox, CircularProgress, Dialog, IconButton, Menu, MenuItem, Popover, Stack, TextField, Tooltip, Typography, useEventCallback } from '@mui/material';
 import KeyboardRounded from '@mui/icons-material/KeyboardRounded';
 import SendRounded from '@mui/icons-material/SendRounded';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
+import CollectionsRounded from '@mui/icons-material/CollectionsRounded';
+import CheckCircleRounded from '@mui/icons-material/CheckCircleRounded';
 import CallEndRounded from '@mui/icons-material/CallEndRounded';
 import CallRounded from '@mui/icons-material/CallRounded';
 import MicRounded from '@mui/icons-material/MicRounded';
@@ -19,14 +21,14 @@ import { speechTextFromMessage } from '../../services/speech';
 import { isDeveloperDiagnosticScopeEnabled, logDeveloperDiagnostic } from '../../services/developerDiagnostics';
 import { api, ApiError } from '../../services/api';
 import type { PublicAiRequestError } from '../../services/aiClient';
-import { avatarCallBackgroundKey, avatarCallCamera, avatarCallPreview, avatarCallProfile, avatarCallVoiceGain, type AvatarCallPerformance, type AvatarCallReplyDelivery, type AvatarCallVisualEffect } from '../../services/avatarCall';
+import { avatarCallBackgroundKey, avatarCallCamera, avatarCallImageIssue, avatarCallImages, avatarCallPreview, avatarCallProfile, avatarCallVoiceGain, type AvatarCallPerformance, type AvatarCallReplyDelivery, type AvatarCallVisualEffect } from '../../services/avatarCall';
 import type { AvatarCallReaction, AvatarSceneAsset } from '../../services/avatarCallScene';
 import { captureAvatarScene, coverAvatarPoseRestoration, observeAvatarScenePlayback } from '../../services/avatarCallScenePlayback';
 import { AVATAR_FIRST_AUDIO_PROBE_MS, AVATAR_PLAYING_PROBE_MS, AVATAR_CALL_OUTPUT_STOP_GRACE_MS, AVATAR_CALL_PLAYBACK_GRACE_MS, avatarCallAudioNeedsReplay, avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout, monitorInterruptedAudioTail, type AvatarCallPlayoutSample } from '../../services/avatarCallPlayout';
 import { AVATAR_CALL_REPLY_VIDEO_WAIT_MS, observeAvatarCallVideoLag, observeAvatarCallVideoProgress } from '../../services/avatarCallVideoHealth';
 import type { Message } from '../../types/message';
 import type { GroupChat } from '../../types/chat';
-import type { AICharacter } from '../../types/character';
+import type { AICharacter, CharacterVisualReferenceImage } from '../../types/character';
 import { useCharacterStore } from '../../stores/useCharacterStore';
 import { useChatStore } from '../../stores/useChatStore';
 import { useMessageStore } from '../../stores/useMessageStore';
@@ -204,6 +206,61 @@ const callColors = {
   line: 'rgba(239, 215, 250, 0.18)',
 };
 
+function CallPortrait({ images, reference, preview, connecting, onChoose }: {
+  images: CharacterVisualReferenceImage[];
+  reference?: CharacterVisualReferenceImage;
+  preview?: string;
+  connecting: boolean;
+  onChoose?: (image: CharacterVisualReferenceImage) => void;
+}) {
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const [loaded, setLoaded] = useState<string>();
+  const portrait = (
+    <Box sx={{ position: connecting ? 'absolute' : 'relative', inset: 0, display: 'grid', placeItems: 'center',
+      overflow: 'hidden', bgcolor: callColors.control, width: connecting ? '100%' : { xs: 104, sm: 132 },
+      aspectRatio: connecting ? undefined : '1', borderRadius: connecting ? 0 : '50%' }}>
+      {!preview || loaded !== preview ? <CallRounded aria-hidden sx={{ fontSize: 36, color: callColors.muted }} /> : null}
+      {preview ? <Box component="img" alt="" src={preview} decoding="async" onLoad={() => setLoaded(preview)}
+        sx={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: connecting ? 'contain' : 'cover',
+          objectPosition: connecting ? 'center' : 'center 30%', opacity: loaded === preview ? 1 : 0 }} /> : null}
+    </Box>
+  );
+  if (!onChoose || images.length < 2) return portrait;
+  return (
+    <>
+      <ButtonBase aria-label="选择本次通话形象" aria-haspopup="dialog" aria-expanded={Boolean(anchor)}
+        onClick={event => setAnchor(event.currentTarget)} sx={{ borderRadius: '50%',
+          '&.Mui-focusVisible': { outline: `2px solid ${callColors.accent}`, outlineOffset: 4 } }}>
+        {portrait}
+        <Box sx={{ position: 'absolute', bottom: 0, right: 0, borderRadius: '50%', width: 34, height: 34, display: 'grid',
+          placeItems: 'center', bgcolor: callColors.accent, color: callColors.accentInk, border: `3px solid ${callColors.background}` }}>
+          <CollectionsRounded sx={{ fontSize: 17 }} />
+        </Box>
+      </ButtonBase>
+      <Popover open={Boolean(anchor)} anchorEl={anchor} onClose={() => setAnchor(null)}
+        anchorOrigin={{ vertical: 'top', horizontal: 'center' }} transformOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+        slotProps={{ paper: { role: 'dialog', 'aria-label': '本次通话形象', sx: { p: 1.5, mt: -1, borderRadius: 3,
+          bgcolor: callColors.control, color: callColors.text, maxHeight: 'min(54dvh, 430px)' } } }}>
+        <Typography variant="subtitle2" sx={{ mb: 1 }}>本次通话形象</Typography>
+        <Box sx={{ display: 'grid', gridTemplateColumns: `repeat(${Math.min(images.length, 3)}, min(24vw, 100px))`, gap: 1 }}>
+          {images.map((image, index) => {
+            const selected = reference?.id === image.id;
+            return <ButtonBase key={image.id} aria-pressed={selected} aria-label={index === 0 ? '主形象' : `形象 ${index + 1}`}
+              onClick={() => { onChoose(image); setAnchor(null); }} sx={{ aspectRatio: '4 / 5', borderRadius: 2, overflow: 'hidden',
+                border: `2px solid ${selected ? callColors.accent : callColors.line}`,
+                '&.Mui-focusVisible': { outline: `2px solid ${callColors.text}`, outlineOffset: 2 } }}>
+              <Box component="img" alt="" src={image.url} loading="lazy" decoding="async"
+                sx={{ width: '100%', height: '100%', objectFit: 'cover', objectPosition: 'center 30%' }} />
+              {selected ? <CheckCircleRounded sx={{ position: 'absolute', bottom: 5, right: 5, bgcolor: callColors.control,
+                borderRadius: '50%', fontSize: 21, color: callColors.accent }} /> : null}
+            </ButtonBase>;
+          })}
+        </Box>
+      </Popover>
+    </>
+  );
+}
+
 const iconButtonSx = {
   width: 50,
   height: 50,
@@ -298,7 +355,15 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     setVideoReady(ready);
   }, []);
   const [visualEffect, setVisualEffect] = useState<AvatarCallVisualEffect>();
-  const [loadedPreview, setLoadedPreview] = useState<string>();
+  const [chosenImage, setChosenImage] = useState<CharacterVisualReferenceImage>();
+  const images = useMemo(() => avatarCallImages(character), [character]);
+  const reference = chosenImage ?? images[0];
+  const referenceAssetId = reference?.assetId || reference?.id;
+  const chooseImage = (image: CharacterVisualReferenceImage) => {
+    if (image.id !== reference?.id) setError('');
+    setChosenImage(image);
+  };
+  const [videoProgress, setVideoProgress] = useState('');
   const [replyStage, setReplyStage] = useState<'thinking' | 'synthesizing' | 'waiting-video' | 'sending' | 'waiting-audio' | 'playing' | null>(null);
   const [interrupting, setInterrupting] = useState(false);
   const [sendingText, setSendingText] = useState(false);
@@ -353,7 +418,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
   const appearanceInFlight = useRef<Session | null>(null);
   const transitionCompleted = useRef(false);
   const videoSceneRevision = useRef(0);
-  const appliedReferences = useRef<Partial<Record<'garment' | 'object' | 'appearance', { key: string; description?: string }>>>({});
+  const appliedReferences = useRef<Partial<Record<'garment' | 'object' | 'appearance', { key: string; description?: string; assetId?: string }>>>({});
   const readAppliedReferences = useCallback(() => {
     const references = { ...appliedReferences.current };
     const revision = videoSceneRevision.current;
@@ -652,7 +717,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
           const accepted = stillRelevant();
           transitionCompleted.current = accepted && result.playedTransition;
           appliedReferences.current = accepted
-            ? { appearance: { key: background.key, description: background.description } }
+            ? { appearance: { key: background.key, description: background.description, assetId: background.assetId } }
             : {};
           if (accepted) {
             logDeveloperDiagnostic('avatar-call:visual-acknowledged', { kind: 'appearance', playedTransition: result.playedTransition }, 'debug', 'avatar-call');
@@ -1129,7 +1194,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         const { collectAvatarSceneAssets, selectAvatarCallReplyReference } = await import('../../services/avatarCallScene');
         const epoch = interactionEpoch.current;
         const { references: observedReferences, stillCurrent: referencesStillCurrent } = readAppliedReferences();
-        const camera = avatarCallCamera(character, observedReferences.appearance);
+        const camera = avatarCallCamera(reference, observedReferences.appearance);
         const observedBackground = readPresentedBackground();
         replyVisualStillCurrent = () => observedBackground?.key === readPresentedBackground()?.key && referencesStillCurrent();
         const context = [
@@ -1173,16 +1238,17 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
               };
               const situation = readSituation();
               const speaker = situation.generationInputs.speaker;
-              const assets = collectAvatarSceneAssets(situation.sceneMessages, speaker.visualIdentity);
+              const currentAssetId = appliedReferences.current.appearance?.assetId ?? referenceAssetId;
+              const assets = collectAvatarSceneAssets(situation.sceneMessages, speaker.visualIdentity, currentAssetId);
               const assetsKey = JSON.stringify(assets);
               // The draft is only a suggestion. Select using fresh evidence even
               // if committing the reply changed the role's reaction state.
               const isCurrent = () => {
-                if (!canSelect()) return false;
+                if (!canSelect() || (appliedReferences.current.appearance?.assetId ?? referenceAssetId) !== currentAssetId) return false;
                 const current = readSituation();
                 return current.activityKey === situation.activityKey && current.dialogueKey === situation.dialogueKey &&
                   current.callerRelationshipNote === situation.callerRelationshipNote &&
-                  JSON.stringify(collectAvatarSceneAssets(current.sceneMessages, current.generationInputs.speaker.visualIdentity)) === assetsKey;
+                  JSON.stringify(collectAvatarSceneAssets(current.sceneMessages, current.generationInputs.speaker.visualIdentity, currentAssetId)) === assetsKey;
               };
               const canGenerate = allowSceneGeneration && Boolean(avatarCallProfile(speaker, profiles, 'image'));
               const selected = await selectAvatarCallReplyReference({ intent: result, profile: textProfile, assets, situation,
@@ -1764,7 +1830,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         appearance: references.appearance?.description,
         garment: references.garment?.description,
         object: references.object?.description,
-        camera: avatarCallCamera(character, references.appearance),
+        camera: avatarCallCamera(reference, references.appearance),
         transitionCompleted: transitionCompleted.current,
       } : undefined, valid);
       if (!valid()) return;
@@ -1962,7 +2028,8 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
           activityKey.current = key;
           return;
         }
-        const assets = active ? collectAvatarSceneAssets(situation.sceneMessages, situation.generationInputs.speaker.visualIdentity) : [];
+        const assets = active ? collectAvatarSceneAssets(situation.sceneMessages, situation.generationInputs.speaker.visualIdentity,
+          appliedReferences.current.appearance?.assetId ?? referenceAssetId) : [];
         const stillRelevant: ReactionValidity = (ownSpeechClientKey) => {
           if (interactionEpoch.current !== epoch || readBranchName() !== branch ||
             (opening && Date.now() - record.startedAt > 15_000) ||
@@ -1980,7 +2047,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
           signal: reactionController ? AbortSignal.any([signal, reactionController.signal]) : signal,
           previousAction: recentAction.current?.branchName === branch ? recentAction.current.text : undefined,
           previousScene: readPresentedBackground()?.description,
-          camera: active ? avatarCallCamera(character, appliedReferences.current.appearance) : undefined,
+          camera: active ? avatarCallCamera(reference, appliedReferences.current.appearance) : undefined,
         }).finally(() => {
           if (pendingReaction.current === reactionController) pendingReaction.current = null;
         });
@@ -2058,7 +2125,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     void reconsider();
     const timer = window.setInterval(() => { void reconsider(); }, 5_000);
     return () => window.clearInterval(timer);
-  }, [callVideoAvailable, cancelCurrentAction, character, chat, chatId, isStarting, phase, prepareBackground, profiles, readBranchName, readPresentedBackground, readyForInput, sendQuietAction, transportPaused, tts, videoMode]);
+  }, [callVideoAvailable, cancelCurrentAction, character, chat, chatId, isStarting, phase, prepareBackground, profiles, reference, referenceAssetId, readBranchName, readPresentedBackground, readyForInput, sendQuietAction, transportPaused, tts, videoMode]);
 
   useEffect(() => {
     if (phase !== 'connected') return undefined;
@@ -2118,6 +2185,11 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     if (!provider || !model) { setError('请先设置视频通话模型'); return; }
     if (browserIssue) { setError(browserIssue); return; }
     if (!callRecord.current || phaseRef.current !== 'connected' || videoStarting || closingVideo.current || controller.current || !navigator.onLine) return;
+    const issue = avatarCallImageIssue(reference);
+    if (issue) { setError(issue); return; }
+    // Keep the framing and the asset sent to the server together for this call.
+    setChosenImage(reference);
+    setVideoProgress('正在开启视频');
     const startedAt = performance.now();
     setError('');
     setSceneNotice('');
@@ -2154,14 +2226,19 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     activityKey.current = null;
     lastVoiceSignal.current = 0;
     const openingEpoch = interactionEpoch.current;
-    const prepareOpening = () => Promise.all([
+    const reportOpeningError = (failure: unknown) => {
+      if (!backgroundController.signal.aborted) logDeveloperDiagnostic('avatar-call:opening-scene-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
+    };
+    // Fetch the modules and world state during connection. Only plan a greeting once a room exists.
+    const openingResources = Promise.all([
       import('../../services/avatarCallScene'),
       import('../../services/avatarCallSituation'),
       useChatStore.getState().loadWorldRuntime(),
-    ]).then(async ([
-      { collectAvatarSceneAssets, planAvatarScene }, { buildAvatarCallSituation },
-    ]) => {
-      if (backgroundController.signal.aborted) return;
+    ]).catch(reportOpeningError);
+    const prepareOpening = async () => {
+      const resources = await openingResources;
+      if (!resources || backgroundController.signal.aborted) return;
+      const [{ collectAvatarSceneAssets, planAvatarScene }, { buildAvatarCallSituation }] = resources;
       const textProfile = avatarCallProfile(character, profiles, 'text');
       if (!textProfile) return;
       const readSituation = (ownSpeechClientKey?: string) => {
@@ -2181,7 +2258,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       if (!stillOpening()) return;
       let situation = readSituation();
       const collectOpeningAssets = (current: typeof situation) =>
-        collectAvatarSceneAssets(current.sceneMessages, current.generationInputs.speaker.visualIdentity);
+        collectAvatarSceneAssets(current.sceneMessages, current.generationInputs.speaker.visualIdentity, referenceAssetId);
       let assets = collectOpeningAssets(situation);
       let assetsKey = JSON.stringify(assets);
       const matchesOpening = (current: typeof situation) =>
@@ -2189,7 +2266,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         current.dialogueKey === situation.dialogueKey && JSON.stringify(collectOpeningAssets(current)) === assetsKey;
       activityKey.current = situation.activityKey;
       const planOpening = () => planAvatarScene({ profile: textProfile, situation, assets,
-        signal: backgroundController.signal, trigger: 'opening', camera: avatarCallCamera(situation.generationInputs.speaker) });
+        signal: backgroundController.signal, trigger: 'opening', camera: avatarCallCamera(reference) });
       let plan: Awaited<ReturnType<typeof planAvatarScene>>;
       openingPlanning.current = backgroundController;
       try {
@@ -2245,26 +2322,28 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
           }
         }
       }
-    }).catch((failure: unknown) => {
-      if (!backgroundController.signal.aborted) logDeveloperDiagnostic('avatar-call:opening-scene-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
-    });
+    };
     try {
-      const { default: AgoraRTC } = await import('agora-rtc-sdk-ng').catch(() => {
-        throw new Error('Agora 音视频组件加载失败。请刷新生息后重试。');
-      });
-      if (!AgoraRTC.checkSystemRequirements()) throw new Error('当前浏览器未通过音视频兼容性检查');
-      await Promise.all([
-        useCharacterStore.getState().flushPendingOperations(),
-        useChatStore.getState().flushPendingOperations(),
+      const characters = useCharacterStore.getState();
+      const chats = useChatStore.getState();
+      const [{ default: AgoraRTC }] = await Promise.all([
+        import('agora-rtc-sdk-ng').catch(() => {
+          throw new Error('Agora 音视频组件加载失败。请刷新生息后重试。');
+        }),
+        characters.pendingOperations.length ? characters.flushPendingOperations() : undefined,
+        chats.pendingOperations.length ? chats.flushPendingOperations() : undefined,
       ]);
+      if (!AgoraRTC.checkSystemRequirements()) throw new Error('当前浏览器未通过音视频兼容性检查');
       const signal = backgroundController.signal;
       signal.throwIfAborted();
       // Retrieve the room ID even if the user turns the camera off during creation.
-      const active = await api.startAvatarCall(chatId, provider, model);
+      setVideoProgress('正在连接数字人');
+      const active = await api.startAvatarCall(chatId, provider, model, { referenceAssetId });
       if (!mounted.current || signal.aborted) {
         await api.endAvatarCall(active.id);
         return;
       }
+      setVideoProgress('正在载入画面');
       session.current = active;
       if (active.rtc.provider !== 'agora') throw new Error('当前通话返回了不受支持的音视频通道');
       const client = AgoraRTC.createClient({ mode: 'rtc', codec: 'vp8' });
@@ -2517,7 +2596,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
           void stopVideo('数字人音视频已断开，已切回语音通话。');
         }
       });
-      void prepareOpening();
+      void prepareOpening().catch(reportOpeningError);
       await client.join(active.rtc.appId, active.rtc.channelId, active.rtc.token, active.rtc.userId).catch((failure: unknown) => {
         throw new Error(agoraJoinMessage(failure));
       });
@@ -2557,9 +2636,31 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
   };
   const connected = phase === 'connected';
   const inCall = connected || phase === 'connecting';
+  useEffect(() => {
+    if (!inCall || !videoMode || !navigator.wakeLock) return;
+    let lock: Promise<WakeLockSentinel | undefined> | undefined;
+    const report = (error: unknown) => {
+      logDeveloperDiagnostic('avatar-call:screen-wake-failed', { errorType: error instanceof Error ? error.name : 'unknown' });
+    };
+    const release = () => {
+      // A request may resolve after the user has switched back to voice.
+      void lock?.then(held => held?.release()).catch(report);
+      lock = undefined;
+    };
+    const sync = () => {
+      if (document.visibilityState !== 'visible') return release();
+      lock ??= navigator.wakeLock.request('screen').catch((error: unknown) => { report(error); return undefined; });
+    };
+    sync();
+    document.addEventListener('visibilitychange', sync);
+    return () => {
+      document.removeEventListener('visibilitychange', sync);
+      release();
+    };
+  }, [inCall, videoMode]);
   const cameraPending = phase === 'connecting' || (videoMode && !videoReady && connectedAt.current == null);
-  const preview = avatarCallPreview(character);
-  const phaseLabel = !online ? '网络已断开' : cameraPending ? '正在开启视频' : reconnecting ? '视频正在重连'
+  const preview = avatarCallPreview(character, reference);
+  const phaseLabel = !online ? '网络已断开' : cameraPending ? videoProgress : reconnecting ? '视频正在重连'
     : videoStalled ? '角色画面暂停' : !readyForInput ? '等待角色画面'
       : videoMode ? videoEndingSoon ? '视频即将结束' : '视频通话中' : '语音通话中';
   const replyStatus = interrupting ? '正在停止回复' : sendingText && !replyStage ? '正在提交文字'
@@ -2610,12 +2711,12 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
   return (
     <Dialog open fullScreen onClose={inCall ? undefined : close} aria-labelledby="avatar-call-name"
       slotProps={{ paper: { sx: { bgcolor: callColors.background, color: callColors.text, backgroundImage: 'none',
-        colorScheme: 'dark', borderRadius: 0, '& ::selection': { bgcolor: callColors.accent, color: callColors.accentInk } } } }}>
+        colorScheme: 'dark', border: 0, borderRadius: 0, '& ::selection': { bgcolor: callColors.accent, color: callColors.accentInk } } } }}>
       <Stack sx={{ position: 'relative', flex: '1 0 auto', minHeight: '100dvh', isolation: 'isolate' }}>
         <Box aria-hidden sx={{ position: 'absolute', inset: 0, overflow: 'hidden', zIndex: -1, pointerEvents: 'none',
           bgcolor: '#211826' }}>
-          {preview ? <Box component="img" src={preview} alt="" sx={{ width: '100%', height: '100%', objectFit: 'cover',
-            objectPosition: 'center 35%', filter: 'blur(64px)', opacity: 0.36, transform: 'scale(1.16)' }} /> : null}
+          {preview ? <Box component="img" src={preview} alt="" sx={{ width: '12.5%', height: '12.5%', objectFit: 'cover',
+            objectPosition: 'center 35%', filter: 'blur(8px)', opacity: 0.36, transform: 'scale(8.5)', transformOrigin: 'top left' }} /> : null}
           <Box sx={{ position: 'absolute', inset: 0, background: 'linear-gradient(110deg, rgba(23,18,29,.66), rgba(23,18,29,.9) 85%)' }} />
         </Box>
 
@@ -2658,21 +2759,17 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
             alignSelf: inCall ? 'stretch' : 'center',
             maxWidth: 1260,
           }}>
-            {!videoReady ? <Box sx={{ position: 'relative', display: 'grid', placeItems: 'center', overflow: 'hidden',
-              width: { xs: 104, sm: 132 }, aspectRatio: '1', borderRadius: '50%', bgcolor: callColors.control }}>
-              {loadedPreview !== preview || !preview ? <CallRounded aria-hidden sx={{ fontSize: 36, color: callColors.muted }} /> : null}
-              {preview ? <Box component="img" src={preview} alt="" onLoad={() => setLoadedPreview(preview)}
-                sx={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', opacity: loadedPreview === preview ? 1 : 0 }} /> : null}
-            </Box> : null}
-            <Box ref={videoHost} sx={{ position: 'absolute', inset: 0, opacity: videoReady ? 1 : 0,
+            {!videoReady ? <CallPortrait images={images} reference={reference} preview={preview} connecting={videoMode}
+              onChoose={callProfile && !videoMode && (phase === 'preview' || connected) ? chooseImage : undefined} /> : null}
+            <Box ref={videoHost} sx={{ position: 'absolute', inset: 0, opacity: videoReady ? 1 : 0, pointerEvents: videoReady ? 'auto' : 'none',
               '& > div': { backgroundColor: 'transparent !important' },
               '& > video': { width: '100%', height: '100%', objectFit: 'contain' } }} />
             <Box component="canvas" ref={heldVideoFrame} aria-hidden hidden sx={{ position: 'absolute', inset: 0,
               width: '100%', height: '100%', objectFit: 'contain', pointerEvents: 'none' }} />
             {videoReady && visualEffect ? <CallVisualEffect effect={visualEffect} hostRef={videoHost} /> : null}
             {inCall && (subtitle || liveTranscript || userSubtitle) ? (
-              <Stack sx={{ position: videoReady ? 'absolute' : 'relative', bottom: videoReady ? 8 : undefined,
-                insetInline: videoReady ? 8 : undefined, mx: 'auto', width: videoReady ? undefined : '100%',
+              <Stack sx={{ position: videoMode ? 'absolute' : 'relative', bottom: videoMode ? 8 : undefined,
+                insetInline: videoMode ? 8 : undefined, mx: 'auto', width: videoMode ? undefined : '100%',
                 alignSelf: 'end', maxWidth: 600, maxHeight: videoReady ? '48%' : { xs: 82, sm: 104 }, gap: .75, overflowY: 'auto' }}>
                 {[{ text: liveTranscript || userSubtitle, own: true }, { text: liveTranscript ? '' : subtitle, own: false }].filter(({ text }) => text).map(({ text, own }) => (
                   <Typography key={String(own)} aria-live="polite" aria-label={own ? '我的字幕' : '角色字幕'} variant="body2"
@@ -2697,7 +2794,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
                 <>
                   {!tts ? <Typography variant="body2" sx={{ color: callColors.muted }}>请先配置语音合成模型</Typography> : null}
                   <Stack sx={{ width: { xs: '100%', sm: 'auto' }, gap: 1, mt: { xs: 2, md: 2.5 } }}>
-                    <Button autoFocus variant="contained" startIcon={<CallRounded />} onClick={startVoice} sx={primaryButtonSx}
+                    <Button autoFocus disableFocusRipple variant="contained" startIcon={<CallRounded />} onClick={startVoice} sx={primaryButtonSx}
                       disabled={!online || !tts}>打电话</Button>
                   </Stack>
                 </>
@@ -2705,7 +2802,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
                 <Stack sx={{ gap: 2, alignItems: 'center' }}>
                   <Typography sx={{ color: callColors.muted }}>{settlement} · {formatCallTime(voiceSeconds)}</Typography>
                   <Stack direction="row" spacing={1}>
-                    <Button autoFocus variant="contained" sx={primaryButtonSx} onClick={onContinueChat}>继续聊天</Button>
+                    <Button autoFocus disableFocusRipple variant="contained" sx={primaryButtonSx} onClick={onContinueChat}>继续聊天</Button>
                     <Button onClick={onClose} sx={{ color: callColors.muted }}>返回单聊</Button>
                   </Stack>
                 </Stack>

@@ -122,6 +122,13 @@ export interface CharacterVisualReferenceImage {
   createdAt: number;
 }
 
+export function visualImageDescription(image?: CharacterVisualReferenceImage) {
+  const label = image?.label?.trim();
+  // Older uploads stored the device filename in the description field.
+  if (!label || /\.(?:png|jpe?g|webp|avif|heic|heif|gif|bmp|svg|tiff?)(?:$|[?#])/i.test(label)) return;
+  return label;
+}
+
 export interface CharacterVisualIdentityDefaults {
   useReferenceImages?: boolean;
 }

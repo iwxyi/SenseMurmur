@@ -63,11 +63,20 @@ describe('avatar call reply interruption', () => {
     }));
     vi.stubGlobal('fetch', fetchMock);
     const controller = new AbortController();
-    const setup = api.startAvatarCall('chat-id', 'official-vidu', 'vidu-s3', controller.signal);
+    const setup = api.startAvatarCall('chat-id', 'official-vidu', 'vidu-s3', { signal: controller.signal });
     const failure = expect(setup).rejects.toMatchObject({ name: 'AbortError' });
     controller.abort();
     await failure;
     expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('only sends the selected character asset identifier to start a video session', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ id: 'room' }));
+    vi.stubGlobal('fetch', fetchMock);
+    await api.startAvatarCall('chat-id', 'official-vidu', 'vidu-s3', { referenceAssetId: 'second' });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      chatId: 'chat-id', provider: 'official-vidu', model: 'vidu-s3', referenceAssetId: 'second',
+    });
   });
 
   it('posts an interrupt to the existing session without sending audio', async () => {

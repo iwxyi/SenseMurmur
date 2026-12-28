@@ -1,10 +1,10 @@
 import { imageBlob, downloadImage } from '../../utils/downloadImage';
 import { useState, type MouseEvent } from 'react';
-import { Alert, Box, Button, Card, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Menu, MenuItem, Snackbar, Typography } from '@mui/material';
+import { Alert, Box, Button, Card, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Menu, MenuItem, Snackbar, TextField, Typography } from '@mui/material';
 import StarIcon from '@mui/icons-material/Star';
 import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
 import { useTranslation } from 'react-i18next';
-import type { CharacterVisualReferenceImage } from '../../types/character';
+import { visualImageDescription, type CharacterVisualReferenceImage } from '../../types/character';
 import { copyTextToClipboard } from '../../utils/clipboard';
 import ConfirmDialog from '../common/ConfirmDialog';
 
@@ -29,15 +29,17 @@ async function pngBlob(url: string) {
   });
 }
 
-export default function VisualAssetGallery({ assets, busy, onPrimary, onDelete }: {
+export default function VisualAssetGallery({ assets, busy, onPrimary, onDescribe, onDelete }: {
   assets: Asset[];
   busy: boolean;
   onPrimary: (id: string) => Promise<void>;
+  onDescribe: (id: string, label: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
 }) {
   const zh = useTranslation().i18n.language.startsWith('zh');
   const [menu, setMenu] = useState<{ asset: Asset; top: number; left: number } | null>(null);
   const [promptAsset, setPromptAsset] = useState<Asset | null>(null);
+  const [editing, setEditing] = useState<{ asset: Asset; text: string } | null>(null);
   const [deleting, setDeleting] = useState<Asset | null>(null);
   const [working, setWorking] = useState(false);
   const [notice, setNotice] = useState<{ text: string; severity: 'error' | 'success' } | null>(null);
@@ -64,7 +66,7 @@ export default function VisualAssetGallery({ assets, busy, onPrimary, onDelete }
   return (
     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', sm: 'repeat(3, minmax(0, 1fr))' }, gap: 1 }}>
       {assets.map((asset) => {
-        const label = asset.label || (asset.source === 'generated' ? (zh ? '生成图' : 'Generated') : (zh ? '参考图' : 'Reference'));
+        const label = visualImageDescription(asset) || (asset.source === 'generated' ? (zh ? '生成图' : 'Generated') : (zh ? '参考图' : 'Reference'));
         return (
           <Card key={asset.id} variant="outlined" onContextMenu={(event) => showMenu(event, asset)}
             sx={{ overflow: 'hidden', borderColor: asset.isPrimary ? 'primary.main' : 'divider' }}>
@@ -83,6 +85,10 @@ export default function VisualAssetGallery({ assets, busy, onPrimary, onDelete }
         <MenuItem disabled={busy || working || selected?.isPrimary} onClick={() => selected && void run(() => onPrimary(selected.id), zh ? '设置主图失败' : 'Could not set the primary image')}>
           {zh ? '设为主形象图' : 'Set as primary image'}
         </MenuItem>
+        <MenuItem disabled={busy || working} onClick={() => {
+          if (selected) setEditing({ asset: selected, text: visualImageDescription(selected) || '' });
+          setMenu(null);
+        }}>{zh ? '编辑画面描述' : 'Edit image description'}</MenuItem>
         <MenuItem onClick={() => { setPromptAsset(selected || null); setMenu(null); }}>{zh ? '查看提示词' : 'View prompt'}</MenuItem>
         <MenuItem disabled={working} onClick={() => selected && void run(async () => {
           if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') throw new Error('Clipboard unavailable');
@@ -97,6 +103,24 @@ export default function VisualAssetGallery({ assets, busy, onPrimary, onDelete }
           {zh ? '删除' : 'Delete'}
         </MenuItem>
       </Menu>
+      <Dialog open={Boolean(editing)} onClose={() => !working && setEditing(null)} fullWidth maxWidth="xs">
+        <DialogTitle>{zh ? '画面描述' : 'Image description'}</DialogTitle>
+        {editing && <DialogContent>
+          <Box component="img" src={editing.asset.url} alt="" sx={{ width: '100%', height: 'min(24dvh, 180px)', objectFit: 'contain', mb: 2 }} />
+          <TextField autoFocus fullWidth multiline minRows={2} disabled={working} value={editing.text}
+            placeholder={zh ? '例如，半身近景，双手放在桌上' : 'For example, waist up with hands on the table'}
+            helperText={zh ? '通话时，角色会参考画面描述来选择动作。' : 'Helps the character choose gestures during video calls.'}
+            slotProps={{ htmlInput: { maxLength: 200, 'aria-label': zh ? '画面描述' : 'Image description' } }}
+            onChange={event => setEditing({ ...editing, text: event.target.value })} />
+        </DialogContent>}
+        <DialogActions>
+          <Button disabled={working} onClick={() => setEditing(null)}>{zh ? '取消' : 'Cancel'}</Button>
+          <Button disabled={working || busy} onClick={() => editing && void run(async () => {
+            await onDescribe(editing.asset.id, editing.text.trim());
+            setEditing(null);
+          }, zh ? '保存画面描述失败' : 'Could not save the description')}>{zh ? '保存' : 'Save'}</Button>
+        </DialogActions>
+      </Dialog>
       <Dialog open={Boolean(promptAsset)} onClose={() => setPromptAsset(null)} fullWidth maxWidth="sm">
         <DialogTitle>{zh ? '形象图提示词' : 'Image prompt'}</DialogTitle>
         <DialogContent>
