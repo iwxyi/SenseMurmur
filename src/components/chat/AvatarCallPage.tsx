@@ -404,6 +404,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
   const openingPlanning = useRef<AbortController | null>(null);
   const hasSpoken = useRef(false);
   const openingGreetingAvailable = useRef(true);
+  const voiceOpeningBranch = useRef<string | null>(null);
   const activityKey = useRef<string | null>(null);
   const ambientPlanning = useRef<symbol | null>(null);
   const lastUserReply = useRef<{ at: number; branch: string; checked?: boolean; retried?: boolean }>(undefined);
@@ -1788,6 +1789,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         }
         cancelRecording();
         setLiveTranscript('');
+        if (opening) openingGreetingAvailable.current = false;
         await speakVoice(response, {
           sessionId: record.id, branchName, text: response, pcm,
           voiceStyle: reaction.voiceStyle, voiceDelivery: reaction.voiceDelivery,
@@ -1847,6 +1849,11 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     }
   };
 
+  const takeUserTurn = () => {
+    voiceOpeningBranch.current = null;
+    lastUserReply.current = undefined;
+    pendingReaction.current?.abort();
+  };
   const readyForInput = !videoMode || videoReady;
   const speech = useSpeechInput({
     profile: stt ?? undefined, disabled: phase !== 'connected' || !readyForInput || transportPaused || busy || stopNeedsRetry || !micEnabled || textInputOpen, autoStop: true, language,
@@ -1854,8 +1861,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     getBaseText: () => '',
     onTranscript: setLiveTranscript,
     onUtteranceStart: () => {
-      lastUserReply.current = undefined;
-      pendingReaction.current?.abort();
+      takeUserTurn();
       if (session.current) cancelCurrentAction(session.current);
     },
     onLevel: (level) => {
@@ -1901,9 +1907,13 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     const reconsider = async () => {
       const active = session.current;
       const reply = lastUserReply.current;
+      // Give the caller the first turn. Never greet again on a return from video.
+      const elapsed = Date.now() - record.startedAt;
+      const opening = !active && !videoMode && openingGreetingAvailable.current && voiceOpeningBranch.current === readBranchName() &&
+        !isStarting && !userInputPending.current && elapsed >= 3_000 && elapsed < 15_000;
       const canPause = () => reply && lastUserReply.current === reply && reply.branch === readBranchName() &&
         !reply.checked && !userInputPending.current && !pendingReaction.current && !replayAudio.current;
-      if (!active && (videoMode || !canPause() || !audioEnabled.current || voiceOutput.current?.context.state !== 'running')) return;
+      if (!active && (videoMode || (!opening && !canPause()) || !audioEnabled.current || voiceOutput.current?.context.state !== 'running')) return;
       const quiet = () => callRecord.current === record && active === session.current && !signal.aborted &&
         !openingPlanning.current && !controller.current && !pendingInterrupt.current && !unconfirmedStop.current &&
         (active ? callVideoAvailable() : navigator.onLine) && Date.now() - lastVoiceSignal.current > 1_200;
@@ -1914,8 +1924,10 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       try {
         const [{ buildAvatarCallSituation }, { collectAvatarSceneAssets, planAvatarScene }] = await Promise.all([
           import('../../services/avatarCallSituation'), import('../../services/avatarCallScene'),
+          opening && useChatStore.getState().loadWorldRuntime(),
         ]);
-        if (!quiet()) return;
+        if (!quiet() || (opening && voiceOpeningBranch.current !== readBranchName())) return;
+        if (opening) voiceOpeningBranch.current = null;
         const readSituation = (ownSpeechClientKey?: string) => {
           const knownConversations = useChatStore.getState().chats;
           const currentChat = knownConversations.find(({ id }) => id === chatId) || chat;
@@ -1942,7 +1954,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         const pauseDue = !worldChanged && reply && canPause() && last?.type === 'ai' &&
           last.metadata?.avatarCall?.id === record.id &&
           Date.now() - Math.max(reply.at, lastVoiceSignal.current) >= pauseMs;
-        if (!worldChanged && !pauseDue) return;
+        if (!opening && !worldChanged && !pauseDue) return;
         const profile = avatarCallProfile(situation.generationInputs.speaker, profiles, 'text');
         if ((active && previous === null) || !profile) {
           activityKey.current = key;
@@ -1951,25 +1963,26 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         const assets = active ? collectAvatarSceneAssets(situation.sceneMessages, situation.generationInputs.speaker.visualIdentity) : [];
         const stillRelevant: ReactionValidity = (ownSpeechClientKey) => {
           if (interactionEpoch.current !== epoch || readBranchName() !== branch ||
+            (opening && Date.now() - record.startedAt > 15_000) ||
             (pauseDue && lastUserReply.current !== reply)) return false;
           const current = readSituation(ownSpeechClientKey);
           return current.activityKey === key && current.reactionKey === situation.reactionKey &&
             current.dialogueKey === situation.dialogueKey;
         };
         if (pauseDue) reply.checked = true;
-        else attemptedKey = key;
-        const trigger = pauseDue ? 'pause' : 'world-change';
-        const pauseController = pauseDue ? new AbortController() : undefined;
-        if (pauseController) pendingReaction.current = pauseController;
+        else if (worldChanged) attemptedKey = key;
+        const trigger = opening ? 'opening' : pauseDue ? 'pause' : 'world-change';
+        const reactionController = opening || pauseDue ? new AbortController() : undefined;
+        if (reactionController) pendingReaction.current = reactionController;
         const plan = await planAvatarScene({ situation, profile, assets, trigger, audioOnly: !active,
-          signal: pauseController ? AbortSignal.any([signal, pauseController.signal]) : signal,
+          signal: reactionController ? AbortSignal.any([signal, reactionController.signal]) : signal,
           previousAction: recentAction.current?.branchName === branch ? recentAction.current.text : undefined,
           previousScene: readPresentedBackground()?.description,
           camera: active ? avatarCallCamera(character, appliedReferences.current.appearance) : undefined,
         }).finally(() => {
-          if (pendingReaction.current === pauseController) pendingReaction.current = null;
+          if (pendingReaction.current === reactionController) pendingReaction.current = null;
         });
-        if (!quiet() || pauseController?.signal.aborted || (pauseDue && userInputPending.current)) return;
+        if (!quiet() || reactionController?.signal.aborted || (reactionController && userInputPending.current)) return;
         if (!stillRelevant()) {
           if (pauseDue && !reply.retried && lastUserReply.current === reply && interactionEpoch.current === epoch &&
             readBranchName() === branch && readSituation().activityKey === key) {
@@ -1980,7 +1993,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
           return;
         }
         if (!active) {
-          if (plan.utterance) await playReaction.current?.(plan, { stillRelevant });
+          if (plan.utterance) await playReaction.current?.(plan, { stillRelevant, opening });
           return;
         }
         activityKey.current = key;
@@ -2043,7 +2056,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     void reconsider();
     const timer = window.setInterval(() => { void reconsider(); }, 5_000);
     return () => window.clearInterval(timer);
-  }, [callVideoAvailable, cancelCurrentAction, character, chat, chatId, phase, prepareBackground, profiles, readBranchName, readPresentedBackground, readyForInput, sendQuietAction, transportPaused, tts, videoMode]);
+  }, [callVideoAvailable, cancelCurrentAction, character, chat, chatId, isStarting, phase, prepareBackground, profiles, readBranchName, readPresentedBackground, readyForInput, sendQuietAction, transportPaused, tts, videoMode]);
 
   useEffect(() => {
     if (phase !== 'connected') return undefined;
@@ -2084,6 +2097,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     const record: CallRecord = { id: `voice-${uuidv4()}`, startedAt: Date.now(), mode: 'voice' };
     priorSpeech.current = null;
     callRecord.current = record;
+    voiceOpeningBranch.current = readBranchName();
     sceneController.current = new AbortController();
     setCallStartedAt(record.startedAt);
     // Load the reply path while the caller is speaking, without loading Agora for voice calls.
@@ -2111,6 +2125,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     setHasAudioTrack(false);
     setReconnecting(false);
     setVideoStarting(true);
+    voiceOpeningBranch.current = null;
     cancelRecording();
     setLiveTranscript('');
     setVideoMode(true);
@@ -2713,7 +2728,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
             </Stack> : null}
             {showTextInput ? (
               <Box component="form" id="avatar-call-composer" sx={{ display: 'flex', width: '100%', maxWidth: 465, gap: 1, alignItems: 'center' }}
-                onCompositionStart={() => { composingText.current = true; }}
+                onCompositionStart={() => { composingText.current = true; takeUserTurn(); }}
                 onCompositionEnd={() => { composingText.current = false; }}
                 onKeyDown={(event) => {
                   if (event.key === 'Escape' && !event.nativeEvent.isComposing && !composingText.current && stt) {
@@ -2727,8 +2742,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
                   if (!composingText.current) void sendText();
                 }}>
                 <TextField size="small" fullWidth autoFocus={textInputOpen} placeholder="输入文字" value={input} onChange={(event) => {
-                  pendingReaction.current?.abort();
-                  lastUserReply.current = undefined;
+                  takeUserTurn();
                   setInput(event.target.value);
                 }}
                   slotProps={{ htmlInput: { 'aria-label': '通话文字输入', enterKeyHint: 'send' } }}

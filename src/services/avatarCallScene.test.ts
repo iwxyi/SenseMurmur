@@ -42,6 +42,31 @@ describe('avatar call reactions', () => {
       trigger: 'pause' as const, assets: [], audioOnly: true };
   }
 
+  it('lets the character open a voice call from the current conversation without inventing a caller turn', async () => {
+    const options = pauseOptions('我去桥边等你，待会儿电话里说。', '好，等你电话。');
+    const model = vi.mocked(generateJsonWithAdapter);
+    model.mockResolvedValueOnce(JSON.stringify({ utterance: '是我。你到桥边了吗？', action: '挥手', asset: 1 }))
+      .mockResolvedValueOnce('{"grounded":true,"timely":true,"activityClaims":[]}');
+    const plan = await planAvatarScene({ ...options, trigger: 'opening' });
+    expect(plan.utterance).toBe('是我。你到桥边了吗？');
+    expect(plan.action || plan.asset || plan.visualEffect).toBeUndefined();
+    const request = model.mock.lastCall![0];
+    expect(request.systemPrompt).toContain('双方都还没开口');
+    expect(request.systemPrompt).not.toContain('你已经回应过');
+    const context = JSON.parse(request.messages[0].content);
+    expect(context.trigger).toBe('opening');
+    expect(context.recentDialogue).toHaveLength(2);
+    expect(context).not.toHaveProperty('camera');
+    await expect(plan.reviewPerformance?.(options.signal)).resolves.toEqual({ speech: true, action: false });
+  });
+
+  it('leaves the first turn to a caller who asked for quiet', async () => {
+    const options = pauseOptions('陪我安静一会儿。', '嗯，我在。');
+    const before = vi.mocked(generateJsonWithAdapter).mock.calls.length;
+    await expect(planAvatarScene({ ...options, trigger: 'opening' })).resolves.toEqual({});
+    expect(vi.mocked(generateJsonWithAdapter).mock.calls).toHaveLength(before);
+  });
+
   it('allows a short follow-up in a voice call without inventing input or asking for visuals', async () => {
     const options = pauseOptions('我在桥头看日落。', '真想和你一起看。');
     const model = vi.mocked(generateJsonWithAdapter);
@@ -63,6 +88,7 @@ describe('avatar call reactions', () => {
 
   it.each([
     ['陪我安静一会儿。', '嗯，我在。'], ['晚安啦。', '晚安。'], ['我刚到桥边。', '想一起走走吗？'],
+    ['我刚到桥边。', '想一起走走吗？ 🌙'],
   ])('does not chase a pause after %s', async (caller, reply) => {
     const options = pauseOptions(caller, reply);
     const model = vi.mocked(generateJsonWithAdapter);
@@ -112,6 +138,7 @@ describe('avatar call reactions', () => {
     try {
       setCompanionshipRuntimeConfig({ enableProactiveCare: false });
       await expect(planAvatarScene(options)).resolves.toEqual({});
+      await expect(planAvatarScene({ ...options, trigger: 'opening' })).resolves.toEqual({});
       setCompanionshipRuntimeConfig({ enableProactiveCare: true });
       character.generationPreferences = { companionship: 'off' };
       await expect(planAvatarScene({ ...options, audioOnly: false })).resolves.toEqual({});

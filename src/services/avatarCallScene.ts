@@ -715,11 +715,12 @@ export async function planAvatarScene(options: {
   const caller = messages.findLast(message => message.type === 'user' && message.senderId === 'user');
   const last = messages.at(-1);
   const pause = options.trigger === 'pause';
-  if (pause && !isCharacterFeatureEnabled(speaker, 'companionship')) return {};
-  const bond = caller && options.trigger !== 'opening'
+  const voiceOpening = audioOnly && options.trigger === 'opening';
+  if ((pause || voiceOpening) && !isCharacterFeatureEnabled(speaker, 'companionship')) return {};
+  const bond = caller && (options.trigger !== 'opening' || voiceOpening)
     ? buildUserCompanionshipProjection({ chat: situation.generationInputs.chat, character: speaker, messages }).userBond : null;
-  const awaitingAnswer = pause && last?.type === 'ai' && /[?？]\s*$/u.test(last.content);
-  const maySpeak = () => options.trigger === 'opening' || (isCharacterFeatureEnabled(speaker, 'companionship') &&
+  const awaitingAnswer = pause && last?.type === 'ai' && /[?？][\p{P}\p{S}\s\uFE0F\u200D]*$/u.test(last.content);
+  const maySpeak = () => (options.trigger === 'opening' && !audioOnly) || (isCharacterFeatureEnabled(speaker, 'companionship') &&
     !awaitingAnswer && !(bond && prefersLowProactiveContact(bond.userProfile)) &&
     (!caller || canContinueDirectExchange(speaker.id, caller, messages, bond)));
   if (audioOnly && !maySpeak()) return {};
@@ -728,8 +729,12 @@ export async function planAvatarScene(options: {
   const request: Parameters<typeof generateJsonWithAdapter>[0] = {
     profile: options.profile,
     systemPrompt: audioOnly ? [
-      '你决定生息角色在语音通话的停顿里是否还想说话。结合性格、情绪、彼此的关系、共同记忆、目前在做的事和最近对话。双方都没有画面。',
-      avatarCallSpeakingBoundaryPrompt, pausePrompt, currentCallActivityPrompt, avatarCallVoiceDeliveryPrompt,
+      '你决定生息角色此刻是否想在语音通话里开口。结合性格、情绪、彼此的关系、共同记忆、目前在做的事和最近对话。双方都没有画面。',
+      avatarCallSpeakingBoundaryPrompt,
+      voiceOpening
+        ? '电话刚接通，双方都还没开口。按角色此刻的处境和彼此的熟悉程度，决定是否先招呼一声或接着刚才的话题说一句。不要把之前的聊天当成对方刚在电话里说的话，不催促对方回应。现场需要安静时保持沉默。'
+        : pausePrompt,
+      currentCallActivityPrompt, avatarCallVoiceDeliveryPrompt,
       '没有自然的发言理由返回 {}。否则仅返回 JSON {"utterance":"一句能直接说出口的话","voiceStyle":null,"voiceDelivery":null}，不写动作、旁白或说话人。',
     ].join('\n') : [
       '你决定生息角色此刻在视频通话里怎么表现。一起考虑角色的性格、当下情绪、彼此的关系、共同记忆、正在做的事和最新对话。',
@@ -764,7 +769,7 @@ export async function planAvatarScene(options: {
       assets: JSON.parse(describeAvatarSceneAssets(options.assets)),
     }) }],
     signal: options.signal,
-    aiUsage: { type: 'direct_chat', label: options.trigger === 'opening' ? '通话开场场景'
+    aiUsage: { type: 'direct_chat', label: voiceOpening ? '语音通话开场' : options.trigger === 'opening' ? '通话开场场景'
       : options.trigger === 'pause' ? '通话中对话停顿' : '通话中场景变化' },
   };
   const parseSceneResponse = (raw: string): Record<string, unknown> => {
@@ -787,7 +792,7 @@ export async function planAvatarScene(options: {
   }
   const candidate = typeof result.utterance === 'string' ? result.utterance.trim() : '';
   const utterance = maySpeak() && candidate && candidate.length <= 120 &&
-    !(pause && (hasMultipleOpeningQuestions(candidate) || candidate === last?.content.trim())) ? candidate : undefined;
+    !((pause || voiceOpening) && (hasMultipleOpeningQuestions(candidate) || candidate === last?.content.trim())) ? candidate : undefined;
   const performance = readAvatarCallPerformance(audioOnly
     ? { voiceStyle: result.voiceStyle, voiceDelivery: result.voiceDelivery } : result);
   logDeveloperDiagnostic('avatar-call:reaction-planned', {
