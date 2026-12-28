@@ -155,6 +155,20 @@ export function storedBranchHead(state: MessageBranchState | null | undefined) {
   return ref ? normalizeId(ref.headNodeId) : normalizeId(state?.activeLeafNodeId);
 }
 
+// The message create transaction advances this exact parent-to-child edge.
+export function willAppendToStoredBranch(
+  state: MessageBranchState | null | undefined,
+  edge: MessageMetadata['branching'],
+) {
+  return Boolean(edge?.appendBranch
+    && edge.appendBranch === (state?.activeBranchName || 'main')
+    && state?.enabled !== false
+    && edge.nodeId
+    && !edge.revisionOfNodeId
+    && !edge.revisionOfMessageId
+    && edge.parentNodeId === storedBranchHead(state));
+}
+
 export function resolveBranchHead(chat: BranchableChat, messages: Message[]) {
   return getActiveHeadNodeId(chat, resolveMessageBranchNodes(messages, { includeDeleted: true }));
 }

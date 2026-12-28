@@ -13,7 +13,7 @@ interface AppSnackbarProps {
   action?: ReactNode;
   autoHideDuration?: number | null;
   onClose: () => void;
-  offset?: SnackbarOffset;
+  offset?: SnackbarOffset | 'call';
   alertVariant?: AlertProps['variant'];
 }
 
@@ -47,12 +47,14 @@ export default function AppSnackbar({
         open={open}
         autoHideDuration={autoHideDuration}
         onClose={handleSnackbarClose}
-        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+        anchorOrigin={{ vertical: offset === 'call' ? 'top' : 'bottom', horizontal: 'center' }}
         sx={{
           zIndex: (theme) => theme.zIndex.snackbar + 1000,
           pointerEvents: 'none',
           '&.MuiSnackbar-root': {
-            bottom: bottomOffsets[offset],
+            ...(offset === 'call'
+              ? { top: 'calc(env(safe-area-inset-top, 0px) + 76px)' }
+              : { bottom: bottomOffsets[offset] }),
             left: { xs: 16, sm: '50%' },
             right: { xs: 16, sm: 'auto' },
             transform: { xs: 'none', sm: 'translateX(-50%)' },

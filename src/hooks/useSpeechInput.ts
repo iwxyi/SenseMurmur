@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { transcribeAudioWithAdapter } from '../services/aiGenerationAdapter';
 import { ApiError, api } from '../services/api';
 import { logDeveloperDiagnostic } from '../services/developerDiagnostics';
-import { describeMicrophoneAccessError, normalizeAudioDataUrl, realtimeSpeechUrl, transcribeSpeech, usesManagedSpeechProfile } from '../services/speech';
+import { describeMicrophoneAccessError, managedSpeechProviderCode, normalizeAudioDataUrl, realtimeSpeechUrl, streamSpeechTranscription, transcribeSpeech, usesManagedSpeechProfile, usesMiniMaxSpeechInput } from '../services/speech';
 import type { AIModelProfile } from '../types/settings';
 
 type SpeechInputOptions = {
@@ -91,6 +91,7 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
   const preparedAudioContext = useRef<AudioContext | null>(null);
   const recorderRef = useRef<SpeechRecorder | null>(null);
   const realtimeRef = useRef<RealtimeSession | null>(null);
+  const transcriptionRef = useRef<AbortController | null>(null);
   const stopRecordingRef = useRef<() => void>(() => undefined);
   const baseTextRef = useRef('');
   const optionsRef = useRef({ getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onUtteranceStart, takePreparedStream });
@@ -141,6 +142,8 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
     window.clearTimeout(realtime?.readyTimer);
     window.clearTimeout(realtime?.finishTimer);
     realtime?.socket.close();
+    transcriptionRef.current?.abort();
+    transcriptionRef.current = null;
   }, [closeAudioContext, releaseRecorder]);
   const startRecording = useCallback(async () => {
     if (isRecording || startingRef.current || disabled || isTranscribing) return;
@@ -192,6 +195,7 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
       const source = context.createMediaStreamSource(stream); const processor = context.createScriptProcessor(4096, 1, 1); const muted = context.createGain(); muted.gain.value = 0;
       const connectRealtime = () => {
         optionsRef.current.onFallbackNotice?.('');
+        if (usesMiniMaxSpeechInput(profile)) return null;
         if (!usesManagedSpeechProfile(profile)) {
           (optionsRef.current.onFallbackNotice ?? optionsRef.current.onError)('当前 STT 配置不支持服务端实时转写，将在录音结束后进行整段转写。');
           return null;
@@ -301,7 +305,7 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
           if (session) for (const buffered of chunks) sendPcm(session, buffered);
         }
         utteranceMs += durationMs;
-        if (silenceMs >= 1_000 || utteranceMs >= 30_000) stopRecordingRef.current();
+        if (silenceMs >= 750 || utteranceMs >= 30_000) stopRecordingRef.current();
       };
       const onTrackEnded = () => {
         if (epoch !== recordingEpoch.current || recorderRef.current?.stream !== stream) return;
@@ -354,28 +358,39 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
       if (epoch !== recordingEpoch.current || !profile) return;
       closeRealtime();
       void (async () => {
+        const miniMax = usesMiniMaxSpeechInput(profile);
+        const controller = miniMax ? new AbortController() : undefined;
+        if (controller) transcriptionRef.current = controller;
         try {
           const wav = encodeWav(recorder.chunks, recorder.context.sampleRate);
-          const result = usesManagedSpeechProfile(profile)
-            ? await transcribeSpeech({
-              providerCode: profile.provider.startsWith('managed:') ? profile.provider.slice('managed:'.length) : undefined,
+          let result: { text: string };
+          if (usesManagedSpeechProfile(profile)) {
+            const request = {
+              providerCode: miniMax ? 'minimax' : profile.provider.startsWith('managed:') ? managedSpeechProviderCode(profile.provider) : undefined,
               modelId: profile.model,
               audioDataUrl: normalizeAudioDataUrl(await dataUrl(wav)),
               fileName: 'voice-input.wav',
               language,
-            })
-            : await transcribeAudioWithAdapter({ profile, file: wav, fileName: 'voice-input.wav', language, intent: 'audio-transcription' });
+            };
+            if (epoch !== recordingEpoch.current) return;
+            result = controller ? await streamSpeechTranscription(request, (text) => {
+              if (epoch === recordingEpoch.current) optionsRef.current.onTranscript(present(text));
+            }, controller.signal) : await transcribeSpeech(request);
+          } else {
+            result = await transcribeAudioWithAdapter({ profile, file: wav, fileName: 'voice-input.wav', language, intent: 'audio-transcription' });
+          }
           if (epoch !== recordingEpoch.current) return;
           const speech = result.text.trim();
           const text = speech ? present(speech) : '';
-          if (speech || realtime?.transcript) optionsRef.current.onTranscript(present(speech));
+          if (speech || miniMax || realtime?.transcript) optionsRef.current.onTranscript(present(speech));
           optionsRef.current.onFinalized?.(text);
         } catch (error) {
           if (epoch === recordingEpoch.current) {
-            if (realtime?.transcript) optionsRef.current.onTranscript(present(''));
-            optionsRef.current.onError(`录音结束后的语音转文字也失败了。原因：${error instanceof Error ? error.message : '未知错误'}`);
+            if (miniMax || realtime?.transcript) optionsRef.current.onTranscript(present(''));
+            optionsRef.current.onError(`${miniMax ? 'MiniMax 转写失败' : '录音结束后的语音转文字失败'}。原因：${error instanceof Error ? error.message : '未知错误'}`);
           }
         } finally {
+          if (transcriptionRef.current === controller) transcriptionRef.current = null;
           if (epoch === recordingEpoch.current) setIsTranscribing(false);
         }
       })();

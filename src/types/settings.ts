@@ -1203,7 +1203,8 @@ export function isAIProfileUsable<T extends Pick<APIConfig, 'apiKey' | 'model'>>
   if (!profile?.model?.trim()) return false;
   const provider = 'provider' in profile ? (profile as T & Pick<APIConfig, 'provider'>).provider : null;
   const baseUrl = 'baseUrl' in profile ? String((profile as T & { baseUrl?: string }).baseUrl || '') : '';
-  return provider === 'official' || String(provider).startsWith('official-') || baseUrl.replace(/\/+$/, '') === '/api/ai' || Boolean(profile.apiKey?.trim());
+  const managedSpeech = 'type' in profile && (profile.type === 'stt' || profile.type === 'tts') && String(provider).startsWith('managed:');
+  return provider === 'official' || String(provider).startsWith('official-') || managedSpeech || baseUrl.replace(/\/+$/, '') === '/api/ai' || Boolean(profile.apiKey?.trim());
 }
 
 export function getUsablePreferredAIProfile(aiProfiles: AIModelProfile[], type: AIModelType) {

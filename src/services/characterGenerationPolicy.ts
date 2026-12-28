@@ -1,7 +1,8 @@
 import type { AICharacter, CharacterGenerationOverride } from '../types/character';
 import { getAIGenerationRuntimeConfig } from './aiGenerationRuntimeConfig';
+import { getCompanionshipRuntimeConfig } from './companionshipRuntimeConfig';
 
-export type CharacterGenerationFeature = 'moments' | 'diaries';
+export type CharacterGenerationFeature = 'moments' | 'diaries' | 'companionship';
 
 function resolveOverrideEnabled(override: CharacterGenerationOverride | undefined, globalEnabled: boolean) {
   if (override === 'on') return true;
@@ -10,9 +11,8 @@ function resolveOverrideEnabled(override: CharacterGenerationOverride | undefine
 }
 
 export function isCharacterFeatureEnabled(character: Pick<AICharacter, 'generationPreferences'> | null | undefined, feature: CharacterGenerationFeature) {
-  const settings = getAIGenerationRuntimeConfig();
-  const globalEnabled = feature === 'moments'
-    ? Boolean(settings.enableMoments)
-    : Boolean(settings.enableDiaries);
+  const globalEnabled = feature === 'companionship'
+    ? getCompanionshipRuntimeConfig().enableProactiveCare
+    : getAIGenerationRuntimeConfig()[feature === 'moments' ? 'enableMoments' : 'enableDiaries'];
   return resolveOverrideEnabled(character?.generationPreferences?.[feature], globalEnabled);
 }

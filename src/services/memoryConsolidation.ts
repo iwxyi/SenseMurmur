@@ -46,6 +46,10 @@ function sharesSourceEvidence(item: MemoryItem, candidate: MemoryCandidate) {
 
 // An unbound update cannot decide which of several impressions to replace.
 function needsExplicitTarget(item: MemoryItem, candidate: MemoryCandidate) {
+  // A correction must not overwrite an unrelated trait (or an opposite vote).
+  if (item.sourceTag === 'expression_feedback' || candidate.sourceTag === 'expression_feedback') {
+    return item.sourceTag !== candidate.sourceTag || item.text !== sanitizeMemoryText(candidate.text);
+  }
   return item.origin === 'distilled' && (item.scope === 'character_self'
     || (item.scope === 'relationship' && !!item.distillationVersion && candidate.origin !== 'distilled'));
 }

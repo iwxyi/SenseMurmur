@@ -569,11 +569,11 @@ interface ChatStore extends PersistedChatState {
   syncPatch: (entityId: string, patch: Record<string, unknown>, kind?: PendingChatOperation['kind']) => Promise<void>;
   loadProjectedVisibleChats: () => Promise<GroupChat[]>;
   addChat: (chat: Omit<GroupChat, 'id' | 'createdAt' | 'updatedAt' | 'lastMessageAt'>) => Promise<GroupChat>;
-  updateChat: (id: string, updates: Partial<GroupChat>) => Promise<void>;
+  updateChat: (id: string, updates: Partial<GroupChat>, options?: { branchAppendFromMessage: true }) => Promise<void>;
   applyChatRuntimePatch: (id: string, buildPatch: (chat: GroupChat) => Partial<GroupChat> | null) => Promise<boolean>;
   applyChatRuntimeDelta: (id: string, delta: NonNullable<import('../types/chat').DriverMessageCommitTransition['chatRuntimeDelta']>, patch?: Partial<GroupChat>) => Promise<void>;
   deleteChat: (id: string) => Promise<void>;
-  restoreChats: (ids: string[]) => Promise<void>;
+  restoreChats: (ids: string[], type?: GroupChat['type']) => Promise<void>;
   purgeChats: (ids: string[]) => Promise<void>;
   emptyDeletedChats: () => Promise<void>;
   loadDeletedChats: () => Promise<GroupChat[]>;
@@ -1095,11 +1095,15 @@ function mergeChatPatchOperations(operations: PendingChatOperation[]) {
 
 async function executeChatOperation(operation: PendingChatOperation) {
   if (operation.kind === 'create') {
-    return createChatRemote({
+    const created = await createChatRemote({
       ...(operation.patch as ChatCreatePayload),
       id: operation.entityId,
       operationId: operation.id,
     });
+    if (created.type === 'direct' && created.id !== operation.entityId) {
+      throw new Error('云端已有另一条单聊，本地记录尚未合并');
+    }
+    return created;
   }
   const request = {
     operationId: operation.id,
@@ -1119,7 +1123,7 @@ async function executeChatOperation(operation: PendingChatOperation) {
       || !canRecreateMissingCloudChat(chat, useCharacterStore.getState().characters)) throw error;
     const restored = await createChatRemote({ ...chat, id: chat.id, operationId: operation.id });
     if (accountId !== getLocalDataUserId()) throw new Error('同步期间账号已切换');
-    if (restored.deletedAt != null) throw error;
+    if (restored.deletedAt != null || restored.id !== chat.id) throw error;
     // The server remembers the original PATCH's 404. A separate key lets the
     // recovered resource accept this edit, including a concurrent create.
     return api.syncChatPatch(chat.id, { ...request, operationId: `${operation.id}:recovered` });
@@ -1969,6 +1973,28 @@ export const useChatStore = create<ChatStore>()(
         loadProjectedVisibleChats: async () => projectVisibleChats(get().chats, get().pendingOperations),
 
         addChat: async (chatData) => {
+          if (chatData.type === 'direct' && chatData.memberIds.length === 1) {
+            const existing = get().chats.find(item => item.type === 'direct' && item.deletedAt == null
+              && item.memberIds.length === 1 && item.memberIds[0] === chatData.memberIds[0]);
+            if (existing) return existing;
+            if (!shouldSkipCloudSync()) {
+              // A second device may already own the conversation. Resolve its ID before routing messages.
+              const scope = getLocalDataUserId();
+              const remote = await createChatRemote(chatData);
+              if (scope !== getLocalDataUserId() || shouldSkipCloudSync()) throw new Error('账号状态已变化，请重新打开单聊');
+              const current = get().chats.find(item => item.id === remote.id);
+              if (current) return current;
+              if (remote.deletedAt != null || get().remoteDeletedChatIds.includes(remote.id)
+                || get().pendingOperations.some(op => op.entityId === remote.id && op.patch.deletedAt != null)) {
+                throw new Error('单聊删除正在同步，请稍后重试');
+              }
+              set(state => ({
+                chats: [remote, ...state.chats].sort((a, b) => b.lastMessageAt - a.lastMessageAt),
+                currentChatId: remote.id,
+              }));
+              return remote;
+            }
+          }
           const chat = applyLocalChatCreate(chatData);
           set((state) => {
             const pendingOperations = shouldSkipCloudSync()
@@ -1996,7 +2022,7 @@ export const useChatStore = create<ChatStore>()(
           return chat;
         },
 
-        updateChat: async (id, updates) => {
+        updateChat: async (id, updates, options) => {
           const currentChat = get().chats.find((chat) => chat.id === id);
           const cleanUpdates = sanitizeChatLatestPatch(currentChat, updates);
           if (currentChat?.type === 'assistant' && typeof cleanUpdates.name === 'string') {
@@ -2005,6 +2031,15 @@ export const useChatStore = create<ChatStore>()(
           if (shouldSkipCloudSync()) {
             set((state) => ({
               chats: state.chats.map((chat) => chat.id === id ? applyLocalChatUpdate(chat, cleanUpdates) : chat),
+            }));
+            return;
+          }
+          if (options?.branchAppendFromMessage && cleanUpdates.messageBranchState && Object.keys(cleanUpdates).length === 1) {
+            // Keep the cloud field version until the message transaction owns the update.
+            set((state) => ({
+              chats: state.chats.map((chat) => chat.id === id
+                ? { ...chat, messageBranchState: cleanUpdates.messageBranchState }
+                : chat),
             }));
             return;
           }
@@ -2073,12 +2108,29 @@ export const useChatStore = create<ChatStore>()(
           set((state) => ({ currentChatId: state.currentChatId === id ? null : state.currentChatId }));
         },
 
-        restoreChats: async (ids) => {
+        restoreChats: async (ids, type) => {
           const normalizedIds = Array.from(new Set(ids.filter(Boolean)));
           if (!normalizedIds.length) return;
           if (shouldSkipCloudSync() && isLocalOnlyMode()) {
             set((state) => ({
               chats: state.chats.map((chat) => normalizedIds.includes(chat.id) ? applyLocalChatRestore(chat) : chat).filter((chat) => chat.deletedAt == null),
+            }));
+            return;
+          }
+          if (type === 'direct' && !shouldSkipCloudSync()) {
+            const scope = getLocalDataUserId();
+            const pendingDelete = () => get().pendingOperations.some(op => normalizedIds.includes(op.entityId) && op.patch.deletedAt != null);
+            if (pendingDelete()) await flushPendingOperations();
+            if (scope !== getLocalDataUserId() || pendingDelete()) throw new Error('删除尚未同步，请稍后重试');
+            const result = await api.bulkRestoreChats(normalizedIds);
+            if (scope !== getLocalDataUserId()) throw new Error('账号已切换，请重新打开回收站');
+            const restored = result.chats.map(row => normalizeConversation(row as unknown as GroupChat));
+            if (restored.length !== normalizedIds.length) throw new Error('部分会话已不存在，请刷新回收站');
+            set(state => ({
+              chats: projectVisibleChats([...restored, ...state.chats.filter(item => !normalizedIds.includes(item.id))], state.pendingOperations)
+                .sort((a, b) => b.lastMessageAt - a.lastMessageAt),
+              remoteDeletedChatIds: state.remoteDeletedChatIds.filter(id => !normalizedIds.includes(id)),
+              remoteDeletedChats: state.remoteDeletedChats.filter(chat => !normalizedIds.includes(chat.id)),
             }));
             return;
           }

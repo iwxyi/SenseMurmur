@@ -12,6 +12,8 @@ import { createStreamingLocalMessage, revealMessageInPlace } from './chatCommitM
 import { attachMessageToActiveBranch } from './messageBranching';
 import { GenerationCancelledError } from './generationCancellation';
 
+import { releaseReplyDraft } from './replyDiagnostics';
+
 export async function commitGeneratedMessageTurn(params: {
   api: APIConfig;
   chatId: string;
@@ -84,6 +86,7 @@ export async function commitGeneratedMessageTurn(params: {
           chat: workingChat,
           characters: workingCharacters,
           message: segmentMessage,
+          originalDraft: params.message,
           streamingMessage,
           // All entry points reveal here; persistence must not start another animation.
           localReveal: false,
@@ -136,6 +139,7 @@ export async function commitGeneratedMessageTurn(params: {
       }
     }
   } finally {
+    releaseReplyDraft(params.message);
     // Even an interrupted reveal can have committed a prefix of the turn.
     if (factTurn?.length && !workspace.aborted) scheduleFactTurn({
       api: params.api, chat: params.getCurrentChat?.(params.chatId) || workingChat,

@@ -3,6 +3,7 @@ import { DEFAULT_CORE_PROFILE } from '../types/character';
 import type { GroupChat } from '../types/chat';
 import type { APIConfig } from '../types/settings';
 import { generateJsonResponse } from './aiClient';
+import { semanticText } from './memoryHistory';
 import type { MemoryCandidate, MemoryItem } from './memoryTypes';
 import {
   buildCharacterMemoryAnalysisPrompt,
@@ -334,24 +335,45 @@ export async function distillCharacterMemoriesWithLlm(api: APIConfig, character:
 type CoreProfilePatch = Partial<CharacterCoreProfile>;
 
 function normalizeString(value: unknown) {
-  return typeof value === 'string' ? value.trim().slice(0, 220) : '';
+  return typeof value === 'string' ? semanticText(value.trim(), 220) : '';
 }
 
 function normalizeStringList(value: unknown) {
   return Array.isArray(value)
-    ? value.filter((item): item is string => typeof item === 'string').map((item) => item.trim()).filter(Boolean).slice(0, 8)
+    ? value.map(normalizeString).filter(Boolean).slice(0, 8)
     : [];
 }
 
-function normalizeCoreProfilePatch(raw: unknown): CoreProfilePatch | null {
+function supportedPriorities(raw: unknown, source: MemoryItem[], actor: string) {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0,8).flatMap((entry: unknown) => {
+    if (!entry || typeof entry !== 'object') return [];
+    const { value, evidenceRefs } = entry as Record<string, unknown>;
+    if (typeof value !== 'string' || !semanticText(value.trim(),32) || !Array.isArray(evidenceRefs)
+      || evidenceRefs.length < 2 || evidenceRefs.length > source.length) return [];
+    const items: MemoryItem[] = [];
+    for (const ref of evidenceRefs) {
+      if (typeof ref !== 'number' || !Number.isInteger(ref)) return [];
+      const item = source[ref-1];
+      if (!item || item.scope !== 'character_self' || item.ownerId !== actor || !item.sourceEventIds.length
+        || !Number.isFinite(item.createdAt) || item.createdAt <= 0) return [];
+      items.push(item);
+    }
+    const distinct = items.some((a,i) => items.slice(i+1).some(b =>
+      new Date(a.createdAt).toDateString() !== new Date(b.createdAt).toDateString()
+      && a.text.trim() !== b.text.trim() && !a.sourceEventIds.some(id => b.sourceEventIds.includes(id))));
+    return distinct ? [semanticText(value.trim(),32)] : [];
+  });
+}
+
+function normalizeCoreProfilePatch(raw: unknown, source: MemoryItem[], actor: string): CoreProfilePatch | null {
   if (!raw || typeof raw !== 'object') return null;
   const record = raw as Record<string, unknown>;
   const patch: CoreProfilePatch = {
     coreDesire: normalizeString(record.coreDesire),
     coreFear: normalizeString(record.coreFear),
     socialMask: normalizeString(record.socialMask),
-    values: normalizeStringList(record.values),
-    valuePriority: normalizeStringList(record.values),
+    values: supportedPriorities(record.values, source, actor),
     sensitivities: normalizeStringList(record.sensitivities),
     perceptionBiases: normalizeStringList(record.perceptionBiases),
     biases: normalizeStringList(record.perceptionBiases),
@@ -373,6 +395,7 @@ function buildCoreProfileDistillationPrompt() {
 - 支持任意语言输入，输出中文。
 - 不要因为单句玩笑就过度改写长期人格。
 - 如果已有字段合理，可以保留；只有证据足够时才修正。
+- values 按重要性排序，只从本人跨日反复做出的取舍概括。保留原有优先项，只有反复出现的新选择才调整顺序。群友的理由、用户的偏好、假设和事后猜想都不算本人的选择。每项附至少两条不同记录日的 character_self 证据序号，证据不足时省略。
 - expressionHabits 只记录多次可见发言共同呈现、且会随关系或处境变化的聊天习惯。用自然语言描述观察，不要输出句号率、语气词频率、固定概率、字数阈值或强制格式；证据不足时省略该字段。
 - expressionHabits 会替换过时观察，不得把一次性的口头禅、某个标点或某次情绪反应固化成永久人设。
 - 不要输出解释、markdown 或多余字段。
@@ -383,7 +406,7 @@ JSON 结构：
     "coreDesire": "长期想得到什么",
     "coreFear": "长期回避或害怕什么",
     "socialMask": "在人前如何保护自己",
-    "values": ["价值优先级"],
+    "values": [{"value":"简短的价值取向","evidenceRefs":[1,2]}],
     "sensitivities": ["敏感点/痛点"],
     "perceptionBiases": ["容易如何误读他人或局面"],
     "interactionHabits": ["互动习惯"],
@@ -412,7 +435,7 @@ export function mergeCoreProfilePatch(current: CharacterCoreProfile | undefined,
     hiddenSoftSpots: current?.hiddenSoftSpots || [],
   };
   if (!patch) return base;
-  const pickText = (key: keyof CharacterCoreProfile) => normalizeString(patch[key]) || normalizeString(base[key]) || '';
+  const pickText = (key: keyof CharacterCoreProfile) => normalizeString(patch[key]) || (typeof base[key] === 'string' ? base[key] : '');
   const mergeList = (currentList: string[] | undefined, patchList: string[] | undefined) => {
     const seen = new Set<string>();
     return [...(currentList || []), ...(patchList || [])]
@@ -425,7 +448,10 @@ export function mergeCoreProfilePatch(current: CharacterCoreProfile | undefined,
       })
       .slice(-8);
   };
-  const values = mergeList(base.values || base.valuePriority, patch.values || patch.valuePriority);
+  // The first two priorities guide ordinary replies. Retain legacy priorities
+  // even when the newer values array exists but is empty.
+  const values = [...new Set([...(patch.values?.length ? patch.values : patch.valuePriority || []),
+    ...base.valuePriority, ...base.values].map(v => v.trim()).filter(Boolean))].slice(0,8);
   const perceptionBiases = mergeList(base.perceptionBiases || base.biases, patch.perceptionBiases || patch.biases);
   return {
     ...base,
@@ -452,10 +478,12 @@ export function mergeCoreProfilePatch(current: CharacterCoreProfile | undefined,
 export async function distillCharacterCoreProfileWithLlm(api: APIConfig, character: AICharacter): Promise<CharacterCoreProfile | null> {
   const source = buildDistillationSource(character, 'character');
   if (!source.length) return null;
+  const dated = source.map(item => ({...item, text: '记录日' + new Date(item.createdAt).toLocaleDateString('zh-CN') + ' ' + item.text}));
   const raw = await generateJsonResponse(api, buildCoreProfileDistillationPrompt(), [
-    { role: 'user', content: `${buildCharacterAnalysisContext(character)}\n\n最近高门槛证据：\n${buildMemoryAnalysisEvidenceBlock(source)}` },
+    { role: 'user', content: `${buildCharacterAnalysisContext(character)}\n\n最近高门槛证据：\n${buildMemoryAnalysisEvidenceBlock(dated)}` },
   ], { aiUsage: { type: 'character_core_profile', label: '蒸馏角色核心画像', scope: 'character', resourceId: character.id } });
-  const record = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
-  const patch = normalizeCoreProfilePatch(record.coreProfile || raw);
-  return patch ? mergeCoreProfilePatch(character.coreProfile, patch) : null;
+  const parsed: unknown = JSON.parse(raw);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const patch = normalizeCoreProfilePatch('coreProfile' in parsed ? parsed.coreProfile : parsed, source, character.id);
+  return patch && Object.keys(patch).length ? mergeCoreProfilePatch(character.coreProfile, patch) : null;
 }

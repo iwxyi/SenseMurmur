@@ -1435,6 +1435,7 @@ describe('useMessageStore', () => {
     });
 
     await useMessageStore.getState().openChatWindow('local-chat-12345678', { limit: 40, revalidate: true });
+    expect(getChatMock).not.toHaveBeenCalled();
     expect(getMessagesMock).not.toHaveBeenCalled();
 
     await useMessageStore.getState().addMessage({
@@ -1460,7 +1461,7 @@ describe('useMessageStore', () => {
     const chatId = 'local-chat-already-remote';
     useChatStore.setState({
       chats: [{ id: chatId, type: 'group', name: '学习房', topic: '', memberIds: ['char-1'] } as never],
-      pendingOperations: [{ id: 'stale-create', kind: 'create', entityId: chatId, patch: { id: chatId }, targetIds: [chatId], clientTimestamp: Date.now(), attemptCount: 0, status: 'pending' } as never],
+      pendingOperations: [{ id: 'stale-create', kind: 'create', entityId: chatId, patch: { id: chatId }, targetIds: [chatId], clientTimestamp: Math.floor(performance.timeOrigin) - 1000, attemptCount: 0, status: 'pending' } as never],
     } as never);
     getChatMock.mockResolvedValueOnce({ id: chatId });
     getMessagesMock.mockResolvedValueOnce([buildMessage(1, chatId)]);

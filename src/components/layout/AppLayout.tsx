@@ -115,6 +115,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   const isIntroRoute = location.pathname.startsWith('/intro');
   const supportsMasterDetail = getMasterDetailSection(location.pathname) !== null;
   const isMasterDetailRoute = supportsMasterDetail && isThreeColumn && !detailCollapsed;
+  const isCall = isChatDetailRoute && new URLSearchParams(location.search).get('call') === '1';
   const showMobileTopBar = shouldShowMenuButton && !isMasterDetailRoute && !isChatDetailRoute;
   const showDesktopTopBar = !shouldShowMenuButton && !isMasterDetailRoute && !isChatDetailRoute;
   const headerOffset = isChatDetailRoute && !isMasterDetailRoute
@@ -284,7 +285,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
             message={diagnosticToast.message}
             severity={diagnosticToast.severity}
             onClose={() => setDiagnosticToast((prev) => ({ ...prev, open: false }))}
-            offset={isChatDetailRoute ? 'composer' : isMobile && !hideMobileBottomNav ? 'navigation' : 'none'}
+            offset={isCall ? 'call' : isChatDetailRoute ? 'composer' : isMobile && !hideMobileBottomNav ? 'navigation' : 'none'}
           />
         </Box>
       </Box>

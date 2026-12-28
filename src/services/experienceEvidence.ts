@@ -4,7 +4,7 @@ import { semanticText } from './memoryHistory';
 
 // All surfaces use the same distinction between a choice, a witnessed
 // action, a third party's words and an inference. None grants disclosure.
-export const experienceBoundary = '区分亲自做过、当时打算、听别人说、自己猜想。别人的提问或猜测不证明你的经历，想象不能变成往事。没有行动记录时，物品是否到手、位置、次数和结果都未知，不补肯定或否定的经过。旧话里的“还没、正在、放在”只在当时成立，不能说成今天的状态。';
+export const experienceBoundary = '区分亲自做过、当时打算、听别人说、自己猜想。旧自述只证明说过，亲历要有设定或行动佐证。提问、猜测和想象不算。没有行动记录时，物品是否到手、位置、次数和结果都未知，不补肯定或否定的经过。旧话里的“还没、正在、放在”只在当时成立，不能说成今天的状态。';
 export const publicationBoundary = experienceBoundary + '公开文字只证明发过这些字。没有另外的依据，不补写拍照、翻照片、存草稿、删改或收到反馈的经历。';
 
 const day = 86400000;

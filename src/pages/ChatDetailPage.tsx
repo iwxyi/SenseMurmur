@@ -1,11 +1,10 @@
 import { v4 as uuidv4 } from 'uuid';
-import { Activity, lazy, Suspense, useEffect, useLayoutEffect, useState, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
+import { Activity, lazy, memo, Suspense, useEffect, useLayoutEffect, useState, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
 import { Box, IconButton, Button, Typography, Switch, Stack, TextField, Chip, Alert, Dialog, DialogTitle, DialogContent, DialogActions, Slider, FormControl, InputLabel, Select, MenuItem, Divider, FormControlLabel, Checkbox, CircularProgress, Tooltip, Collapse } from '@mui/material';
 import { allowsAssistantSkill, assistantBuiltinCommands, assistantSkillPermissions, isAssistantSkillActive, isAssistantSkillsEnabled, listAssistantSkills, requiredWorkspaceMutationPermissions, skillLibraryEvent } from '../services/assistantSkills';
 import { useAssistantPermissionRequests } from '../services/assistantPermissionRequest';
 import { buildSettingsPath } from '../routes/settingsRoute';
 import { downloadChatFile } from '../services/chatFileTransfer';
-import RichMarkdownText from '../components/common/RichMarkdownText';
 import { assistantSkillOwner } from '../services/assistantSkillTurn';
 import PageSection from '../components/common/PageSection';
 import AppSnackbar from '../components/common/AppSnackbar';
@@ -67,7 +66,6 @@ import { getDirectBackgroundRevision, isDirectBackgroundActive, listDirectBackgr
 import { canContinueConversationsInBackground, takeForegroundReplyNotice } from '../services/backgroundExecutionPreferences';
 import { getAiDirectBackgroundRevision, listAiDirectBackgroundReplies, resumeAiDirectBackgroundReply, startAiDirectBackgroundReply, subscribeAiDirectBackgroundReplies } from '../services/aiDirectBackgroundReply';
 import { getGroupBackgroundRevision, listAiDirectBackgroundConversations, listGroupBackgroundConversations, subscribeGroupBackgroundConversations } from '../services/groupBackgroundConversation';
-import AssistantTeamWorkbench from '../components/chat/AssistantTeamWorkbench';
 import ChatBackground from '../components/chat/ChatBackground';
 import { getSyncableCharacterMemberIds } from '../services/pageSyncScopeContract';
 import SessionInfoCards from '../components/chat/SessionInfoCards';
@@ -88,7 +86,7 @@ import { getStoryChoiceGateState, resolveStoryReaderRole, sanitizeStoryChoicePro
 import { resolveSessionScrollCapabilities } from '../services/sessionScrollCapabilities';
 import { buildStoryRoomOpeningPreview, type StoryRoomOpeningPreview } from '../services/storyRoomOpeningPreview';
 import { motion, prefersReducedMotion, transition } from '../styles/motion';
-import { attachMessageToActiveBranch, buildBranchStateWithHead, buildMessageBranchVersionInfoByMessageId, createMessageRevisionDraft, forkBranchState, isMessageBranchingEnabled, projectActiveBranchMessages, resolveMessageBranchNodes, resolveMessageNodeId, resolveBranchHead, storedBranchHead, switchRevisionState } from '../services/messageBranching';
+import { attachMessageToActiveBranch, buildBranchStateWithHead, buildMessageBranchVersionInfoByMessageId, createMessageRevisionDraft, forkBranchState, isMessageBranchingEnabled, projectActiveBranchMessages, resolveMessageBranchNodes, resolveMessageNodeId, resolveBranchHead, storedBranchHead, switchRevisionState, willAppendToStoredBranch } from '../services/messageBranching';
 import { getLatestChatPreviewMessage } from '../services/chatLatestMessage';
 import { pendingAgentTeamMediaMessages, projectChatMessageViews, projectMergedChatMessages } from '../services/currentChatMessages';
 import { overlayTransientMessages, releaseConfirmedTransientMessages, removeTransientMessage, upsertTransientMessage } from '../services/transientMessageOverlay';
@@ -127,6 +125,8 @@ import {
 
 import { createLive2DVoice, Live2DVoiceContext } from '../components/chat/live2dVoice';
 
+const RichMarkdownText = lazy(() => import('../components/common/RichMarkdownText'));
+const AssistantTeamWorkbench = lazy(() => import('../components/chat/AssistantTeamWorkbench'));
 const AvatarCallPage = lazy(() => import('../components/chat/AvatarCallPage'));
 const Live2DCharacterPortrait = lazy(() => import('../components/chat/Live2DCharacterPortrait'));
 const ChatSidebarPanel = lazy(() => import('../components/chat/ChatSidebarPanel'));
@@ -889,6 +889,14 @@ function buildHtmlFormPreview(chatId: string, large: boolean, timestamp: number)
   };
 }
 
+// Keep the draft and scroll position mounted without rebuilding the hidden chat on every call update.
+const ChatSurface = memo(function ChatSurface({ hidden, keepPortrait, children }: {
+  hidden: boolean; keepPortrait: boolean; children: () => React.ReactNode;
+}) {
+  // A paused Live2D renderer should keep its WebGL context across a phone call.
+  return <Activity mode={hidden && !keepPortrait ? 'hidden' : 'visible'}>{children()}</Activity>;
+}, (previous, next) => previous.hidden && next.hidden && previous.keepPortrait === next.keepPortrait);
+
 export default function ChatDetailPage() {
   const { id } = useParams<{ id: string }>();
   const permissionRequest = useAssistantPermissionRequests((state) => id ? state[id] : undefined);
@@ -1061,6 +1069,8 @@ export default function ChatDetailPage() {
   }, [id, directBackgroundRevision]);
   const teamRevision = useSyncExternalStore(subscribeAgentTeamRuns, getAgentTeamRunRevision, getAgentTeamRunRevision);
   const [teamRuns, setTeamRuns] = useState<WorkflowSnapshot[]>([]);
+  const waitingForCloudChat = useChatStore((state) =>
+    state.pendingOperations.some((op) => op.entityId === id && op.kind === 'create'));
   const [remoteTeamRuns, setRemoteTeamRuns] = useState<Array<{ runId: string; revision: number; sha256: string; updatedAt: number }>>([]);
   const [importingTeamRunId, setImportingTeamRunId] = useState<string | null>(null);
   const [teamWorkbenchOpen, setTeamWorkbenchOpen] = useState(false);
@@ -1081,13 +1091,13 @@ export default function ChatDetailPage() {
     return () => { cancelled = true; };
   }, [id, teamRevision, teamProgressTick]);
   useEffect(() => {
-    if (!id) { setRemoteTeamRuns([]); return; }
+    if (!id || waitingForCloudChat) { setRemoteTeamRuns([]); return; }
     let cancelled = false;
     void listRemoteAgentTeamRuns(id).then((runs) => {
       if (!cancelled) setRemoteTeamRuns(runs);
     }).catch((error) => { if (!cancelled) console.error('[agent-team:remote-list-failed]', error); });
     return () => { cancelled = true; };
-  }, [id, teamRevision]);
+  }, [id, teamRevision, waitingForCloudChat]);
   useEffect(() => {
     if (!id) {
       setAssistantBackgroundNotice(null);
@@ -1623,8 +1633,8 @@ export default function ChatDetailPage() {
       : '';
   const chatInteractionDisabled = Boolean(chatReadOnlyReason);
   const callCharacter = chat?.type === 'direct' && chat.memberIds.length === 1 ? members[0] : undefined;
-  const callConfigured = Boolean(callCharacter && avatarCallProfile(callCharacter, aiProfiles));
-  const callDisabledReason = !callConfigured ? '请先设置通话模型'
+  const callConfigured = Boolean(callCharacter && avatarCallProfile(callCharacter, aiProfiles, 'tts'));
+  const callDisabledReason = !callConfigured ? '请先设置语音合成模型'
     : authMode !== 'cloud' || !isLoggedIn ? '请先登录生息' : chatReadOnlyReason;
   const callRequested = new URLSearchParams(location.search).get('call') === '1';
   const live2dModelUrl = callCharacter?.visualIdentity?.live2dModelUrl;
@@ -2357,7 +2367,11 @@ export default function ChatDetailPage() {
     if (liveChat && created && isMessageBranchingEnabled(liveChat) && shouldAdvanceBranchHead?.() !== false) {
       const nodeId = created.metadata?.branching?.nodeId || created.clientKey || created.id;
       const latestChat = useChatStore.getState().chats.find((item) => item.id === message.chatId) || liveChat;
-      await updateChat(liveChat.id, { messageBranchState: buildBranchStateWithHead(latestChat.messageBranchState, nodeId) });
+      const branch = latestChat.messageBranchState;
+      if (storedBranchHead(branch) !== nodeId) {
+        await updateChat(liveChat.id, { messageBranchState: buildBranchStateWithHead(branch, nodeId) },
+          willAppendToStoredBranch(branch, created.metadata?.branching) ? { branchAppendFromMessage: true } : undefined);
+      }
     }
     return created;
   }, [addMessage, updateChat]);
@@ -3398,7 +3412,8 @@ export default function ChatDetailPage() {
 
   const handleMemberSpeakSend = useCallback(async (content: string, attachments: MessageAttachment[] = [], mentions: CharacterMention[] = [], onLocalMessage?: (message: Message) => void, callReply?: {
     signal: AbortSignal; onReply: (text: string, delivery?: AvatarCallReplyDelivery) => void; call: NonNullable<Message['metadata']>['avatarCall'];
-    onAvatarPerformance: (value: unknown, sceneStillCurrent?: () => boolean) => void; sceneContext: string;
+    onLocalReply?: (text: string) => void;
+    onAvatarPerformance?: (value: unknown, sceneStillCurrent?: () => boolean) => void; sceneContext?: string; previousTone?: string;
   }) => {
     if (!chat || !id) return;
     if (chatInteractionDisabled) {
@@ -3451,7 +3466,13 @@ export default function ChatDetailPage() {
             characters,
             updateCharacter,
             updateCharacters,
-            upsertMessage: upsertMessageStable,
+            upsertMessage: callReply?.onLocalReply ? (message) => {
+              upsertMessageStable(message);
+              if (message.type === 'ai' && !message.isStreaming && !message.isDeleted && !message.metadata?.withdrawal?.withdrawn &&
+                message.metadata?.directReplyToUserMessageId === userMessage.id && (message.metadata.turnSegment?.count ?? 1) === 1) {
+                callReply.onLocalReply?.(message.content);
+              }
+            } : upsertMessageStable,
             appendEventMessage: appendEventMessageStable,
             appendEventMessages: appendEventMessagesStable,
             updateChat,
@@ -3463,6 +3484,7 @@ export default function ChatDetailPage() {
             onVoiceReply: callReply?.onReply,
             onAvatarPerformance: callReply?.onAvatarPerformance,
             avatarSceneContext: callReply?.sceneContext,
+            previousTone: callReply?.previousTone,
             shouldContinue: () => !replySignal.aborted && directReplyEpochRef.current === directReplyEpoch,
           });
         };
@@ -4860,7 +4882,7 @@ export default function ChatDetailPage() {
       }}
     >
       {/* Let the existing Live2D instance pause and resume without remounting. */}
-      <Activity mode={callRequested && callCharacter && !callDisabledReason && !live2dModelUrl ? 'hidden' : 'visible'}><Box data-chat-flight-surface sx={{
+      <ChatSurface hidden={Boolean(callRequested && callCharacter && !callDisabledReason)} keepPortrait={Boolean(live2dModelUrl)}>{() => <Box data-chat-flight-surface sx={{
         '--chat-send-primary': (theme) => theme.palette.primary.main,
         '--chat-send-paper': (theme) => theme.palette.background.paper,
         flex: 1,
@@ -4977,7 +4999,7 @@ export default function ChatDetailPage() {
             {visibleAiDirectBackgroundRun.tasks.find(task => task.error)?.error || 'AI 私聊任务已暂停'}
           </Alert>
         ) : null}
-        {isAssistantChat && teamRuns.length ? <AssistantTeamWorkbench
+        {isAssistantChat && teamRuns.length ? <LazyPanel><AssistantTeamWorkbench
           open={teamWorkbenchOpen}
           onClose={() => setTeamWorkbenchOpen(false)}
           runs={teamRuns}
@@ -5012,7 +5034,7 @@ export default function ChatDetailPage() {
             await runAgentTeam({ chatId: selected.run.chatId, goal: selected.run.goal, runId: selected.run.id });
           }}
           onResume={(selected) => { void runAgentTeam({ chatId: selected.run.chatId, goal: selected.run.goal, runId: selected.run.id }).catch((error) => showErrorToast(error instanceof Error ? error.message : '恢复团队任务失败')); }}
-        /> : null}
+        /></LazyPanel> : null}
         {isAssistantChat && assistantBackgroundNotice ? (
           <Alert severity="warning" role="status" action={(
             <Stack direction="row" spacing={0.5}>
@@ -5505,12 +5527,12 @@ export default function ChatDetailPage() {
             }}
           />
         </Box>}
-      </Box></Activity>
+      </Box>}</ChatSurface>
 
       {callCharacter && callRequested ? (
         callDisabledReason ? (
           <Dialog open onClose={() => setCallView(false)}>
-            <DialogTitle>视频通话</DialogTitle>
+            <DialogTitle>打电话</DialogTitle>
             <DialogContent>{callDisabledReason}</DialogContent>
             <DialogActions><Button onClick={() => setCallView(false)}>返回单聊</Button></DialogActions>
           </Dialog>
@@ -5522,10 +5544,10 @@ export default function ChatDetailPage() {
                 focusComposerAfterCall.current = true;
                 setCallView(false);
               }}
-              onRecordStarted={async (call) => {
+              onRecord={async (call) => {
                 await enqueueManualInput(async () => {
                   await addMessageStable({ chatId: chat.id, type: 'system', senderId: 'system', senderName: 'System',
-                    clientKey: `call-start-${call.id}`, content: '', emotion: 0,
+                    clientKey: `call-end-${call.id}`, content: '', emotion: 0,
                     metadata: { avatarCall: call }, timestamp: getNextMessageTimestamp() });
                 });
               }}
@@ -5546,12 +5568,15 @@ export default function ChatDetailPage() {
                 const messageId = saved?.id;
                 return messageId ? { stillCurrent, withdrawUnplayedReply: () => useMessageStore.getState().withdrawMessage(messageId) } : undefined;
               }}
-              onSend={async (text, signal, call, sceneContext) => {
+              onSend={async (text, signal, call, sceneContext, previousTone, prepareVoice) => {
                 let reply = '';
                 let delivery: AvatarCallReplyDelivery | undefined;
                 let performance: unknown;
                 let sceneStillCurrent: (() => boolean) | undefined;
-                await handleMemberSpeakSend(text, [], [], undefined, { signal, call, sceneContext,
+                await handleMemberSpeakSend(text, [], [], undefined, { signal, call, sceneContext, previousTone,
+                  onLocalReply: (line) => {
+                    if (sceneStillCurrent?.() !== false) prepareVoice?.(line, readAvatarCallPerformance(performance));
+                  },
                   onReply: (content, guard) => { reply = content; delivery = guard; }, onAvatarPerformance: (value, isCurrent) => {
                     performance = value;
                     sceneStillCurrent = isCurrent;
@@ -5566,7 +5591,7 @@ export default function ChatDetailPage() {
       <Dialog open={slashResult?.chatId === chat.id} onClose={() => setSlashResult(null)} fullWidth maxWidth="md">
         <DialogTitle>{slashResult?.title}</DialogTitle>
         <DialogContent dividers sx={{ overflowWrap: 'anywhere' }}>
-          {slashResult?.markdown ? <RichMarkdownText text={slashResult.text} /> : (
+          {slashResult?.markdown ? <LazyPanel><RichMarkdownText text={slashResult.text} /></LazyPanel> : (
             <Typography component="pre" variant="body2" sx={{ whiteSpace: 'pre-wrap', m: 0 }}>{slashResult?.text}</Typography>
           )}
         </DialogContent>
@@ -5615,8 +5640,8 @@ export default function ChatDetailPage() {
         titleActions={(
           <>
             {callCharacter ? (
-              <Tooltip title={callDisabledReason || '视频通话'}>
-                <IconButton size="small" aria-label="视频通话" aria-disabled={Boolean(callDisabledReason)}
+              <Tooltip title={callDisabledReason || '打电话'}>
+                <IconButton size="small" aria-label="打电话" aria-disabled={Boolean(callDisabledReason)}
                   sx={{ '&[aria-disabled="true"]': { color: 'action.disabled', cursor: 'default' } }}
                   onClick={() => {
                     if (callDisabledReason) {

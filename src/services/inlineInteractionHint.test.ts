@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AICharacter } from '../types/character';
 import type { GroupChat } from '../types/chat';
-import { createTestChat } from '../test/fixtures';
+import { createTestChat, createTestCharacter } from '../test/fixtures';
 import { normalizeInteractionHintCollection } from '../types/runtimeEvent';
 import type { RuntimeEventV2 } from '../types/runtimeEvent';
 import { buildInlineInteractionSections, buildInlineInteractionContract, buildMemberReference, hasInvalidConversationMemberReferences, hasInvalidStateEvidence, invalidStateEvidenceField, parseInlineInteractionEnvelope, resolveConversationMemberReferences } from './inlineInteractionHint';
@@ -37,6 +37,11 @@ describe('envelope rejection diagnostics', () => {
     const ordinaryContract = buildInlineInteractionContract(options);
     expect(ordinaryContract).not.toContain('avatarPerformance');
     expect(ordinaryContract).not.toContain('角色此刻愿意分享的部分');
+    const voiceContract = buildInlineInteractionContract({ ...options, avatarCall: 'voice' });
+    expect(voiceContract).toContain('"avatarPerformance":{"voiceStyle":null,"voiceDelivery":null}');
+    expect(voiceContract).toContain('角色此刻愿意分享的部分');
+    expect(voiceContract).not.toContain('actionRequiresScene');
+    expect(voiceContract).not.toContain('visualEffect');
     const callContract = buildInlineInteractionContract({ ...options, avatarCall: true });
     expect(callContract).toContain('"avatarPerformance":{"action":null');
     expect(callContract).toContain('角色此刻愿意分享的部分');
@@ -982,4 +987,14 @@ it('keeps private routing consistent and expands calendar instructions when a re
     presence: { status: 'away', calendarItemId: 'record', updatedAt: 1 } as AICharacter['presence'] } });
   expect(active).toContain('Use the exact known calendarItemId');
   expect(active.length).toBeGreaterThan(compact.length);
+});
+
+it('offers optional media without a full empty media form in every ordinary group send', () => {
+  const speaker = createTestCharacter({id:'me'});
+  const prompt = buildInlineInteractionContract({chat:createTestChat({memberIds:['me','peer']}),speaker,
+    characters:[speaker], recentMessages:[],mediaCapabilities:{image:true,audio:true}});
+  expect(prompt).toContain('omit unchanged optional top-level fields');
+  expect(prompt).toContain('"images"');
+  expect(prompt).toContain('"audio"');
+  expect(prompt).toContain('"mediaDecision":{"images"');
 });

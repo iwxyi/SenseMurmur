@@ -3,7 +3,7 @@ import type { GroupChat, DriverMessageCommitResult } from '../types/chat';
 import type { SessionEngineDefinition, SessionGenerationContext, SessionTurnPolicy } from '../types/sessionEngine';
 import type { Message } from '../types/message';
 import type { APIConfig, AIModelProfile } from '../types/settings';
-import { runOneRound, type LocalInterceptionEvent } from './chatEngine';
+import type { LocalInterceptionEvent } from './chatEngine';
 import { commitGeneratedMessageTurn } from './generatedMessageTurnCommit';
 import { createSessionRuntimeContext } from './sessionEngineKernel';
 import { getAllowedSessionActions } from './sessionActionBus';
@@ -646,6 +646,7 @@ export async function runSessionLoop(params: {
           params.onMessageDisplayAnomaly?.(explanations[reason]);
         }
       };
+      const { runOneRound } = await import('./chatEngine');
       await runOneRound(
         currentChat,
         effectiveCharacters,

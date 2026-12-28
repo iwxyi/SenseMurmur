@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { messageUnits, recallAllowance } from './chatContextBudget';
-import { historyQuestionGuidance, associationRequest, semanticAssociation, conflictingMentionOrder, explicitHistoryRequest, type MentionOrder, historyPrompt, parseHistoryRequest, type HistoryExcerpt } from './memoryHistory';
+import { eventTranscript, pendingMeetingQuestion, historyQuestionGuidance, associationRequest, semanticAssociation, conflictingMentionOrder, explicitHistoryRequest, type MentionOrder, historyPrompt, parseHistoryRequest, type HistoryExcerpt } from './memoryHistory';
 
 it('accepts only bounded independent requests and scopes the requested calendar year', () => {
   expect(parseHistoryRequest('{"memoryLookup":{"terms":["亭子"],"year":2025}}', Date.now())).toEqual({
@@ -243,6 +243,7 @@ it('reserves the concrete callback for multiple matches in a complete user state
   expect(strong).toContain('当时取的名字');
   const scene = await semanticAssociation({ ...request, repeatedScene: true }, [row], '又在松林路等车', rank);
   expect(scene).toContain('整轮只用陈述句');
+  expect(scene).toContain('不向对方求证');
   expect(strong).not.toContain('整轮只用陈述句');
   expect(historyPrompt({ ...request, repeatedScene: true }, [{ ...row, partial: true }], [], false))
     .not.toContain('整轮只用陈述句');
@@ -396,5 +397,159 @@ it('admits a distinctive paraphrased continuation only against real alternatives
     expect(await read(other,[0.46,0.33,0.24])).toBe('');
   }
   expect(kinds).toEqual(['paraphrase']);
+  // These are valid retrievals, but neither warrants encouraging a callback.
+  expect(await read('牛角酥挺好吃。',[0.71,0.3,0.2])).toContain('周三烤可颂');
+  expect(await read(content,[0.63,0.56,0.2])).toContain('周三烤可颂');
+  expect(kinds).toEqual(['paraphrase', undefined, undefined]);
   expect(associationRequest(user('终于，总算！'), [])).toBeNull();
+});
+
+it('区分角色过去的自述、独立经历依据和只问原话', () => {
+  const question = '你当年真的去过吗？';
+  const old = { chatId:'source', timestamp:1, speaker:'ai' as const, text:'我去过青藤岭。' };
+  const prompt = historyPrompt({ terms:['青藤岭'],from:0,before:10 },[old],[],false,undefined,[],question);
+  expect(prompt).toContain('角色本人：' + JSON.stringify(old.text));
+  expect(prompt).toContain('旧自述只证明说过');
+  expect(prompt).toContain('能确认你自己提过这个词');
+  expect(historyPrompt({terms:['青藤岭'],from:0,before:10},[{...old,speaker:'user'}],[],false,undefined,[],question)).not.toContain('能确认你自己提过');
+  expect(explicitHistoryRequest(user('你当年真的去过青藤岭吗？'))?.terms).toContain('青藤岭');
+  expect(explicitHistoryRequest(user('你还记得你说过的青藤岭吗？你当年真的去过吗？'))?.terms[0]).toBe('青藤岭');
+  expect(explicitHistoryRequest(user('还记得你提过的密码吗？'))?.terms).toEqual([]);
+  expect(historyQuestionGuidance(question)).toContain('独立的角色设定或行动');
+  expect(historyQuestionGuidance('你真的觉得我去过吗？')).not.toContain('你自己的旧自述');
+  expect(historyQuestionGuidance('你记得我真的去过吗？')).not.toContain('你自己的旧自述');
+});
+
+it('核对自己的经历时保留原句和改口，省去邻近无关往事的免责声明', () => {
+  const rows: HistoryExcerpt[] = ['山路我说过，细节拿不准。','我以前常到石桥湾。','其实我说错了，记不真切。']
+    .map((text,i)=>({text,speaker:'ai',chatId:'room',timestamp:i+1}));
+  const request = {from:0,before:10,terms:['石桥湾']};
+  const prompt = historyPrompt(request,rows,[],false,undefined,[],'你提到的石桥湾，你真的去过吗？');
+  expect(prompt).toContain('我以前常到石桥湾');
+  expect(prompt).toContain('其实我说错了');
+  expect(prompt).not.toContain('山路我说过');
+  expect(historyPrompt(request,rows,[],false,undefined,[],'回顾一下那次聊天')).toContain('山路我说过');
+  expect(historyQuestionGuidance('我后来练完了吗？')).toContain('不能先答整体完成');
+  expect(historyQuestionGuidance('你之前说在石桥湾见过谁？')).toContain('不能推断');
+});
+
+it('正在挑选时保留用户进度，避免把上次的建议当新答案示范', () => {
+  const rows: HistoryExcerpt[] = [
+    {chatId:'a',speaker:'user',timestamp:1,text:'我在挑耳机，还没选好。'},
+    {chatId:'a',speaker:'ai',timestamp:2,text:'我喜欢能换线的，心里踏实。'},
+  ];
+  const prompt = historyPrompt({from:0,before:10,terms:['耳机'],association:true},rows,[],false);
+  expect(prompt).toContain('还没选好');
+  expect(prompt).not.toContain('心里踏实');
+});
+
+it('only follows a fresh group question once per speaker', () => {
+  const user = {id:'u',chatId:'room',senderName:'用户',senderId:'user',timestamp:100,type:'user' as const,
+    isDeleted:false,emotion:0,content:'那次湖畔写生，你最在意什么？'};
+  const peer = {...user,id:'p',timestamp:110,senderId:'a',type:'ai' as const,content:'留白。'};
+  expect(pendingMeetingQuestion([user,peer],'b')?.turn).toBe(user);
+  expect(pendingMeetingQuestion([user,peer],'a')).toBeUndefined();
+  expect(pendingMeetingQuestion([user,{...peer,timestamp:130000}],'b')).toBeUndefined();
+  expect(pendingMeetingQuestion([{...user,content:'现在想吃点什么？'},peer],'b')).toBeUndefined();
+  expect(pendingMeetingQuestion([user,{...peer,chatId:'other'}],'b')).toBeUndefined();
+});
+
+it('does not recycle hypothetical attendance as an action, retaining speech for quote requests', () => {
+  const rows: HistoryExcerpt[] = [{speaker:'ai',chatId:'one',timestamp:12,text:'湖畔写生，要是我路过就画个太阳。'}];
+  const read = (text:string) => historyPrompt({terms:['湖畔'],from:1,before:30},rows,[],false,undefined,[],text);
+  expect(read('那次湖畔写生，你自己做了什么？')).not.toContain('画个太阳');
+  expect(read('那次湖畔写生，你自己的原话呢？')).toContain('画个太阳');
+});
+
+it('does not carry a later group answer into private recall as a fresh observation', () => {
+  const question = '那次湖畔写生，你最在意什么？';
+  const rows: HistoryExcerpt[] = [
+    {chatId:'room',speaker:'ai',timestamp:1,text:'湖畔写生，我画了石桥。'},
+    {chatId:'room',speaker:'user',timestamp:86400000,text:question},
+    {chatId:'room',speaker:'ai',timestamp:86400020,text:'湖畔写生，我还画了彩虹。'},
+    {chatId:'other',speaker:'ai',timestamp:86400021,text:'湖畔写生，我刚收起画板。'},
+  ];
+  const read = historyPrompt({terms:['湖畔'],from:0,before:90000000},rows,[],false,undefined,[],question);
+  expect(read).toContain('石桥');
+  expect(read).toContain('画板');
+  expect(read).not.toContain('彩虹');
+});
+
+it('keeps old wording searchable but out of fresh event evidence and the immediate transcript', () => {
+  const retold: HistoryExcerpt = {speaker:'ai',chatId:'room',timestamp:12,text:'湖边挂了彩灯',eventRetelling:true};
+  const read = (q:string) => historyPrompt({terms:['湖边'],from:0,before:100},[retold],[],false,undefined,[],q);
+  expect(read('那次湖边是谁挂的彩灯？')).not.toContain('挂了彩灯');
+  expect(read('那次湖边你说过的原话？')).toContain('挂了彩灯');
+  const user = {type:'user' as const,senderName:'用户',id:'q',chatId:'room',senderId:'user',isDeleted:false,
+    emotion:0,timestamp:900000,content:'那次湖边是谁挂的彩灯？'};
+  const reply = {...user,id:'a',type:'ai' as const,senderId:'a',timestamp:5,content:'那次湖边我挂了彩灯。'};
+  const previous = {...user,id:'old',timestamp:4};
+  expect(eventTranscript([previous,reply,user],user)).toEqual([user]);
+  expect(eventTranscript([reply,user],user)).toEqual([user]);
+  expect(eventTranscript([{...reply,content:'当时挂了彩灯。',metadata:{eventRetelling:true}},user],user)).toEqual([user]);
+});
+
+it('preserves nearby clarifications and later corrections without unrelated neighbours on other days', () => {
+  const day = 86400000;
+  const row = (timestamp: number, text: string): HistoryExcerpt => ({ chatId:'a', speaker:'user', timestamp, text });
+  const rows = [row(1,'沿江公园的画展是我组织的。'),row(2000,'还有两位同学帮忙。'),row(day,'夜市里有家点心铺。'),
+    row(3*day,'更正，沿江公园的画展是同学组织的。'),row(5*day,'今天做了苹果派。')];
+  const request = {terms:['画展'],from:0,before:6*day};
+  const details = historyPrompt(request,rows,[],false);
+  expect(details).toContain('两位同学');
+  expect(details).toContain('更正');
+  expect(details).not.toMatch(/夜市|苹果派/);
+  expect(historyPrompt({...request,terms:[]},rows,[],false)).toContain('苹果派');
+  const query = explicitHistoryRequest(user('还记得画展后来去了哪里吗？'))!;
+  expect(query.terms).toContain('画展');
+  expect(query.terms).not.toContain('后来');
+});
+
+it('marks only intact, specific repeat scenes for a natural callback', () => {
+  const row: HistoryExcerpt = {chatId:'a',speaker:'user',timestamp:1,text:'河边书店有个角落，叫星空。'};
+  const query = {terms:['河边','书店'],from:0,before:5,association:true,repeatedScene:true};
+  const seen: Array<string | undefined> = [];
+  for (const source of [row,{...row,partial:true},{...row,text:'路过书店。'}]) {
+    historyPrompt(query,[source],[],false,undefined,[],'',900,(_row,_text,mode)=>seen.push(mode));
+  }
+  expect(seen).toEqual(['revisit',undefined,undefined]);
+});
+
+it('respects a later request for space on the same topic without blocking a direct lookup', () => {
+  const row: HistoryExcerpt = {chatId:'a',speaker:'user',timestamp:10,text:'我在河边书店领养了一只橘猫。'};
+  const pause = {...row,timestamp:20,text:'书店那件事让我很烦，不想细说。'};
+  const request = {terms:['书店','橘猫'],from:0,before:30,association:true,repeatedScene:true};
+  const held = historyPrompt(request,[row,pause],[],false);
+  expect(held).not.toMatch(/领养|很烦/);
+  expect(historyPrompt({...request,association:false},[row,pause],[],false)).toContain('领养');
+  expect(historyPrompt(request,[row,{...pause,chatId:'elsewhere'}],[],false)).toContain('领养');
+  expect(historyPrompt(request,[row,{...pause,timestamp:40}],[],false)).toContain('领养');
+});
+
+it('keeps split place names and avoids linking different objects by colour alone', () => {
+  const request = associationRequest(user('今天又路过松风巷的修车铺，门口一排蓝色单车。'), [])!;
+  const row: HistoryExcerpt = {chatId:'a',speaker:'user',timestamp:10,text:'我在松风巷的修车铺等朋友，蓝色单车是借来的。'};
+  const pause = {...row,timestamp:20,text:'松风巷修车铺的事让我有点烦，现在不想细说。'};
+  expect(historyPrompt(request,[row,pause],[],false)).toContain('不提旧事');
+  expect(historyPrompt(request,[{...row,text:'想做海蓝色杯子。'}],[],false)).toBe('');
+  expect(explicitHistoryRequest(user('还记得那辆蓝色单车吗？'))?.terms).toContain('单车');
+});
+
+it('keeps a missed lookup small without turning related characters into a verified hit', () => {
+  const request = explicitHistoryRequest(user('还记得我第一次跑半马的时候鞋子怎么了吗？'))!;
+  const rows: HistoryExcerpt[] = Array.from({length:80}, (_,i) => ({
+    speaker:'user', chatId:'room', timestamp:i+1, text:'早餐吃面包。'
+  }));
+  const original = '第一场半程马拉松跑到终点时鞋底都掉了。';
+  rows[39].text = original;
+  rows[40] = {...rows[40], speaker:'ai', text:'第一场比赛把鞋弄丢了。'};
+  const seen: string[] = [];
+  const result = historyPrompt(request,rows,[],false,undefined,[],'',5600,(_,text)=>seen.push(text));
+  expect(result).toContain('没有直接匹配');
+  expect(seen).toEqual([original]);
+  const fallback: string[] = [];
+  historyPrompt({...request,terms:['烟花']},rows,[],false,undefined,[],'',5600,(_,text)=>fallback.push(text));
+  expect(fallback.length).toBeLessThanOrEqual(4);
+  expect(fallback.join('')).not.toContain('弄丢');
+  expect(historyPrompt({...request,terms:[]},rows,[],false)).toContain('面包');
 });

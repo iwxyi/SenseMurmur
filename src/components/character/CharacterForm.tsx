@@ -5,7 +5,7 @@ import SvgIcon from '@mui/material/SvgIcon';
 import { ensureCharacterDirectChat } from '../../services/directChatCreation';
 import { avatarCallProfile } from '../../services/avatarCall';
 import { useAuthStore } from '../../stores/useAuthStore';
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
   TextField,
@@ -66,7 +66,6 @@ import { modelVoiceName, selectVoiceModel, voiceKey } from '../../services/model
 import { assignGeneratedVoiceProfile } from '../../services/speechVoiceAssignment';
 import PersonalitySliders from './PersonalitySliders';
 import NumericSliders from './NumericSliders';
-import RuntimeInsightsPanel, { CharacterMemoryInspector, CharacterRelationshipInspector } from './RuntimeInsightsPanel';
 import CollapsibleParamGroup, { CollapsibleCardHeader } from './CollapsibleParamGroup';
 import { buildSettingsPath } from '../../routes/settingsRoute';
 import { pickCharacterExamples } from '../../constants/characterCreationExamples';
@@ -197,6 +196,11 @@ function dedupeVisualAssets(assets: CharacterVisualReferenceImage[]) {
     return true;
   });
 }
+
+const loadRuntimeInsights = () => import('./RuntimeInsightsPanel');
+const RuntimeInsightsPanel = lazy(loadRuntimeInsights);
+const CharacterMemoryInspector = lazy(() => loadRuntimeInsights().then(m => ({ default: m.CharacterMemoryInspector })));
+const CharacterRelationshipInspector = lazy(() => loadRuntimeInsights().then(m => ({ default: m.CharacterRelationshipInspector })));
 
 const SHOW_LIVE2D_MODEL_FIELD = false;
 const MODEL_TYPE_ORDER: Array<Exclude<AIModelType, 'audio' | 'embedding'>> = ['text', 'image', 'video', 'call', 'tts', 'stt', 'document'];
@@ -2002,7 +2006,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     </Box>
   );
 
-  const runtimeTab = <RuntimeInsightsPanel character={runtimeCharacter} />;
+  const runtimeTab = <Suspense fallback={<progress />}><RuntimeInsightsPanel character={runtimeCharacter} /></Suspense>;
   const availableTabs = useMemo(() => {
     return buildCharacterFormTabs({
       isEditingExistingCharacter,
@@ -2147,11 +2151,11 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
 
         {configTab === 1 ? behaviorTab : null}
 
-        {configTab === 2 ? <CharacterRelationshipInspector character={runtimeCharacter} /> : null}
+        {configTab === 2 ? <Suspense fallback={<progress />}><CharacterRelationshipInspector character={runtimeCharacter} /></Suspense> : null}
 
         {configTab === 3 ? (
           <Box sx={{ display: 'grid', gap: 2 }}>
-            <CharacterMemoryInspector character={runtimeCharacter} />
+            <Suspense fallback={<progress />}><CharacterMemoryInspector character={runtimeCharacter} /></Suspense>
             <Card variant="outlined">
               <CardContent sx={{ display: 'grid', gap: 1.5 }}>
                 <Box>

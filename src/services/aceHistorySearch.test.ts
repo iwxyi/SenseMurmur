@@ -59,3 +59,16 @@ it('never joins other owners, workspaces or background batches', async () => {
   await query();
   expect(mocks.embed).toHaveBeenCalledTimes(5);
 });
+
+it('charges a shared foreground query to its initiating turn only', async () => {
+  const usage = { prompt_tokens: 6 };
+  mocks.embed.mockResolvedValue({ embeddings:[[1,2]], usage });
+  const meter = { onUsage:vi.fn(), finish:vi.fn() };
+  const measure = vi.fn(() => meter);
+  const options = aceHistoryOptions(()=>true, undefined, true, measure);
+  await Promise.all([options.embed(['shared']), options.embed(['shared'])]);
+  expect(mocks.embed).toHaveBeenCalledOnce();
+  expect(measure).toHaveBeenCalledOnce();
+  expect(meter.onUsage).toHaveBeenCalledWith(usage);
+  expect(meter.finish).toHaveBeenCalledOnce();
+});

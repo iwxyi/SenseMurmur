@@ -455,7 +455,7 @@ export function buildRelationshipTransition(params: {
     : null;
 
   if (isCharacterAuthoredMessage && speaker && targetEntries.length) {
-    const summary = truncateWithEllipsis(params.message.content, 48);
+    const summary = params.message.metadata?.eventRetelling ? '谈到对往事的看法' : truncateWithEllipsis(params.message.content, 48);
     const speakerDrift = speaker.personalityDrift || {};
     const speakerEmotion = applyInteractionEmotions(
       speaker,
@@ -498,6 +498,7 @@ export function buildRelationshipTransition(params: {
       },
       targetId: targetEntries[0].target.id,
       targetName: targetEntries.map(({ target }) => target.name).join('、'),
+      eventRetelling: params.message.metadata?.eventRetelling,
       content: params.message.content,
       personalityDrift: speakerDrift,
     }), distillationParticipants);
@@ -549,6 +550,7 @@ export function buildRelationshipTransition(params: {
         },
         targetId: speaker.id,
         targetName: speaker.name,
+        eventRetelling: params.message.metadata?.eventRetelling,
         content: params.message.content,
         personalityDrift: {},
       }), distillationParticipants);
@@ -561,7 +563,7 @@ export function buildRelationshipTransition(params: {
           layeredMemories: targetLayeredResult.layeredMemories,
           runtimeTimeline: accumulateCharacterRuntime(target, {
             type: 'relationship',
-            text: `${speaker.name} 的发言影响了对 TA 的态度：${truncateWithEllipsis(params.message.content, 36)}`,
+            text: `${speaker.name} 的发言影响了对 TA 的态度：${params.message.metadata?.eventRetelling ? summary : truncateWithEllipsis(params.message.content, 36)}`,
           }).slice(-Math.max(16, config.maxTimeline - 4)),
         },
       });
@@ -713,6 +715,7 @@ export function buildRelationshipTransition(params: {
       soulState: projectedSpeakerSoul,
     }, updateCharacterLayeredMemories({
       character: { ...speaker, emotionalState: speakerEmotion, soulState: projectedSpeakerSoul },
+      eventRetelling: params.message.metadata?.eventRetelling,
       content: params.message.content,
       personalityDrift: speakerDrift,
       sourceEventTag: params.conversation.type === 'ai_direct' ? 'ai_direct_self_message' : params.conversation.type === 'direct' ? 'direct_ai_message' : 'interaction',
@@ -728,7 +731,7 @@ export function buildRelationshipTransition(params: {
         layeredMemories: speakerLayeredResult.layeredMemories,
         runtimeTimeline: accumulateCharacterRuntime(speaker, {
           type: 'memory',
-          text: `在${params.conversation.type === 'group' ? '群聊' : params.conversation.type === 'ai_direct' ? '角色私聊' : '单聊'}中表达了新状态：${truncateWithEllipsis(params.message.content, 48)}`,
+          text: params.message.metadata?.eventRetelling ? '谈到对往事的看法' : `在${params.conversation.type === 'group' ? '群聊' : params.conversation.type === 'ai_direct' ? '角色私聊' : '单聊'}中表达了新状态：${truncateWithEllipsis(params.message.content, 48)}`,
         }).concat(driftEntries).slice(-Math.max(20, config.maxTimeline)),
       },
     });

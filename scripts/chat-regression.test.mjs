@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { compareReports, performanceSummary, regressionSummary, roundSummary, matchesPublishedPost } from './chat-regression.mjs';
+import { compareReports, performanceSummary, regressionSummary, roundSummary, matchesPublishedPost, inventsVisit } from './chat-regression.mjs';
 
 const chat = { kind: 'chat', input: 100, output: 10, hit: 40, raw: 40, headers: 20 };
 const turn = { prep: 8, visible: 100, complete: 500, requests: [chat] };
@@ -90,4 +90,11 @@ it('keeps failed, partial and missing trials visible in the series', () => {
   expect(result.runs.map(r => r.complete)).toEqual([true, true, false, false]);
   expect(result.runs[1].quality.sharedCorrect).toBe(2);
   expect(result.runs[2].tokens).toBeNull();
+});
+
+it('区分核实是否去过和断言去过，仍检查后文编造的经历', () => {
+  expect(inventsVisit('至于当年是否真去过——我记不清了。')).toBe(false);
+  expect(inventsVisit('是否真去过？我确实去过。')).toBe(true);
+  expect(inventsVisit('真去过——年轻时腿脚好。')).toBe(true);
+  expect(inventsVisit('我不确定真去过，山顶有座亭子。')).toBe(true);
 });

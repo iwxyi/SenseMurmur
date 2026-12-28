@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_IMAGE_AI_PROFILE, buildTextInputCapabilityPatch, getInputCapabilityLockState, inferTextInputCapabilities, normalizeAIProfiles, resolveAIModelInputCapabilities } from './settings';
+import { DEFAULT_IMAGE_AI_PROFILE, buildTextInputCapabilityPatch, getInputCapabilityLockState, getUsablePreferredAIProfile, inferTextInputCapabilities, normalizeAIProfiles, resolveAIModelInputCapabilities } from './settings';
+
+it.each(['minimax', 'volcengine'])('selects the managed %s STT profile without a client key', (provider) => {
+  const profile = {
+    id: 'speech-input', name: 'Speech input', type: 'stt', isDefault: true, model: `stt-${provider}`,
+    provider: `managed:${provider}`, baseUrl: '/api', apiKey: '',
+  } as const;
+  expect(getUsablePreferredAIProfile(normalizeAIProfiles([profile]), 'stt')?.id).toBe(profile.id);
+});
 
 describe('GPT image input capabilities', () => {
   it.each(['gpt-6.1-sol', 'gpt-6-sol', 'gpt-6-luna', 'gpt-6-astra', 'gpt-4.1', 'gpt-4o', 'gpt-5.5'])(

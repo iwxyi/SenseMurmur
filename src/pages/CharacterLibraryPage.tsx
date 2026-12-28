@@ -32,10 +32,9 @@ import { enqueueCharacterCompletionTask, type CharacterCompletionKind } from '..
 import { isImageAvatar } from '../utils/avatar';
 import { createCharacterBubbleStyleId } from '../utils/bubbleStyle';
 import { getPreferredAIProfile, isAIProfileUsable } from '../types/settings';
-import { useChatStore } from '../stores/useChatStore';
+import { buildApiErrorUserMessage } from '../services/apiErrorMessage';
 import { ensureCharacterDirectChat } from '../services/directChatCreation';
 import { avatarCallProfile } from '../services/avatarCall';
-import { buildDirectChatDraft } from '../services/chatDraftBuilder';
 import { api, type BillingMembershipResponse, type VipEntitlementInfo } from '../services/api';
 import { notifyDiagnosticToast } from '../services/diagnostics';
 import type { AICharacter } from '../types/character';
@@ -337,10 +336,6 @@ export default function CharacterLibraryPage() {
   const pane = usePaneLayout();
   const isMasterPane = pane.role === 'master';
   const isThreeColumn = useMediaQuery('(min-width:1280px)');
-  const { chats, addChat } = useChatStore(useShallow((state) => ({
-    chats: state.chats,
-    addChat: state.addChat,
-  })));
   const { characters, loadCharacters, markCharactersWarm, prefetchCharacters, deleteCharacter, deleteCharacters, updateCharactersGroup, importCharacters, isLoading } = useCharacterStore(useShallow((state) => ({
     characters: state.characters,
     loadCharacters: state.loadCharacters,
@@ -801,18 +796,17 @@ export default function CharacterLibraryPage() {
     setSnackbar({ open: true, message: '已加入补全队列', severity: 'success' });
   };
 
-  const handleStartDirectChat = async (characterId: string, characterName: string) => {
-    const existing = chats.find((chat) => chat.type === 'direct' && chat.memberIds.length === 1 && chat.memberIds[0] === characterId);
-    if (existing) {
-      navigate(`/chats/${existing.id}?fromTab=1`);
-      return;
+  const handleStartDirectChat = async (characterId: string) => {
+    try {
+      const chatId = await ensureCharacterDirectChat(characterId);
+      navigate(`/chats/${chatId}?fromTab=1`);
+    } catch (error) {
+      setSnackbar({ open: true, message: buildApiErrorUserMessage(error, '打开单聊'), severity: 'error' });
     }
-    const chat = await addChat(buildDirectChatDraft(characterId, characterName));
-    navigate(`/chats/${chat.id}?fromTab=1`);
   };
 
   const handleStartCall = async (character: AICharacter) => {
-    const disabledReason = !avatarCallProfile(character, aiProfiles) ? '请先设置通话模型'
+    const disabledReason = !avatarCallProfile(character, aiProfiles, 'tts') ? '请先设置语音合成模型'
       : authMode !== 'cloud' || !isLoggedIn ? '请先登录生息' : '';
     if (disabledReason) {
       setSnackbar({ open: true, message: disabledReason, severity: 'info' });
@@ -1059,8 +1053,8 @@ export default function CharacterLibraryPage() {
               onEdit: () => navigate(`/characters/${char.id}/edit`),
               onDelete: () => setDeleteId(char.id),
               onStartCall: !selectionMode ? () => void handleStartCall(char) : undefined,
-              callDisabled: authMode !== 'cloud' || !isLoggedIn || !avatarCallProfile(char, aiProfiles),
-              onStartDirectChat: !selectionMode ? () => void handleStartDirectChat(char.id, char.name) : undefined,
+              callDisabled: authMode !== 'cloud' || !isLoggedIn || !avatarCallProfile(char, aiProfiles, 'tts'),
+              onStartDirectChat: !selectionMode ? () => void handleStartDirectChat(char.id) : undefined,
               onClick: () => {
                 if (selectionMode) {
                   toggleSelection(char.id);

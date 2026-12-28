@@ -1,3 +1,4 @@
+import type { HistoryWitness } from './memoryHistory';
 import { useAuthStore } from '../stores/useAuthStore';
 import { generateEmbeddings } from './aiClient';
 import { HISTORY_MODEL, historyRanker, type HistoryIndexOptions } from './historyVectorIndex';
@@ -37,11 +38,11 @@ function sharedQuery(workspace: AbortSignal, key: string, caller: AbortSignal,
   });
 }
 
-export function aceHistoryRanker(enabled: () => boolean, signal?: AbortSignal, queryOnly = false) {
-  return historyRanker(aceHistoryOptions(enabled, signal, queryOnly), queryOnly);
+export function aceHistoryRanker(enabled: () => boolean, signal?: AbortSignal, queryOnly = false, vector?: HistoryWitness['vector']) {
+  return historyRanker(aceHistoryOptions(enabled, signal, queryOnly, vector), queryOnly);
 }
 
-export function aceHistoryOptions(enabled: () => boolean, signal?: AbortSignal, queryOnly = false): HistoryIndexOptions {
+export function aceHistoryOptions(enabled: () => boolean, signal?: AbortSignal, queryOnly = false, vector?: HistoryWitness['vector']): HistoryIndexOptions {
   const workspace = getWorkspaceSignal();
   const owner = useAuthStore.getState().user?.id;
   return {
@@ -57,9 +58,15 @@ export function aceHistoryOptions(enabled: () => boolean, signal?: AbortSignal, 
     async embed(input) {
       const send = async (cancel?: AbortSignal) => {
         const timeout = AbortSignal.timeout(queryOnly ? 1600 : 4500);
+        const meter = vector?.(input[0]);
         const result = await generateEmbeddings({
           provider: 'official-acedata', model: HISTORY_MODEL, baseUrl: '/api/ai', apiKey: '',
-        }, input, { signal: AbortSignal.any(cancel ? [workspace, cancel, timeout] : [workspace, timeout]) });
+        }, input, { signal: AbortSignal.any(cancel ? [workspace, cancel, timeout] : [workspace, timeout]) }).catch(error => {
+          meter?.finish();
+          throw error;
+        });
+        meter?.onUsage(result.usage);
+        meter?.finish('');
         return result.embeddings;
       };
       return queryOnly && input.length === 1

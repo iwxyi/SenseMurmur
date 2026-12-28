@@ -1,7 +1,8 @@
 import { mergeHistoryWindows } from '../../services/historySearch';
 import { api } from '../../services/api';
 import { generateResponse } from '../../services/aiClient';
-import { buildAssistantChatDraft, buildDirectChatDraft, buildGroupChatDraft } from '../../services/chatDraftBuilder';
+import { ensureCharacterDirectChat } from '../../services/directChatCreation';
+import { buildAssistantChatDraft, buildGroupChatDraft } from '../../services/chatDraftBuilder';
 import { generateCharacterProfilesSafe } from '../../services/characterGenerator';
 import { buildGeneratedCharacterDraft } from '../../services/generatedCharacterDraft';
 import { resolveRoomTemplateCapabilityDefaults } from '../../services/conversationCapabilities';
@@ -850,14 +851,13 @@ async function createDirectChat(plan: LocalActionPlan, context: AppCommandContex
     observation: { attemptedAction: 'create_direct_chat', possibleNextActions: ['open_existing_chat', 'assistant_agent'] },
   };
   const [character] = await ensureCharacters([{ name, group: plan.characters?.[0]?.group || null, roleHint: plan.summary }], context);
-  const existing = useChatStore.getState().chats.find((chat) => chat.type === 'direct' && chat.memberIds.includes(character.id));
-  const chat = existing || await useChatStore.getState().addChat(buildDirectChatDraft(character.id, character.name));
-  const url = navigateToChat(context, chat.id, 1, plan.openingMessage);
+  const chatId = await ensureCharacterDirectChat(character.id);
+  const url = navigateToChat(context, chatId, 1, plan.openingMessage);
   return {
     status: 'success',
-    title: existing ? '已打开单聊' : '已创建单聊',
-    message: existing ? `已打开和 ${character.name} 的单聊。` : `已创建和 ${character.name} 的单聊。`,
-    markdown: `${existing ? '已打开单聊' : '已创建单聊'}：${markdownChatLink(character.name, chat.id, 1)}`,
+    title: '已打开单聊',
+    message: `已打开和 ${character.name} 的单聊。`,
+    markdown: `已打开单聊：${markdownChatLink(character.name, chatId, 1)}`,
     navigateTo: url,
   };
 }
@@ -1434,7 +1434,7 @@ async function restoreChats(plan: LocalActionPlan, context: AppCommandContext): 
     };
   }
   const target = matches[0];
-  await useChatStore.getState().restoreChats([target.id]);
+  await useChatStore.getState().restoreChats([target.id], target.type);
   return {
     status: 'success',
     title: '已恢复会话',

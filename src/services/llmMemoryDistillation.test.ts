@@ -3,7 +3,8 @@ import type { AICharacter } from '../types/character';
 import { normalizeConversation, type GroupChat } from '../types/chat';
 import { DEFAULT_API_CONFIG } from '../types/settings';
 import type { MemoryItem } from './memoryTypes';
-import { buildLlmDistillationSource, distillCharacterMemoriesWithLlm, distillChatMemoriesWithLlm, mergeCoreProfilePatch, shouldRunLlmCharacterDistillation, shouldRunLlmChatDistillation } from './llmMemoryDistillation';
+import { canInspirePost } from './memoryDisclosure';
+import { distillCharacterCoreProfileWithLlm, buildLlmDistillationSource, distillCharacterMemoriesWithLlm, distillChatMemoriesWithLlm, mergeCoreProfilePatch, shouldRunLlmCharacterDistillation, shouldRunLlmChatDistillation } from './llmMemoryDistillation';
 
 const generateJsonResponseMock = vi.fn();
 
@@ -194,6 +195,8 @@ describe('llmMemoryDistillation', () => {
     await distillCharacterMemoriesWithLlm(DEFAULT_API_CONFIG, { id: 'char-a', layeredMemories: selfItems } as AICharacter);
     const evidence = generateJsonResponseMock.mock.calls[0][2][0].content;
     expect(evidence).toContain('角色自身的表达，不能证明他人经历');
+    expect(evidence).toContain('自述也不证明自己亲历');
+    expect(canInspirePost(selfItems[0])).toBe(false);
     expect(evidence).not.toContain('原始证据：');
   });
 
@@ -463,4 +466,29 @@ it('binds a correction to the offered prior, never to a different impression or 
   expect(archived.find(m => m.id === other.id)?.archivedAt).toBeFalsy();
   expect(result.find(m => m.id === other.id)?.text).toBe(other.text);
   expect(consolidateMemoryCandidates([{ ...prior, updatedAt: 900 }], [candidates[0]])[0].text).toBe(prior.text);
+});
+
+it('keeps legacy priorities and lets new evidence reorder the first two without duplicates', () => {
+  const base = mergeCoreProfilePatch(undefined,null);
+  const legacy = {...base,values:[],valuePriority:['自在','公平']};
+  expect(mergeCoreProfilePatch(legacy,{values:[]}).values).toEqual(['自在','公平']);
+  const next = mergeCoreProfilePatch(legacy,{values:['公平','诚实']});
+  expect(next.valuePriority).toEqual(['公平','诚实','自在']);
+  expect(next.values).toEqual(next.valuePriority);
+});
+
+it('parses actual JSON text and requires separate days and independent personal evidence for each priority', async () => {
+  const items = buildRuntimeBatch({prefix:'self',eventStart:700,count:8,updatedAt:800,eventsPerItem:2})
+    .map((item,i) => ({...item,ownerId:'char-a',scope:'character_self' as const,kind:'trait_evidence' as const,
+      createdAt: 100 + (i<2 ? 0 : 86400000),sourceTag:'self_expression',subjectIds:['char-a']}));
+  items[3].sourceEventIds = items[0].sourceEventIds;
+  const actor = {id:'char-a',layeredMemories:items} as AICharacter;
+  generateJsonResponseMock.mockResolvedValueOnce(JSON.stringify({coreProfile:{values:[
+    {value:'同日',evidenceRefs:[1,2]}, {value:'同一事件',evidenceRefs:[1,4]},
+    {value:'留白',evidenceRefs:[1,3]}, {value:'越界',evidenceRefs:[1,30]}], expressionHabits:['喜欢从细节说起']}}));
+  const result = await distillCharacterCoreProfileWithLlm(DEFAULT_API_CONFIG,actor);
+  expect(result?.valuePriority).toEqual(['留白']);
+  expect(result?.expressionHabits).toEqual(['喜欢从细节说起']);
+  generateJsonResponseMock.mockResolvedValueOnce('{"coreProfile":{"values":["无证据"]}}');
+  expect(await distillCharacterCoreProfileWithLlm(DEFAULT_API_CONFIG,actor)).toBeNull();
 });

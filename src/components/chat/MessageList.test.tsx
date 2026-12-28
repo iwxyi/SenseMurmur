@@ -47,6 +47,17 @@ function buildNarrativeMessage(id: string, overrides: Partial<Message> = {}): Me
 describe('video call timeline', () => {
   const eventRenderFlags = { developerMode: false, showStateEvents: false, showRelationshipEvents: false, showAffectEvents: false, showMemoryDebug: false, showMemoryDistillationEvents: false, showDetailedFactHints: false, showCalendarEvents: false, showLocalInterceptionHints: false, showConflictEvents: false };
 
+  it('keeps voice and video turns in a single locally completed call record', () => {
+    const call = { id: 'voice-example', startedAt: 1000, mode: 'voice' as const };
+    const first = buildMessage('voice-turn', { type: 'user', timestamp: 1100, metadata: { avatarCall: call } });
+    const second = buildMessage('video-turn', { type: 'ai', timestamp: 2000, metadata: { avatarCall: { ...call, mode: 'video' } } });
+    const end = buildMessage('end', { type: 'system', timestamp: 3000, metadata: { avatarCall: { ...call, mode: 'video', endedAt: 3000 } } });
+    expect(getUnfinishedAvatarCallIds([first, second])).toEqual([]);
+    expect(buildMessageListRenderItems({ messages: [first, second, end], eventRenderFlags, showDeveloperDetails: false })).toMatchObject([
+      { renderKind: 'avatar-call', callRecord: { mode: 'video', endedAt: 3000 }, callMessages: [{ message: first }, { message: second }] },
+    ]);
+  });
+
   it('recovers a single call card from confirmed duration and anchors only on visible messages', () => {
     const call = { id: 'a0123456-0000-4000-8000-000000000000', startedAt: 1000 };
     const start = buildMessage('call-start', { type: 'system', metadata: { avatarCall: call } });

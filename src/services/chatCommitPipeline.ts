@@ -10,7 +10,7 @@ import { applyChatCommitRuntime } from './chatCommitApply';
 import { createRuntimeMemoryTimer } from './runtimeMemoryTimer';
 import { isLocalOnlyMediaMode, processRichMessageMedia } from './richMessageMedia';
 import { parseRuntimeEvent } from './runtimeEventFactory';
-import { attachMessageToActiveBranch, buildBranchStateWithHead, isMessageBranchingEnabled } from './messageBranching';
+import { attachMessageToActiveBranch, buildBranchStateWithHead, isMessageBranchingEnabled, storedBranchHead, willAppendToStoredBranch } from './messageBranching';
 import { applyPresenceUpdateToTransition } from './characterPresence';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { logDeveloperDiagnostic } from './developerDiagnostics';
@@ -46,7 +46,7 @@ export async function runChatCommitPipeline(params: {
   updateCharacters?: (patches: Array<{ id: string; patch: Partial<AICharacter> }>) => Promise<void>;
   appendEventMessage: (chatId: string, payload: DriverMessageCommitResult['runtimeEvents'][number], sourceMessageId?: string) => Promise<void>;
   appendEventMessages?: (chatId: string, payloads: DriverMessageCommitResult['runtimeEvents'], sourceMessageId?: string) => Promise<void>;
-  updateChat: (id: string, patch: Partial<GroupChat>) => Promise<void>;
+  updateChat: (id: string, patch: Partial<GroupChat>, options?: { branchAppendFromMessage: true }) => Promise<void>;
   applyChatRuntimeDelta?: (id: string, delta: NonNullable<DriverMessageCommitResult['chatRuntimeDelta']>, patch?: Partial<GroupChat>) => Promise<void>;
   recordSpeak: (characterId: string) => void;
   aiProfiles?: import('../types/settings').AIModelProfile[];
@@ -130,11 +130,15 @@ export async function runChatCommitPipeline(params: {
     enterPhase('advance-branch-head');
     if (isMessageBranchingEnabled(params.chat)) {
       const nodeId = persistedMessage.metadata?.branching?.nodeId || persistedMessage.clientKey || persistedMessage.id;
-      await params.updateChat(params.chatId, {
-        messageBranchState: buildBranchStateWithHead(
-          (params.getCurrentChat?.(params.chatId) || params.chat).messageBranchState, nodeId,
-        ),
-      });
+      const branch = (params.getCurrentChat?.(params.chatId) || params.chat).messageBranchState;
+      if (storedBranchHead(branch) !== nodeId) {
+        const patch = { messageBranchState: buildBranchStateWithHead(branch, nodeId) };
+        if (willAppendToStoredBranch(branch, persistedMessage.metadata?.branching)) {
+          await params.updateChat(params.chatId, patch, { branchAppendFromMessage: true });
+        } else {
+          await params.updateChat(params.chatId, patch);
+        }
+      }
     }
     if (persistedMessage.metadata?.attachments?.some((item) => item.status === 'queued')) {
       if (isLocalOnlyMediaMode() || persistedMessage.serverId) {

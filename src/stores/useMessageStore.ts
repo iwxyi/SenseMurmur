@@ -844,8 +844,8 @@ function hasPendingCreateOperation(queue: PendingMessageOperation[], message: Me
   ));
 }
 
-function hasPendingChatCreate(chatId: string) {
-  return useChatStore.getState().pendingOperations.some((operation) => (
+function pendingChatCreate(chatId: string) {
+  return useChatStore.getState().pendingOperations.find((operation) => (
     operation.kind === 'create'
     && operation.entityId === chatId
     && operation.status !== 'failed'
@@ -854,7 +854,7 @@ function hasPendingChatCreate(chatId: string) {
 
 function isChatCreatePendingForMessages(chatId: string) {
   if (shouldSkipCloudSync()) return false;
-  return hasPendingChatCreate(chatId);
+  return Boolean(pendingChatCreate(chatId));
 }
 
 function scheduleChatSyncFirst() {
@@ -869,7 +869,10 @@ function scheduleChatSyncFirst() {
  * remote resource before waiting for the outbox again.
  */
 async function reconcilePendingChatCreate(chatId: string) {
-  if (!isChatCreatePendingForMessages(chatId)) return false;
+  const create = pendingChatCreate(chatId);
+  if (!create || shouldSkipCloudSync()) return false;
+  // The initial POST has not completed. Only probe after a reload or a failed attempt.
+  if (create.status === 'syncing' || (create.attemptCount === 0 && create.clientTimestamp >= Math.floor(performance.timeOrigin))) return false;
   try {
     await api.getChat(chatId);
     useChatStore.getState().confirmCreateOperationsSynced([chatId]);
@@ -962,7 +965,7 @@ export const useMessageStore = create<MessageStore>()(
               if (clearBarrier && Number(localMessage.timestamp || 0) <= clearBarrier) {
                 return null as never;
               }
-              if (hasPendingChatCreate(localMessage.chatId)) {
+              if (pendingChatCreate(localMessage.chatId)) {
                 scheduleChatSyncFirst();
                 if (await reconcilePendingChatCreate(localMessage.chatId)) {
                   // The chat was created remotely while its local outbox

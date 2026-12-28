@@ -7,6 +7,7 @@ import type { RuntimeEventV2 } from '../types/runtimeEvent';
 import type { AIModelProfile } from '../types/settings';
 import { __chatEngineTestUtils, generateSpeakerMessage, runOneRound } from './chatEngine';
 import { evaluateDuplicateGuard } from './duplicateGuard';
+import { directConversationInitiative } from './recallOpportunity';
 import { applyPresenceUpdateToTransition } from './characterPresence';
 import { buildInlineInteractionContract, parseInlineInteractionEnvelope } from './inlineInteractionHint';
 import type { DirectorIntent } from './directorIntent';
@@ -3662,7 +3663,7 @@ describe('chatEngine streaming preview', () => {
     expect(prompt).toContain('## Prompt Play Mode');
     expect(prompt).toContain('Mode: analysis_room');
     expect(prompt).toContain('Analysis rooms are not ordinary group chat');
-    expect(prompt).not.toContain('对方只是分享日常');
+    expect(prompt).not.toContain('随口聊你的反应');
     expect(prompt).toContain('## Analysis Room Contract');
     expect(prompt).toContain('Visible content must do exactly one deliberative job');
     expect(message.metadata?.deliberationArtifacts?.claims?.[0]?.text).toContain('低成本合租');
@@ -4134,6 +4135,22 @@ describe('chatEngine streaming preview', () => {
     expect(String(generateResponseMock.mock.calls[0]?.[1] || '')).toContain('Return exactly one JSON object');
   });
 
+  it.each(['text', 'voice', 'video'])('shares conversational initiative and listening boundaries in %s', async (medium) => {
+    const speaker = buildCharacter('friend', '小茶');
+    const chat = buildChat({ type: 'direct', memberIds: [speaker.id] });
+    const promptFor = async (text: string) => {
+      generateResponseMock.mockReset().mockResolvedValueOnce('{"delivery":"send","messages":[{"content":"我在呢。"}]}');
+      await generateSpeakerMessage({ chat, speaker, characters: [speaker], messages: [buildUserMessage(text, 1)],
+        apiConfig: buildProfiles(), voiceCall: medium !== 'text', audioOnlyCall: medium === 'voice',
+        onAvatarPerformance: medium === 'text' ? undefined : vi.fn() });
+      expect(generateResponseMock).toHaveBeenCalledOnce();
+      const [, system, records] = generateResponseMock.mock.calls[0];
+      return system + records.at(-1).content;
+    };
+    expect(await promptFor('我在河边看落日。')).toContain(directConversationInitiative);
+    expect(await promptFor('陪我安静一会儿。')).not.toContain(directConversationInitiative);
+  });
+
   it('keeps the casual listening choice next to the final contract without cutting an invited question', async () => {
     generateResponseMock.mockReset();
     generateResponseMock.mockResolvedValue(JSON.stringify({ content: '那天你最喜欢哪一张？' }));
@@ -4143,9 +4160,11 @@ describe('chatEngine streaming preview', () => {
       speaker, characters: [speaker], messages: [buildUserMessage('来问我一个拍照的问题。', 1)],
       apiConfig: buildProfiles(),
     });
-    const prompt = String(generateResponseMock.mock.calls[0]?.[1]);
+    const [,system,records] = generateResponseMock.mock.calls[0];
+    const prompt = system + records.at(-1).content;
+    expect(records.at(-1).content).toContain('不预设后续');
     expect(prompt.match(/对方邀请你提问/g)).toHaveLength(1);
-    expect(prompt).not.toContain('对方只是分享日常');
+    expect(prompt).not.toContain('随口聊你的反应');
     expect(prompt.indexOf('对方邀请你提问')).toBeGreaterThan(prompt.indexOf('## Output Contract'));
     expect(message.content).toContain('那天你最喜欢哪一张？');
     expect(generateResponseMock).toHaveBeenCalledTimes(1);
@@ -5985,7 +6004,7 @@ it.each([
       messages: [buildUserMessage(content, Date.now())], apiConfig: buildProfiles() });
     expect(generateResponseMock).toHaveBeenCalledOnce();
     expect(generateResponseMock.mock.calls[0][1]).toContain(rule);
-    expect(generateResponseMock.mock.calls[0][1]).not.toContain('对方只是分享日常');
+    expect(generateResponseMock.mock.calls[0][1]).not.toContain('随口聊你的反应');
     expect(generateResponseMock.mock.calls[0][1]).not.toContain('memoryLookup');
     expect(lookup).not.toHaveBeenCalled();
     expect(facts).not.toHaveBeenCalled();
@@ -6089,8 +6108,9 @@ it('uses the explicit recall contract only once when the user asks about an outc
     await generateSpeakerMessage({ chat, speaker: actor, characters: [actor],
       messages: [buildUserMessage('还记得木船后来送到哪里了吗？', Date.now())], apiConfig: buildProfiles() });
     const prompt = String(generateResponseMock.mock.calls[0]?.[1]);
-    expect(prompt.match(/对方正在问往事/g)).toHaveLength(1);
-    expect(prompt).not.toContain('对方只是分享日常');
+    const first = generateResponseMock.mock.calls[0][2] as Array<{content:string}>;
+    expect([prompt,...first.map(m=>m.content)].join('').match(/直接说最后能确认的事/g)).toHaveLength(1);
+    expect(prompt).not.toContain('随口聊你的反应');
     expect(lookup).toHaveBeenCalledTimes(1);
     const now = Date.now();
     generateResponseMock.mockResolvedValueOnce('{"content":"木船送到学校啦。"}');
@@ -6102,8 +6122,8 @@ it('uses the explicit recall contract only once when the user asks about an outc
     expect(records[0].content).toContain('小梅');
     expect(records[0].content).toContain('画册放在家里');
     expect(records[0].content).toContain('木船后来送到哪里');
-    expect(records.at(-1)?.content).toContain('省略表态');
-    expect(generateResponseMock.mock.calls[1][1]).not.toContain('对方正在问往事');
+    expect(records.at(-1)?.content).toContain('直接说最后能确认的事');
+    expect(generateResponseMock.mock.calls[1][1]).not.toContain('直接说最后能确认的事');
     expect(lookup).toHaveBeenCalledTimes(2);
   } finally {
     lookup.mockRestore();
@@ -6126,9 +6146,9 @@ it('does not stack casual reaction rules across a memory tool round trip', async
     expect(prompts).toHaveLength(2);
     expect(prompts[0]).toContain('豆包');
     for (const [, system, messages] of generateResponseMock.mock.calls) {
-      expect(system).not.toContain('对方只是分享日常');
+      expect(system).not.toContain('随口聊你的反应');
       expect(messages.at(-1).content).toContain('Current turn:');
-      expect(JSON.stringify(messages).match(/对方只是分享日常/g)).toHaveLength(1);
+      expect(JSON.stringify(messages).match(/随口聊你的反应/g)).toHaveLength(1);
     }
     expect(lookup).toHaveBeenCalledTimes(2);
   } finally {
@@ -6211,4 +6231,27 @@ it('reviews the full autonomous reply and discards state changes from an invente
     expect(reply.metadata?.activityUpdate).toBeFalsy();
     expect(JSON.stringify(reply.messageParts)).not.toContain('我印完了');
   } finally { useMessageStore.setState(saved, true); }
+});
+
+describe('跨场景表达校准', () => {
+  it('同一角色的群聊只接收节奏，旧私聊反例不能变成纠正或出现在请求和 trace', async () => {
+    const {buildExpressionFeedbackPatch} = await import('./characterExpressionFeedback');
+    const speaker = buildCharacter('mei','小梅');
+    for (const id of ['a','b']) {
+      Object.assign(speaker,buildExpressionFeedbackPatch({character:speaker,kind:'fits_character',
+        message:{id,chatId:'private',type:'ai',senderId:speaker.id,senderName:speaker.name,
+          content:'只有你知道的青瓷船。',timestamp:1,isDeleted:false,emotion:0}}));
+    }
+    const first = speaker.layeredMemories![0];
+    speaker.layeredMemories!.push({...first,id:'legacy',sourceEventIds:['old'],text:'用户反馈：这次长度合适；反例是“青瓷船”',
+      evidenceText:'青瓷船',updatedAt:1});
+    generateResponseMock.mockReset();
+    generateResponseMock.mockResolvedValue(JSON.stringify({content:'风停了。'}));
+    const reply = await generateSpeakerMessage({chat:buildChat(),speaker,characters:[speaker,buildCharacter('hui','小灰')],
+      messages:[],apiConfig:buildProfiles()});
+    const request = JSON.stringify(generateResponseMock.mock.calls[0].slice(1,3));
+    expect(request).toContain('短句留白');
+    expect(request).not.toMatch(/青瓷船|has corrected this character/);
+    expect(JSON.stringify(reply.metadata?.runtimeDecision)).not.toContain('青瓷船');
+  });
 });

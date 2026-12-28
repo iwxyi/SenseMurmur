@@ -15,7 +15,7 @@ export type MessageListRenderKind =
   | 'avatar-call'
   | 'story-choice';
 
-export type CompletedAvatarCall = { id: string; startedAt: number; endedAt: number; estimated?: boolean };
+export type CompletedAvatarCall = { id: string; startedAt: number; endedAt: number; estimated?: boolean; mode?: 'voice' | 'video' };
 
 export function getAvatarCallBranchEvidence(
   chat: Parameters<typeof projectActiveBranchMessages>[0],

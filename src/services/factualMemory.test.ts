@@ -25,7 +25,7 @@ vi.mock('../stores/storePersistenceScope', async (importOriginal) => ({
   flushBufferedPersistenceWrites: mocks.flush,
 }));
 
-import { captureFactEvidence, currentActivityMessages, callHistoryEvidence, localAssociationSnapshot, peerActivityCue, relatedFactPrompt, warmPrivateHistory, recallHistory, buildDetailedFactPrompt, scheduleFactRecording, scheduleFactTurn, flushFactRecording, listDetailedFacts, listConversationDetailedFacts, recallLocalFacts, setDetailedFactArchived, setDetailedFactDeleted } from './factualMemory';
+import { visibleTraceEvidence, captureFactEvidence, currentActivityMessages, callHistoryEvidence, localAssociationSnapshot, peerActivityCue, relatedFactPrompt, warmPrivateHistory, recallHistory, buildDetailedFactPrompt, scheduleFactRecording, scheduleFactTurn, flushFactRecording, listDetailedFacts, listConversationDetailedFacts, recallLocalFacts, setDetailedFactArchived, setDetailedFactDeleted } from './factualMemory';
 import { useFactArchiveStore } from '../stores/useFactArchiveStore';
 import { ApiError } from './api';
 
@@ -47,6 +47,42 @@ describe('detailed fact recording notifications', () => {
     mocks.pendingOperations = [];
     mocks.flush.mockResolvedValue(undefined);
     mocks.generate.mockResolvedValue(JSON.stringify({ facts }));
+  });
+
+  it('preserves cross-day evidence and attribution in compact context rows', async () => {
+    const direct: GroupChat = { ...chat, type:'direct' };
+    const history = ['旧闲聊','我提议设个暗号','就用青梅煮酒','好的'].map((content,i) =>
+      ({...message, id:'prior'+i, content, timestamp:100+i}));
+    scheduleFactRecording({ api:{} as APIConfig, chat:direct, messages:history,
+      message:{...message,timestamp:3*86400000}, appendEventMessage:vi.fn() });
+    await flushFactRecording();
+    const input = JSON.parse(mocks.generate.mock.calls[0][2][0].content);
+    expect(input.contextMessages).toEqual(history.map(m=>[m.id,'role',m.senderName,m.content]));
+    expect(input.newMessage.content).toBe(message.content);
+    expect(useFactArchiveStore.getState().chats[chat.id].nodes.prior0).toBeDefined();
+  });
+
+  it('drops invalidated evidence while queued and does not publish a stale result', async () => {
+    const { withChatPriority } = await import('./chatRequestBudget');
+    const appendEventMessage = vi.fn();
+    const task = { api:{} as APIConfig, chat, messages:[], message, appendEventMessage };
+    await withChatPriority(async () => {
+      scheduleFactRecording(task);
+      await vi.waitFor(()=>expect(useFactArchiveStore.getState().chats[chat.id]?.nodes[message.id]).toBeDefined());
+      useFactArchiveStore.getState().invalidate([message.id]);
+    });
+    await flushFactRecording();
+    expect(mocks.generate).not.toHaveBeenCalled();
+    const next = {...message,id:'later'};
+    mocks.generate.mockImplementationOnce(async () => {
+      useFactArchiveStore.getState().invalidate([next.id]);
+      return JSON.stringify({facts:[{...facts[0],sourceIds:[next.id]}]});
+    });
+    scheduleFactRecording({...task,message:next});
+    await flushFactRecording();
+    expect(mocks.generate).toHaveBeenCalledTimes(1);
+    expect(appendEventMessage).not.toHaveBeenCalled();
+    expect(useFactArchiveStore.getState().chats[chat.id].entries[next.id]).toBeUndefined();
   });
 
   it('recovers only authorized cold group outings and drops an in-flight result after a member change', async () => {
@@ -175,7 +211,7 @@ describe('detailed fact recording notifications', () => {
     scheduleFactRecording({ api: {} as APIConfig, chat, message: reply, messages: [user], appendEventMessage: vi.fn() });
     await flushFactRecording();
     const input = JSON.parse(mocks.generate.mock.calls[0][2][0].content);
-    expect(input.contextMessages[0].author).toBe('user');
+    expect(input.contextMessages[0]).toEqual([user.id,'user',user.senderName,user.content]);
     expect(input.newMessage.author).toBe('role');
     const items = recallLocalFacts('actor-1', chat);
     expect(items.map(f => f.evidenceOrigin)).toEqual(['role', 'mixed']);
@@ -185,6 +221,49 @@ describe('detailed fact recording notifications', () => {
     expect(prompt).toContain('仅引角色发言');
     expect(prompt).toContain('混合来源');
     expect(prompt).not.toContain('actor-1');
+  });
+
+  it('只从当前私聊已有权限的同角色发言提取取舍，同一次查询不扩大受众', async () => {
+    const direct = { ...chat, type:'direct' as const };
+    const day = 86400000;
+    const turn: Message = {...message,type:'user',senderId:'user',content:'我在挑耳机，还没选好。',timestamp:20*day};
+    const first = {...message,content:'我选能换灯泡的。',metadata:{memoryAudience:['actor-1','user']}};
+    const second = {...first,id:'second',content:'我喜欢方便带的轻便款。',timestamp:5*day};
+    const receive = vi.fn();
+    const read = (room: GroupChat) => recallHistory(room,'actor-1',{from:0,before:turn.timestamp,terms:['耳机'],association:true},
+      [],undefined,undefined,turn,[],undefined,undefined,undefined,receive);
+    mocks.chats = [direct];
+    const repair = {...second,content:'我选能自己修的。'};
+    mocks.messages = [first,repair];
+    await read(direct);
+    expect(receive).toHaveBeenCalledWith('坏了能否修好、长久用下去');
+    receive.mockClear();
+    await read({...direct,type:'group'});
+    for (const unavailable of [second,{...repair,isDeleted:true},{...repair,senderId:'peer'},
+      {...repair,metadata:{memoryAudience:['actor-1']}},{...repair,metadata:{...repair.metadata,withdrawal:{withdrawn:true}}}]) {
+      mocks.messages = [first,unavailable];
+      await read(direct);
+    }
+    expect(receive).not.toHaveBeenCalled();
+    expect(mocks.request).not.toHaveBeenCalled();
+  });
+
+  it('rechecks original evidence against the current destination audience, deletion and source edits', () => {
+    const direct = { ...chat, type: 'direct' as const };
+    const source = {...message, type:'user' as const, senderId:'user', metadata:{memoryAudience:['user','actor-1']}};
+    mocks.messages = [source];
+    mocks.chats = [direct];
+    const evidence = { kind:'user' as const, time:message.timestamp, room:chat.id, text:message.content, sent:[1] };
+    const trace = { actor:'actor-1', room:chat.id, audience:direct.memberIds, evidence:[evidence] };
+    expect(visibleTraceEvidence(trace).has(evidence)).toBe(true);
+    const group = {...direct,id:'group',type:'group' as const,memberIds:['actor-1','actor-2']};
+    mocks.chats.push(group);
+    expect(visibleTraceEvidence({...trace,room:group.id,audience:group.memberIds}).size).toBe(0);
+    for (const row of [{...source,isDeleted:true},{...source,content:'changed'},
+      {...source,metadata:{memoryAudience:['user']}},{...source,metadata:{withdrawal:{withdrawn:true}}}]) {
+      mocks.messages = [row];
+      expect(visibleTraceEvidence(trace).size).toBe(0);
+    }
   });
 
   it('uses the same sanitized call excerpt and rechecks visibility before speaking', async () => {
@@ -334,7 +413,7 @@ describe('detailed fact recording notifications', () => {
     expect(useFactArchiveStore.getState().chats[chat.id].entries[message.id].facts).toEqual([fact]);
     expect(await listConversationDetailedFacts(chat.id)).toMatchObject([{ title: fact.title, text: fact.text }]);
     expect(appendEventMessage.mock.calls[0][1].summary).toContain(`${fact.title}\n${fact.text}`);
-    expect(JSON.parse(mocks.generate.mock.calls[0][2][0].content).contextMessages).toMatchObject([{ id: earlier.id, content: earlier.content }]);
+    expect(JSON.parse(mocks.generate.mock.calls[0][2][0].content).contextMessages).toEqual([[earlier.id,'role',earlier.senderName,earlier.content]]);
   });
 
   it('persists deletion and undo without removing the shared fact or changing its index', async () => {
@@ -497,7 +576,7 @@ describe('detailed fact recording notifications', () => {
     await flushFactRecording();
     const input = JSON.parse(mocks.generate.mock.calls[1][2][0].content);
     expect(input.newMessage).toEqual({ id: next.id, speaker: next.senderName, author: 'role', content: next.content });
-    expect(input.contextMessages).toEqual([{ id: message.id, speaker: message.senderName, author: 'role', content: message.content }]);
+    expect(input.contextMessages).toEqual([[message.id,'role',message.senderName,message.content]]);
     expect(input.existingFacts).toEqual([{ ref: 'f0', text: facts[0].text, status: facts[0].status, lifecycle: 'ongoing', sourceIds: facts[0].sourceIds }]);
     expect(useFactArchiveStore.getState().chats[chat.id].entries[next.id].facts).toEqual([]);
     expect(appendEventMessage).toHaveBeenCalledOnce();

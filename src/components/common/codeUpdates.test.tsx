@@ -56,6 +56,7 @@ describe('development code updates', () => {
     await vi.advanceTimersByTimeAsync(15_000);
     expect(harness.pending).toBe(true);
 
+    expect(DevUpdatePrompt({ defer: true })?.props.open).toBe(false);
     harness.effects = [];
     const prompt = DevUpdatePrompt();
     harness.effects[1]();
@@ -63,6 +64,10 @@ describe('development code updates', () => {
     expect(reload).not.toHaveBeenCalled();
 
     harness.settings = { developerMode: true, developerUI: { autoApplyCodeUpdates: true } };
+    harness.effects = [];
+    DevUpdatePrompt({ defer: true });
+    harness.effects[1]();
+    expect(reload).not.toHaveBeenCalled();
     harness.effects = [];
     DevUpdatePrompt();
     harness.effects[1]();
@@ -115,14 +120,18 @@ describe('PWA code updates', () => {
   it.each([false, true])('applies pending updates only when the setting is enabled (%s)', (enabled) => {
     vi.stubEnv('DEV', false);
     harness.settings = { developerMode: true, developerUI: { autoApplyCodeUpdates: enabled } };
-    PwaUpdatePrompt();
+    PwaUpdatePrompt({ ready: true });
     harness.effects[0]();
     const options = harness.registerSW.mock.calls[0][0] as { onNeedRefresh: () => void };
     options.onNeedRefresh();
     expect(harness.pending).toBe(true);
 
     harness.effects = [];
-    const prompt = PwaUpdatePrompt();
+    expect(PwaUpdatePrompt({ ready: true, defer: true })?.props.open).toBe(false);
+    harness.effects[1]();
+    expect(harness.updateSW).not.toHaveBeenCalled();
+    harness.effects = [];
+    const prompt = PwaUpdatePrompt({ ready: true });
     harness.effects[1]();
     expect(prompt?.props.open).toBe(!enabled);
     expect(harness.updateSW).toHaveBeenCalledTimes(enabled ? 1 : 0);
@@ -130,7 +139,7 @@ describe('PWA code updates', () => {
     else {
       harness.settings.developerUI.autoApplyCodeUpdates = true;
       harness.effects = [];
-      PwaUpdatePrompt();
+      PwaUpdatePrompt({ ready: true });
       harness.effects[1]();
       expect(harness.updateSW).toHaveBeenCalledWith(true);
     }

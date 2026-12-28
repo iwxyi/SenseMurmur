@@ -457,6 +457,7 @@ function mergeCharacterRecord(local: AICharacter | undefined, remote: AICharacte
       name: remote.name,
       avatar: remote.avatar,
       personality: remote.personality,
+      generationPreferences: remote.generationPreferences,
       expertise: remote.expertise,
       group: remote.group,
       bubbleStyleId: remote.bubbleStyleId,

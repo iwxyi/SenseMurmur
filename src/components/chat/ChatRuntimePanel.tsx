@@ -1,3 +1,4 @@
+import { RecentReplies } from './ReplyDiagnostics';
 import { useMemo, useState } from 'react';
 import { Box, Button, Chip, Stack, Tooltip, Typography } from '@mui/material';
 import { useTranslation } from 'react-i18next';
@@ -419,6 +420,7 @@ export default function ChatRuntimePanel({ chat, members, messages = [], private
           </Stack>
         </SurfaceCard>
 
+        {isDeveloperView ? <RecentReplies messages={messages} /> : null}
         {isDeveloperView ? renderMemoryRecallPanel(chat, members, messages) : null}
         {isAdvancedRuntimeView ? renderInnerLifePanel(members, isZh) : null}
         {isAdvancedRuntimeView ? renderDecisionTracePanel(decisionTrace, isAdvancedRuntimeView, members) : null}

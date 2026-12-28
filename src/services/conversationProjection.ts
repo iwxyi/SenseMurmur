@@ -132,10 +132,20 @@ export function prepareConversationWindow(input: ConversationProjectionInput) {
     // The association is selected after the initial budget estimate. Only
     // switch to attributed records if this turn actually needs the task.
     const projection: ConversationProjectionInput = recordTask
-      ? { ...input, options: { ...input.options, historyFormat: 'room-record', recordTask } } : input;
+      ? { ...input, options: { ...input.options, historyFormat: 'room-record', recordTask: (input.options?.recordTask || '') + recordTask } } : input;
     const available = CHAT_INPUT_UNITS - textUnits(system);
-    let selected = recordTask ? projectWindow(projection, visible, latest) : messages;
-    let used = recordTask ? cost(selected) : units;
+    let selected = messages;
+    let used = units;
+    if (recordTask && input.options?.historyFormat === 'room-record') {
+      // The transcript and its image references are unchanged. Only the last task varies.
+      const prior = messages[messages.length - 1];
+      const task = { ...prior, content: prior.content + recordTask };
+      selected = [...messages.slice(0, -1), task];
+      used += messageUnits(task) - messageUnits(prior);
+    } else if (recordTask) {
+      selected = projectWindow(projection, visible, latest);
+      used = cost(selected);
+    }
     let dropped = 0;
     while (used > available && dropped < maxDrop) {
       dropped++;

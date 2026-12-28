@@ -436,7 +436,7 @@ export default function CharacterShowcaseCard({ character, onEdit, onDelete, onS
           {onStartDirectChat && !selectionMode ? <MenuItem onClick={() => handleMenuAction(onStartDirectChat)}>{i18n.language.startsWith('zh') ? '发消息' : 'Send message'}</MenuItem> : null}
           {onStartCall && !selectionMode ? (
             <MenuItem aria-disabled={callDisabled} sx={{ '&[aria-disabled="true"]': { color: 'text.disabled', cursor: 'default' } }}
-              onClick={() => handleMenuAction(onStartCall)}>{i18n.language.startsWith('zh') ? '视频通话' : 'Video call'}</MenuItem>
+              onClick={() => handleMenuAction(onStartCall)}>{i18n.language.startsWith('zh') ? '打电话' : 'Call'}</MenuItem>
           ) : null}
           {onEdit ? <MenuItem onClick={() => handleMenuAction(onEdit)}>{t('common.edit')}</MenuItem> : null}
           {onDelete ? <MenuItem sx={{ color: 'error.main' }} onClick={() => handleMenuAction(onDelete)}>{t('common.delete')}</MenuItem> : null}

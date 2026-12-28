@@ -134,6 +134,43 @@ describe('runChatCommitPipeline', () => {
     }));
   });
 
+  it.each([
+    { parentNodeId: 'user-node', localOnly: true },
+    { parentNodeId: 'legacy-parent', localOnly: false },
+  ])('queues an explicit branch update only when the message cannot atomically append ($parentNodeId)', async ({ parentNodeId, localOnly }) => {
+    const chat = {
+      ...buildChat(),
+      messageBranchState: { enabled: true, activeLeafNodeId: 'user-node', stateVersion: 1 },
+    };
+    const reply = {
+      ...buildStreamingMessage(),
+      isStreaming: false,
+      metadata: { branching: { appendBranch: 'main', nodeId: 'reply-node', parentNodeId } },
+    };
+    persistStreamingMessageMock.mockResolvedValue(reply);
+    const updateChat = vi.fn();
+    await runChatCommitPipeline({
+      api: DEFAULT_API_CONFIG,
+      chatId: chat.id,
+      chat,
+      characters: [],
+      message: reply,
+      currentMessages: [],
+      onCommit: vi.fn(),
+      upsertMessage: vi.fn(),
+      updateCharacter: vi.fn(),
+      updateChat,
+      appendEventMessage: vi.fn(),
+      recordSpeak: vi.fn(),
+    });
+
+    expect(updateChat.mock.calls[0]).toEqual([
+      chat.id,
+      { messageBranchState: expect.objectContaining({ activeLeafNodeId: 'reply-node', stateVersion: 2 }) },
+      ...(localOnly ? [{ branchAppendFromMessage: true }] : []),
+    ]);
+  });
+
   it.each(['image', 'sticker'] as const)('waits for a server message id before processing queued %s in cloud mode', async (kind) => {
     isLocalOnlyMediaModeMock.mockReturnValue(false);
     const chat = buildChat();

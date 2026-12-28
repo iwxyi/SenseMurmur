@@ -101,6 +101,9 @@ export function retrieveRelevantMemories(items: MemoryItem[], context: MemoryRet
   const tokens = normalizeCueTokens(context.cueText);
   const ranked: Array<{ item: MemoryItem; score: number; recallScore: number; recallTokens: string[] }> = [];
   for (const item of items) {
+    // Feedback has a dedicated, content-free projection. Older records can
+    // contain a private reply even when labelled as character_self.
+    if (item.sourceTag === 'expression_feedback') continue;
     if (!context.includeRuntimeEvidence && isRuntimeEvidenceMemory(item)) continue;
     if (item.archivedAt && (item.validity === 'stale' || item.validity === 'contradicted')) continue;
     if (!isAllowedBySourceTag(item, context) || (item.archivedAt && !context.includeArchivedRecall)) continue;

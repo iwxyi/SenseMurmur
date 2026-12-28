@@ -850,6 +850,15 @@ function RoutedApp() {
   );
 }
 
+function CodeUpdatePrompts({ ready }: { ready: boolean }) {
+  const { pathname, search } = useLocation();
+  const defer = /^\/chats\/[^/]+$/.test(pathname) && new URLSearchParams(search).get('call') === '1';
+  return <>
+    <DevUpdatePrompt defer={defer} />
+    <PwaUpdatePrompt ready={ready} defer={defer} />
+  </>;
+}
+
 export default function App() {
   const themeMode = useSettingsStore((s) => s.theme);
   const themePreset = useSettingsStore((s) => s.themePreset);
@@ -887,11 +896,10 @@ export default function App() {
   return (
     <ThemeProvider theme={theme}>
       <CssBaseline />
-      <DevUpdatePrompt />
-      <PwaUpdatePrompt ready={initialRouteReady} />
       {settingsHydrated ? (
         <InitialRouteReadyContext.Provider value={initialRouteReady ? null : markInitialRouteReady}>
           <AppRouter>
+            <CodeUpdatePrompts ready={initialRouteReady} />
             <SiteConfigBootstrap onThemeColor={setSiteThemeColor} />
             <RouteThemeColorBootstrap onThemeColor={setRouteThemeColor} />
             <AuthBootstrap />

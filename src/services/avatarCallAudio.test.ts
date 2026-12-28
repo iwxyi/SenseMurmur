@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { avatarCallVoiceGain, readAvatarCallPerformance } from './avatarCall';
-import { avatarCallSpeechSpeed, encodeAvatarPcm, synthesizeAvatarPcm } from './avatarCallAudio';
+import { avatarCallSpeechSpeed, encodeAvatarPcm, playAvatarCallPcm, synthesizeAvatarPcm } from './avatarCallAudio';
 import type { AICharacter } from '../types/character';
 import type { AIModelProfile } from '../types/settings';
 
@@ -13,6 +13,24 @@ function samplesFromPcm(pcm: string) {
 }
 
 describe('video call voice delivery', () => {
+  it('plays the same signed samples locally and stops immediately when interrupted', async () => {
+    const samples = new Float32Array(3);
+    const source = { connect: vi.fn(), start: vi.fn(), stop: vi.fn(), disconnect: vi.fn(), onended: null as (() => void) | null };
+    const context = { createBuffer: vi.fn(() => ({ getChannelData: () => samples })), createBufferSource: () => source };
+    const output = {} as AudioNode;
+    const abort = new AbortController();
+    const playback = playAvatarCallPcm(context as unknown as AudioContext, output, 'AAD/fwCA', abort.signal);
+    expect(context.createBuffer).toHaveBeenCalledWith(1, 3, 24_000);
+    expect([...samples]).toEqual([0, 32767 / 32768, -1]);
+    expect(source.connect).toHaveBeenCalledWith(output);
+    expect(source.start).toHaveBeenCalledOnce();
+    abort.abort();
+    expect(source.stop).toHaveBeenCalledOnce();
+    await expect(playback).rejects.toMatchObject({ name: 'AbortError' });
+    source.onended?.();
+    expect(source.disconnect).toHaveBeenCalledOnce();
+  });
+
   it('keeps the authored voice rate and validates the model choice', () => {
     expect(readAvatarCallPerformance({ voiceDelivery: { pace: 'slow', loudness: 0 } }).voiceDelivery).toEqual({ pace: 'slow' });
     expect(readAvatarCallPerformance({ voiceDelivery: { pace: 'maximum', loudness: 'shout' } }).voiceDelivery).toBeUndefined();

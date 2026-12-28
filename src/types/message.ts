@@ -276,7 +276,7 @@ export interface CharacterMention {
 }
 
 export interface MessageMetadata {
-  avatarCall?: { id: string; startedAt: number; endedAt?: number };
+  avatarCall?: { id: string; startedAt: number; endedAt?: number; mode?: 'voice' | 'video' };
   directReplyToUserMessageId?: string;
   assistantReplyToUserMessageId?: string;
   assistantReplyRunId?: string;
@@ -378,6 +378,8 @@ export interface MessageMetadata {
   attachments?: MessageAttachment[];
   presenceUpdate?: MessagePresenceUpdate;
   activityUpdate?: MessageActivityUpdate;
+  /** A later interpretation, never independent evidence of attendance. */
+  eventRetelling?: boolean;
   outingReport?: {
     key: string;
     title: string;

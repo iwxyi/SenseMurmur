@@ -38,6 +38,33 @@ export function encodeAvatarPcm(mono: Float32Array, gain: number) {
   return base64.join('');
 }
 
+export function playAvatarCallPcm(context: AudioContext, output: AudioNode, pcm: string, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const bytes = atob(pcm);
+  const buffer = context.createBuffer(1, bytes.length / 2, 24_000);
+  const samples = buffer.getChannelData(0);
+  for (let index = 0; index < samples.length; index++) {
+    const value = bytes.charCodeAt(index * 2) | (bytes.charCodeAt(index * 2 + 1) << 8);
+    samples[index] = (value << 16 >> 16) / 32768;
+  }
+  const source = context.createBufferSource();
+  source.buffer = buffer;
+  source.connect(output);
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      source.stop();
+      reject(signal.reason);
+    };
+    source.onended = () => {
+      signal.removeEventListener('abort', onAbort);
+      source.disconnect();
+      resolve();
+    };
+    source.start();
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 function decodeGeminiPcm(source: ArrayBuffer, mimeType: string, context: OfflineAudioContext) {
   const parameters = new Map(mimeType.toLowerCase().split(';').slice(1)
     .map((parameter) => parameter.trim().split('=', 2) as [string, string]));

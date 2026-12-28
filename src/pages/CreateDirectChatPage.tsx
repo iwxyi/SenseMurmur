@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Box, Typography, IconButton, Avatar, TextField, InputAdornment, Button, Stack } from '@mui/material';
+import { Alert, Box, Typography, IconButton, Avatar, TextField, InputAdornment, Button, Stack } from '@mui/material';
 import { isImageAvatar } from '../utils/avatar';
 import SearchIcon from '@mui/icons-material/Search';
 import ChatIcon from '@mui/icons-material/ChatBubbleOutlined';
@@ -7,12 +7,12 @@ import { useNavigate } from 'react-router-dom';
 import { useShallow } from 'zustand/react/shallow';
 import { useLayoutHeaderActions } from '../components/layout/AppLayoutContext';
 import { useCharacterStore } from '../stores/useCharacterStore';
-import { useChatStore } from '../stores/useChatStore';
+import { buildApiErrorUserMessage } from '../services/apiErrorMessage';
 import CharacterGroupFilterBar from '../components/character/CharacterGroupFilterBar';
 import EmptyState from '../components/common/EmptyState';
 import NoCharactersDialog from '../components/common/NoCharactersDialog';
 import { getCharacterGroupList, isCharacterInGroup, normalizeCharacterGroup } from '../types/character';
-import { buildDirectChatDraft } from '../services/chatDraftBuilder';
+import { ensureCharacterDirectChat } from '../services/directChatCreation';
 import { buildInteractiveSurfaceSx, buildListGridSx } from '../styles/interaction';
 
 export default function CreateDirectChatPage() {
@@ -21,10 +21,6 @@ export default function CreateDirectChatPage() {
     characters: state.characters,
     prefetchCharacters: state.prefetchCharacters,
     markCharactersWarm: state.markCharactersWarm,
-  })));
-  const { chats, addChat } = useChatStore(useShallow((state) => ({
-    chats: state.chats,
-    addChat: state.addChat,
   })));
   const { setHeaderTitle, setHeaderBackAction, setHeaderActions } = useLayoutHeaderActions();
   const [search, setSearch] = useState('');
@@ -73,17 +69,15 @@ export default function CreateDirectChatPage() {
     [availableCharacters, search, selectedGroup]
   );
 
-  const handleCreate = async (characterId: string, characterName: string) => {
-    const existing = chats.find((chat) => chat.type === 'direct' && chat.memberIds.length === 1 && chat.memberIds[0] === characterId);
-    if (existing) {
-      navigate(`/chats/${existing.id}`);
-      return;
-    }
-
+  const [createError, setCreateError] = useState('');
+  const handleCreate = async (characterId: string) => {
     setCreatingId(characterId);
+    setCreateError('');
     try {
-      const chat = await addChat(buildDirectChatDraft(characterId, characterName));
-      navigate(`/chats/${chat.id}?fromTab=1`);
+      const chatId = await ensureCharacterDirectChat(characterId);
+      navigate(`/chats/${chatId}?fromTab=1`);
+    } catch (error) {
+      setCreateError(buildApiErrorUserMessage(error, '打开单聊'));
     } finally {
       setCreatingId(null);
     }
@@ -104,6 +98,7 @@ export default function CreateDirectChatPage() {
           WebkitBackdropFilter: 'blur(18px) saturate(1.12)',
         }}
       >
+        {createError && <Alert severity="error">{createError}</Alert>}
         <TextField
           fullWidth
           size="small"
@@ -175,9 +170,9 @@ export default function CreateDirectChatPage() {
                 color="primary"
                 onClick={(e) => {
                   e.stopPropagation();
-                  handleCreate(character.id, character.name);
+                  handleCreate(character.id);
                 }}
-                disabled={creatingId === character.id}
+                disabled={creatingId !== null}
                 aria-label="开始单聊"
               >
                 <ChatIcon />

@@ -231,7 +231,7 @@ export default function CharacterCard({ character, onEdit, onDelete, onStartDire
           ) : null}
           {onStartCall && !selectionMode ? (
             <MenuItem aria-disabled={callDisabled} sx={{ '&[aria-disabled="true"]': { color: 'text.disabled', cursor: 'default' } }}
-              onClick={() => handleMenuAction(onStartCall)}>{i18n.language.startsWith('zh') ? '视频通话' : 'Video call'}</MenuItem>
+              onClick={() => handleMenuAction(onStartCall)}>{i18n.language.startsWith('zh') ? '打电话' : 'Call'}</MenuItem>
           ) : null}
           {onEdit && (
             <MenuItem

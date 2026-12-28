@@ -457,11 +457,14 @@ describe('runDirectUserReplyFlow', () => {
       await runDirectUserReplyFlow({
         api: DEFAULT_API_CONFIG, aiProfiles: [], chatId: directChat.id, chat: directChat,
         userMessage, content: userMessage.content, characters: [actor], voiceCall: true,
+        previousTone: '轻声，slow，soft',
         updateCharacter: vi.fn().mockResolvedValue(undefined), updateCharacters: vi.fn().mockResolvedValue(undefined),
         upsertMessage: vi.fn(), appendEventMessage: vi.fn().mockResolvedValue(undefined),
         updateChat: vi.fn().mockResolvedValue(undefined), recordSpeak: vi.fn(),
       });
       expect(constraints.join('\n')).toContain('"currentAffect":["有点防备","明显尴尬"]');
+      expect(constraints.filter(line => line.includes('轻声，slow，soft'))).toHaveLength(1);
+      expect(constraints.join('\n')).toContain('这轮是语音通话');
     } finally {
       useCharacterStore.setState({ characters: previousCharacters });
       useChatStore.setState({ chats: previousChats });

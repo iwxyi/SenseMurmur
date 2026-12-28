@@ -15,6 +15,7 @@ import { applyCalendarAutoPatchForChat, buildCalendarAutoPatchRuntimeEventPayloa
 import { applyPresenceUpdateToTransition } from './characterPresence';
 import { buildBranchStateWithHead, isMessageBranchingEnabled } from './messageBranching';
 import { buildChatRuntimeDeltaPatch } from './chatRuntimeDelta';
+import { bindReplyTrace } from './replyDiagnostics';
 import { scheduleFactRecording } from './factualMemory';
 
 export const __resetDeferredLlmDistillationStateForTests = __resetDeferredMemoryAnalysisStateForTests;
@@ -206,6 +207,7 @@ export async function runSessionCommitPipeline(params: {
   characters: AICharacter[];
   message: Omit<Message, 'id' | 'timestamp' | 'isDeleted'>;
   streamingMessage?: Message | null;
+  originalDraft?: Pick<Message,'metadata'>;
   factTurn?: Message[];
   currentMessages: Message[];
   onCommit: (args: {
@@ -236,6 +238,7 @@ export async function runSessionCommitPipeline(params: {
     ...params,
     onCommit: wrapCommitWithFrameworkPatch(params),
   });
+  bindReplyTrace(params.originalDraft ?? params.message, persistedMessage);
   const completed = await finishAppliedSessionTransition({
     ...params,
     persistedMessage,

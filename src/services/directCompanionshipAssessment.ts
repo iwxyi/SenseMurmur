@@ -1,4 +1,5 @@
-import { mayGiveReplyFeedback, replyFeedback } from './pairReplyStyle';
+import { measureModel, observed, replyTrace } from './replyDiagnostics';
+import { echoFeedback, mayGiveReplyFeedback, possibleEcho, replyFeedback } from './pairReplyStyle';
 import { buildCompanionshipRitualEventsFromDecision, normalizeModelRitualDecision } from './directCompanionshipRitual';
 import { getCompanionshipRuntimeConfig } from './companionshipRuntimeConfig';
 import { careAssessmentContext, CARE_TIMING } from './careFollowUp';
@@ -115,11 +116,11 @@ function isPromiseKind(value: unknown): value is PendingPromise['kind'] {
   return typeof value === 'string' && PROMISE_KINDS.includes(value as PendingPromise['kind']);
 }
 
-function buildRecentTranscript(messages: Message[]) {
+function buildRecentTranscript(messages: Message[], marked?: Message) {
   return messages
     .filter((item) => !item.isDeleted && !item.metadata?.withdrawal?.withdrawn && item.type !== 'system' && item.type !== 'event')
     .slice(-8)
-    .map((item) => `${item.senderName || item.senderId}: ${compactText(item.content, 160)}`)
+    .map((item) => `${item === marked ? "★" : ""}${item.senderName || item.senderId}: ${compactText(item.content, 160)}`)
     .join('\n');
 }
 
@@ -862,6 +863,10 @@ function createPromiseRuntimeEvent(params: {
   };
 }
 
+// Share only identical work still running for the same API configuration.
+// Completed judgments must never survive a retry, a profile change or a workspace switch.
+const pendingAssessments = new WeakMap<APIConfig, {signal: AbortSignal; requests: Map<string, Promise<string>>}>();
+
 async function runModelAssessment(params: {
   config: APIConfig;
   chat: GroupChat;
@@ -871,6 +876,9 @@ async function runModelAssessment(params: {
 }) {
   const activeTopics = readActiveCompanionshipCareTopicsFromEvents(params.chat, params.character.id, params.message.timestamp || Date.now());
   const assessStyle = getCompanionshipRuntimeConfig().enableAttachmentAdaptation && mayGiveReplyFeedback(params.message.content);
+  const echo = !assessStyle && getCompanionshipRuntimeConfig().enableAttachmentAdaptation
+    && params.chat.id === params.message.chatId && params.chat.memberIds.includes(params.character.id)
+    && possibleEcho(params.recentMessages || [], params.message, params.character.id);
   const systemPrompt = [
     CARE_TIMING,
     '评估本轮用户新消息，仅输出 JSON。结合角色设定、最近对话及双方回应，不凭单词或动作推断。玩笑、比喻、临时口嗨、假设、剧情、转述及他人经历不建长期事件。',
@@ -888,6 +896,7 @@ async function runModelAssessment(params: {
     '每个变化的模块（数组逐项）须另带 shouldCreate:true、confidence 数值、reason 简述及 evidence 用户原话（relationship/phase/intimateConflict/attachmentProfile 用字符串数组，userProfile 证据在 items 内）。其余字段：{"holdRecall":boolean,"relationship":{"delta":{"warmth":number,"trust":number,"competence":number,"threat":number},"labels":["关系语义"],"stance":"这一轮的关系立场"},"phase":{"phase":"confessing|confirmed|passionate|deep|cooling|crisis|reconciling|none","style":"romantic|ambiguous|friend|family|mentor|custom|null"},"careTopics":[{"shouldCreate":true,"confidence":number,"evidence":"仅一段本轮用户原话","action":"opened|closed|blocked|none","existingTopicId":"可选","topicText":"...","urgency":"low|medium|high","ongoing":boolean,"reaction":"engaged|deferred"|null,"feedback":"welcome|space"|null,"followUpLocal":"YYYY-MM-DD HH:mm"|null,"dueInHours":number|null}],"userProfile":{"items":[{"kind":"display_name|address_preference|schedule_hint|pressure_source|preference|dislike|boundary|important_date|recent_plan|emotional_pattern","text":"第三人称可记忆事实","evidence":"原文证据","confidence":number,"sensitive":boolean}],"reason":"..."},"addressing":{"action":"set_current|set_private|set_public|forbid|unforbid|revoke|none","currentAddress":"可选","privateAddress":"可选","publicAddress":"可选","forbiddenAddresses":["可选"]},"promises":[{"action":"opened|fulfilled|blocked|stale|revoked|none","promiseText":"约定内容","promiseKind":"shared_activity|user_followup|emotional_commitment|boundary_agreement|repair_agreement|ritual|other","dueInHours":number|null}],"sharedAnchors":[{"kind":"first_time|confession|conflict|repair|inside_joke|shared_secret|promise|milestone","title":"短标题","text":"共同经历内容","salience":number}],"sharedSecrets":[{"privateText":"只允许私域使用的秘密原文","publicMask":"公开场景可用的含糊遮罩","consequenceKind":"none|misunderstanding|accidental_leak|intentional_breach|protective_confession|voluntary_confession","emotionalWeight":number}],"sharedPhrases":[{"action":"upsert|reused|suppressed|none","text":"共同话语原文","kind":"pet_name|inside_joke|promise_line|comfort_line|confession_line|secret_code|other","visibility":"private|between_actors|public_hint","firstSaidBy":"user|character|mutual|null","emotionalWeight":number,"reuseCount":number}],"intimateConflict":{"action":"opened|updated|repair_attempted|resolved|reopened|dismissed|none","kind":"cold_war|silent_treatment|testing|accusation|withdrawal|vulnerability_burst|repair_attempt|reconciliation","severity":number,"repairReadiness":number,"summary":"...","confidence":number,"evidence":["..."]},"attachmentProfile":{"inferredStyle":"secure|anxious|avoidant|disorganized|none","adaptations":["..."]}}',
     'confidence 取 0-1；拿不准必须 shouldCreate=false 或 confidence 低于对应阈值。',
     '上面是可选字段说明。只返回 holdRecall 和本轮确实发生变化的模块，省略未变化的模块、shouldCreate=false 的条目、空数组和空对象。没有变化时只返回 {"holdRecall":false}，需要暂缓回忆时改为 true。',
+    echo ? '本轮另须返回顶层布尔字段 echo，与 holdRecall 并列。只看标记★的角色上一句与 userMessage，用户沿用其玩笑或比喻添了新情节填 true。复述事实、附和、笑、回答或纠正填 false。这只是当轮观察。' : '',
   ].filter(Boolean).join('\n');
   const payload = {
     chatName: params.chat.name,
@@ -897,17 +906,35 @@ async function runModelAssessment(params: {
       speakingStyle: compactText(params.character.speakingStyle, 240),
     },
     ...careAssessmentContext(activeTopics, params.recentMessages || [], params.message, params.character.id),
-    recentTranscript: buildRecentTranscript(params.recentMessages || []),
+    recentTranscript: buildRecentTranscript(params.recentMessages || [], echo || undefined),
     userMessage: params.message.content,
   };
-  const raw = await generateJsonResponse(params.config, systemPrompt, [{ role: 'user', content: JSON.stringify(payload) }], {
-    aiUsage: { type: 'companionship_assessment', label: '陪伴关系评估', scope: 'chat', resourceId: params.chat.id },
-  });
+  const content = JSON.stringify(payload);
+  const signal = getWorkspaceSignal();
+  const key = JSON.stringify([params.chat.id, params.character.id, params.message.id, systemPrompt, content]);
+  const scope = pendingAssessments.get(params.config);
+  const pending = scope?.signal === signal ? scope.requests : new Map<string, Promise<string>>();
+  if (scope?.signal !== signal) pendingAssessments.set(params.config, { signal, requests: pending });
+  let request = pending.get(key);
+  if (!request) {
+    const last = params.recentMessages?.at(-1);
+    const trace = last?.senderId === params.character.id && last.chatId === params.chat.id
+      && last.timestamp >= params.message.timestamp ? replyTrace(last) : undefined;
+    const meter = measureModel(trace, '陪伴评估', systemPrompt, [{ content }]);
+    request = observed(generateJsonResponse(params.config, systemPrompt, [{ role: 'user', content }], {
+      ...(meter && { onUsage: meter.onUsage }),
+      signal, aiUsage: { type: 'companionship_assessment', label: '陪伴关系评估', scope: 'chat', resourceId: params.chat.id },
+    }), meter).finally(() => pending.delete(key));
+    pending.set(key, request);
+  }
+  const raw = await request;
+  signal.throwIfAborted();
   const parsed = parseCompanionshipDecision(raw);
   const profileItems = normalizeProfileItems(parsed.userProfile, params.message.content);
   const feedback = assessStyle && replyFeedback(parsed.replyStyle, params.message);
   const care = normalizeCare(parsed.careTopics, params.message.content, params.message.timestamp || Date.now());
   if (feedback) profileItems.push(feedback);
+  else if (echo && parsed.echo === true && parsed.holdRecall !== true) profileItems.push(echoFeedback(echo, params.message));
   return {
     greeting: normalizeModelRitualDecision(parsed.greeting, params.message.content),
     holdRecall: parsed.holdRecall === true,

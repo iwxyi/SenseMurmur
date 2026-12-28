@@ -9,6 +9,8 @@ import ConfirmDialog from '../components/common/ConfirmDialog';
 import CharacterCard from '../components/character/CharacterCard';
 import ChatCard from '../components/chat/ChatCard';
 import { useCharacterStore } from '../stores/useCharacterStore';
+import { ApiError } from '../services/api';
+import { buildApiErrorUserMessage } from '../services/apiErrorMessage';
 import { useChatStore } from '../stores/useChatStore';
 import type { AICharacter } from '../types/character';
 import type { GroupChat } from '../types/chat';
@@ -135,8 +137,18 @@ export default function RecycleBinPage() {
       await restoreCharacters(ids);
       await loadProjectedCharacters();
     } else {
-      await restoreChats(ids);
-      await loadProjectedChats();
+      try {
+        await restoreChats(ids, tab === 2 ? 'direct' : undefined);
+        if (tab !== 2) await loadProjectedChats();
+      } catch (error) {
+        const duplicate = error instanceof ApiError && error.code === 'DIRECT_CHAT_EXISTS';
+        const message = duplicate
+          ? (i18n.language.startsWith('zh') ? '同一角色只能保留一个单聊，本次未恢复。' : 'Only one direct chat per character is allowed. Nothing was restored.')
+          : buildApiErrorUserMessage(error, '恢复会话');
+        setConfirmMode(null);
+        setSnackbar({ open: true, message, severity: 'error' });
+        return;
+      }
     }
     removeSelectedFromRecycleState(ids);
     setConfirmMode(null);
@@ -269,7 +281,7 @@ export default function RecycleBinPage() {
         open={confirmMode === 'restore'}
         title={i18n.language.startsWith('zh') ? '恢复' : 'Restore'}
         message={i18n.language.startsWith('zh') ? `确认恢复 ${selectedIds.length} 项吗？` : `Restore ${selectedIds.length} items?`}
-        onConfirm={() => void handleRestore()}
+        onConfirm={handleRestore}
         onCancel={() => setConfirmMode(null)}
       />
       <ConfirmDialog

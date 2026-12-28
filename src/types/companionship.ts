@@ -185,7 +185,7 @@ export type UserProfileMemoryKind =
   | 'emotional_pattern';
 
 export interface UserProfileMemoryEventItem {
-  replyStyle?: 'playful' | 'sincere' | 'brief' | 'vivid' | 'plain';
+  replyStyle?: 'echo' | 'playful' | 'sincere' | 'brief' | 'vivid' | 'plain';
   observedAt?: number;
   kind: UserProfileMemoryKind;
   text: string;

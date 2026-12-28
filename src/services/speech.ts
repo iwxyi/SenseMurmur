@@ -1,7 +1,8 @@
 import { api } from './api';
 import type { APIConfig, AIModelProfile } from '../types/settings';
 import { readAuthSnapshot } from './authSnapshot';
-import { getBackendOrigin } from './backendUrl';
+import { backendUrl, getBackendOrigin } from './backendUrl';
+import { parseSSEStream } from './aiClient';
 
 export function describeMicrophoneAccessError(error: unknown) {
   if (!(error instanceof DOMException)) return;
@@ -58,17 +59,22 @@ export function realtimeSpeechUrl(
   profile: Pick<APIConfig, 'provider' | 'model'>,
   environment = realtimeEnvironment(),
 ) {
-  const providerCode = profile.provider.startsWith('managed:')
-    ? profile.provider.slice('managed:'.length)
-    : profile.provider.startsWith('official-')
-      ? profile.provider.slice('official-'.length)
-      : '';
+  const providerCode = managedSpeechProviderCode(profile.provider);
   const params = new URLSearchParams();
   if (environment.token) params.set('token', environment.token);
   if (providerCode && providerCode !== 'official') params.set('providerCode', providerCode);
   if (profile.model.trim()) params.set('modelId', profile.model.trim());
   const scheme = environment.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${scheme}//${environment.host}/api/speech/stt/stream?${params.toString()}`;
+}
+
+export function managedSpeechProviderCode(provider: string) {
+  if (provider.startsWith('managed:')) return provider.slice('managed:'.length);
+  if (provider.startsWith('official-')) return provider.slice('official-'.length);
+}
+
+export function usesMiniMaxSpeechInput(profile: AIModelProfile) {
+  return usesManagedSpeechProfile(profile) && (managedSpeechProviderCode(profile.provider) === 'minimax' || profile.model === 'stt-minimax');
 }
 
 export function speechTextFromMessage(content: string) {
@@ -95,4 +101,22 @@ export async function synthesizeSpeech(request: SpeechSynthesisRequest, options:
 
 export async function transcribeSpeech(request: SpeechTranscriptionRequest) {
   return api.transcribeSpeech(request);
+}
+
+export async function streamSpeechTranscription(request: SpeechTranscriptionRequest, onPartial: (text: string) => void, signal: AbortSignal) {
+  const response = await api.fetchWithAuth(backendUrl('/api/speech/stt'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...request, stream: true }),
+    signal,
+  });
+  let text: string | undefined;
+  await parseSSEStream(response, (event) => {
+    if (event.type === 'transcription_failed') throw new Error(String(event.message || '语音转写失败'));
+    if (typeof event.text !== 'string') return;
+    if (event.type === 'transcript') onPartial(event.text);
+    if (event.type === 'final') text = event.text;
+  }, 30_000);
+  if (text === undefined) throw new Error('语音转写未返回最终结果');
+  return { text };
 }

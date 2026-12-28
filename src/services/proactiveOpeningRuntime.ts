@@ -4,7 +4,7 @@ import { useSettingsStore } from '../stores/useSettingsStore';
 import { useMessageStore } from '../stores/useMessageStore';
 import { isAIProfileUsable } from '../types/settings';
 import { getBackgroundExecutionPreferences } from './backgroundExecutionPreferences';
-import { getCompanionshipRuntimeConfig } from './companionshipRuntimeConfig';
+import { isCharacterFeatureEnabled } from './characterGenerationPolicy';
 import { scheduleBackgroundExecution } from './backgroundExecutionScheduler';
 import { runWithConversationExecutionLock } from './conversationExecutionLock';
 import { messagesForDirectChat, directCommitOps, isDirectBackgroundActive } from './directBackgroundReply';
@@ -27,7 +27,8 @@ function candidate(id: string) {
   if (!chat || chat.type !== 'direct' || chat.deletedAt || chat.runtimeDetailLoaded === false
     || state.currentChatId === id || isDirectBackgroundActive(id) || chat.isActive) return;
   const actor = useCharacterStore.getState().characters.find(c => c.id === chat.memberIds[0]);
-  if (!actor || actor.characterDetailLoaded === false || !isAIProfileUsable(resolveTextProfileForCharacter(actor, useSettingsStore.getState().aiProfiles))) return;
+  if (!actor || actor.characterDetailLoaded === false || !isCharacterFeatureEnabled(actor, 'companionship') ||
+    !isAIProfileUsable(resolveTextProfileForCharacter(actor, useSettingsStore.getState().aiProfiles))) return;
   // Runtime events can advance lastMessageAt after the final spoken turn.
   // Check window completeness separately from the dialogue's quiet time.
   const window = useMessageStore.getState().messageWindowsByChatId[id];
@@ -45,7 +46,7 @@ export async function runOpeningTick(signal: AbortSignal) {
   const scope = currentWorkflowScope();
   const stopped = AbortSignal.any([workspace, signal]);
   if (stopped.aborted || !navigator.locks?.request || !navigator.onLine || document.hidden
-    || !getCompanionshipRuntimeConfig().enableProactiveCare || !getBackgroundExecutionPreferences().maxActiveConversations
+    || !getBackgroundExecutionPreferences().maxActiveConversations
     || !useMessageStore.persist.hasHydrated() || !useSettingsStore.persist.hasHydrated()) return;
   const recent = attempts.get(workspace) ?? new Map<string, number>();
   attempts.set(workspace, recent);
@@ -114,7 +115,6 @@ export async function runDirectLifeTick(signal: AbortSignal) {
   const recent = lifeAttempts.get(workspace) ?? new Map<string, number>();
   lifeAttempts.set(workspace, recent);
   const { quietPlan } = await import('./personalActivity');
-  const { isCharacterFeatureEnabled } = await import('./characterGenerationPolicy');
   const available = (id: string) => {
     const state = useChatStore.getState();
     const chat = state.getChat(id);

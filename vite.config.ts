@@ -10,7 +10,7 @@ function loadClientEnv(mode: string) {
 function resolveAllowedHosts(env: Record<string, string>) {
   return env.VITE_ALLOWED_HOSTS
     ? env.VITE_ALLOWED_HOSTS.split(',').map((host) => host.trim()).filter(Boolean)
-    : true
+    : []
 }
 
 function resolveDisablePwa(env: Record<string, string>) {
@@ -237,7 +237,7 @@ export default defineConfig(({ mode }) => {
     // Vite's optimizer so an old dependency hash cannot block the first load.
     optimizeDeps: { exclude: ['@ffmpeg/ffmpeg'] },
     server: {
-      host: '0.0.0.0',
+      host: '127.0.0.1',
       port: 5173,
       strictPort: true,
       cors: false,

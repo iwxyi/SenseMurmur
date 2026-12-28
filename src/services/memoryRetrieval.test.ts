@@ -180,3 +180,9 @@ it('keeps stable ties, filters sources before ranking and enforces the archive q
   expect(result[0].recallTokens).toEqual(['摄影']);
   expect(items[1].lastActivatedAt).toBeNull();
 });
+
+it('表达反馈旧版原文不能当作角色经历跨房间召回', () => {
+  const feedback = memory({scope:'character_self',sourceTag:'expression_feedback',text:'回复偏长；反例是“私聊暗号”'});
+  expect(retrieveRelevantMemories([feedback], {speakerId:'char-a',conversationId:'other',
+    maxItems:4,cueText:'私聊暗号',includeRuntimeEvidence:true})).toEqual([]);
+});

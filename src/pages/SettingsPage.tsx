@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { VoiceWaveform } from '../components/chat/VoiceWaveform';
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   Alert,
+  LinearProgress,
   Box,
   Checkbox,
   Collapse,
@@ -56,14 +58,12 @@ import { resolveTabTransitionDirection } from '../components/common/tabTransitio
 import { PAPER_SURFACE_VARIANTS, type PaperSurfaceVariant } from '../types/artifactAppearance';
 import type { AppSettingsWithMemory, ChatAppearanceSettings, CompanionshipRitualKind, SendAnimationStyle } from '../types/settings';
 import { migrateLegacyBrandStorageKeys } from '../constants/brand';
-import BubbleStylePickerDialog from '../components/bubble/BubbleStylePickerDialog';
 import { DefaultUserAvatarIcon } from '../components/common/IdentityIcons';
 import { DEFAULT_AI_BUBBLE_STYLE_ID } from '../constants/bubbleStyles';
 import { buildBubblePreview, resolveCharacterBubbleStyle } from '../utils/bubbleStyle';
 import { isImageAvatar } from '../utils/avatar';
 import { APP_THEME_PRESETS, POPULAR_THEME_PRESET_COUNT, resolveThemePreset, type AppThemePreset } from '../theme';
 import { getWebDirectoryPickerSupport } from '../services/localWorkspaceService';
-import { AIModelsPanel } from './AIModelsPage';
 import { SETTINGS_TAB_KEYS, buildSettingsPath, getSettingsTabForCard, resolveSettingsTab, type SettingsTabKey } from '../routes/settingsRoute';
 import { clearAllCachedSpeechPlayback } from '../services/speechPlaybackCache';
 import ChatReplyPreferencesSection from '../components/settings/ChatReplyPreferencesSection';
@@ -86,6 +86,9 @@ function buildPageSx(activeTab: SettingsTabKey) {
 function buildToggleGroupSx() {
   return { alignItems: 'center', justifyContent: 'flex-start', overflow: 'visible', flexWrap: 'wrap' as const, gap: 0.5 };
 }
+
+const AIModelsPanel = lazy(() => import('./AIModelsPage').then(({ AIModelsPanel }) => ({ default: AIModelsPanel })));
+const BubbleStylePickerDialog = lazy(() => import('../components/bubble/BubbleStylePickerDialog'));
 
 const RITUAL_KIND_OPTIONS: Array<{ kind: CompanionshipRitualKind; zh: string; en: string }> = [
   { kind: 'daily_greeting', zh: '日常问候', en: 'Greetings' },
@@ -286,89 +289,11 @@ const VOICE_STYLE_OPTIONS: Array<{ value: VoiceWaveformStyle; zh: string; en: st
 const POPULAR_VOICE_STYLE_COUNT = 4;
 
 function VoiceStylePreview({ style }: { style: VoiceWaveformStyle }) {
-  const bars = [8, 13, 18, 11, 16, 20, 14, 9, 17, 12, 7];
-  const playState = 'var(--voice-preview-play-state)';
   return (
-    <Box className="voice-style-preview" aria-hidden="true" sx={(theme) => ({
-      '--voice-preview-primary': theme.palette.primary.main,
-      '--voice-preview-secondary': theme.palette.secondary.main,
-      '--voice-preview-play-state': 'paused',
-      '.MuiToggleButton-root:is(:hover, .Mui-focusVisible, .Mui-selected) &': { '--voice-preview-play-state': 'running' },
-      height: 20,
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 0.3,
-      overflow: 'hidden',
-      '@keyframes voicePreviewWaveDrift': { from: { strokeDashoffset: 0 }, to: { strokeDashoffset: -36 } },
-      '@keyframes voicePreviewWaveBreathe': { '0%, 100%': { transform: 'scaleY(.82)' }, '50%': { transform: 'scaleY(1.08)' } },
-      '@keyframes voicePreviewBlockBeat': { '0%, 18%, 100%': { transform: 'scaleY(.5)', opacity: 0.48 }, '38%': { transform: 'scaleY(1.12)', opacity: 1 }, '58%': { transform: 'scaleY(.72)', opacity: 0.72 } },
-      '@keyframes voicePreviewNeonRun': { from: { strokeDashoffset: 42 }, to: { strokeDashoffset: -42 } },
-      '@keyframes voicePreviewNeonGlow': { '0%, 100%': { opacity: 0.55 }, '50%': { opacity: 1 } },
-      '@keyframes voicePreviewSpectrumRise': { '0%, 100%': { transform: 'scaleY(.35)', filter: 'saturate(.8)' }, '45%': { transform: 'scaleY(1.08)', filter: 'saturate(1.35)' }, '68%': { transform: 'scaleY(.62)' } },
-      '@keyframes voicePreviewPulseBreath': { '0%, 100%': { transform: 'scaleY(.48)', opacity: 0.42 }, '50%': { transform: 'scaleY(1)', opacity: 1 } },
-      '@keyframes voicePreviewOrbit': { from: { transform: 'rotate(0deg) translateX(25px) rotate(0deg)' }, to: { transform: 'rotate(360deg) translateX(25px) rotate(-360deg)' } },
-      '@keyframes voicePreviewOrbitReverse': { from: { transform: 'rotate(360deg) translateX(15px) rotate(-360deg)' }, to: { transform: 'rotate(0deg) translateX(15px) rotate(0deg)' } },
-      '@keyframes voicePreviewRibbonFlow': { '0%, 100%': { transform: 'translateX(-2px) skewX(-2deg)' }, '50%': { transform: 'translateX(2px) skewX(2deg)' } },
-      '@keyframes voicePreviewRibbonShimmer': { from: { strokeDashoffset: 28 }, to: { strokeDashoffset: -28 } },
-      '@keyframes voicePreviewEcho': { '0%': { transform: 'scale(.55)', opacity: 0 }, '35%': { opacity: 0.8 }, '100%': { transform: 'scale(1.15)', opacity: 0 } },
-      '@keyframes voicePreviewStars': { '0%, 100%': { transform: 'scale(.72)', opacity: 0.5 }, '50%': { transform: 'scale(1.35)', opacity: 1 } },
-      '@keyframes voicePreviewHelix': { '0%, 100%': { transform: 'translateY(-4px)' }, '50%': { transform: 'translateY(4px)' } },
-      '@keyframes voicePreviewComet': { from: { strokeDashoffset: 62 }, to: { strokeDashoffset: -20 } },
-      '@media (prefers-reduced-motion: reduce)': { '& .voice-preview-motion': { animation: 'none !important' } },
-    })}>
-      {style === 'wave' ? (
-        <svg viewBox="0 0 76 20" style={{ width: 76, height: 20, overflow: 'visible' }}>
-          <path d="M1 10 C7 10 8 4 14 4 S22 16 28 16 S36 5 42 5 S50 14 56 14 S64 7 75 7" fill="none" stroke="var(--voice-preview-primary)" strokeWidth="1.8" strokeLinecap="round" opacity=".22" />
-          <path className="voice-preview-motion" d="M1 10 C7 10 8 4 14 4 S22 16 28 16 S36 5 42 5 S50 14 56 14 S64 7 75 7" fill="none" stroke="var(--voice-preview-primary)" strokeWidth="2.2" strokeLinecap="round" strokeDasharray="9 5" style={{ animation: 'voicePreviewWaveDrift 1.45s linear infinite, voicePreviewWaveBreathe 2.2s ease-in-out infinite', animationPlayState: playState, transformOrigin: 'center' }} />
-        </svg>
-      ) : style === 'blocks' ? bars.map((height, index) => (
-        <Box key={index} className="voice-preview-motion" sx={{ width: 4, height, borderRadius: 0.75, bgcolor: 'var(--voice-preview-primary)', transformOrigin: 'center', animation: `voicePreviewBlockBeat 1.35s cubic-bezier(.2,.8,.25,1) ${-(index % 6) * 0.11}s infinite`, animationPlayState: playState }} />
-      )) : style === 'neon' ? (
-        <svg viewBox="0 0 76 20" style={{ width: 76, height: 20, overflow: 'visible' }}>
-          <path d="M1 12 C9 12 10 4 18 5 S28 16 36 9 S47 3 54 8 S65 14 75 6" fill="none" stroke="var(--voice-preview-secondary)" strokeWidth="5" strokeLinecap="round" opacity=".16" style={{ filter: 'blur(2px)' }} />
-          <path className="voice-preview-motion" d="M1 12 C9 12 10 4 18 5 S28 16 36 9 S47 3 54 8 S65 14 75 6" fill="none" stroke="var(--voice-preview-secondary)" strokeWidth="2" strokeLinecap="round" strokeDasharray="7 4 2 4" style={{ animation: 'voicePreviewNeonRun 1.15s linear infinite, voicePreviewNeonGlow 1.8s ease-in-out infinite', animationPlayState: playState, filter: 'drop-shadow(0 0 3px var(--voice-preview-secondary))' }} />
-        </svg>
-      ) : style === 'spectrum' ? bars.map((height, index) => (
-        <Box key={index} className="voice-preview-motion" sx={{ width: 3.5, height, borderRadius: 99, background: 'linear-gradient(180deg, var(--voice-preview-secondary), var(--voice-preview-primary))', transformOrigin: 'bottom', animation: `voicePreviewSpectrumRise ${0.92 + (index % 5) * 0.1}s cubic-bezier(.4,0,.2,1) ${-index * 0.085}s infinite`, animationPlayState: playState }} />
-      )) : style === 'pulse' ? bars.map((height, index) => {
-        const distance = Math.abs(index - (bars.length - 1) / 2);
-        return <Box key={index} className="voice-preview-motion" sx={{ width: distance < 1 ? 4.5 : 3, height: Math.max(7, 20 - distance * 2.1), borderRadius: 99, bgcolor: distance < 2 ? 'var(--voice-preview-secondary)' : 'var(--voice-preview-primary)', transformOrigin: 'center', animation: `voicePreviewPulseBreath 1.5s ease-in-out ${distance * 0.08}s infinite`, animationPlayState: playState }} />;
-      }) : style === 'echo' ? (
-        <Box sx={{ width: 72, height: 20, position: 'relative', display: 'grid', placeItems: 'center' }}>
-          {[0, 1, 2].map((index) => <Box key={index} className="voice-preview-motion" sx={{ position: 'absolute', width: 58, height: 16, border: '1.5px solid', borderColor: index === 1 ? 'var(--voice-preview-secondary)' : 'var(--voice-preview-primary)', borderRadius: '50%', animation: `voicePreviewEcho 2s ease-out ${index * 0.55}s infinite`, animationPlayState: playState }} />)}
-          <Box sx={{ width: 5, height: 5, borderRadius: '50%', bgcolor: 'var(--voice-preview-primary)' }} />
-        </Box>
-      ) : style === 'constellation' ? (
-        <Box sx={{ width: 72, height: 20, position: 'relative' }}>
-          <svg viewBox="0 0 72 20" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }}><path d="M4 14 L17 6 L31 13 L45 4 L57 12 L68 7" fill="none" stroke="var(--voice-preview-primary)" strokeWidth=".8" opacity=".4" /></svg>
-          {[[4, 14], [17, 6], [31, 13], [45, 4], [57, 12], [68, 7]].map(([left, top], index) => <Box key={left} className="voice-preview-motion" sx={{ position: 'absolute', left: left - 2, top: top - 2, width: index % 3 === 0 ? 5 : 4, height: index % 3 === 0 ? 5 : 4, borderRadius: '50%', bgcolor: index % 2 ? 'var(--voice-preview-secondary)' : 'var(--voice-preview-primary)', animation: `voicePreviewStars 1.65s ease-in-out ${index * 0.16}s infinite`, animationPlayState: playState }} />)}
-        </Box>
-      ) : style === 'helix' ? (
-        <Box sx={{ width: 72, height: 20, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          {Array.from({ length: 9 }, (_, index) => <Box key={index} sx={{ width: 2, height: 12, position: 'relative', bgcolor: 'divider' }}><Box className="voice-preview-motion" sx={{ position: 'absolute', left: -1.5, top: -1.5, width: 5, height: 5, borderRadius: '50%', bgcolor: 'var(--voice-preview-primary)', animation: `voicePreviewHelix 1.45s ease-in-out ${index * 0.11}s infinite`, animationPlayState: playState }} /><Box className="voice-preview-motion" sx={{ position: 'absolute', left: -1.5, bottom: -1.5, width: 5, height: 5, borderRadius: '50%', bgcolor: 'var(--voice-preview-secondary)', animation: `voicePreviewHelix 1.45s ease-in-out ${index * 0.11 + 0.72}s infinite reverse`, animationPlayState: playState }} /></Box>)}
-        </Box>
-      ) : style === 'comet' ? (
-        <svg viewBox="0 0 76 20" style={{ width: 76, height: 20, overflow: 'visible' }}>
-          <path d="M1 13 C13 13 14 5 25 7 S39 16 49 9 S63 4 75 8" fill="none" stroke="var(--voice-preview-primary)" strokeWidth="1.4" opacity=".2" />
-          <path className="voice-preview-motion" d="M1 13 C13 13 14 5 25 7 S39 16 49 9 S63 4 75 8" fill="none" stroke="var(--voice-preview-secondary)" strokeWidth="2.5" strokeLinecap="round" strokeDasharray="2 60" style={{ animation: 'voicePreviewComet 1.75s linear infinite', animationPlayState: playState, filter: 'drop-shadow(0 0 4px var(--voice-preview-secondary))' }} />
-        </svg>
-      ) : style === 'orbit' ? (
-        <Box sx={{ width: 72, height: 20, position: 'relative', display: 'grid', placeItems: 'center' }}>
-          <Box sx={{ position: 'absolute', width: 54, height: 15, border: '1px solid', borderColor: 'divider', borderRadius: '50%' }} />
-          <Box sx={{ width: 5, height: 5, borderRadius: '50%', bgcolor: 'var(--voice-preview-primary)', boxShadow: '0 0 7px color-mix(in srgb, var(--voice-preview-primary) 60%, transparent)' }} />
-          <Box className="voice-preview-motion" sx={{ position: 'absolute', width: 4.5, height: 4.5, borderRadius: '50%', bgcolor: 'var(--voice-preview-secondary)', animation: 'voicePreviewOrbit 2.2s linear infinite', animationPlayState: playState }} />
-          <Box className="voice-preview-motion" sx={{ position: 'absolute', width: 3, height: 3, borderRadius: '50%', bgcolor: 'var(--voice-preview-primary)', animation: 'voicePreviewOrbitReverse 1.55s linear infinite', animationPlayState: playState }} />
-        </Box>
-      ) : (
-        <svg viewBox="0 0 76 20" style={{ width: 76, height: 20, overflow: 'visible' }}>
-          <defs><linearGradient id="preview-ribbon" x1="0" y1="0" x2="1" y2="0"><stop stopColor="var(--voice-preview-primary)" /><stop offset=".52" stopColor="var(--voice-preview-secondary)" /><stop offset="1" stopColor="var(--voice-preview-primary)" /></linearGradient></defs>
-          <g className="voice-preview-motion" style={{ animation: 'voicePreviewRibbonFlow 2.4s ease-in-out infinite', animationPlayState: playState, transformOrigin: 'center' }}>
-            <path d="M1 7 C12 1 18 17 29 12 S45 2 54 8 S66 17 75 10" fill="none" stroke="url(#preview-ribbon)" strokeWidth="3.5" strokeLinecap="round" opacity=".38" />
-            <path className="voice-preview-motion" d="M1 7 C12 1 18 17 29 12 S45 2 54 8 S66 17 75 10" fill="none" stroke="url(#preview-ribbon)" strokeWidth="1.7" strokeLinecap="round" strokeDasharray="12 5" style={{ animation: 'voicePreviewRibbonShimmer 1.8s linear infinite', animationPlayState: playState }} />
-          </g>
-        </svg>
-      )}
+    <Box className="voice-style-preview" sx={{ height: 20, width: 80, maxWidth: '100%', mx: 'auto',
+      '.MuiToggleButton-root:not(:hover, .Mui-focusVisible, .Mui-selected) & *': { animationPlayState: 'paused !important' },
+    }}>
+      <VoiceWaveform waveformStyle={style} playing />
     </Box>
   );
 }
@@ -2513,7 +2438,9 @@ export default function SettingsPage() {
     ),
     models: (): ReactNode => (
           <Box id="settings-card-models">
-            <AIModelsPanel embedded />
+            <Suspense fallback={<LinearProgress />}>
+              <AIModelsPanel embedded />
+            </Suspense>
           </Box>
     ),
     chat: (): ReactNode => (
@@ -2961,22 +2888,26 @@ export default function SettingsPage() {
         severity={snackbar.severity}
         message={snackbar.message}
       />
-      <BubbleStylePickerDialog
-        open={userBubblePickerOpen}
-        title={i18n.language.startsWith('zh') ? '我的气泡' : 'My bubble'}
-        valueStyleId={settings.userBubbleStyleId || DEFAULT_AI_BUBBLE_STYLE_ID}
-        valueStyle={settings.userBubbleStyle}
-        customStyles={settings.customBubbleStyles || []}
-        avatar={selfAvatarValue}
-        isImageAvatar={selfAvatarIsImage}
-        previewText={selfBubblePreviewText}
-        onClose={() => setUserBubblePickerOpen(false)}
-        onConfirm={(styleId, style) => {
-          settings.setUserBubbleStyle(styleId, { ...style, id: styleId });
-          setUserBubblePickerOpen(false);
-        }}
-        onCustomStylesChange={settings.setCustomBubbleStyles}
-      />
+      {userBubblePickerOpen && (
+        <Suspense fallback={<LinearProgress />}>
+          <BubbleStylePickerDialog
+            open={userBubblePickerOpen}
+            title={i18n.language.startsWith('zh') ? '我的气泡' : 'My bubble'}
+            valueStyleId={settings.userBubbleStyleId || DEFAULT_AI_BUBBLE_STYLE_ID}
+            valueStyle={settings.userBubbleStyle}
+            customStyles={settings.customBubbleStyles || []}
+            avatar={selfAvatarValue}
+            isImageAvatar={selfAvatarIsImage}
+            previewText={selfBubblePreviewText}
+            onClose={() => setUserBubblePickerOpen(false)}
+            onConfirm={(styleId, style) => {
+              settings.setUserBubbleStyle(styleId, { ...style, id: styleId });
+              setUserBubblePickerOpen(false);
+            }}
+            onCustomStylesChange={settings.setCustomBubbleStyles}
+          />
+        </Suspense>
+      )}
     </Box>
   );
 }

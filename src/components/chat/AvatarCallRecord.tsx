@@ -1,5 +1,6 @@
 import KeyboardArrowDownRounded from '@mui/icons-material/KeyboardArrowDownRounded';
 import VideocamOutlined from '@mui/icons-material/VideocamOutlined';
+import CallOutlined from '@mui/icons-material/CallOutlined';
 import { Box, Stack, Typography } from '@mui/material';
 import { useEffect, useState, type ReactNode } from 'react';
 import { api } from '../../services/api';
@@ -9,6 +10,7 @@ import type { Message } from '../../types/message';
 type Props = {
   elapsedMs: number;
   estimated?: boolean;
+  mode?: 'voice' | 'video';
   historyRange?: { chatId: string; startedAt: number; before: number };
   children: (history: Message[]) => ReactNode;
 };
@@ -19,7 +21,7 @@ type CallHistory = {
   messages?: Message[];
 };
 
-export default function AvatarCallRecord({ elapsedMs, estimated, historyRange, children }: Props) {
+export default function AvatarCallRecord({ elapsedMs, estimated, mode, historyRange, children }: Props) {
   const [open, setOpen] = useState(false);
   const [history, setHistory] = useState<CallHistory>();
   const { chatId, startedAt, before } = historyRange || {};
@@ -73,8 +75,8 @@ export default function AvatarCallRecord({ elapsedMs, estimated, historyRange, c
         minHeight: 42, mx: 'auto', px: 1.5, gap: 1, alignItems: 'center', cursor: 'pointer',
         border: '1px solid', borderColor: 'divider', borderRadius: 3, bgcolor: 'background.paper',
         '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 2 } }}>
-        <VideocamOutlined fontSize="small" />
-        <Typography variant="body2">视频通话</Typography>
+        {mode === 'voice' ? <CallOutlined fontSize="small" /> : <VideocamOutlined fontSize="small" />}
+        <Typography variant="body2">{mode === 'voice' ? '语音通话' : '视频通话'}</Typography>
         <Typography variant="body2" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>{estimated ? `约 ${duration}` : duration}</Typography>
         <KeyboardArrowDownRounded className="call-record-chevron" fontSize="small" />
       </Stack>

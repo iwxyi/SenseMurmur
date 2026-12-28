@@ -143,6 +143,24 @@ describe('useSettingsStore', () => {
     expect(useSettingsStore.getState().chatAppearance.sendAnimation).toBe('paper');
   });
 
+  it.each(['legacy', 'synced'])('keeps proactive care off for calls and text with a %s cloud snapshot', async (source) => {
+    const { useSettingsStore, buildSettingsPayload } = await import('./useSettingsStore');
+    const { getCompanionshipRuntimeConfig } = await import('../services/companionshipRuntimeConfig');
+    const defaults = useSettingsStore.getState().companionship;
+    if (source === 'legacy') {
+      useSettingsStore.setState({ companionship: { ...defaults, enableProactiveCare: false } });
+    }
+    apiMocks.getSyncChanges.mockResolvedValueOnce({
+      status: 'modified',
+      changes: [{ entity: 'settings_account', op: 'upsert',
+        patch: source === 'legacy' ? {} : { companionship: { enableProactiveCare: false } } }],
+    });
+    await useSettingsStore.getState().loadSettings();
+    const saved = buildSettingsPayload(useSettingsStore.getState()).companionship;
+    expect(saved).toEqual({ ...defaults, enableProactiveCare: false });
+    expect(getCompanionshipRuntimeConfig()).toEqual(saved);
+  });
+
   it('uses the latest animation from a batch of cloud settings changes', async () => {
     const { useSettingsStore } = await import('./useSettingsStore');
     apiMocks.getSyncChanges.mockResolvedValue({

@@ -78,6 +78,7 @@ const PROVIDER_POPULARITY: Record<string, number> = {
   'tts:azure-speech': 40,
   'tts:elevenlabs': 50,
   'stt:volcengine': 10,
+  'stt:minimax': 15,
   'stt:aliyun': 20,
   'stt:openai': 30,
   'stt:whisper-local': 40,
@@ -118,6 +119,10 @@ const FIELD_DEFS: Record<string, FieldDef[]> = {
   ],
   'stt:volcengine': [
     { key: 'endpoint', label: 'V3 WebSocket Endpoint' }, { key: 'resourceId', label: 'Resource ID' }, { key: 'language', label: '语言' }, { key: 'timeoutMs', label: '超时毫秒', type: 'number' }, { key: 'apiKey', label: 'API Key', secret: true, required: true },
+  ],
+  'stt:minimax': [
+    { key: 'apiBaseUrl', label: '语音专用 API 地址（使用专用密钥时生效）', defaultTemplate: 'https://api.minimaxi.com/v1' },
+    { key: 'model', label: '模型 ID', required: true }, { key: 'apiKey', label: '语音专用 API Key（可选）', secret: true },
   ],
   'stt:aliyun': [
     { key: 'apiBaseUrl', label: 'API Base URL' }, { key: 'endpoint', label: 'Transcription Endpoint' }, { key: 'model', label: '模型 ID' }, { key: 'language', label: '语言' }, { key: 'timeoutMs', label: '超时毫秒', type: 'number' }, { key: 'apiKey', label: 'API Key', secret: true },

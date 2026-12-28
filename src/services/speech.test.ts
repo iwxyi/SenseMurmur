@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { describeMicrophoneAccessError, normalizeAudioDataUrl, realtimeSpeechUrl } from './speech';
+import { describe, expect, it, vi } from 'vitest';
+import { api } from './api';
+import { describeMicrophoneAccessError, normalizeAudioDataUrl, realtimeSpeechUrl, streamSpeechTranscription } from './speech';
 
 describe('describeMicrophoneAccessError', () => {
   it.each([
@@ -39,4 +40,25 @@ describe('realtimeSpeechUrl', () => {
     expect(url.searchParams.get('providerCode')).toBe('volcengine');
     expect(url.searchParams.get('modelId')).toBe('stt-volcengine');
   });
+});
+
+it('shows MiniMax partial text while the final result is still pending', async () => {
+  const encoder = new TextEncoder();
+  const stream = new TransformStream<Uint8Array>();
+  const writer = stream.writable.getWriter();
+  const request = { providerCode: 'minimax', modelId: 'stt-minimax', audioDataUrl: 'data:audio/wav;base64,AAAA' };
+  const fetch = vi.spyOn(api, 'fetchWithAuth').mockResolvedValue(new Response(stream.readable));
+  try {
+    let finalized = false;
+    const pending = streamSpeechTranscription(request, (text) => {
+      expect(finalized).toBe(false);
+      expect(text).toBe('你好');
+      void writer.write(encoder.encode('data: {"type":"final","text":"你好呀"}\n\n')).then(() => writer.close());
+    }, new AbortController().signal).then((result) => { finalized = true; return result; });
+    await writer.write(encoder.encode('data: {"type":"transcript","text":"你好"}\n\n'));
+    await expect(pending).resolves.toEqual({ text: '你好呀' });
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ ...request, stream: true });
+  } finally {
+    fetch.mockRestore();
+  }
 });

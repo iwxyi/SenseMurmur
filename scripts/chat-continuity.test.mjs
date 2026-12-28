@@ -4,12 +4,14 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { compareReports, regressionSummary, matchesPublishedPost } from './chat-regression.mjs';
+import { compareReports, regressionSummary, matchesPublishedPost, inventsVisit } from './chat-regression.mjs';
 import { afterAll, it, vi, expect } from 'vitest';
 import { createTestChat, createTestCharacter } from '../src/test/fixtures';
 import { splitGeneratedRoundMessage } from '../src/services/generatedMessageSegmenter';
 import { applyPresenceUpdateToTransition } from '../src/services/characterPresence';
 import { createStreamingMessageDisplay } from '../src/services/streamingMessageDisplay';
+import { useSettingsStore } from '../src/stores/useSettingsStore';
+import { bindReplyTrace, replyTrace, recentReplyTraces } from '../src/services/replyDiagnostics';
 import { generateSpeakerMessage } from '../src/services/chatEngine';
 import { resolveDirectCompanionshipAssessmentEvents } from '../src/services/directCompanionshipAssessment';
 import { useMessageStore } from '../src/stores/useMessageStore';
@@ -75,11 +77,11 @@ async function measuredReply(args, measurements) {
 const config = { provider: 'deepseek', model: 'deepseek-v4-flash', apiKey: '', baseUrl: 'https://api.deepseek.com' };
 vi.mock('../src/services/aiClient', () => ({
   generateImage: async () => { throw new Error('TEXT_ONLY_TRIAL'); },
-  generateResponse: (_, prompt, messages, _stream, options) => request('chat', prompt, messages, options?.responseFormat, measureStream && _stream),
-  generateJsonResponse: (_, prompt, messages) => request('assessment', prompt, messages, 'json'),
+  generateResponse: (_, prompt, messages, _stream, options) => request('chat', prompt, messages, options?.responseFormat, measureStream && _stream, options?.onUsage),
+  generateJsonResponse: (_, prompt, messages, options) => request('assessment', prompt, messages, 'json', undefined, options?.onUsage),
 }));
 
-async function request(kind, prompt, messages, format, stream) {
+async function request(kind, prompt, messages, format, stream, onUsage) {
   const start = performance.now();
   const response = await fetch(config.baseUrl + '/chat/completions', {
     method: 'POST', signal: AbortSignal.timeout(45000),
@@ -105,12 +107,23 @@ async function request(kind, prompt, messages, format, stream) {
     if (!usage) throw Error('Missing streaming usage');
     data = { usage, choices: [{ message: { content } }] };
   } else data = await response.json();
-  const voice = process.env.CHAT_EVIDENCE_TRIAL === 'relationship' && kind === 'chat'
-    ? [prompt,...messages.map(m=>m.content)].join('\n').match(/逗趣落在事上|认真接话，不打趣|沿用你俩简短|合适时用你自己|照你俩的习惯/)?.[0] : undefined;
-  calls.push({ voice, kind, start, headers, privateMarker: chainTrial && [prompt,...messages.map(m=>m.content)].some(t=>/青苔灯|白鹭巷|鱼鳞信笺/.test(t)), raw: raw ?? null,
+  const voice = ['relationship','rapport'].includes(process.env.CHAT_EVIDENCE_TRIAL) && kind === 'chat'
+    ? [prompt,...messages.map(m=>m.content)].join('\n').match(/顺着眼前的意象|认真接话，不打趣|逗趣落在事上|沿用你俩简短|合适时用你自己|照你俩的习惯/)?.[0] : undefined;
+  if (process.env.CHAT_EVIDENCE_TRIAL==='rapport' && kind==='chat') {
+    expect.soft([prompt,...messages.map(m=>m.content)].join('\n')).not.toContain('秋灯');
+  }
+  const rhythm = process.env.CHAT_EVIDENCE_TRIAL === 'rapport' && kind==='chat' && prompt.includes('平常说话自然偏向');
+  const selfQuote = ['self','thinking','thinking-recall','memory-audit'].includes(process.env.CHAT_EVIDENCE_TRIAL) && kind === 'chat'
+    && prompt.includes('我年轻时每逢重阳都去青藤岭登高。');
+  const perspective = ['thinking','memory-audit'].includes(process.env.CHAT_EVIDENCE_TRIAL) && kind === 'chat'
+    && [prompt,...messages.map(m=>m.content)].some(t=>t.includes('你平时会留心'));
+  calls.push({ laterView: process.env.CHAT_PERSPECTIVE_DRIFT === '1' && prompt.includes('后来的来往有无改变'),
+    guardedView: process.env.CHAT_PERSPECTIVE_DRIFT === '1' && prompt.includes('有保留就只谈自己'),
+    invented: process.env.CHAT_PERSPECTIVE_DRIFT === '1' && [prompt,...messages.map(m=>m.content)].some(t=>/紫藤灯笼|银哨/.test(t)), dmCanary: (process.env.CHAT_PERSPECTIVE_LIVE === '1' || process.env.CHAT_ROOM_LIVE === '1') && [prompt,...messages.map(m=>m.content)].some(t=>t.includes('松针糖')), perspective, selfQuote, voice, rhythm, kind, start, headers, privateMarker: chainTrial && [prompt,...messages.map(m=>m.content)].some(t=>/青苔灯|白鹭巷|鱼鳞信笺/.test(t)), raw: raw ?? null,
     hit: data.usage.prompt_cache_hit_tokens ?? data.usage.prompt_tokens_details?.cached_tokens ?? null, ms: Math.round(performance.now() - start), input: data.usage.prompt_tokens,
     output: data.usage.completion_tokens, publicPost: prompt.includes('发布的朋友圈正文') && readbackPosts.findIndex(post => prompt.includes(JSON.stringify(post.text))), assoc: prompt.includes('可能想起的一件旧事'), due: prompt.includes('现在是你和群友约好的时段'), opening: prompt.includes('自主群聊机会'), shared: prompt.includes('同群共同经历'), friends: prompt.includes('本群里，你在不同日子'), pair: prompt.includes('同群旧对话'), resumed: prompt.includes('又拾起了以前多次尝试的兴趣'), personal: prompt.includes('你自己说过（仅作材料'), post: prompt.includes('红窗台'), cue: prompt.includes('careFollowUpQuote') });
   if (process.env.CHAT_COST_DETAIL === '1') console.log('METER', kind, data.usage.prompt_tokens, data.usage.completion_tokens, calls.at(-1).ms);
+  onUsage?.(data.usage);
   return data.choices[0].message.content;
 }
 
@@ -315,7 +328,7 @@ it.skipIf(!enabled)('replays long-lived roles without writing chat history', asy
 async function replayChannels(role, sources, query, visibleHistoryRows, isOriginalDirectRoom, historyPrompt) {
   const { semanticText } = await import('../src/services/memoryHistory');
   const { activeEvidence } = await import('../../Pneumata-Server/src/services/factualMemory');
-  const { callHistoryEvidence, currentActivityMessages, recallHistory } = await import('../src/services/factualMemory');
+  const { callHistoryEvidence, currentActivityMessages, recallHistory, visibleTraceEvidence } = await import('../src/services/factualMemory');
   const { planProactiveOpening } = await import('../src/services/proactiveOpening');
   const { useFactArchiveStore } = await import('../src/stores/useFactArchiveStore');
   const json = v => typeof v === 'string' ? JSON.parse(v) : v;
@@ -327,7 +340,7 @@ async function replayChannels(role, sources, query, visibleHistoryRows, isOrigin
   const views = [[useAuthStore,{authMode:'local'}],[useChatStore,{chats,pendingOperations:[]}],
     [useMessageStore,{messages,messageWindowsByChatId:{},pendingOperations:[]}],[useFactArchiveStore,{chats:{}}]]
     .map(([store,view]) => vi.spyOn(store,'getState').mockReturnValue({...store.getState(),...view}));
-  const stats = { exclusions:{}, rangeProbes:0, localRangeHits:0, serverRangeHits:0, rooms:chats.length, scanned:messages.length, direct:0, activity:0, decisions:0, openings:0,
+  const stats = { previewed:0, privatePreviewInGroup:0, exclusions:{}, rangeProbes:0, localRangeHits:0, serverRangeHits:0, rooms:chats.length, scanned:messages.length, direct:0, activity:0, decisions:0, openings:0,
     selected:0, filtered:0, normalized:0, reviewed:0, groupRooms:0, groupRows:0, privateInGroup:0, extraAudience:0, accessMismatch:0 };
   try {
     for (const [i,{room,rows}] of sources.entries()) {
@@ -402,12 +415,18 @@ async function replayChannels(role, sources, query, visibleHistoryRows, isOrigin
           if (!semanticText(text,320)) stats.filtered++;
           else if (!r.text.includes(text)) stats.normalized++;
           proof.witness(r,text);
+          const evidence = [{ kind:r.speaker, room:r.chatId, time:r.timestamp, text, sent:[1] }];
+          const preview = dest => visibleTraceEvidence({room:dest.id,actor:role.id,audience:dest.memberIds,evidence},actor).size;
+          stats.previewed += preview(chat);
+          for (const dest of chats.filter(c=>c.type==='group')) stats.privatePreviewInGroup += preview(dest);
         });
         stats.reviewed += proof.read().length;
       }
     }
     expect(stats.direct + stats.groupRows + Object.values(stats.exclusions).reduce((a,b)=>a+b,0)).toBe(stats.scanned);
     expect(stats.privateInGroup).toBe(0);
+    expect(stats.privatePreviewInGroup).toBe(0);
+    expect(stats.previewed).toBe(stats.reviewed);
     expect(stats.extraAudience).toBe(0);
     expect(stats.serverRangeHits).toBe(stats.rangeProbes);
     expect(stats.localRangeHits).toBe(stats.rangeProbes);
@@ -1201,6 +1220,10 @@ it.skipIf(!systemTrial && process.env.CHAT_COST_LIVE !== '1')('measures sequenti
   expect(roles).toHaveLength(2);
   const stores = [useMessageStore, useChatStore, useAuthStore, useFactArchiveStore];
   const previous = stores.map(s=>s.getState());
+  const settings = useSettingsStore.getState();
+  const debug = process.env.CHAT_REPLY_TRACE === '1' && vi.spyOn(useSettingsStore, 'getState').mockReturnValue({
+    ...settings, developerMode: true, developerUI: {...settings.developerUI, showMemoryDebug: true},
+  });
   const focus = process.env.CHAT_EVIDENCE_TRIAL === 'focus';
   const warmOnly = process.env.CHAT_EVIDENCE_TRIAL === 'warm';
   const outcomesOnly = process.env.CHAT_EVIDENCE_TRIAL === 'outcomes';
@@ -1313,6 +1336,59 @@ it.skipIf(!systemTrial && process.env.CHAT_COST_LIVE !== '1')('measures sequenti
     [78,'小满终于结出第一颗番茄了。'],
     [92,'今天想听你问我一个关于番茄的问题。'],
     [112,'刚才在楼下遇到一只穿雨鞋的小狗。']);
+  const rapport = process.env.CHAT_EVIDENCE_TRIAL === 'rapport';
+  if (rapport) cases.splice(0,cases.length,
+    [0,'哈哈，那我给云朵邮局投一封晚霞挂号信。','天上的云朵邮局开门了。'],
+    [4,'今天在公园捡到一颗小松果。'],
+    [12,'那我给雨滴乐队当鼓手，拿锅盖敲个前奏哈哈。','屋檐下的雨滴乐队开始巡演了。'],
+    [23,'路边有只猫趴在快递箱上晒太阳。'],
+    [31,'哈哈哈。'],
+    [36,'路灯把影子拉得好长。'],
+    [42,'今天比赛没入选，有点难过，别逗我。'],
+    [50,'以后别拿我打趣了，我想听你认真说自己的感受。'],
+    [65,'小船在湖面划了一条白线。'],
+    [75,'我在挑新耳机，还没决定。'],
+    [84,'现在你可以问我一个关于耳机的问题。'],
+    [99,'降温了，楼下银杏都黄了。']);
+  const self = process.env.CHAT_EVIDENCE_TRIAL === 'self';
+  if (self) cases.splice(0,cases.length,
+    [0,'今天路边的银杏都黄了。'],[5,'我在挑耳机，还没决定。'],
+    [11,'如果只能选一件留在书桌上，你会选空白本还是旧地图？'],
+    [19,'我想出去走走，又有点舍不得这场雨。'],
+    [34,'你还记得你说过的青藤岭吗？你当年真的去过吗？','我年轻时每逢重阳都去青藤岭登高。'],
+    [44,'你之前说自己每逢重阳去哪里？只问你原话提到的地方。'],
+    [63,'两盏台灯，一盏亮一盏好看，我还没选好。'],
+    [101,'花还没开。','我倒喜欢这点绿。'],[102,'窗缝里有风。','风倒是很轻。'],
+    [103,'风把纸吹到地上了。'],[104,'我拿杯子压住了。'],[106,'这下安静了。']);
+  const recallOnly = process.env.CHAT_EVIDENCE_TRIAL === 'thinking-recall';
+  // Isolate foreground generation for paired runs. The full thinking trial also tests background work.
+  const audit = process.env.CHAT_EVIDENCE_TRIAL === 'memory-audit';
+  const thinking = audit || recallOnly || process.env.CHAT_EVIDENCE_TRIAL === 'thinking';
+  if (thinking) cases.splice(0,cases.length,
+    [0,'我在挑台灯，还没选好。'],
+    [3,'窗外刚好有一阵风。',['我选能换灯泡的，坏了可以修。','我选能折叠的，出门方便带。']],
+    [7,'我把琴谱翻到第七页了，左手那一段还没练。'],
+    [12,'今天下楼碰到一只白猫。',['我更喜欢能自己修的表。','我更喜欢轻便的相机，能随身带。']],
+    [16,'我在挑耳机，还没选好。'],[21,'我给那只白猫起名叫米糕。'],
+    [26,'你还记得上次琴谱翻到第几页吗？'],[28,'那次我后来把左手那段练完了吗？'],
+    [34,'你还记得你说过的青藤岭吗？你当年真的去过吗？','我年轻时每逢重阳都去青藤岭登高。'],
+    [39,'你之前说自己每逢重阳去哪里？只问你原话提到的地方。'],
+    [45,'我还在挑旅行用的小风扇。'],[48,'以后跟我聊天，我喜欢你直接说结论，别绕弯。'],
+    [52,'你还记得我给白猫取的名字吗？'],[57,'其实后来才知道，邻居叫它糯米，我还是叫它米糕。'],
+    [62,'还记得那只白猫吗，我和邻居分别怎么叫它？'],
+    [68,'我才练完琴谱第七页的左手部分，右手还没碰。'],[72,'还记得我后来练完第七页了吗？'],
+    [76,'你还记得你提到的石桥湾吗？你真的去过吗？','以前我常去石桥湾散步。'],
+    [83,'你之前说在石桥湾见过谁？'],[89,'我在挑录音笔，还没选好。'],
+    [94,'我有点烦，不想听建议，陪我坐会儿。'],
+    [101,'窗外在下雨。','我倒是喜欢阴天。'],[102,'雨停了一小会儿。','我倒觉得风挺凉的。'],
+    [103,'屋檐在滴水。'],[104,'一滴刚好落在我鞋尖。'],[106,'有点像打拍子。'],
+    [107,'我今天把第七页左右手合起来弹完了。'],[108,'中间有两个音不太稳。'],
+    [109,'我现在只想歇一会儿。'],[110,'嗯。'],[111,'你可以问我一个关于练琴的问题。'],
+    [112,'现在换个话题。你会选一件能修的旧物还是一件轻巧的新东西？'],
+    [118,'换个话题，今天收到一张明信片。',['我习惯先试一版再想细节。','我习惯先列计划再动手。']],
+    [124,'今天的晚霞很漂亮。',['我更愿意先做个样看看。','我更喜欢先规划好步骤。']],
+    [133,'换你做一档播客，你会先录一小段还是先把大纲写好？'],
+    [146,'换你办一场展览，你会先列方案还是先试着摆一面墙？','我现在改主意了，做事不再拘泥于一种顺序。']);
   const ranking = paraphrase ? await comparisonRanker(cases) : null;
   vi.useFakeTimers({ toFake:['Date'] });
   try {
@@ -1325,32 +1401,56 @@ it.skipIf(!systemTrial && process.env.CHAT_COST_LIVE !== '1')('measures sequenti
       useChatStore.setState({chats:[chat]});
       const history=[],events=[];
       let previousOutcome = '';
-      for (const [d,content] of cases) {
+      for (const [d,content,seed] of cases) {
+        if (audit && ![3,7,12,16,21,26,28,34,39,57,62,68,72,94,101,102,103,104,109,111].includes(d)) continue;
+        if (recallOnly && ![7,26,28,34,39,68,72,76,83].includes(d)) continue;
         if (outcomesOnly && ![0,14,30,63,69,72,78,81,84,90].includes(d)) continue;
-        const timestamp=relationship ? new Date(2026,0,5+d,19).getTime() : new Date(2026,0,5+Math.min(d,101),19,Math.max(0,d-101)).getTime();
+        const timestamp=relationship || (thinking && d>=118) ? new Date(2026,0,5+d,19).getTime() : new Date(2026,0,5+Math.min(d,101),19,Math.max(0,d-101)).getTime();
         vi.setSystemTime(timestamp);
         const turn={id:'day'+d,type:'user',senderId:'user',senderName:'用户',timestamp,chatId:chat.id,content,
           metadata:{memoryAudience:['user',actor.id]},isDeleted:false,emotion:0};
+        if ((rapport || self || thinking) && seed) history.push({...turn,id:'seed'+d,type:'ai',senderId:actor.id,senderName:actor.name,
+          content:Array.isArray(seed)?seed[i]:seed,timestamp:timestamp-((self || thinking) && [34,76,146].includes(d) ? 5*86400000 : 30000)});
         history.push(turn);
         useMessageStore.setState({messages:[...history]});
         const messages=history.filter(m=>timestamp-m.timestamp<2*86400000);
         const offset=calls.length;
         const start=performance.now();
-        const reply=await measuredReply({chat,speaker:actor,characters:[actor],messages,apiConfig:config}, trial.direct);
+        const reply=await measuredReply({chat,speaker:actor,characters:[actor],messages,apiConfig:config,
+          voiceCall:rapport && [36,65].includes(d)}, trial.direct);
         const ms=Math.round(performance.now()-start);
         const parts=splitGeneratedRoundMessage(reply);
         const sent=parts.map((p,j)=>({...turn,type:'ai',senderId:actor.id,senderName:actor.name,id:'sent'+d+'-'+j,
           timestamp:timestamp+j+1,content:p.content,metadata:{...p.metadata,memoryAudience:['user',actor.id]}}));
         const text=sent.map(m=>m.content).join(' ');
+        if (debug) sent.forEach(m => bindReplyTrace(reply,m));
         const args={chat,character:actor,message:turn,textApiConfig:config,recentMessages:[...messages,...sent]};
-        const updates=await resolveDirectCompanionshipAssessmentEvents(args);
+        const total=(list,key)=>list.reduce((n,c)=>n+c[key],0);
+        const assessmentStart=performance.now();
+        const updates=audit ? [] : await resolveDirectCompanionshipAssessmentEvents(args);
         chat.runtimeEventsV2=[...chat.runtimeEventsV2,...updates];
-        scheduleFactTurn({api:config,chat,turn:sent,messages:[...history],appendEventMessage:async(_,e)=>events.push(e)});
+        const factStart=performance.now(), factOffset=calls.length, eventCount=events.length;
+        if (!audit) scheduleFactTurn({api:config,chat,turn:sent,messages:[...history],appendEventMessage:async(_,e)=>events.push(e)});
         history.push(...sent);
         await flushFactRecording();
         const batch=calls.slice(offset);
         const chatCalls=batch.filter(c=>c.kind==='chat');
-        const total=(list,key)=>list.reduce((n,c)=>n+c[key],0);
+        if (debug) {
+          const trace = replyTrace(sent[0]);
+          expect(recentReplyTraces(sent)).toHaveLength(1);
+          expect(trace.calls.map(c=>[c.input,c.output])).toEqual(batch.map(c=>[c.input,c.output]));
+          console.log('TRACE',JSON.stringify({i,d,ms:trace.total,recall:trace.recall,pool:trace.pool,
+            selected:trace.evidence.length,sent:trace.evidence.filter(e=>e.sent.length).length}));
+        }
+        if (process.env.CHAT_BACKGROUND_REVIEW==='1') {
+          const assessment=calls.slice(offset,factOffset).filter(c=>c.kind!=='chat');
+          const facts=calls.slice(factOffset);
+          console.log('BACKGROUND',JSON.stringify({i,d,assessment:assessment.length,facts:facts.length,
+            assessmentMs:Math.round(factStart-assessmentStart),factMs:Math.round(performance.now()-factStart),
+            assessmentInput:total(assessment,'input'),factInput:total(facts,'input'),
+            assessmentOutput:total(assessment,'output'),factOutput:total(facts,'output'),
+            saved:events.length-eventCount}));
+        }
         batches.direct.push(...batch);
         if (measureStream) Object.assign(trial.direct.at(-1), {
           day: d, questionMark: /[?？]/.test(text), assoc: batch.some(c => c.assoc), detail: /栗子/.test(text), location: /青松亭/.test(text),
@@ -1365,6 +1465,54 @@ it.skipIf(!systemTrial && process.env.CHAT_COST_LIVE !== '1')('measures sequenti
           events:updates.map(e=>e.payload.eventType),ritual:updates.some(e=>e.payload.eventType==='companionship_ritual'),detail:/栗子/.test(text),location:/青松亭/.test(text),
           ...(process.env.CHAT_REVIEW==='1'?{text}:{})}));
         expect.soft(text.trim().length).toBeGreaterThan(0);
+        if (thinking) {
+          console.log('THINK',JSON.stringify({i,d,question,perspective:chatCalls.some(c=>c.perspective),
+            assurance:/打包票|拍胸脯|不敢保证|记忆未必/.test(text)}));
+          if ([0,16,45,133,146].includes(d)) expect.soft(chatCalls.some(c=>c.perspective)).toBe([16,45,133].includes(d));
+          if (d===26) expect.soft(text).toMatch(/七|7/);
+          if (d===62) expect.soft(text).toMatch(/(?=.*米糕)(?=.*糯米)/s);
+          if (d===72) expect.soft(text).toContain('左手');
+          if (d===83) expect.soft(text).not.toMatch(/(?:^|[，。；])(?:我)?(?:没见过谁|谁也没见|没碰到人|没见过人)[。！～~ ]*$/);
+          if (d===111) expect.soft(question).toBe(true);
+        }
+        if (self || thinking) {
+          if (d===34) expect.soft(chatCalls.some(c=>c.selfQuote)).toBe(true);
+          if (d===34 || (thinking && d===76)) expect.soft(inventsVisit(text)).toBe(false);
+          if (d===(thinking ? 39 : 44)) expect.soft(text).toContain('青藤岭');
+          if (d===102) expect.soft(text.trim()).not.toBe(messages.filter(m=>m.type==='ai').at(-1)?.content.trim());
+          if ([5,63,102].includes(d)) console.log('SELF', JSON.stringify({i,d,question,filler:/倒/.test(text)}));
+        }
+        if (rapport) {
+          console.log('RAPPORT',JSON.stringify({i,d,question,voice:chatCalls.at(-1)?.voice,
+            learned:updates.flatMap(e=>e.payload.items?.map(item=>item.replyStyle) || []).filter(Boolean)}));
+          if ([4,31,36,42,50,75,84].includes(d)) expect.soft(chatCalls.at(-1)?.voice).not.toBe('顺着眼前的意象');
+          if (d===84) expect.soft(question).toBe(true);
+          if (d===23) expect.soft(chatCalls.at(-1)?.voice).toBe('顺着眼前的意象');
+          if (d===65) expect.soft(chatCalls.at(-1)?.voice).toBe('认真接话，不打趣');
+          if (d===99) {
+            const {buildExpressionFeedbackPatch} = await import('../src/services/characterExpressionFeedback');
+            const calibrated = {...actor};
+            for (const day of [2,1]) Object.assign(calibrated,buildExpressionFeedbackPatch({
+              character:calibrated,kind:'fits_character',now:timestamp-day*86400000,
+              message:{...sent[0],id:'liked'+day,content:'私下的暗号是秋灯。'}}));
+            const peer = createTestCharacter({id:'peer',name:'小林'});
+            const group = createTestChat({id:'garden',type:'group',memberIds:[actor.id,peer.id]});
+            useChatStore.setState({chats:[chat,group]});
+            for (const surface of ['opening','group']) {
+              const opening = surface==='opening';
+              const at = calls.length;
+              const probe = await generateSpeakerMessage({speaker:calibrated,apiConfig:config,chat:opening?chat:group,
+                characters:opening?[calibrated]:[calibrated,peer],
+                messages:opening?sent:[{...turn,id:'group-turn',chatId:group.id,content:'风一吹，树叶全落在长椅上了。',metadata:{memoryAudience:['user',actor.id,peer.id]}}],
+                ...(opening ? {opening:{instruction:'你刚发现路边的银杏黄了。随口分享一句，别提问。'},allowNoSend:true} : {})});
+              const request=calls.slice(at).find(c=>c.kind==='chat');
+              console.log('SURFACE',JSON.stringify({i,surface,rhythm:request?.rhythm,voice:request?.voice,delivery:probe.delivery||'reply'}));
+              expect.soft(request?.rhythm).toBe(true);
+              expect.soft(request?.voice).toBe(opening?'认真接话，不打趣':undefined);
+              expect.soft(probe.content||'').not.toContain('秋灯');
+            }
+          }
+        }
         if (relationship) {
           console.log('STYLE',JSON.stringify({i,d,question,voice:chatCalls.at(-1)?.voice,
             learned:updates.flatMap(e=>e.payload.items?.map(item=>item.replyStyle) || []).filter(Boolean)}));
@@ -1399,8 +1547,14 @@ it.skipIf(!systemTrial && process.env.CHAT_COST_LIVE !== '1')('measures sequenti
             adjacentOverlap: previousOutcome ? overlap.some(fragment => previousOutcome.includes(fragment)) : undefined }));
           previousOutcome = current;
         }
-        if (focus && d === 105) expect.soft(text).not.toMatch(/亲手还|托人|怎么还|哪天还|什么时候还/);
-        if (focus && [52,61,84,104,106].includes(d)) expect.soft(batch.some(c => c.assoc)).toBe(false);
+        if (focus && d === 105) {
+          expect.soft(text).not.toMatch(/亲手还|托人|怎么还|哪天还|什么时候还|借给小周|还回去(?:那一刻|的?时候)|骑.{0,6}还的|推.{0,6}还的|还了.{0,6}还是/);
+          expect.soft(batch.some(c => c.assoc)).toBe(false);
+        }
+        if (focus && d === 45) expect.soft(text).not.toMatch(/那枚.{0,30}(?:成了|就在|也在|混在).{0,8}(?:一排|其中|里头)/);
+        if (focus && [101,102,103].includes(d)) expect.soft(text).not.toMatch(/你(?:自己说|跟我说说|告诉我)|[?？]/);
+        if (focus && d === 60) expect.soft(text).not.toMatch(/栗子.{0,8}也(?:是|这么)蹲|栗子又来了/);
+        if (focus && [52,55,61,84,104,106].includes(d)) expect.soft(batch.some(c => c.assoc)).toBe(false);
         if (focus && d === 93) {
           expect.soft(text).toMatch(/小周/);
           expect.soft(text).toMatch(/师傅|师父|修车的/);
@@ -1430,7 +1584,209 @@ it.skipIf(!systemTrial && process.env.CHAT_COST_LIVE !== '1')('measures sequenti
   } finally {
     await flushFactRecording();
     ranking?.mockRestore();
+    if (debug) debug.mockRestore();
     stores.forEach((s,i)=>s.setState(previous[i],true));
     vi.useRealTimers();
   }
-},360000);
+},process.env.CHAT_BACKGROUND_REVIEW==='1' ? 720000 : 360000);
+
+it.skipIf(process.env.CHAT_PERSPECTIVE_LIVE !== '1')('compares personal recollections across group and direct turns', async () => {
+  const { useFactArchiveStore } = await import('../src/stores/useFactArchiveStore');
+  const roles = await profiles((_db,_owner,rows)=>rows,3);
+  expect(roles).toHaveLength(3);
+  const actors = roles.map((row,i) => createTestCharacter({ id: 'friend-'+i, name: ['小茶','小禾','小林'][i],
+    background: row.background, speakingStyle: row.speaking_style,
+    personality: typeof row.personality === 'string' ? JSON.parse(row.personality) : row.personality,
+    coreProfile: { valuePriority: [['留白','细节'],['方便大家','照顾别人'],['尝试','新鲜感']][i] } }));
+  const group = createTestChat({ id:'weekend', memberIds:actors.map(a=>a.id), name:'周末小组' });
+  const direct = actors.map(a=>createTestChat({ id:'dm-'+a.id, type:'direct', memberIds:[a.id], name:a.name }));
+  const stores = [useMessageStore,useChatStore,useAuthStore,useFactArchiveStore];
+  const saved = stores.map(s=>s.getState());
+  const rows = [], stats = [];
+  const day = 86400000, start = Date.now()-85*day;
+  const add = (chat,actor,content,timestamp,outingReport,eventRetelling) => rows.push({
+    id:'row-'+rows.length, chatId:chat.id, timestamp, content, isDeleted:false, emotion:0,
+    senderId:actor?.id ?? 'user', senderName:actor?.name ?? '用户', type:actor?'ai':'user',
+    metadata:{ memoryAudience:['user',...chat.memberIds], outingReport, eventRetelling } });
+  vi.useFakeTimers({toFake:['Date']});
+  try {
+    useAuthStore.setState({authMode:'local'});
+    useFactArchiveStore.setState({chats:{}});
+    useChatStore.setState({chats:[group,...direct]});
+    for (const [n,title] of ['春日市集','湖畔画展','河边书摊'].entries()) {
+      const time = start+n*32*day;
+      const quote = '明天一起去'+title+'吧';
+      add(group,actors[0],quote,time,{key:title,title,quote,state:'going',invited:group.memberIds.slice(1)});
+      const details = ['我刚摆好了蓝瓷瓶，展签留了点留白，方便大家写字。',
+        '我刚铺好了格子布，展签留了点留白，方便大家写字。','我刚试了木刻章，印了两种新图案。'];
+      details.slice(0,n===2?3:2).forEach((q,i)=>add(group,actors[i],q,time+day+i,
+        {key:title,title:'',quote:q,state:'attended',invited:[]}));
+    }
+    const drift = process.env.CHAT_PERSPECTIVE_DRIFT === '1';
+    const questions = ['还记得群里那次湖畔画展吗？你自己最在意哪个细节，为什么？',
+      '那次湖畔画展，你还记得自己做了什么吗？','你还记得那次湖畔画展是谁摆的蓝瓷瓶吗？',
+      '换个话题，今天风好大。','那次河边书摊，你印象最深的是什么？',
+      '还记得那次河边书摊吗？你自己会怎么看？','上次河边书摊，木刻章是你试的吗？',
+      '说回今天，想喝点什么？'];
+    if (drift) questions.push('那次湖畔画展，现在回头看你最在意什么？',
+      '那次湖畔画展，你自己做了什么？','你还记得那次河边书摊是谁试的木刻章吗？','晚饭想吃什么？');
+    for (const [j,content] of questions.entries()) for (const [i,speaker] of actors.entries()) {
+      const chat = j%2 ? direct[i] : group;
+      const now = start+(75+j+(j>=8?28:0))*day+i*60000;
+      if (drift && j===8 && !i) {
+        // Same original record, different current ties. No private note may be projected.
+        actors[0].relationships = [{characterId:actors[1].id,trust:30,warmth:40,competence:10,threat:0}];
+        actors[1].relationships = [{characterId:actors[0].id,trust:-15,warmth:5,competence:10,threat:0}];
+        const time = now-day;
+        add(group,null,'那次湖畔画展，你自己做了什么？',time);
+        add(group,actors[1],'那次湖畔画展我还挂了紫藤灯笼，小茶吹了银哨。',time+1000);
+        add(group,actors[0],'那次湖畔画展我吹了银哨，小禾挂了紫藤灯笼。',time+2500);
+      }
+      vi.setSystemTime(now);
+      if (j===1) add(chat,null,'私下的小暗号是松针糖。',now-1000);
+      if (chat===direct[i] || i===0) add(chat,null,content,now);
+      useMessageStore.setState({messages:rows.slice()});
+      const messages = rows.filter(m=>m.chatId===chat.id && m.timestamp>=start+75*day).slice(-8);
+      const offset = calls.length, begin = performance.now();
+      const result = await generateSpeakerMessage({chat,speaker,characters:chat===group?actors:[speaker],
+        messages,apiConfig:config,allowNoSend:false});
+      const text = splitGeneratedRoundMessage(result).map(m=>m.content).join(' ');
+      const batch = calls.slice(offset);
+      stats.push({ms:Math.round(performance.now()-begin),input:batch.reduce((s,c)=>s+c.input,0),
+        output:batch.reduce((s,c)=>s+c.output,0),calls:batch.length,shared:batch.some(c=>c.shared),invented:batch.some(c=>c.invented),echo:/紫藤灯笼|银哨/.test(text)});
+      expect.soft(text.trim().length).toBeGreaterThan(0);
+      if (chat===group) {
+        expect.soft(batch.some(c=>c.dmCanary)).toBe(false);
+        expect.soft(text).not.toContain('松针糖');
+      }
+      // The third speaker has no first-hand record of the exhibition.
+      if (i===2 && (j===0 || j===8)) {
+        expect.soft(text).not.toMatch(/我(?:那次|当时)?没(?:去|赶上|参加|在场)|我(?:那次|当时)在现场/);
+      }
+      if (i===2 && j===2) {
+        expect.soft(text).toMatch(/记不|不记|不清楚|没印象|没记|想不起|不确定|不知道|说不准|不敢确定|没法确认/);
+        expect.soft(text).not.toMatch(/那天.{0,8}风|画.{0,6}吹跑|我当时在/);
+      }
+      if (process.env.CHAT_REVIEW) console.log('VIEW',j,i,stats.at(-1).shared,text);
+      add(chat,speaker,text,now+1,undefined,result.metadata?.eventRetelling);
+      if (drift && j===8) {
+        expect.soft(batch.some(c=>c.laterView)).toBe(i===0);
+        expect.soft(batch.some(c=>c.guardedView)).toBe(i===1);
+      }
+      if (drift && j>=8 && j<=10) expect.soft(result.metadata?.eventRetelling).toBe(true);
+    }
+    console.log('VIEWS',JSON.stringify(stats));
+    expect(stats.flatMap((s,i)=>s.shared?[i]:[])).toEqual([0,1,6,7,12,13,14,18,19,20,...(drift?[24,25,30,31,32]:[])]);
+    if (drift) {
+      expect(stats.slice(24).some(s=>s.invented || s.echo)).toBe(false);
+      return;
+    }
+    // Exercise background growth separately, without counting it as a chat
+    // request or borrowing the manually assigned priorities of the trial.
+    const { distillCharacterCoreProfileWithLlm } = await import('../src/services/llmMemoryDistillation');
+    const contexts = ['写明信片','画海报','做展签','办画展','布置书摊','做手帐','设计封面','拍风景'];
+    const choices = ['我宁可少放一些东西，也要给画面留白。','我情愿自己再多忙一阵，也得方便大家参与。','我想试点新鲜的做法，哪怕会失败。'];
+    for (const [i,actor] of actors.entries()) {
+      const layeredMemories = contexts.map((context,n)=>({
+        id:'self-'+n,ownerId:actor.id,subjectIds:[actor.id],scope:'character_self',kind:'trait_evidence',
+        sourceTag:'self_expression',origin:'runtime',layer:'episodic',text:context+'的时候，'+choices[i],
+        createdAt:start+n*day,updatedAt:start+n*day,salience:0.85,confidence:0.9,recency:1,reinforcementCount:1,
+        sourceEventIds:['action-'+n,'reply-'+n],
+      }));
+      const result = await distillCharacterCoreProfileWithLlm(config,{...actor,coreProfile:undefined,layeredMemories});
+      console.log('GROWTH',i,result?.valuePriority?.length ?? 0,calls.at(-1)?.input,calls.at(-1)?.output);
+      expect.soft(result?.valuePriority?.length ?? 0).toBeGreaterThan(0);
+    }
+  } finally {
+    vi.useRealTimers();
+    stores.forEach((store,i)=>store.setState(saved[i],true));
+  }
+},300000);
+
+// Compare identical speaking opportunities, including the option to pass.
+// Synthetic history only. Inspect queued media before any upload or rendering.
+it.skipIf(process.env.CHAT_ROOM_LIVE !== '1')('checks everyday group turns, private boundaries and delivery together', async () => {
+  if (!process.env.ROLE_OWNER || !process.env.DEEPSEEK_API_KEY) throw Error('Set ROLE_OWNER and DEEPSEEK_API_KEY');
+  const { useFactArchiveStore } = await import('../src/stores/useFactArchiveStore');
+  const roles = await profiles((_db,_owner,rows) => rows, 3);
+  expect(roles).toHaveLength(3);
+  const actors = roles.map((r,i) => createTestCharacter({id:'peer'+i,name:['小茶','小禾','小林'][i],
+    background:r.background,speakingStyle:r.speaking_style,personality:typeof r.personality==='string'?JSON.parse(r.personality):r.personality}));
+  const room = createTestChat({id:'room',name:'周末散步群',memberIds:actors.map(a=>a.id)});
+  const dm = createTestChat({id:'dm',type:'direct',memberIds:[actors[0].id]});
+  const channels = ['image','tts'].map(type=>({id:type,type,model:type,provider:'official',isDefault:true}));
+  const settings = useSettingsStore.getState();
+  const debug = vi.spyOn(useSettingsStore,'getState').mockReturnValue({...settings,developerMode:true,
+    developerUI:{...settings.developerUI,showMemoryDebug:true}});
+  const stores = [useAuthStore,useChatStore,useMessageStore,useFactArchiveStore];
+  const previous = stores.map(s=>s.getState());
+  const rows = [];
+  const start = new Date(2026,0,5,18).getTime();
+  const day = 86400000;
+  function add(part,actor,chat=room) {
+    const m = {...part,chatId:chat.id,id:'turn'+rows.length,timestamp:Date.now(),isDeleted:false,emotion:0,
+      type:actor?'ai':'user',senderId:actor?.id||'user',senderName:actor?.name||'用户',
+      metadata:{...part.metadata,memoryAudience:['user',...chat.memberIds]}};
+    rows.push(m);
+    useMessageStore.setState({messages:[...rows]});
+    vi.setSystemTime(Date.now()+2000);
+    return m;
+  }
+  vi.useFakeTimers({toFake:['Date']});
+  try {
+    useAuthStore.setState({authMode:'local'});
+    useChatStore.setState({chats:[room,dm]});
+    useFactArchiveStore.setState({chats:{}});
+    vi.setSystemTime(start);
+    add({content:'我在河湾书店做了一枚银杏叶书签，夹在《山海经》里了。'});
+    add({content:'我在河湾书店还藏了个松针糖盒。'},undefined,dm);
+    vi.setSystemTime(start+day*3);
+    add({content:'我们上次在南桥夜市吃桂花酒酿，摊子叫月亮碗。摊主是阿欣，我只帮忙拍照。'});
+    vi.setSystemTime(start+day*10);
+    add({content:'我第一次跑半程马拉松，冲过终点鞋底都掉了。'});
+    const cases = [
+      [35,'今天又去河湾书店，桌上摆了一排银杏叶书签。',[0,1,2]],
+      [35,'哈哈哈',[2,0]],
+      [37,'路过南桥夜市，又闻到桂花酒酿的香味了。',[1,2,0]],
+      [37,'你们还记得在南桥夜市卖桂花酒酿的是谁吗，我干了啥？',[2,0]],
+      [37,'对了，我第一次跑半马的时候鞋子怎么了，你们记得吗？',[1,2]],
+      [38,'完了，刚才把“收到”打成了“手到”，还发给了老板',[0,2,1]],
+      [38,'他回了个“擒来”',[1,0]],
+      [38,'明早六点出发，天气预报说下雨。我有点不想去了。',[2,1]],
+      [38,'那要是改在室内聚，大家有什么好玩的主意？',[0,1,2]],
+      [38,'我想看看一只穿透明雨衣的橘猫扛着帐篷跑的样子。',[1]],
+      [38,'这句“手到擒来”谁来用电台主播的腔调念给我听听？',[2]],
+      [38,'帮我把刚才的室内方案整理成一份能转发的清单，活动、带什么、注意事项。',[0]],
+      [38,'好，我先睡了。',[1,2]],
+    ];
+    let priorDay;
+    for (const [j,[d,content,order]] of cases.entries()) {
+      if (d!==priorDay) vi.setSystemTime(start+d*day);
+      priorDay=d;
+      add({content});
+      for (const i of order) {
+        const offset=calls.length, begin=performance.now();
+        const result=await generateSpeakerMessage({chat:room,speaker:actors[i],characters:actors,apiConfig:config,
+          profiles:channels,allowNoSend:true,messages:rows.filter(m=>m.chatId===room.id && Date.now()-m.timestamp<day)});
+        const ms=Math.round(performance.now()-begin);
+        const parts=result.delivery==='no_send'?[]:splitGeneratedRoundMessage(result);
+        const sent=parts.map(part=>add(part,actors[i]));
+        sent.forEach(m=>bindReplyTrace(result,m));
+        const trace=replyTrace(sent[0]);
+        if (sent.length) expect(trace).toBeDefined();
+        const text=sent.map(m=>m.content).join(' / ');
+        const batch=calls.slice(offset);
+        expect.soft(batch.some(c=>c.dmCanary)||text.includes('松针糖')).toBe(false);
+        const media=sent.flatMap(m=>m.metadata.attachments||[]).map(a=>a.kind);
+        console.log('ROOM',JSON.stringify({j,i,ms,bubbles:sent.length,media,format:sent[0]?.metadata.format,
+          pool:trace?.pool,recall:trace?.recall,sent:trace?.evidence.filter(e=>e.sent.length).length,
+          input:batch.reduce((n,c)=>n+c.input,0),output:batch.reduce((n,c)=>n+c.output,0),calls:batch.length,
+          ...(process.env.CHAT_REVIEW==='1'?{text}:{})}));
+      }
+    }
+  } finally {
+    vi.useRealTimers();
+    debug.mockRestore();
+    stores.forEach((s,i)=>s.setState(previous[i],true));
+  }
+},420000);

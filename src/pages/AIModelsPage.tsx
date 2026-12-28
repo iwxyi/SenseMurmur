@@ -894,15 +894,15 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
     const speechPlatform = (type === 'tts' || type === 'stt')
       ? speechPlatforms.items.find((item) => item.capability === type)
       : null;
-    // The default speech integration is represented by the gateway entry below.
-    // Do not render it again by its provider name (for example, both “豆包语音”
-    // and “火山引擎豆包语音” would otherwise select the exact same integration).
+    // Keep the legacy default gateway key. MiniMax STT needs its own key so
+    // speech input can select the file-stream protocol even with a custom model ID.
     const managedSpeechOptions: AIProviderOption[] = (speechPlatform?.providers || []).filter((item) => item.available).map((item) => {
       const catalog = getProviderCatalogEntry(item.providerCode as AIProvider);
       const fallback = { ...(catalog.defaults.audio || { baseUrl: '', model: '' }), model: item.modelId || catalog.defaults.audio?.model || '' };
+      const usesFileStream = type === 'stt' && item.providerCode === 'minimax';
       return {
         ...catalog,
-        key: (item.official ? 'official' : `${MANAGED_SPEECH_PROVIDER_PREFIX}${item.providerCode}`) as AIProvider,
+        key: (item.official && !usesFileStream ? 'official' : `${MANAGED_SPEECH_PROVIDER_PREFIX}${item.providerCode}`) as AIProvider,
         label: item.modelName || item.displayName || catalog.label,
         family: i18n.language.startsWith('zh') ? '官方' : 'Official',
         hidden: false,

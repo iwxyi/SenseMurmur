@@ -5,7 +5,7 @@ import type { APIConfig, AIModelProfile } from '../types/settings';
 import type { SessionGenerationPromptContext } from '../types/sessionEngine';
 import { createStreamingLocalMessage } from './chatCommitMessage';
 import { commitGeneratedMessageTurn } from './generatedMessageTurnCommit';
-import { generateSpeakerMessage, type LocalInterceptionEvent } from './chatEngine';
+import type { LocalInterceptionEvent } from './chatEngine';
 import { attachMessageToActiveBranch } from './messageBranching';
 import { GenerationCancelledError } from './generationCancellation';
 import { hasRenderableStreamingContent } from './streamingContentGuard';
@@ -30,6 +30,7 @@ export async function generateAndCommitAiMessage(params: {
   streamingMessage?: Message | null;
   directReplyToUserMessageId?: string;
   avatarCall?: NonNullable<Message['metadata']>['avatarCall'];
+  audioOnlyCall?: boolean;
   onAvatarPerformance?: (value: unknown) => void;
   reviewAvatarSpeech?: AvatarCallReplyReviewer;
   onChunk?: (content: string) => void;
@@ -76,14 +77,16 @@ export async function generateAndCommitAiMessage(params: {
     } : undefined,
   }), { timestamp: params.timestamp });
   let streamingMessage = { ...placeholder, isStreaming: true };
-  const display = createStreamingMessageDisplay({
+  // Call subtitles follow playback. Keep the draft local until the reviewed reply commits.
+  const display = params.avatarCall && !params.streamingMessage ? null : createStreamingMessageDisplay({
     upsertMessage: params.upsertMessage,
     isAnimationEnabled: () => useSettingsStore.getState().enableStreamingDisplayAnimation,
   });
-  display.update(streamingMessage, { immediate: true });
+  display?.update(streamingMessage, { immediate: true });
   let commitStarted = false;
 
   try {
+    const { generateSpeakerMessage } = await import('./chatEngine');
     const message = await generateSpeakerMessage({
       chat: params.generationInputs?.chat ?? generationChat,
       speaker: params.generationInputs?.speaker ?? params.speaker,
@@ -96,18 +99,19 @@ export async function generateAndCommitAiMessage(params: {
       onAvatarPerformance: params.onAvatarPerformance,
       reviewAvatarSpeech: params.reviewAvatarSpeech,
       voiceCall: Boolean(params.avatarCall),
+      audioOnlyCall: params.audioOnlyCall,
       signal: params.signal,
       onChunk: (content) => {
         ensureGenerationStillCurrent(params);
         if (!hasRenderableStreamingContent(content)) return;
         streamingMessage = { ...streamingMessage, content, isStreaming: true };
-        display.update(streamingMessage);
+        display?.update(streamingMessage);
         params.onChunk?.(content);
       },
     });
 
     ensureGenerationStillCurrent(params);
-    display.freeze();
+    display?.freeze();
     commitStarted = true;
     return await commitGeneratedMessageTurn({
       api: params.api,
@@ -115,7 +119,7 @@ export async function generateAndCommitAiMessage(params: {
       chat: generationChat,
       characters: params.characters,
       message,
-      streamingMessage: display.getDisplayed(),
+      streamingMessage: display ? display.getDisplayed() : placeholder,
       currentMessages: params.currentMessages,
       onCommit: params.onCommit,
       upsertMessage: params.upsertMessage,
@@ -132,8 +136,8 @@ export async function generateAndCommitAiMessage(params: {
       shouldContinue: () => !params.signal?.aborted && (params.shouldContinue?.() ?? true),
     });
   } catch (error) {
-    display.freeze();
-    if (!commitStarted) {
+    display?.freeze();
+    if (!commitStarted && display) {
       params.upsertMessage({ ...(display.getDisplayed() || streamingMessage), content: '', isDeleted: true, isStreaming: true });
     }
     throw error;

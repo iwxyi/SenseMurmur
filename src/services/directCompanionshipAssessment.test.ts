@@ -391,3 +391,48 @@ it('分开闲聊偏好与同轮真实安排，平常消息不增加评估字段'
   await resolveDirectCompanionshipAssessmentEvents({...args,message:message('今天的夕阳真好看')});
   expect(generateJsonResponseMock.mock.calls.at(-1)?.[1]).not.toContain('replyStyle');
 });
+
+it('只标记当轮以前可见的角色原句，跨天接梗才影响表达，不能盖过改口', async () => {
+  const {possibleEcho,pairVoice} = await import('./pairReplyStyle');
+  const actor = character();
+  const room = chat();
+  const turn = message('那我给云朵邮局寄一封晚霞挂号信。');
+  const prior:Message = {...turn,id:'prior',senderId:actor.id,type:'ai',timestamp:900,content:'云朵邮局开张了。'};
+  const after = {...prior,id:'after',timestamp:1100,content:'信封准备好啦。'};
+  const recentMessages = [prior,turn,after];
+  for (const bad of [{...prior,senderId:'other'},{...prior,isDeleted:true},{...prior,chatId:'other'},
+    {...prior,metadata:{memoryAudience:['user']}},{...prior,timestamp:-610000},after]) {
+    expect(possibleEcho([bad,turn],turn,actor.id)).toBeUndefined();
+  }
+  generateJsonResponseMock.mockResolvedValueOnce('{"echo":true,"holdRecall":false}');
+  const events = await resolveDirectCompanionshipAssessmentEvents({chat:room,character:actor,message:turn,recentMessages,
+    textApiConfig:{provider:'openai',apiKey:'key',baseUrl:'https://example.test',model:'model'}});
+  expect(events).toHaveLength(1);
+  expect(events[0].payload).toMatchObject({items:[{replyStyle:'echo',sourceMessageIds:['prior',turn.id]}]});
+  const bond = buildUserCompanionshipProjection({chat:{...room,runtimeEventsV2:events},character:actor,messages:recentMessages}).userBond!;
+  const sample = bond.userProfile.replyFeedback![0];
+  const another = {...sample,observedAt:86400000+1000};
+  const probe = {...turn,content:'我在树下看猫。',timestamp:3*86400000};
+  expect(pairVoice([sample,sample],'fond',probe)).toBe('');
+  expect(pairVoice([sample,another],'fond',probe)).toContain('意象');
+  expect(pairVoice([sample,another],'cooling',probe)).toBe('');
+  expect(pairVoice([sample,another],'fond',{...probe,timestamp:33*86400000})).toBe('');
+  expect(pairVoice([{...sample,replyStyle:'sincere',evidence:'以后认真点'},another],'fond',probe)).toContain('认真');
+});
+
+it('只复用同一角色、同一消息和相同上下文的进行中评估，结束后可重新评估', async () => {
+  const turn = message('明天一起去看展。');
+  const args = {chat:chat(), character:character(), message:turn, recentMessages:[turn],
+    textApiConfig:{provider:'openai' as const,apiKey:'key',baseUrl:'https://example.test',model:'model'}};
+  generateJsonResponseMock.mockResolvedValue('{"holdRecall":false}');
+  const assess = resolveDirectCompanionshipAssessmentEvents;
+  await Promise.all([
+    assess(args), assess({...args, message:{...turn}}),
+    assess({...args, character:{...args.character, id:'another'}}),
+    assess({...args, recentMessages:[turn, {...turn, id:'reply', type:'ai', content:'我答应你。'}]}),
+    assess({...args, textApiConfig:{...args.textApiConfig, model:'other'}}),
+  ]);
+  expect(generateJsonResponseMock).toHaveBeenCalledTimes(4);
+  await assess(args);
+  expect(generateJsonResponseMock).toHaveBeenCalledTimes(5);
+});

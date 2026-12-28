@@ -82,7 +82,7 @@ it('only uses a related public post of this actor and a visible direct user mess
   expect(plan()).toBeUndefined();
 });
 
-it.each(['interrupted', 'normal', 'double'])('rechecks the background turn before commit (%s)', async scenario => {
+it.each(['interrupted', 'normal', 'double', 'explicit-on', 'explicit-off'])('rechecks the background turn before commit (%s)', async scenario => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(now);
   vi.stubGlobal('document', { hidden: false });
@@ -94,7 +94,9 @@ it.each(['interrupted', 'normal', 'double'])('rechecks the background turn befor
     vi.spyOn(useMessageStore.persist, 'hasHydrated').mockReturnValue(true);
     vi.spyOn(useSettingsStore.persist, 'hasHydrated').mockReturnValue(true);
     useChatStore.setState({ chats: [chat], currentChatId: null });
-    useCharacterStore.setState({ characters: [actor] });
+    if (scenario === 'explicit-on') setCompanionshipRuntimeConfig({ enableProactiveCare: false });
+    const preference = scenario === 'explicit-on' ? 'on' : scenario === 'explicit-off' ? 'off' : 'follow_global';
+    useCharacterStore.setState({ characters: [{ ...actor, generationPreferences: { companionship: preference } }] });
     useSettingsStore.setState({ aiProfiles: [DEFAULT_AI_PROFILE], enableStreamingDisplayAnimation: false });
     useMessageStore.setState({ messages: [], messageWindowsByChatId: { [chat.id]: { messages, lastSyncedAt: start, updatedAt: start } } });
     vi.mocked(generateJsonResponse).mockResolvedValue('{"facts":[]}');
@@ -105,10 +107,11 @@ it.each(['interrupted', 'normal', 'double'])('rechecks the background turn befor
       return '{"delivery":"send","messages":[{"content":"陶艺课后来去了吗？"}],"careFollowUpQuote":"陶艺课后来去了吗？"}';
     });
     await runOpeningTick(new AbortController().signal);
-    expect(generateResponse).toHaveBeenCalledOnce();
+    expect(generateResponse).toHaveBeenCalledTimes(scenario === 'explicit-off' ? 0 : 1);
     const sent = useMessageStore.getState().messageWindowsByChatId[chat.id].messages.filter(m => m.metadata?.proactiveOpening);
-    expect(sent).toHaveLength(scenario === 'normal' ? 1 : 0);
-    if (scenario === 'normal') expect(sent[0].metadata?.careFollowUp?.asked).toBe(true);
+    const expected = scenario === 'normal' || scenario === 'explicit-on';
+    expect(sent).toHaveLength(expected ? 1 : 0);
+    if (expected) expect(sent[0].metadata?.careFollowUp?.asked).toBe(true);
   } finally {
     useChatStore.setState(saved[0]); useMessageStore.setState(saved[1]);
     useSettingsStore.setState(saved[2]); useCharacterStore.setState(saved[3]);

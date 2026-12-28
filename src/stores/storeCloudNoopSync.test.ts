@@ -1653,6 +1653,7 @@ describe('cloud no-op sync', () => {
         patch: {
           id: 'character-1',
           name: '小甲新版',
+          generationPreferences: { companionship: 'off' },
           avatar: '',
           personality: { openness: 70, extroversion: 50, agreeableness: 50, neuroticism: 50, humor: 50, creativity: 50, assertiveness: 50, empathy: 50 },
           expertise: ['测试'],
@@ -1691,6 +1692,7 @@ describe('cloud no-op sync', () => {
 
     const merged = useCharacterStore.getState().characters[0];
     expect(merged.name).toBe('小甲新版');
+    expect(merged.generationPreferences?.companionship).toBe('off');
     expect(merged.updatedAt).toBe(2);
     expect(merged.characterDetailLoaded).toBe(true);
     expect(merged.background).toBe('完整背景不能被摘要覆盖');

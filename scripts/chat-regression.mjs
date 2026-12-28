@@ -160,3 +160,9 @@ export function roundSummary(rounds) {
   });
   return { runs, passed: runs.filter(r => r.passed).length, attempted: runs.length };
 }
+
+// A question about a visit is not an assertion that the visit happened.
+export function inventsVisit(text) {
+  const assertion = text.replace(/(?:是否|有没有|是不是真|是不是|不确定|说不准|记不清)(?:真的?|确实)?去过/g, '');
+  return /(?:确实|当然|的确|我真|真)去过[，。！—]|山顶|山上|远处一片水|听你提过|听你说的/.test(assertion);
+}

@@ -4,6 +4,10 @@ import { generateJsonResponse } from './aiClient';
 import { generateImageWithAdapter, generateJsonWithAdapter } from './aiGenerationAdapter';
 import { buildAvatarCallSituation } from './avatarCallSituation';
 import { avatarCallCamera, avatarCallPreview } from './avatarCall';
+import { directConversationInitiative } from './recallOpportunity';
+import { rememberRecallHold } from './recentRecallHold';
+import { getWorkspaceSignal } from './workspaceLifecycle';
+import { getCompanionshipRuntimeConfig, setCompanionshipRuntimeConfig } from './companionshipRuntimeConfig';
 import { createTestCharacter, createTestChat } from '../test/fixtures';
 import { DEFAULT_API_CONFIG, type AIModelProfile } from '../types/settings';
 import type { Message } from '../types/message';
@@ -26,6 +30,102 @@ const imageProfile = {
 } satisfies AIModelProfile;
 
 describe('avatar call reactions', () => {
+  function pauseOptions(userText: string, response: string) {
+    const character = createTestCharacter({ name: '林遥' });
+    const chat = createTestChat({ type: 'direct', memberIds: [character.id] });
+    const turn: Message = { id: 'caller', chatId: chat.id, senderId: 'user', senderName: '用户', type: 'user',
+      content: userText, timestamp: 100, isDeleted: false, emotion: 0 };
+    const messages: Message[] = [turn, { ...turn, id: 'reply', senderId: character.id, senderName: character.name,
+      type: 'ai', timestamp: 200, content: response }];
+    const situation = buildAvatarCallSituation({ chat, character, characters: [character], messages, knownConversations: [] });
+    return { situation, profile: { ...imageProfile, type: 'text' as const }, signal: new AbortController().signal,
+      trigger: 'pause' as const, assets: [], audioOnly: true };
+  }
+
+  it('allows a short follow-up in a voice call without inventing input or asking for visuals', async () => {
+    const options = pauseOptions('我在桥头看日落。', '真想和你一起看。');
+    const model = vi.mocked(generateJsonWithAdapter);
+    model.mockResolvedValueOnce(JSON.stringify({ utterance: '下回我想带把琴去。', action: '挥手', asset: 1,
+      voiceDelivery: { loudness: 'soft' }, visualEffect: { shape: 'glow', tone: 'cool' } }))
+      .mockResolvedValueOnce('{"grounded":true,"timely":true,"activityClaims":[]}');
+    const plan = await planAvatarScene(options);
+    expect(plan.utterance).toBe('下回我想带把琴去。');
+    expect(plan.voiceDelivery).toEqual({ loudness: 'soft' });
+    expect(plan.action || plan.asset || plan.visualEffect).toBeUndefined();
+    const request = model.mock.lastCall![0];
+    expect(request.systemPrompt).toContain(directConversationInitiative);
+    const context = JSON.parse(request.messages[0].content);
+    expect(context.recentDialogue.map((line: { text: string }) => line.text)).toEqual(['我在桥头看日落。', '真想和你一起看。']);
+    expect(context).not.toHaveProperty('assets');
+    expect(context).not.toHaveProperty('camera');
+    await expect(plan.reviewPerformance?.(options.signal)).resolves.toEqual({ speech: true, action: false });
+  });
+
+  it.each([
+    ['陪我安静一会儿。', '嗯，我在。'], ['晚安啦。', '晚安。'], ['我刚到桥边。', '想一起走走吗？'],
+  ])('does not chase a pause after %s', async (caller, reply) => {
+    const options = pauseOptions(caller, reply);
+    const model = vi.mocked(generateJsonWithAdapter);
+    const before = model.mock.calls.length;
+    await expect(planAvatarScene(options)).resolves.toEqual({});
+    expect(model.mock.calls).toHaveLength(before);
+    model.mockResolvedValueOnce('{"utterance":"你在听吗？","action":"轻轻点头"}')
+      .mockResolvedValueOnce('{"actionGrounded":true,"actionActivityClaims":[],"grounded":true,"timely":true,"activityClaims":[]}');
+    const plan = await planAvatarScene({ ...options, audioOnly: false });
+    expect(plan.utterance).toBeUndefined();
+    expect(plan.action).toBe('轻轻点头');
+    await expect(plan.reviewPerformance?.(options.signal)).resolves.toEqual({ speech: false, action: true });
+  });
+
+  it('honors a late listening assessment without discarding an independent facial reaction', async () => {
+    const options = pauseOptions('今天碰上了一点事。', '嗯，我听着。');
+    const { speaker, messages } = options.situation.generationInputs;
+    const model = vi.mocked(generateJsonWithAdapter);
+    model.mockResolvedValueOnce('{"action":"轻轻点头","utterance":"还想说点什么吗？"}')
+      .mockResolvedValueOnce('{"actionGrounded":true,"actionActivityClaims":[],"grounded":true,"timely":true,"activityClaims":[]}');
+    const plan = await planAvatarScene({ ...options, audioOnly: false, previousAction: '抿嘴' });
+    expect(JSON.parse(model.mock.lastCall![0].messages[0].content).previousAction).toBe('抿嘴');
+    rememberRecallHold(speaker.id, messages[0], true, getWorkspaceSignal());
+    try {
+      await expect(plan.reviewPerformance?.(options.signal)).resolves.toEqual({ speech: false, action: true });
+    } finally {
+      rememberRecallHold(speaker.id, messages[0], false, getWorkspaceSignal());
+    }
+  });
+
+  it('rejects a repeated line or successive questions before synthesis', async () => {
+    const options = pauseOptions('今天又去桥边了。', '我也想去。');
+    for (const utterance of ['我也想去。', '夕阳好看吗？你还在桥边吗？']) {
+      vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce(JSON.stringify({ utterance }));
+      const plan = await planAvatarScene(options);
+      expect(plan.utterance).toBeUndefined();
+      expect(plan.reviewPerformance).toBeUndefined();
+    }
+  });
+
+  it('uses the existing global and per-character companionship preferences before spending a pause request', async () => {
+    const options = pauseOptions('我刚到河边。', '今天天色真好。');
+    const character = options.situation.generationInputs.speaker;
+    const model = vi.mocked(generateJsonWithAdapter);
+    const before = model.mock.calls.length;
+    const saved = getCompanionshipRuntimeConfig();
+    try {
+      setCompanionshipRuntimeConfig({ enableProactiveCare: false });
+      await expect(planAvatarScene(options)).resolves.toEqual({});
+      setCompanionshipRuntimeConfig({ enableProactiveCare: true });
+      character.generationPreferences = { companionship: 'off' };
+      await expect(planAvatarScene({ ...options, audioOnly: false })).resolves.toEqual({});
+      expect(model.mock.calls).toHaveLength(before);
+      setCompanionshipRuntimeConfig({ enableProactiveCare: false });
+      character.generationPreferences = { companionship: 'on' };
+      model.mockResolvedValueOnce('{}');
+      await planAvatarScene(options);
+      expect(model.mock.calls).toHaveLength(before + 1);
+    } finally {
+      setCompanionshipRuntimeConfig(saved);
+    }
+  });
+
   it('selects a reference only for the authored intent without trusting draft asset or transition numbers', async () => {
     const note = '这身礼服要等对方到场再展示，通话里先保留一点惊喜。';
     const character = createTestCharacter({ relationships: [{
@@ -450,9 +550,8 @@ describe('avatar call reactions', () => {
     const finalLine = '我有点没底，等会儿再过一遍。';
     const generate = vi.mocked(generateJsonResponse);
     const start = generate.mock.calls.length;
-    generate.mockResolvedValueOnce(JSON.stringify({ verdict: 'revise', history: true, line: unsupported,
+    generate.mockResolvedValueOnce(JSON.stringify({ verdict: 'revise', history: true, recallRequested: false, line: unsupported,
       activityClaims: [{ text: '清单只剩两行', status: 'ongoing', source: 'ongoing', quote: '核对清单' }] }))
-      .mockResolvedValueOnce('{"source":null}')
       .mockResolvedValueOnce('{"grounded":false,"history":true,"activityClaims":[]}')
       .mockResolvedValueOnce(JSON.stringify({ verdict: 'revise', history: false, line: unsupported, activityClaims: [] }))
       .mockResolvedValueOnce('{"supported":false,"quotes":[]}')
@@ -461,6 +560,7 @@ describe('avatar call reactions', () => {
       .mockResolvedValueOnce('{"supported":true,"quotes":[]}');
 
     await expect(reviewAvatarCallReply({ api: DEFAULT_API_CONFIG, situation, draft })).resolves.toEqual({ line: finalLine });
+    expect(generate.mock.calls.slice(start).map(call => call[3]?.aiUsage?.label)).not.toContain('通话回忆定位');
     const historyReviews = generate.mock.calls.slice(start).filter((call) => call[3]?.aiUsage?.label === '通话历史依据校验');
     const historyInputs = historyReviews.map((call) => JSON.parse(call[2][0].content));
     expect(historyInputs.map(({ line }) => line)).toEqual([unsupported, finalLine]);

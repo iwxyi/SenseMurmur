@@ -12,6 +12,7 @@ import { resolveMemoryDisclosureMetadata } from './memoryDisclosure';
 import { isMemoryAnchorCandidate } from './memoryLifecycle';
 import { normalizeRelationshipLedgerEntry } from './relationshipLedger';
 import { getCompanionshipRuntimeConfig } from './companionshipRuntimeConfig';
+import { isCharacterFeatureEnabled } from './characterGenerationPolicy';
 import { cleanSeedForReflection } from './diaryCompanionshipBackflow';
 
 const USER_ACTOR_ID = 'user';
@@ -486,10 +487,14 @@ function hasBoundary(profile: UserProfileMemoryProjection, patterns: RegExp[]) {
   return patterns.some((pattern) => pattern.test(text));
 }
 
+export function prefersLowProactiveContact(profile: UserProfileMemoryProjection) {
+  return hasBoundary(profile, [/不要.*(主动|打扰|私聊|提醒)/, /不想.*(主动|打扰|私聊|提醒)/, /不希望.*(主动|打扰|私聊|提醒)/, /不需要.*(主动|打扰|私聊|提醒)/, /不愿.*(主动|打扰|私聊|提醒)/, /少.*(主动|打扰|私聊|提醒)/]);
+}
+
 function applyUserBoundariesToCarePolicy(policy: CarePolicy, profile: UserProfileMemoryProjection): CarePolicy {
   const boundaryReasons: string[] = [];
   let next = { ...policy };
-  if (hasBoundary(profile, [/不要.*(主动|打扰|私聊|提醒)/, /不想.*(主动|打扰|私聊|提醒)/, /不希望.*(主动|打扰|私聊|提醒)/, /不需要.*(主动|打扰|私聊|提醒)/, /不愿.*(主动|打扰|私聊|提醒)/, /少.*(主动|打扰|私聊|提醒)/])) {
+  if (prefersLowProactiveContact(profile)) {
     boundaryReasons.push('user prefers low proactive contact');
     next = {
       ...next,
@@ -792,16 +797,8 @@ function applyAttachmentToCarePolicy(policy: CarePolicy, attachment: UserAttachm
 }
 
 function applyGlobalCompanionshipSettingsToCarePolicy(policy: CarePolicy, character: AICharacter): CarePolicy {
-  const baseSettings = getCompanionshipRuntimeConfig();
   const companionshipOverride = character.generationPreferences?.companionship;
-  const settings = {
-    ...baseSettings,
-    enableProactiveCare: companionshipOverride === 'on'
-      ? true
-      : companionshipOverride === 'off'
-        ? false
-        : baseSettings.enableProactiveCare,
-  };
+  const settings = { ...getCompanionshipRuntimeConfig(), enableProactiveCare: isCharacterFeatureEnabled(character, 'companionship') };
   const boundaryReasons = [...policy.boundaryReasons];
   let next: CarePolicy = {
     ...policy,
@@ -1050,6 +1047,7 @@ function textMatchesSuppressedPromise(text: string, suppressedPromiseKeys?: Set<
 
 function collectProfileEventState(chat: GroupChat, characterId: string) {
   const replyFeedback: UserProfileMemoryEventItem[] = [];
+  const echoes: UserProfileMemoryEventItem[] = [];
   const byKey = new Map<string, ResolvedUserProfileMemoryItem>();
   const revokedItems: ResolvedUserProfileMemoryItem[] = [];
   (chat.runtimeEventsV2 || [])
@@ -1072,11 +1070,16 @@ function collectProfileEventState(chat: GroupChat, characterId: string) {
           if (event.conversationId !== chat.id || event.visibility !== 'pair_private'
             || !event.targetIds?.includes(characterId) || !event.actorIds?.includes(USER_ACTOR_ID)
             || !resolved.sourceMessageIds.length) return;
+          const implicit = item.replyStyle === 'echo';
           if (payload.action === 'revoke') {
-            if (replyFeedback.at(-1)?.replyStyle === item.replyStyle) replyFeedback.length = 0;
+            if (implicit) echoes.length = 0;
+            else if (replyFeedback.at(-1)?.replyStyle === item.replyStyle) replyFeedback.length = 0;
           } else if (payload.action === 'upsert' && !item.sensitive && item.confidence >= .8 && item.evidence
             && payload.evidence?.includes(item.evidence)) {
-            replyFeedback.push({ ...resolved, observedAt: event.createdAt });
+            // A run of jokes cannot evict a standing request or revive an old one.
+            if (implicit && resolved.sourceMessageIds.length < 2) return;
+            if (!implicit) echoes.length = 0;
+            (implicit ? echoes : replyFeedback).push({ ...resolved, observedAt: event.createdAt });
           }
           return;
         }
@@ -1092,7 +1095,7 @@ function collectProfileEventState(chat: GroupChat, characterId: string) {
       });
     });
   return {
-    replyFeedback: replyFeedback.slice(-32),
+    replyFeedback: [...replyFeedback.slice(-32), ...echoes.slice(-32)],
     activeItems: Array.from(byKey.values()).sort((left, right) => right.updatedAt - left.updatedAt),
     revokedItems: revokedItems.sort((left, right) => right.updatedAt - left.updatedAt),
   };

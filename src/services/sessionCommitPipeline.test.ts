@@ -7,6 +7,8 @@ import {
   DEFAULT_EMOTIONAL_STATE,
   type AICharacter,
 } from '../types/character';
+import { useSettingsStore } from '../stores/useSettingsStore';
+import { beginReplyTrace, finishReplyTrace, replyTrace } from './replyDiagnostics';
 import { DEFAULT_API_CONFIG } from '../types/settings';
 import type { Message } from '../types/message';
 import type { MemoryCandidate, MemoryItem } from './memoryTypes';
@@ -191,6 +193,30 @@ describe('runSessionCommitPipeline', () => {
     }));
     await __flushDeferredCalendarAutoPatchForTests();
   });
+  it('binds the draft to a persisted segment before starting background recording', async () => {
+    const settings = useSettingsStore.getState();
+    useSettingsStore.setState({developerMode:true,developerUI:{...settings.developerUI,showMemoryDebug:true}});
+    try {
+      const chat = buildChat();
+      const actor = buildCharacter('char-a','甲');
+      const originalDraft = {metadata:{}};
+      const message = {chatId:chat.id,type:'ai' as const,senderId:actor.id,senderName:actor.name,content:'晴天',emotion:0};
+      const persistedMessage = {...message,id:'committed',timestamp:100,isDeleted:false};
+      const transition = {chatPatch:{},characterPatches:[],runtimeEvents:[]};
+      const trace = beginReplyTrace(chat,actor.id)!;
+      finishReplyTrace(trace,originalDraft);
+      runChatCommitPipelineMock.mockResolvedValue({persistedMessage,transition});
+      scheduleFactRecordingMock.mockImplementationOnce(({message: saved}) => expect(replyTrace(saved)).toBe(trace));
+      await runSessionCommitPipeline({ api:DEFAULT_API_CONFIG, chatId:chat.id, chat, characters:[actor], originalDraft,
+        message, currentMessages:[], onCommit:vi.fn(async()=>transition), upsertMessage:vi.fn(),
+        updateCharacter:vi.fn(), appendEventMessage:vi.fn(), updateChat:vi.fn(), recordSpeak:vi.fn() });
+      expect(scheduleFactRecordingMock).toHaveBeenCalledOnce();
+      expect(replyTrace(persistedMessage)).toBe(trace);
+    } finally {
+      useSettingsStore.setState(settings);
+    }
+  });
+
   it('persists memory reactivation events after old memories are used in a generated reply', async () => {
     const chat = buildChat();
     const archivedMemory: MemoryItem = {

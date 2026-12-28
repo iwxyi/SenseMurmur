@@ -11,6 +11,7 @@ export interface ExpressionFeedbackSignal {
   positiveCount: number;
   negativeCount: number;
   items: MemoryItem[];
+  cadence?: string;
 }
 
 const CATEGORY_LABELS: Record<ExpressionFeedbackCategory, string> = {
@@ -53,7 +54,7 @@ export function summarizeExpressionFeedbackInfluence(items: MemoryItem[]): Expre
   const groups = new Map<ExpressionFeedbackCategory, { positive: MemoryItem[]; negative: MemoryItem[] }>();
   for (const item of items) {
     if (item.sourceTag !== 'expression_feedback' || item.archivedAt) continue;
-    const text = `${item.summary || ''} ${item.text || ''}`;
+    const text = item.text.split('；反例是')[0] || item.summary || '';
     const category = classifyExpressionFeedback(text);
     if (!category) continue;
     const polarity = classifyFeedbackPolarity(text);
@@ -66,12 +67,18 @@ export function summarizeExpressionFeedbackInfluence(items: MemoryItem[]): Expre
     .map(([category, group]) => {
       const sortedNegative = group.negative.slice().sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
       const sortedPositive = group.positive.slice().sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+      const latest = sortedPositive[0];
+      const lastCorrection = sortedNegative[0]?.updatedAt ?? 0;
+      const cadence = latest && latest.updatedAt > lastCorrection && latest.updatedAt <= Date.now()
+        && Date.now() - latest.updatedAt < 90 * 86400000 && new Set(latest.sourceEventIds).size >= 2
+        ? latest.text.match(/正向校准；节奏为(短句留白|分句转折|连贯铺陈)$/)?.[1] : undefined;
       const negativeScore = sortedNegative.slice(0, 5).reduce((sum, item) => sum + scoreFeedbackItem(item), 0);
       const positiveScore = sortedPositive.slice(0, 5).reduce((sum, item) => sum + scoreFeedbackItem(item), 0) * 0.85;
       const countBoost = Math.min(0.22, Math.max(0, sortedNegative.length - 1) * 0.08);
       const strength = clamp01(negativeScore + countBoost - positiveScore);
       return {
         category,
+        cadence,
         label: CATEGORY_LABELS[category],
         count: sortedNegative.length,
         positiveCount: sortedPositive.length,

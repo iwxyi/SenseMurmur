@@ -7,6 +7,7 @@ import {
   type AICharacter,
 } from '../types/character';
 import type { Message } from '../types/message';
+import { summarizeExpressionFeedbackInfluence } from './expressionFeedbackInfluence';
 import { buildExpressionFeedbackPatch, EXPRESSION_FEEDBACK_MENU_GROUPS } from './characterExpressionFeedback';
 
 function buildCharacter(): AICharacter {
@@ -82,7 +83,8 @@ describe('buildExpressionFeedbackPatch', () => {
       sourceTag: 'expression_feedback',
     });
     expect(patch.layeredMemories?.[0]?.text).toContain('太像通用助手');
-    expect(patch.layeredMemories?.[0]?.evidenceText).toContain('作为一个AI助手');
+    expect(patch.layeredMemories?.[0]?.evidenceText).toBe('太像助手');
+    expect(JSON.stringify(patch)).not.toContain('作为一个AI助手');
     expect(patch.runtimeTimeline?.[0]).toEqual({
       type: 'memory',
       text: '用户反馈：太像助手',
@@ -140,4 +142,24 @@ describe('buildExpressionFeedbackPatch', () => {
     });
     expect(patch.runtimeTimeline?.[0]?.createdAt).toBe(0);
   });
+});
+
+it('只从不同回复的肯定中提取节奏，保留其他纠正，近期否定和过期停止沿用', () => {
+  const character = buildCharacter();
+  const now = Date.now();
+  function apply(id:string, kind:'fits_character'|'too_formal'|'out_of_character', at:number) {
+    Object.assign(character,buildExpressionFeedbackPatch({character,kind,now:at,
+      message:{...buildMessage('私下才说的暗号。'),id}}));
+    return summarizeExpressionFeedbackInfluence(character.layeredMemories || []);
+  }
+  apply('one','fits_character',now-1000);
+  expect(apply('one','fits_character',now-900)[0].cadence).toBeUndefined();
+  expect(apply('two','fits_character',now-800)[0].cadence).toBe('短句留白');
+  const both = apply('three','too_formal',now-700);
+  expect(both).toHaveLength(2);
+  expect(both.find(item=>item.category==='out_of_character')?.cadence).toBe('短句留白');
+  expect(JSON.stringify(character.layeredMemories)).not.toContain('暗号');
+  expect(apply('four','out_of_character',now-600).some(s=>s.cadence)).toBe(false);
+  const expired = (character.layeredMemories || []).map(m=>({...m,updatedAt:m.updatedAt-91*86400000}));
+  expect(summarizeExpressionFeedbackInfluence(expired).some(s=>s.cadence)).toBe(false);
 });

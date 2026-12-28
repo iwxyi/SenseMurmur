@@ -170,3 +170,11 @@ describe('updateCharacterLayeredMemories', () => {
     expect(memory?.evidenceText).not.toContain('3c78729f');
   });
 });
+
+it('does not distill a retrospective answer into personal or relationship evidence', () => {
+  const character = buildCharacter();
+  for (const target of [{},{targetId:'char-b',targetName:'乙'}]) {
+    expect(updateCharacterLayeredMemories({character,...target,content:'那次我在桥上挂了灯。',eventRetelling:true,
+      personalityDrift:{}})).toBe(character.layeredMemories);
+  }
+});

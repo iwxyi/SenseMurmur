@@ -13,8 +13,6 @@ export function ensureCharacterDirectChat(characterId: string): Promise<string> 
   const operation = (async () => {
     const character = useCharacterStore.getState().characters.find((item) => item.id === characterId && !item.deletedAt);
     if (!character) throw new Error('角色已不存在，无法发消息');
-    const existing = useChatStore.getState().chats.find((item) => !item.deletedAt && item.type === 'direct' && item.memberIds.length === 1 && item.memberIds[0] === characterId);
-    if (existing) return existing.id;
     const chat = await useChatStore.getState().addChat(buildDirectChatDraft(character.id, character.name));
     if (scope !== getLocalDataUserId()) throw new Error('账号已切换，请重新打开私聊');
     return chat.id;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Message } from '../types/message';
-import { decideRecallOpportunity, directReplyReminder, recentReplyHabit } from './recallOpportunity';
+import { decideRecallOpportunity, directReplyReminder, groupReplyReminder } from './recallOpportunity';
 
 function user(content: string, timestamp = 100): Message {
   return { id: String(timestamp), chatId: 'room', senderId: 'user', senderName: '用户',
@@ -72,30 +72,29 @@ describe('本轮记忆的表达选择', () => {
   const first = user('那本书后来还了没？', 1);
   const reply: Message = { ...user('不敢替你打包票。', 2), type: 'ai', senderId: 'a' };
   const now = user('那张卡还记得吗？', 4);
-  it('沿用角色表达习惯，长回顾不套用短答要求', () => {
-    const direct = { assertiveness:85,empathy:45 };
-    expect(directReplyReminder([first], 'a', true, undefined, direct)).toContain('直率');
-    expect(directReplyReminder([first], 'a', true, undefined, {assertiveness:40,empathy:70})).toContain('措辞');
-    const letter = directReplyReminder([first,reply,user('请回顾今年，给我写一封信。',5)], 'a', true, undefined, direct);
-    expect(letter).toContain('按对方要的篇幅');
-    expect(letter).not.toContain('省去上一答');
+  it('不替角色决定语气，回顾与写信保留篇幅自由', () => {
+    expect(directReplyReminder(reply,true,undefined,false)).toBe('');
+    expect(directReplyReminder(user('请回顾今年，给我写一封信。'),true,undefined,false)).toBe('');
+    expect(directReplyReminder(first,true,undefined,false)).toContain('最后能确认');
+    expect(directReplyReminder(user('只问你原话提到的地方。'),true,undefined,false)).toContain('不评价是否亲历');
   });
-  it('只在同一个角色连续回答时改变句式，不带入原文', () => {
-    const hint = directReplyReminder([first, reply, { ...reply, timestamp: 3 }, now], 'a', true);
-    expect(hint).toContain('省去上一答');
-    expect(hint).toContain('记到哪一步');
-    expect(hint).toContain('不断言对方没说过');
-    expect(hint).not.toContain('打包票');
-    const repeated = { ...reply,content:'记得呀，旧书留在家里。' };
-    expect(directReplyReminder([first,repeated,now],'a',true)).toContain('省略表态');
-    expect(directReplyReminder([first,repeated,now],'a',true)).not.toContain('旧书');
-    expect(hint).not.toContain('省略表态');
-    const second = user('那我后来还车了吗？', 3);
-    expect(directReplyReminder([first, reply, second, { ...reply, timestamp: 4 }, user('第三件呢？', 5)], 'a', true)).toContain('先直接回答结果');
-    for (const other of [{ ...reply, senderId: 'b' }, { ...reply, chatId: 'elsewhere' }, { ...reply, isDeleted: true }]) {
-      expect(directReplyReminder([first, other, now], 'a', true)).not.toContain('省去上一答');
-    }
-    expect(directReplyReminder([first, reply, { ...now, timestamp: 3600000 }], 'a', true)).not.toContain('省去上一答');
+  it('跨措辞线索只在开放闲聊中提示，明确查证和倾听不叠加联想', () => {
+    const turn = user('今天买到牛角酥了，还是楼底那家。');
+    const reply = directReplyReminder(turn,false,'open',true,undefined,'习惯短句。','paraphrase');
+    expect(reply).toContain('习惯短句。');
+    expect(reply).toMatch(/有点像.*旧人旧物.*敏感/);
+    expect(directReplyReminder(turn,false,'quiet',true,undefined,'','paraphrase')).toBe('');
+    expect(directReplyReminder(turn,false,'open',false,undefined,'','paraphrase')).toBe('');
+    const check = directReplyReminder(first,true,'open',true,undefined,'','paraphrase');
+    expect(check).not.toContain('上次独有');
+    expect(check).toMatch(/答到所问就停.*不反问或催/);
+  });
+  it('日常分享只作简短提醒，倾听和其他任务不重复发指令', () => {
+    const turn = user('楼下又来了只小猫。');
+    expect(directReplyReminder(turn,false,'open',true)).toMatch(/不反问.*不重复安慰/);
+    expect(directReplyReminder(turn,false,'quiet',true)).toBe('');
+    expect(directReplyReminder(turn,false,'skip',true)).toBe('');
+    expect(directReplyReminder(user('帮我分析一下。'),false,'open',false)).toBe('');
   });
   it('已交代的交接只接结果，假设与问句不判定为结果', () => {
     const pick = (content: string) => decideRecallOpportunity({ turn: user(content), messages: [], explicit: false });
@@ -107,10 +106,10 @@ describe('本轮记忆的表达选择', () => {
     expect(reopen?.instruction).toContain('只围绕指定的话题');
   });
   it('区分邀问、转述和想静一会，尊重再次主动查问', () => {
-    expect(directReplyReminder([user('你可以问我一个问题')], 'a', false)).toContain('不预设后续');
-    expect(directReplyReminder([user('想听你问我一个问题')], 'a', false)).toContain('不列选项');
-    expect(directReplyReminder([user('还在犹豫呢')], 'a', false, 'scene')).toContain('这次还没决定');
-    expect(directReplyReminder([user('他说“来问我吧”')], 'a', false)).not.toContain('对方邀请');
+    for (const text of ['你可以问我一个问题','想听你问我一个问题']) {
+      expect(directReplyReminder(user(text),false,'open',false)).toContain('不预设后续');
+    }
+    expect(directReplyReminder(user('他说“来问我吧”'),false,'open',true)).not.toContain('对方邀请');
     const turn = user('之前那件事现在不想细说，我想歇一会。');
     expect(decideRecallOpportunity({ turn, messages: [], explicit: false })?.mode).toBe('quiet');
     expect(decideRecallOpportunity({ turn: now, messages: [first], explicit: true })).toBeUndefined();
@@ -123,45 +122,13 @@ it('第三方的打扰不唤起自己的往事，也不覆盖求助和明确回�
   expect(pick('隔壁在练琴，太吵了。')).toBe('quiet');
   expect(pick('隔壁在练琴，太吵了，怎么办？')).toBe('open');
   expect(pick('隔壁太吵了，你记得我练的那首曲子吗？',true)).toBeUndefined();
-  const message = [user('终于可以上台了。')];
-  expect(directReplyReminder(message,'a',false,'paraphrase',{empathy:20,assertiveness:90})).toContain('直率');
-  expect(directReplyReminder(message,'a',false,'paraphrase',{empathy:90,assertiveness:20})).toContain('温度');
 });
 
-it('只提取同一角色近期的问句与安慰习惯，不转抄原话或压过邀请', () => {
-  const reply: Message = { ...user('密码簿找到了没有？我就在这儿。', 3), type:'ai', senderId:'a' };
-  const now = user('坐了一会儿，风里有股甜味。');
-  const habit = recentReplyHabit([reply,now],'a');
-  expect(habit).toContain('刚问过');
-  expect(habit).toContain('关心');
-  expect(habit).not.toContain('密码簿');
-  expect(recentReplyHabit([{...reply,content:'这回挑到手没有。'},now],'a')).toContain('刚问过');
-  for (const other of [{...reply,senderId:'b'},{...reply,chatId:'another'},{...reply,isDeleted:true},
-    {...reply,content:'他说“我就在这儿，你找到了吗？”'}, {...reply,timestamp:-1900000}]) {
-    expect(recentReplyHabit([other,now],'a')).toBe('');
-  }
-  const invite = user('你可以问我一个关于提案的问题。');
-  expect(recentReplyHabit([reply,invite],'a')).toBe('');
-  const stay = user('你陪我坐一会儿就好。',50);
-  expect(decideRecallOpportunity({turn:stay,messages:[],explicit:false})?.mode).toBe('quiet');
-  expect(decideRecallOpportunity({turn:invite,messages:[stay],explicit:false})?.instruction).toContain('明确邀请');
-});
-
-it('安慰后可以轻声回应，不能忽略新进展或重新邀请', () => {
-  const reply: Message = { ...user('嗯，我就在这儿。',4), type:'ai',senderId:'a' };
-  const hint = (text:string) => recentReplyHabit([reply,user(text)], 'a');
-  expect(hint('嗯，我还在这儿坐着。')).toContain('应声词');
-  expect(hint('我还在这儿等着公交车。')).not.toContain('应声词');
-  expect(hint('来问我一个问题。')).toBe('');
-  expect(hint('帮我想一下怎么回复。')).toBe('');
-});
-
-it('聊天习惯服从未完事实、改口和明确邀请', () => {
-  const voice = '认真接话，不打趣。';
-  const hint = (text:string,mode:'scene'|'open'|'quiet') =>
-    directReplyReminder([user(text)], 'a', false, mode, undefined, undefined, voice);
-  expect(hint('今天我唱错了三个音。','open')).toContain('不知道最后是否完成');
-  expect(hint('又到了这家店，还在挑。','scene')).not.toContain(voice);
-  expect(hint('我想听你问我一个问题','open')).toContain('开放问题');
-  expect(decideRecallOpportunity({turn:user('以后别拿我打趣了'),messages:[],explicit:false})?.mode).toBe('quiet');
+it('respects the delivery options and separates strong from paraphrased callbacks', () => {
+  const turn = user('今天又路过街角那家店。');
+  const strong = directReplyReminder(turn,false,'open',true,undefined,'','revisit');
+  expect(strong).toContain('上次独有');
+  expect(strong).not.toContain('只用一句');
+  expect(groupReplyReminder(false,false,false)).not.toMatch(/no_send|分开发/);
+  expect(groupReplyReminder(true,true,true)).toMatch(/亲历.*分开发.*no_send/);
 });

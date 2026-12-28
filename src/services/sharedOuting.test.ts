@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { createTestChat } from '../test/fixtures';
 import type { Message } from '../types/message';
 import type { SocialEventHintEnvelope } from '../types/runtimeEvent';
-import { circleOpening, outingWindow, outingReport, sharedCue, sharedDiary, sharedMeetings } from './sharedOuting';
+import { meetingAccount, circleOpening, outingWindow, outingReport, sharedCue, sharedDiary, sharedMeetings } from './sharedOuting';
 import { splitGeneratedRoundMessage } from './generatedMessageSegmenter';
 import { buildBranchStateWithHead } from './messageBranching';
 import { canInspirePost } from './memoryDisclosure';
@@ -224,4 +224,55 @@ it('keeps relative appointment dates from resurfacing in the calendar and the wr
   expect(buildWorldEventContextPrompt({...context,now:Date.now()-25*day})).not.toContain('明天下午');
   expect(buildWorldEventContextPrompt(context)).not.toContain('旧湖滨写真');
   expect(buildInlineInteractionContract({chat,speaker:members[0],characters:members,recentMessages:[]})).not.toContain('old-sketch');
+});
+
+it('keeps a common witness record without prescribing which words matter', () => {
+  const rows = [...visit(0,'earlier'),...visit(10*day).slice(0,3),
+    line('a','我给石桥留白，方便大家题字。',11*day),line('b','我画了白鹭。',11*day+1)];
+  const turn: Message = {...line('a','那次湖畔写生，你最在意什么？',12*day),type:'user',senderId:'user'};
+  const request = {from:start+10*day,before:turn.timestamp,terms:['湖畔']};
+  const read = (actor:string, question=turn) => meetingAccount(room,actor,rows,question,request);
+  expect(read('a')).toContain('我给石桥留白，方便大家题字。');
+  expect(read('a')).not.toContain('我画了白鹭');
+  expect(read('a',{...turn,content:'那次湖畔写生，你怎么看小乙画的东西？'})).toContain('我画了白鹭');
+  expect(read('a')).toContain('此前另一天也和"小乙"');
+  expect(read('b')).toContain('你本人当时说"我画了白鹭。"');
+  expect(read('c')).toBeUndefined();
+  expect(meetingAccount(room,'a',rows,turn,{...request,from:start})).toBeUndefined();
+  const fact = {...turn,content:'那次湖畔写生，谁画了白鹭？'};
+  expect(read('a',fact)).toContain('我画了白鹭');
+  expect(read('a',fact)).not.toContain('感想');
+});
+
+it('lets later encounters and current trust affect reflection without rewriting original actions', () => {
+  const later = visit(50*day,'river');
+  later[0].metadata!.outingReport!.title = '河边书摊';
+  const rows = [...visit(),...later];
+  const read = (d:number, trust:number, content='那次湖畔写生，现在你最在意什么？') => {
+    const turn: Message = {...line('a',content,d*day),type:'user',senderId:'user'};
+    return meetingAccount(room,'a',rows,turn,{terms:['写生'],from:start,before:turn.timestamp},
+      [{characterId:'b',trust,threat:0,warmth:30,competence:0,note:'私密来往'}]);
+  };
+  expect(read(10,20)).not.toContain('河边书摊');
+  expect(read(70,20)).toContain('河边书摊');
+  expect(read(70,20)).toContain('后来的来往');
+  expect(read(70,-10)).toContain('有保留');
+  expect(read(70,20)).not.toContain('私密来往');
+  for (const d of [10,70]) expect(read(d,-5,'那次湖畔写生谁画了半座石桥？'))
+    .toEqual(read(10,20,'那次湖畔写生谁画了半座石桥？'));
+});
+
+it('does not promote a recollection to attendance or a new fact source', () => {
+  const rows = visit();
+  const m = rows[4];
+  m.metadata!.eventRetelling = true;
+  expect(sharedMeetings(room,'b',rows,now)).toEqual([]);
+  expect(outingReport(room,{...m,outingAttendance:{key:'lake',evidenceText:m.content}})).toBeUndefined();
+  const saved = useFactArchiveStore.getState();
+  try {
+    useFactArchiveStore.setState({chats:{}});
+    const evidence = captureFactEvidence(room,rows.slice(0,-1),m);
+    expect(evidence.some(row=>row.id===m.id)).toBe(false);
+    expect(useFactArchiveStore.getState().chats[room.id].nodes[m.id]).toBeDefined();
+  } finally { useFactArchiveStore.setState(saved,true); }
 });

@@ -41,17 +41,16 @@ export const EXPRESSION_FEEDBACK_MENU_GROUPS: Array<{
   },
 ];
 
-function normalizeSnippet(content: string, maxLength = 72) {
-  return content.replace(/\s+/g, ' ').trim().slice(0, maxLength);
-}
 
 function buildSourceEventId(characterId: string, message: Pick<Message, 'id' | 'content'>, kind: ExpressionFeedbackKind) {
-  return `expression_feedback:${characterId}:${kind}:${message.id || normalizeSnippet(message.content, 24)}`;
+  return `expression_feedback:${characterId}:${kind}:${message.id || 'unidentified'}`;
 }
 
 function buildFeedbackMemoryText(kind: ExpressionFeedbackKind, message: Pick<Message, 'content' | 'metadata'>) {
-  const snippet = normalizeSnippet(message.metadata?.withdrawal?.originalContent || message.content);
-  const evidence = snippet ? `；反例是“${snippet}”` : '';
+  const line = message.content.trim();
+  const cadence = line.length <= 16 ? '短句留白' : /[。！!…].{2,}/.test(line) ? '分句转折' : '连贯铺陈';
+  const evidence = (kind === 'fits_character' || kind === 'length_ok') && !message.metadata?.withdrawal?.withdrawn
+    && line && !/[?？]/.test(line) ? '；节奏为' + cadence : '';
   if (kind === 'out_of_character') return `用户反馈：这类表达不像本人，后续需要更贴合角色身份、年龄感、关系立场和说话习惯${evidence}`;
   if (kind === 'too_long') return `用户反馈：这类回复偏长，后续除非任务明确需要长文，否则应更克制、更像即时聊天${evidence}`;
   if (kind === 'too_formal') return `用户反馈：这类语气偏正式，后续需要减少报告腔和模板化结构，保留角色自己的口吻${evidence}`;
@@ -67,7 +66,7 @@ function buildFeedbackCandidate(character: AICharacter, message: Message, kind: 
     kind: kind === 'too_assistant' ? 'taboo' : kind === 'length_ok' ? 'status_shift' : 'trait_evidence',
     ownerId: character.id,
     text: buildFeedbackMemoryText(kind, message),
-    evidenceText: message.metadata?.withdrawal?.originalContent || message.content,
+    evidenceText: FEEDBACK_LABELS[kind],
     sourceEventIds: [buildSourceEventId(character.id, message, kind)],
     sourceTag: 'expression_feedback',
     scoreBreakdown: {
@@ -89,7 +88,7 @@ export function buildExpressionFeedbackPatch(params: {
   const now = typeof params.now === 'number' && Number.isFinite(params.now) ? Math.round(params.now) : Date.now();
   const candidate = buildFeedbackCandidate(params.character, params.message, params.kind);
   return {
-    layeredMemories: consolidateMemoryCandidates(params.character.layeredMemories || [], [candidate]),
+    layeredMemories: consolidateMemoryCandidates(params.character.layeredMemories || [], [candidate], { now }),
     runtimeTimeline: accumulateCharacterRuntime(params.character, {
       type: 'memory',
       text: `用户反馈：${FEEDBACK_LABELS[params.kind]}`,

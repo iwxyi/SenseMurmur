@@ -306,15 +306,17 @@ export async function scheduleAsyncMemoryAnalysis(params: {
         characters: [currentCharacter],
         extra: { fingerprintLength: startFingerprint.length },
       });
-      const [distilled, coreProfile] = await Promise.all([
+      const [distilled, proposedProfile] = await Promise.all([
         distillCharacterMemoriesWithLlm(params.api, currentCharacter),
         distillCharacterCoreProfileWithLlm(params.api, currentCharacter),
       ]);
       timer.mark('after-generate', {
         characters: [getCurrentCharacters().find((item) => item.id === characterId) || currentCharacter],
-        extra: { distilledCount: distilled.length, coreProfileUpdated: Boolean(coreProfile) },
+        extra: { distilledCount: distilled.length, coreProfileProposed: Boolean(proposedProfile) },
       });
       const latestCharacter = getCurrentCharacters().find((item) => item.id === characterId) || currentCharacter;
+      // A manual edit during generation takes precedence over a stale snapshot.
+      const coreProfile = latestCharacter.coreProfile === currentCharacter.coreProfile ? proposedProfile : null;
       const latestFingerprint = buildMemoryAnalysisFingerprint(latestCharacter, 'character');
       if (!latestFingerprint) {
         timer.finish({

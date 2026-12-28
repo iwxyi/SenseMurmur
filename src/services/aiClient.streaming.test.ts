@@ -12,6 +12,21 @@ describe('AI streaming lifecycle', () => {
     });
     return { response: new Response(stream), cancel };
   }
+  it('observes usage without modifying the request or forwarding response content', async () => {
+    const usage = { prompt_tokens: 42, completion_tokens: 7 };
+    const data = { choices: [{ delta: { content: '好' } }], usage };
+    const fetchMock = vi.fn((_url: unknown, _init: RequestInit) =>
+      Promise.resolve(new Response('data: ' + JSON.stringify(data) + '\n\ndata: [DONE]\n\n')));
+    vi.stubGlobal('fetch', fetchMock);
+    const config = { provider: 'openai', apiKey: 'test', model: 'test', baseUrl: 'https://example.test/v1' };
+    const onUsage = vi.fn();
+    await generateResponse(config, 'system', [], vi.fn());
+    await generateResponse(config, 'system', [], vi.fn(), { onUsage });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][1].body).toBe(fetchMock.mock.calls[1][1].body);
+    expect(onUsage.mock.calls).toEqual([[usage]]);
+  });
+
   it('finishes at DONE even when the provider keeps its connection open', async () => {
     const { response, cancel } = openStream('data: {"choices":[]}\n\ndata: [DONE]\n\n');
     const onData = vi.fn();

@@ -9,6 +9,7 @@ import { normalizeRelationshipLedgerEntry } from './relationshipLedger';
 import { getExperienceLensLabel } from './experienceChangePresentation';
 import { sanitizeUserFacingText, type DisplayTextMember } from './displayTextSanitizer';
 import { getGuidanceMemoryTargetActorIds, readStoredUserGuidanceIntent, type UserGuidanceIntent } from './userGuidanceIntent';
+import { recordEvidence, type ReplyTrace } from './replyDiagnostics';
 import { eligibleUserRecallCues, buildUserCompanionshipProjection, buildCompanionshipPromptBlock, buildSharedMemoryAnchors, buildSharedSecrets } from './companionshipProjection';
 import { projectConversationForModel, type ConversationProjectionOptions } from './conversationProjection';
 import { resolvePersonaActivation, type PersonaActivation } from './personaActivation';
@@ -916,7 +917,7 @@ function completeDirectRecall(chat: GroupChat, character: AICharacter, context: 
 // Only an explicit recall or model-issued lookup can widen the ordinary selection.
 // Keep subject, scope, disclosure and revocation checks even on an explicit ask.
 export function requestedUserMemories(chat: GroupChat, speaker: AICharacter, request: import('./memoryHistory').HistoryRequest,
-  trace: PromptMemoryTrace, characters: AICharacter[]) {
+  trace: PromptMemoryTrace, characters: AICharacter[], diagnostics?: ReplyTrace) {
   const config = getChatMemoryRuntimeConfig();
   if (chat.type !== 'direct' || !config.enabled || !config.maxCuesPerTurn) return '';
   const policy = buildPromptMemoryPolicies(chat).character;
@@ -934,6 +935,7 @@ export function requestedUserMemories(chat: GroupChat, speaker: AICharacter, req
   const members = characters.map(({ id, name }) => ({ id, name }));
   const lines = cues.filter(cue => cleanPromptText(cue.text, members)).map(cue => {
     trace.injectedIds.push(cue.id);
+    if (diagnostics) recordEvidence(diagnostics, { kind: 'memory', room: chat.id, time: cue.source.createdAt, id: cue.id, updated: cue.source.updatedAt, hidden: cue.mode === 'implicit_only', text: cleanPromptText(cue.text, members, 180) });
     return buildConstrainedMemoryCueLine(cue, members);
   });
   return lines.length ? '\n相关印象（不能当成原话）：\n' + lines.join('\n') : '';
@@ -1248,7 +1250,7 @@ export function buildSystemPromptWithContext(character: AICharacter, chat: Group
   return buildPromptAssemblyWithContext(character, chat, emotion, messages, characters).systemPrompt;
 }
 
-export function buildPromptAssemblyWithContext(character: AICharacter, chat: GroupChat, emotion: number, messages: Message[], characters: Map<string, AICharacter>, options: { preferredTargetActorId?: string; mode?: 'memory' | 'trace' } = {}): PromptAssemblyWithContext {
+export function buildPromptAssemblyWithContext(character: AICharacter, chat: GroupChat, emotion: number, messages: Message[], characters: Map<string, AICharacter>, options: { diagnostics?: ReplyTrace; preferredTargetActorId?: string; mode?: 'memory' | 'trace' } = {}): PromptAssemblyWithContext {
   const compactForUnifiedGroup = usesUnifiedOrdinaryGroupTurnContract(chat);
   const memoryContext = resolvePromptMemoryContext(character, chat, messages, characters, options.preferredTargetActorId);
   const personaActivation = resolvePersonaActivation({ chat, speaker: character, messages });
@@ -1266,6 +1268,10 @@ export function buildPromptAssemblyWithContext(character: AICharacter, chat: Gro
   );
   const { companionship: renderedCompanionshipPrompt, trace } = completeDirectRecall(chat, character, memoryContext,
     memoryContext.members, mind.adapter.promptBlock, chat.type === 'group' ? '' : companionshipPrompt);
+  if (options.diagnostics) for (const cue of memoryContext.memoryCues) {
+    recordEvidence(options.diagnostics, { kind: 'memory', room: chat.id, time: cue.source.createdAt, id: cue.id, updated: cue.source.updatedAt, hidden: cue.mode === 'implicit_only',
+      text: cleanPromptText(cue.text, memoryContext.members, 180) });
+  }
   const projectedMindValues = new Set(mind.adapter.renderedIdentityValues);
 
   const memorySection = options.mode === 'trace' ? '' : buildPromptMemorySection(chat, character, characters,

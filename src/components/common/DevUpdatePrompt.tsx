@@ -15,7 +15,7 @@ async function fetchDevUpdateVersion(signal: AbortSignal) {
   return typeof payload.version === 'number' ? payload.version : null;
 }
 
-export default function DevUpdatePrompt() {
+export default function DevUpdatePrompt({ defer = false }: { defer?: boolean } = {}) {
   const [needRefresh, setNeedRefresh] = useState(false);
   const autoApplyUpdates = useSettingsStore((state) => state.developerMode && state.developerUI.autoApplyCodeUpdates);
 
@@ -78,14 +78,14 @@ export default function DevUpdatePrompt() {
   }, []);
 
   useEffect(() => {
-    if (needRefresh && autoApplyUpdates) window.location.reload();
-  }, [needRefresh, autoApplyUpdates]);
+    if (!defer && needRefresh && autoApplyUpdates) window.location.reload();
+  }, [defer, needRefresh, autoApplyUpdates]);
 
   if (!import.meta.env.DEV) return null;
 
   return (
     <AppSnackbar
-      open={needRefresh && !autoApplyUpdates}
+      open={!defer && needRefresh && !autoApplyUpdates}
       message="开发代码已更新，刷新后生效"
       severity="info"
       autoHideDuration={null}

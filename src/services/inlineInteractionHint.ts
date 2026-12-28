@@ -524,7 +524,7 @@ type InteractionContractParams = {
   webSearchEnabled?: boolean;
   webSearchResultInjected?: boolean;
   allowNoSend?: boolean;
-  avatarCall?: boolean;
+  avatarCall?: boolean | 'voice';
 };
 
 export function buildInlineInteractionContract(params: InteractionContractParams) {
@@ -558,8 +558,15 @@ export function buildInlineInteractionSections(params: InteractionContractParams
     mediaCapabilities.audio ? `"audio": {"shouldGenerate": false, "reason": "只有当这条消息特别适合语音播放时才为 true", "text": null, "voiceProfileId": null, "style": null}` : '',
     mediaCapabilities.sticker ? `"sticker": {"shouldSend": false, "keyword": null, "altText": null}` : '',
   ].filter(Boolean);
+  const sparseGroup = isOrdinaryConversation && params.chat.type === 'group' && !params.avatarCall;
   const mediaExample = shouldIncludeMediaDecision
-    ? `,\n  "mediaDecision": {${mediaExampleFields.map((field) => `\n    ${field}`).join(',')}\n  }`
+    ? sparseGroup
+      ? ',"mediaDecision":{' + [
+        mediaCapabilities.image && '"images":[{"shouldGenerate":false,"prompt":null,"altText":null}]',
+        mediaCapabilities.audio && '"audio":{"shouldGenerate":false,"text":null,"style":null}',
+        mediaCapabilities.sticker && '"sticker":{"shouldSend":false,"keyword":null}',
+      ].filter(Boolean).join(',') + '}'
+      : `,\n  "mediaDecision": {${mediaExampleFields.map((field) => `\n    ${field}`).join(',')}\n  }`
     : '';
   const deliberationExample = isAnalysisRoom
     ? `,\n  "deliberationArtifacts": {"claims":[{"text":"从本条可见回复中抽取的论点","stance":"review","reason":"这条可见回复为什么支持该论点","confidence":0.8}]}`
@@ -805,10 +812,9 @@ Known conflicts for writeback: ${JSON.stringify(Array.from(new Map([
     roomRules,
     continuityContext ? '' : continuityRule,
   ].filter(Boolean).join('\n') + '\n\n' : '';
-  const sparseGroup = isOrdinaryConversation && params.chat.type === 'group' && !shouldIncludeMediaDecision && !params.avatarCall;
   const contract = `${mediaCapabilityInstruction}\n## Output Contract
 Return exactly one JSON object. It must be parseable. messages is the ordered list of this speaker's visible sends, including a single send; ${sparseGroup ? 'omit unchanged optional top-level fields such as "presenceUpdate":null and "conflictFocus":null. Keep both per-send routing fields and never expose protocol text' : 'use null for absent fields and never expose protocol text'}.
-{"messages":[{"content":"visible send","addressedTargets":null,"replyDebtTargets":null${mediaExample}}],"delivery":"send"${sparseGroup ? '' : ',"intentionalRepeat":false'}${deliberationExample}${studyUpdateExample}${sparseGroup ? '' : ',"presenceUpdate":null'},${attendanceKey ? '"outingAttendance":null,' : ''}"activityUpdate":${ongoing ? JSON.stringify({ calendarItemId: ongoing.calendarItemId, title: ongoing.title, kind: ongoing.kind, status: 'planned', evidenceText: 'exact words establishing next step' }) : 'null'}${sparseGroup ? '' : ',"conflictFocus":null,"incomingImpact":null,"interactionHints":null'},"socialEventHints":null${continuityEnabled ? ',"conversationUpdate":null' : ''}${toolRequestExample}${params.avatarCall ? ',"avatarPerformance":{"action":null,"actionRequiresScene":null,"voiceStyle":null,"voiceDelivery":null,"scene":null,"referenceKind":null,"visualEffect":null}' : ''}}
+{"messages":[{"content":"visible send","addressedTargets":null,"replyDebtTargets":null${mediaExample}}],"delivery":"send"${sparseGroup ? '' : ',"intentionalRepeat":false'}${deliberationExample}${studyUpdateExample}${sparseGroup ? '' : ',"presenceUpdate":null'},${attendanceKey ? '"outingAttendance":null,' : ''}"activityUpdate":${ongoing ? JSON.stringify({ calendarItemId: ongoing.calendarItemId, title: ongoing.title, kind: ongoing.kind, status: 'planned', evidenceText: 'exact words establishing next step' }) : 'null'}${sparseGroup ? '' : ',"conflictFocus":null,"incomingImpact":null,"interactionHints":null'},"socialEventHints":null${continuityEnabled ? ',"conversationUpdate":null' : ''}${toolRequestExample}${params.avatarCall === 'voice' ? ',"avatarPerformance":{"voiceStyle":null,"voiceDelivery":null}' : params.avatarCall ? ',"avatarPerformance":{"action":null,"actionRequiresScene":null,"voiceStyle":null,"voiceDelivery":null,"scene":null,"referenceKind":null,"visualEffect":null}' : ''}}
 
 ${params.allowNoSend ? 'This is an autonomous opportunity to speak, not an obligation. If you have nothing you want to express now, return exactly {"delivery":"no_send","messages":[]}. This sends nothing and changes no state; it does not mean leaving or ending the room. Otherwise use delivery="send" and the contract below.' : 'This turn requires a delivered reply. Use delivery="send"; delivery="no_send" is not available.'}
 
@@ -821,7 +827,7 @@ ${split ? '' : interactionRule}
 Address people naturally from context. No forced names, @ mentions or invented familiarity.
 ${split ? '' : addressedTargetRule}
 ${params.avatarCall ? avatarCallSpeakingBoundaryPrompt : ''}
-${params.avatarCall ? 'avatarPerformance is optional and independent of spoken words. When your character chooses a visible action, including an appropriate action directly requested by the caller, use action with one brief physical description. Saying or agreeing to do something does not perform it. Keep this field out of content and do not add an action just to fill the field. voiceStyle describes speech delivery. If a current activity or an explicit agreement makes a visible change appropriate, use scene for a short description of what to show and referenceKind for background, garment, object, or appearance. Use appearance only for a reason to change the same character’s full visual appearance. For an agreed introduction clip, describe it with the appearance intent. The application selects the files separately; do not output asset or transition numbers. If there is no reason to change what is shown, leave scene and referenceKind empty. Do not say a new image or clip is already visible. If the action needs the proposed image, set actionRequiresScene to true. All fields can be null. ' + avatarCallVoiceDeliveryPrompt + ' ' + avatarCallVisualEffectPrompt : ''}
+${params.avatarCall === 'voice' ? avatarCallVoiceDeliveryPrompt : params.avatarCall ? 'avatarPerformance is optional and independent of spoken words. When your character chooses a visible action, including an appropriate action directly requested by the caller, use action with one brief physical description. Saying or agreeing to do something does not perform it. Keep this field out of content and do not add an action just to fill the field. voiceStyle describes speech delivery. If a current activity or an explicit agreement makes a visible change appropriate, use scene for a short description of what to show and referenceKind for background, garment, object, or appearance. Use appearance only for a reason to change the same character’s full visual appearance. For an agreed introduction clip, describe it with the appearance intent. The application selects the files separately; do not output asset or transition numbers. If there is no reason to change what is shown, leave scene and referenceKind empty. Do not say a new image or clip is already visible. If the action needs the proposed image, set actionRequiresScene to true. All fields can be null. ' + avatarCallVoiceDeliveryPrompt + ' ' + avatarCallVisualEffectPrompt : ''}
 ${split && !continuityContext ? '' : continuityRule}${split ? '' : roomRules}
 ${split ? '' : outingRule}
 ${pendingRule}

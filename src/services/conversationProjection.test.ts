@@ -354,3 +354,13 @@ it('fits a late private association without changing the normal transcript or re
   expect(window.fit('')).toEqual(original);
   expect(original.messages[0].role).toBe('assistant');
 });
+
+it('reuses an attributed room transcript and isolates the last task across retries', () => {
+  const window = prepareConversationWindow({ messages:[message({content:'下午见'})], characters:new Map(),
+    options:{chatType:'group',historyFormat:'room-record',recordTask:' 原任务'} });
+  const first = window.fit('', ' 临时提示');
+  expect(first.messages[0]).toBe(window.messages[0]);
+  expect(first.messages[1].content).toMatch(/原任务 临时提示$/);
+  expect(window.fit('').messages[1].content).not.toContain('临时提示');
+  expect(window.fit('', ' 临时提示').messages).toEqual(first.messages);
+});

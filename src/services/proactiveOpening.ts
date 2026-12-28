@@ -16,6 +16,16 @@ import { decideRecallOpportunity } from './recallOpportunity';
 import { recallScope } from './recallScope';
 
 const hour = 3600000;
+
+// A pause during a call and a new text thread both respect the last speaker's
+// boundaries. Only the latter needs the offline schedule and daily budget.
+export function canContinueDirectExchange(actor: string, turn: Message, messages: Message[],
+  relationship?: Parameters<typeof decideRecallOpportunity>[0]['relationship']) {
+  return !hasRecallHold(actor, turn) && decideRecallOpportunity({
+    turn, messages, relationship, explicit: false, hasRecentPressure: previous => hasRecallHold(actor, previous),
+  })?.mode === 'open';
+}
+
 // Repeated punctuation is a single question. A second independent question
 // makes an unsolicited check-in too demanding; don't edit the character's words.
 export function hasMultipleOpeningQuestions(text: string) {
@@ -65,7 +75,7 @@ export function planProactiveOpening(chat: GroupChat, actor: AICharacter, messag
   if (!user || !last || last.type !== 'ai' || last.senderId !== actor.id || last.isStreaming || last.isOptimistic
     || now - Math.max(last.timestamp, chat.lastMessageAt) < 2 * hour || now - user.timestamp > 30 * 24 * hour
     || turns.some(m => m.metadata?.proactiveOpening && (m.timestamp >= user.timestamp || now - m.timestamp < 24 * hour))
-    || hasRecallHold(actor.id, user) || decideRecallOpportunity({ turn: user, messages: turns, explicit: false })?.mode !== 'open') return;
+    || !canContinueDirectExchange(actor.id, user, turns)) return;
   const due = readDueCompanionshipCareTopicsFromEvents(chat, actor.id, now);
   const topic = availableCareTopic(chat, actor.id, due, turns, now);
   if (!topic && (due.length || now - last.timestamp < 12 * hour)) return;

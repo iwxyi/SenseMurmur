@@ -304,7 +304,9 @@ export function updateCharacterLayeredMemories(params: {
   content: string;
   personalityDrift: Partial<AICharacter['personality']>;
   sourceEventTag?: string;
+  eventRetelling?: boolean;
 }) {
+  if (params.eventRetelling) return params.character.layeredMemories || [];
   const primaryCandidate = params.targetId && params.targetName
     ? buildRelationshipMemoryCandidate(params.character, params.targetId, params.targetName, params.content, params.sourceEventTag)
     : buildSelfStateMemoryCandidate(params.character, params.content);

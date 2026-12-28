@@ -1,3 +1,5 @@
+import { ReplyDetails } from './ReplyDiagnostics';
+import { useSettingsStore } from '../../stores/useSettingsStore';
 import { Box, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Button, Divider, Stack, Typography } from '@mui/material';
 import type { AICharacter } from '../../types/character';
 import type { Message } from '../../types/message';
@@ -22,11 +24,13 @@ const toneLabels: Record<string, string> = { casual: '平常', defensive: '防�
 const hotspotLabels: Record<string, string> = { clear: '平稳', warm: '升温', hot: '紧张' };
 
 export default function MessageParametersDialog({ message, members = [], open, onClose }: { message: Message; members?: AICharacter[]; open: boolean; onClose: () => void }) {
+  const debug = useSettingsStore(s => s.developerMode && s.developerUI.showMemoryDebug);
   const snapshot = message.metadata?.turnParameters;
   const affect = projectMessageAffectDebug(message, members);
   return <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
     <DialogTitle>发言参数 · {message.senderName}</DialogTitle>
     <DialogContent dividers sx={{ maxHeight: 'min(70vh, 700px)' }}>
+      {debug && open ? <ReplyDetails message={message} members={members} /> : null}
       {!snapshot ? <Typography variant="body2" color="text.secondary">这条消息没有发言快照。旧消息或关闭开发者模式时生成的消息无法还原当时的参数。</Typography> : <>
         <Typography variant="caption" color="text.secondary">情绪、关系及房间态势为生成前的快照；点名对象为模型返回后的结果。</Typography>
         <Section title="即时情绪">

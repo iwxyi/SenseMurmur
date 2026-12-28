@@ -534,18 +534,9 @@ export const useSettingsStore = create<SettingsStore>()(
                 ...DEFAULT_AI_GENERATION_SETTINGS,
                 ...((settings as { aiGeneration?: AIGenerationSettings }).aiGeneration || {}),
               },
-              companionship: {
-                ...DEFAULT_COMPANIONSHIP_SETTINGS,
-                ...((settings as { companionship?: CompanionshipSettings }).companionship || {}),
-                proactiveCooldownMinutes: {
-                  ...DEFAULT_COMPANIONSHIP_SETTINGS.proactiveCooldownMinutes,
-                  ...((settings as { companionship?: CompanionshipSettings }).companionship?.proactiveCooldownMinutes || {}),
-                },
-                quietHours: {
-                  ...DEFAULT_COMPANIONSHIP_SETTINGS.quietHours,
-                  ...((settings as { companionship?: CompanionshipSettings }).companionship?.quietHours || {}),
-                },
-              },
+              // Old account snapshots have no companionship field. Keep this account's
+              // local choice until its first write, then normalize in syncState.
+              companionship: settings.companionship ?? get().companionship,
               chatMemory: normalizeChatMemorySettings((settings as { chatMemory?: ChatMemorySettings }).chatMemory),
               chatReplyPreferences: normalizeChatReplyPreferences(settings.chatReplyPreferences),
               assistantDefaultPermissions: settings.assistantDefaultPermissions ?? {},

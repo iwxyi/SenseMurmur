@@ -133,6 +133,23 @@ describe('generateAndCommitAiMessage', () => {
     expect(onChunk).toHaveBeenCalledWith('有效内容');
   });
 
+  it('keeps call drafts out of the chat store but commits the original call metadata', async () => {
+    const upsertMessage = vi.fn();
+    const avatarCall = { id: 'call', startedAt: 100 };
+    chatEngineMocks.generateSpeakerMessage.mockImplementationOnce(async ({ onChunk }) => {
+      onChunk('未审核草稿');
+      return { content: '审核后的回复' };
+    });
+    await generateAndCommitAiMessage(buildParams({ avatarCall, directReplyToUserMessageId: 'caller', upsertMessage }));
+    expect(upsertMessage).not.toHaveBeenCalled();
+    expect(commitMocks.commitGeneratedMessageTurn).toHaveBeenCalledWith(expect.objectContaining({
+      message: { content: '审核后的回复' },
+      streamingMessage: expect.objectContaining({
+        content: '', metadata: expect.objectContaining({ avatarCall, directReplyToUserMessageId: 'caller' }),
+      }),
+    }));
+  });
+
   it('deletes the streaming placeholder when generation ends with empty content', async () => {
     const upsertMessage = vi.fn();
     chatEngineMocks.generateSpeakerMessage.mockRejectedValueOnce(new chatEngineMocks.EmptyGeneratedResponseError('甲', { reason: 'empty_content' }));

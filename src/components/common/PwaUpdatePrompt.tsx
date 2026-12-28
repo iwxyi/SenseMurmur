@@ -4,7 +4,7 @@ import { registerSW } from 'virtual:pwa-register';
 import AppSnackbar from './AppSnackbar';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 
-export default function PwaUpdatePrompt({ ready }: { ready: boolean }) {
+export default function PwaUpdatePrompt({ ready, defer = false }: { ready: boolean; defer?: boolean }) {
   const [needRefresh, setNeedRefresh] = useState(false);
   const updateSWRef = useRef<ReturnType<typeof registerSW> | null>(null);
   const autoApplyUpdates = useSettingsStore((state) => state.developerMode && state.developerUI.autoApplyCodeUpdates);
@@ -33,8 +33,8 @@ export default function PwaUpdatePrompt({ ready }: { ready: boolean }) {
   }, [ready]);
 
   useEffect(() => {
-    if (needRefresh && autoApplyUpdates) void updateSWRef.current?.(true);
-  }, [needRefresh, autoApplyUpdates]);
+    if (!defer && needRefresh && autoApplyUpdates) void updateSWRef.current?.(true);
+  }, [defer, needRefresh, autoApplyUpdates]);
 
   const handleRefresh = () => {
     void updateSWRef.current?.(true);
@@ -44,7 +44,7 @@ export default function PwaUpdatePrompt({ ready }: { ready: boolean }) {
 
   return (
     <AppSnackbar
-      open={needRefresh && !autoApplyUpdates}
+      open={!defer && needRefresh && !autoApplyUpdates}
       message="页面已更新，刷新后生效"
       severity="info"
       autoHideDuration={null}

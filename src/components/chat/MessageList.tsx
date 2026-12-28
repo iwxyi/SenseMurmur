@@ -907,7 +907,7 @@ export default function MessageList({
       return (
         <Box key={item.key} {...anchorProps}>
           <AvatarCallRecord key={`${cloudAccountId || ''}:${branch}`}
-            elapsedMs={call ? call.endedAt - call.startedAt : 0} estimated={call?.estimated} historyRange={historyRange}>
+            elapsedMs={call ? call.endedAt - call.startedAt : 0} estimated={call?.estimated} mode={call?.mode} historyRange={historyRange}>
             {(history) => {
               const entries = history.length && callHistoryContext && call
                 ? mergeAvatarCallHistory(call.id, history, callHistoryContext, visible)

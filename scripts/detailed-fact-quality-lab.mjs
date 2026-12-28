@@ -48,7 +48,7 @@ const results = [];
 async function worker() {
   while (jobs.length) {
     const { variant, repeat, fixture } = jobs.shift();
-    const input = { newMessageId: 'new', newMessage: message('new', fixture.latest), contextMessages: fixture.context || [], existingFacts: fixture.existing || [] };
+    const input = { newMessageId: 'new', newMessage: message('new', fixture.latest), contextMessages: (fixture.context || []).map(m => [m.id, 'role', m.speaker, m.content]), existingFacts: fixture.existing || [] };
     const response = await fetch(`${base.replace(/\/+$/, '').replace(/\/chat\/completions$/, '')}/chat/completions`, {
       method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
       signal: AbortSignal.timeout(60000),
@@ -60,7 +60,7 @@ async function worker() {
     const raw = payload.choices?.[0]?.message?.content || '';
     let facts = [], error;
     try {
-      const allowed = new Set(['new', ...input.contextMessages.map((item) => item.id), ...input.existingFacts.flatMap((item) => item.sourceIds)]);
+      const allowed = new Set(['new', ...input.contextMessages.map(([id]) => id), ...input.existingFacts.flatMap((item) => item.sourceIds)]);
       const candidates = new Map(input.existingFacts.map((fact) => [fact.ref, { messageId: 'old', factIndex: 0, fact }]));
       facts = parseDetailedFacts(raw, allowed, 'new', undefined, candidates);
       if (Boolean(facts.length) !== fixture.save) throw new Error('Unexpected save/skip decision');

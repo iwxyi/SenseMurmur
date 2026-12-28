@@ -131,6 +131,7 @@ export function splitGeneratedRoundMessage(message: GeneratedRoundMessage) {
     content,
     metadata: {
       ...(index === 0 ? baseMessage.metadata : {
+        eventRetelling: baseMessage.metadata?.eventRetelling,
         format: baseMessage.metadata?.format,
         directReplyToUserMessageId: baseMessage.metadata?.directReplyToUserMessageId,
         manualSpeaker: baseMessage.metadata?.manualSpeaker,

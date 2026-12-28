@@ -32,20 +32,55 @@ export function replyFeedback(raw: unknown, message: Message): UserProfileMemory
   return { kind: 'preference', text, evidence, confidence, replyStyle: key };
 }
 
+// Only consider a direct, unprompted extension of the actor's last line.
+// The model checks meaning. Reusing a topic, a laugh or a question is insufficient.
+export function possibleEcho(messages: Message[], turn: Message, actor: string) {
+  if (turn.type !== 'user' || turn.senderId !== 'user' || turn.content.length > 140 || turn.isDeleted
+    || turn.metadata?.withdrawal?.withdrawn || turn.isOptimistic || turn.isStreaming
+    || !/哈哈|那我|咱们|我来|我也|给它|干脆|不如|索性|那就/.test(turn.content)
+    || /[?？“”「」"]|不想|别|不要|不是|难过|讨厌|认真点|以后|平时|每次|往后/.test(turn.content)) return;
+  const prior = messages.findLast(m => m.chatId === turn.chatId && m.timestamp < turn.timestamp
+    && (m.type === 'user' || m.type === 'ai'));
+  if (!prior || prior.type !== 'ai' || prior.senderId !== actor || prior.isDeleted || prior.isStreaming
+    || prior.isOptimistic || prior.metadata?.withdrawal?.withdrawn || turn.timestamp - prior.timestamp > 600000
+    || prior.metadata?.visibility && prior.metadata.visibility !== 'public'
+    || prior.content.length > 160 || /[?？]/.test(prior.content)) return;
+  for (const m of [prior,turn]) {
+    const audience = m.metadata?.memoryAudience;
+    if (audience && (!audience.includes(actor) || !audience.includes('user'))) return;
+  }
+  for (const match of turn.content.matchAll(/(?=([一-龥]{3}))/g)) {
+    if (prior.content.includes(match[1])) return prior;
+  }
+}
+
+export function echoFeedback(prior: Message, turn: Message): UserProfileMemoryEventItem {
+  return {kind:'preference', text:'这一次顺着角色的比喻接了下去', evidence:turn.content,
+    replyStyle:'echo', confidence:.85, sourceMessageIds:[prior.id,turn.id]};
+}
+
 // Only the current run of compatible feedback counts. A reversal or revocation
 // cuts the run, so an older style cannot reappear when the new one fades.
-export function pairVoice(samples: UserProfileMemoryEventItem[], phase: CompanionshipPhase, turn: Message) {
+export function pairVoice(samples: UserProfileMemoryEventItem[], phase: CompanionshipPhase, turn: Pick<Message,'content' | 'timestamp'>) {
   if (!samples.length || /以后|往后|不喜欢|不要|别再|别拿|认真点|难过|难受|失落|心烦|害怕|不舒服|没劲|生病|去世|受伤/.test(turn.content)
     || ['cooling','crisis','reconciling'].includes(phase)) return '';
-  const latest = samples.findLast(sample => (sample.observedAt ?? 0) < turn.timestamp);
-  if (!latest?.replyStyle || !Object.hasOwn(forms, latest.replyStyle)) return '';
+  const recent = samples.filter(sample => sample.observedAt && sample.observedAt < turn.timestamp
+    && turn.timestamp - sample.observedAt < 90 * 86400000);
+  // An inferred interaction never supersedes a direct request.
+  const latest = recent.findLast(sample => sample.replyStyle !== 'echo');
+  if (!latest) {
+    const echoes = recent.filter(s => s.replyStyle === 'echo' && turn.timestamp - s.observedAt! < 30 * 86400000);
+    if (new Set(echoes.map(s => new Date(s.observedAt!).toDateString())).size < 2
+      || /还没|还在挑|犹豫|失误|错了|没过|担心|压力/.test(turn.content)) return '';
+    return '轻松时可以顺着眼前的意象接个小比喻，别编经历、翻旧梗或拿人开玩笑。';
+  }
+  if (!latest.replyStyle || latest.replyStyle === 'echo' || !Object.hasOwn(forms, latest.replyStyle)) return '';
   const days = new Set<string>();
   let requested = false;
-  for (let i = samples.length - 1; i >= 0; --i) {
-    const sample = samples[i];
-    const age = turn.timestamp - (sample.observedAt ?? 0);
-    if (age <= 0) continue;
-    if (sample.replyStyle !== latest.replyStyle || age >= 90 * 86400000) break;
+  for (let i = recent.length - 1; i >= 0; --i) {
+    const sample = recent[i];
+    if (sample.replyStyle === 'echo') continue;
+    if (sample.replyStyle !== latest.replyStyle) break;
     days.add(new Date(sample.observedAt!).toDateString());
     requested ||= /以后|往后|平时|每次|咱俩闲聊/.test(sample.evidence);
   }

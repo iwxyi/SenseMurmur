@@ -66,7 +66,15 @@ export type AiUsageMetadata = {
   workflow?: import('../types/workflowUsage').WorkflowUsageReference;
 };
 
+function reportUsage(report: GenerateResponseOptions['onUsage'], data: object) {
+  if (!report) return;
+  const usage = 'usage' in data ? data.usage : 'usageMetadata' in data ? data.usageMetadata
+    : 'message' in data && data.message && typeof data.message === 'object' && 'usage' in data.message ? data.message.usage : undefined;
+  if (usage) report(usage);
+}
+
 export type GenerateResponseOptions = {
+  onUsage?: (data: unknown) => void;
   responseFormat?: 'text' | 'json';
   maxTokens?: number;
   maxInputChars?: number;
@@ -630,10 +638,11 @@ function buildOfficialMessages(messages: ChatMessage[], systemPrompt: string, in
   return buildOpenAICompatibleMessages(messages, systemPrompt, includeJsonInputInstruction);
 }
 
-async function parseOfficialProxyResponse(response: Response) {
+async function parseOfficialProxyResponse(response: Response, onUsage?: GenerateResponseOptions['onUsage']) {
   const result = await parseJsonResponse<{
     choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
   } & Record<string, JSONValue>>(response, 'Official AI request failed');
+  reportUsage(onUsage, result);
   const content = result.choices?.[0]?.message?.content;
   return Array.isArray(content) ? content.map((item) => item.text || '').join('') : (content || '');
 }
@@ -947,6 +956,7 @@ async function generateAnthropicResponse(
     });
 
     await parseSSEStream(response, (parsed) => {
+      if (options.onUsage) reportUsage(options.onUsage, parsed);
       const delta = parsed.delta as { text?: string } | undefined;
       if (parsed.type === 'content_block_delta' && delta?.text) {
         fullResponse += delta.text;
@@ -982,6 +992,7 @@ async function generateAnthropicResponse(
   }
 
   const result = await response.json() as { content?: Array<{ type?: string; text?: string }> };
+  reportUsage(options.onUsage, result);
   return result.content?.filter((item) => item.type === 'text').map((item) => item.text || '').join('') || '';
 }
 
@@ -1021,6 +1032,7 @@ async function generateGeminiResponse(
     });
 
     await parseSSEStream(response, (parsed) => {
+      if (options.onUsage) reportUsage(options.onUsage, parsed);
       const candidates = parsed.candidates as Array<{ content?: { parts?: Array<{ text?: string }> } }> | undefined;
       const text = candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('') || '';
       if (text) {
@@ -1046,6 +1058,7 @@ async function generateGeminiResponse(
   const result = await response.json() as {
     candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
   };
+  reportUsage(options.onUsage, result);
   return result.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('') || '';
 }
 
@@ -1080,6 +1093,7 @@ async function generateZhipuResponse(
     });
 
     await parseSSEStream(response, (parsed) => {
+      if (options.onUsage) reportUsage(options.onUsage, parsed);
       const choices = parsed.choices as Array<{ delta?: { content?: string } }> | undefined;
       const content = choices?.[0]?.delta?.content || '';
       if (content) {
@@ -1106,6 +1120,7 @@ async function generateZhipuResponse(
   }
 
   const result = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
+  reportUsage(options.onUsage, result);
   return result.choices?.[0]?.message?.content || '';
 }
 
@@ -1146,6 +1161,7 @@ async function generateQwenResponse(
     });
 
     await parseSSEStream(response, (parsed) => {
+      if (options.onUsage) reportUsage(options.onUsage, parsed);
       const output = parsed.output as {
         choices?: Array<{ message?: { content?: Array<{ text?: string }> | string } }>;
       } | undefined;
@@ -1179,6 +1195,7 @@ async function generateQwenResponse(
   const result = await response.json() as {
     output?: { choices?: Array<{ message?: { content?: Array<{ text?: string }> | string } }> };
   };
+  reportUsage(options.onUsage, result);
   const content = result.output?.choices?.[0]?.message?.content;
   return Array.isArray(content) ? content.map((item) => item.text || '').join('') : (typeof content === 'string' ? content : '');
 }
@@ -1215,6 +1232,7 @@ async function generateOpenAICompatibleResponse(
     });
 
     await parseSSEStream(response, (parsed) => {
+      if (options.onUsage) reportUsage(options.onUsage, parsed);
       const choices = parsed.choices as Array<{ delta?: { content?: string } }> | undefined;
       const content = choices?.[0]?.delta?.content || '';
       if (content) {
@@ -1238,6 +1256,7 @@ async function generateOpenAICompatibleResponse(
   const result = await parseJsonResponse<{
     choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
   } & Record<string, JSONValue>>(response, 'OpenAI-compatible request failed');
+  reportUsage(options.onUsage, result);
   const content = result.choices?.[0]?.message?.content;
   return Array.isArray(content) ? content.map((item) => item.text || '').join('') : (content || '');
 }
@@ -1273,6 +1292,7 @@ async function generateOfficialResponse(
   if (onChunk) {
     let fullResponse = '';
     await parseSSEStream(response, (parsed) => {
+      if (options.onUsage) reportUsage(options.onUsage, parsed);
       const choices = parsed.choices as Array<{ delta?: { content?: string } }> | undefined;
       const content = choices?.[0]?.delta?.content || '';
       if (content) {
@@ -1283,7 +1303,7 @@ async function generateOfficialResponse(
     return fullResponse;
   }
 
-  return parseOfficialProxyResponse(response);
+  return parseOfficialProxyResponse(response, options.onUsage);
 }
 
 const providerHandlers: Partial<Record<APIConfig['provider'], typeof generateOpenAICompatibleResponse>> = {

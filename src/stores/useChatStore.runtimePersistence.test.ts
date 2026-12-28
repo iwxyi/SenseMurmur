@@ -294,6 +294,72 @@ describe('chat runtime persistence', () => {
     localStorage.setItem(storageKey('token'), 'test-token');
   });
 
+  it('opens the cloud direct chat when the local list is cold without queuing a second creation', async () => {
+    const { useChatStore } = await import('./useChatStore');
+    const { api } = await import('../services/api');
+    const { buildDirectChatDraft } = await import('../services/chatDraftBuilder');
+    const draft = buildDirectChatDraft('a', '甲');
+    const create = vi.spyOn(api, 'createChat').mockResolvedValue({ ...chat(draft), id: 'remote' });
+    useChatStore.setState({ chats: [], pendingOperations: [] });
+    const store = useChatStore.getState();
+    expect((await store.addChat(draft)).id).toBe('remote');
+    expect((await store.addChat(draft)).id).toBe('remote');
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(useChatStore.getState().chats.map(item => item.id)).toEqual(['remote']);
+    expect(useChatStore.getState().pendingOperations).toEqual([]);
+    create.mockRestore();
+  });
+
+  it('does not leave a phantom direct chat after a cloud error', async () => {
+    const { useChatStore } = await import('./useChatStore');
+    const { api } = await import('../services/api');
+    const { buildDirectChatDraft } = await import('../services/chatDraftBuilder');
+    const create = vi.spyOn(api, 'createChat').mockRejectedValue(new Error('offline'));
+    useChatStore.setState({ chats: [], pendingOperations: [] });
+    await expect(useChatStore.getState().addChat(buildDirectChatDraft('a', '甲'))).rejects.toThrow('offline');
+    expect(useChatStore.getState().chats).toEqual([]);
+    expect(useChatStore.getState().pendingOperations).toEqual([]);
+    create.mockRestore();
+  });
+
+  it('only projects a restored direct chat after the server accepts it', async () => {
+    const { useChatStore } = await import('./useChatStore');
+    const { api, ApiError } = await import('../services/api');
+    const direct = chat({ type: 'direct', memberIds: ['a'] });
+    const conflict = new ApiError('已有单聊', { status: 409, code: 'DIRECT_CHAT_EXISTS' });
+    const restore = vi.spyOn(api, 'bulkRestoreChats').mockRejectedValueOnce(conflict)
+      .mockResolvedValueOnce({ success: true, chats: [{ ...direct }] });
+    useChatStore.setState({ chats: [], pendingOperations: [], remoteDeletedChatIds: [direct.id] });
+    const store = useChatStore.getState();
+    await expect(store.restoreChats([direct.id], 'direct')).rejects.toBe(conflict);
+    expect(useChatStore.getState().chats).toEqual([]);
+    expect(useChatStore.getState().pendingOperations).toEqual([]);
+    await store.restoreChats([direct.id], 'direct');
+    expect(useChatStore.getState().chats.map(item => item.id)).toEqual([direct.id]);
+    expect(useChatStore.getState().remoteDeletedChatIds).toEqual([]);
+    restore.mockRestore();
+  });
+
+  it('projects the head of an atomic message append without queuing a duplicate branch patch', async () => {
+    const { useChatStore } = await import('./useChatStore');
+    const current = chat({
+      messageBranchState: { enabled: true, activeLeafNodeId: 'caller', stateVersion: 1 },
+      fieldVersions: { messageBranchState: 42 },
+    });
+    useChatStore.setState({ chats: [current], pendingOperations: [] });
+    const next = { enabled: true, activeLeafNodeId: 'reply', stateVersion: 2 };
+    const store = useChatStore.getState();
+    await store.updateChat(current.id, { messageBranchState: next }, { branchAppendFromMessage: true });
+
+    expect(store.getChat(current.id)?.messageBranchState).toMatchObject(next);
+    expect(store.getChat(current.id)?.fieldVersions?.messageBranchState).toBe(42);
+    expect(useChatStore.getState().pendingOperations).toEqual([]);
+
+    const explicit = { ...next, activeLeafNodeId: 'another-branch', stateVersion: 3 };
+    await store.updateChat(current.id, { messageBranchState: explicit });
+    expect(useChatStore.getState().pendingOperations[0]?.patch?.messageBranchState).toMatchObject(explicit);
+  });
+
   it('removes a deleted cloud chat from visible state before synchronization finishes', async () => {
     const { useChatStore } = await import('./useChatStore');
     const deleted = chat();
