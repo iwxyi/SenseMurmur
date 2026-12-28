@@ -57,7 +57,8 @@ function getRouteMeta(pathname: string) {
 const SIDEBAR_WIDTH = 280;
 const SIDEBAR_COLLAPSED_WIDTH = 72;
 
-export default function AppLayout({ children }: { children: ReactNode }) {
+// Conversation updates should wake the schedulers without redrawing the whole layout.
+function BackgroundActivity() {
   useApplicationSocialFlow();
   usePrivateSocialIntentFlow();
   const artifactChats = useChatStore((state) => state.chats);
@@ -84,6 +85,10 @@ export default function AppLayout({ children }: { children: ReactNode }) {
     }, 6000);
     return () => clearTimeout(timer);
   }, [artifactChats, artifactCharacters, artifactProfiles, artifactCalendarDay]);
+  return null;
+}
+
+export default function AppLayout({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
   const location = useLocation();
   const accountScope = useAuthStore((state) => `${state.authMode}:${state.user?.id || 'anonymous'}`);
@@ -203,6 +208,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
 
   return (
     <LayoutHeaderActionsContext.Provider value={{ setHeaderActions, setHeaderTitle, setHeaderBackAction, setHideMobileBottomNav }}>
+    <BackgroundActivity />
     <Box sx={{ display: 'flex', height: '100dvh', minHeight: '100dvh', overflow: 'hidden' }}>
         {isDesktop && (
           <Box

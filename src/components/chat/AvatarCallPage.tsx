@@ -1,7 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref, type RefObject } from 'react';
 import type { IAgoraRTCClient, IAgoraRTCRemoteUser, IRemoteAudioTrack, IRemoteTrack, IRemoteVideoTrack } from 'agora-rtc-sdk-ng';
-import { Alert, Box, Button, Checkbox, CircularProgress, Dialog, IconButton, Menu, MenuItem, Stack, TextField, Tooltip, Typography } from '@mui/material';
+import { Alert, Box, Button, Checkbox, CircularProgress, Dialog, IconButton, Menu, MenuItem, Stack, TextField, Tooltip, Typography, useEventCallback } from '@mui/material';
 import KeyboardRounded from '@mui/icons-material/KeyboardRounded';
 import SendRounded from '@mui/icons-material/SendRounded';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
@@ -250,7 +250,19 @@ function agoraJoinMessage(error: unknown) {
   }
 }
 
-export default function AvatarCallPage({ chat, character, profiles, messages, language, onSend, onCharacterSpeech, onRecord, onClose, onContinueChat }: Props) {
+// The chat page updates during persistence and sync. Only redraw the call for new data,
+// while always sending and recording against the latest chat handlers.
+export default function AvatarCallPage(props: Props) {
+  const onSend = useEventCallback(props.onSend);
+  const onCharacterSpeech = useEventCallback(props.onCharacterSpeech);
+  const onRecord = useEventCallback(props.onRecord);
+  const onClose = useEventCallback(props.onClose);
+  const onContinueChat = useEventCallback(props.onContinueChat);
+  return <CallSession {...props} onSend={onSend} onCharacterSpeech={onCharacterSpeech}
+    onRecord={onRecord} onClose={onClose} onContinueChat={onContinueChat} />;
+}
+
+const CallSession = memo(function CallSession({ chat, character, profiles, messages, language, onSend, onCharacterSpeech, onRecord, onClose, onContinueChat }: Props) {
   const chatId = chat.id;
   const [phase, setPhase] = useState<Phase>('preview');
   const [error, setError] = useState('');
@@ -2796,4 +2808,4 @@ export default function AvatarCallPage({ chat, character, profiles, messages, la
       </Stack>
     </Dialog>
   );
-}
+});

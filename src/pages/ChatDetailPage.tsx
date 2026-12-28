@@ -17,7 +17,7 @@ import PlayIcon from '@mui/icons-material/PlayArrow';
 import PauseIcon from '@mui/icons-material/Pause';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import SettingsIcon from '@mui/icons-material/Settings';
-import VideocamOutlinedIcon from '@mui/icons-material/VideocamOutlined';
+import CallOutlinedIcon from '@mui/icons-material/CallOutlined';
 import { avatarCallProfile, readAvatarCallPerformance, type AvatarCallReplyDelivery } from '../services/avatarCall';
 import DeleteOutlineOutlinedIcon from '@mui/icons-material/DeleteOutlineOutlined';
 import HelpOutlineIcon from '@mui/icons-material/HelpOutlineOutlined';
@@ -891,7 +891,7 @@ function buildHtmlFormPreview(chatId: string, large: boolean, timestamp: number)
 
 // Keep the draft and scroll position mounted without rebuilding the hidden chat on every call update.
 const ChatSurface = memo(function ChatSurface({ hidden, keepPortrait, children }: {
-  hidden: boolean; keepPortrait: boolean; children: () => React.ReactNode;
+  hidden: boolean; keepPortrait?: boolean; children: () => React.ReactNode;
 }) {
   // A paused Live2D renderer should keep its WebGL context across a phone call.
   return <Activity mode={hidden && !keepPortrait ? 'hidden' : 'visible'}>{children()}</Activity>;
@@ -1637,6 +1637,7 @@ export default function ChatDetailPage() {
   const callDisabledReason = !callConfigured ? '请先设置语音合成模型'
     : authMode !== 'cloud' || !isLoggedIn ? '请先登录生息' : chatReadOnlyReason;
   const callRequested = new URLSearchParams(location.search).get('call') === '1';
+  const showingCall = Boolean(callRequested && callCharacter && !callDisabledReason);
   const live2dModelUrl = callCharacter?.visualIdentity?.live2dModelUrl;
   const live2dCharacterId = live2dModelUrl ? callCharacter?.id : undefined;
   const live2dPlayback = useMemo(() => live2dCharacterId
@@ -4882,7 +4883,7 @@ export default function ChatDetailPage() {
       }}
     >
       {/* Let the existing Live2D instance pause and resume without remounting. */}
-      <ChatSurface hidden={Boolean(callRequested && callCharacter && !callDisabledReason)} keepPortrait={Boolean(live2dModelUrl)}>{() => <Box data-chat-flight-surface sx={{
+      <ChatSurface hidden={showingCall} keepPortrait={Boolean(live2dModelUrl)}>{() => <Box data-chat-flight-surface sx={{
         '--chat-send-primary': (theme) => theme.palette.primary.main,
         '--chat-send-paper': (theme) => theme.palette.background.paper,
         flex: 1,
@@ -5588,6 +5589,7 @@ export default function ChatDetailPage() {
         )
       ) : null}
 
+      <ChatSurface hidden={showingCall}>{() => <>
       <Dialog open={slashResult?.chatId === chat.id} onClose={() => setSlashResult(null)} fullWidth maxWidth="md">
         <DialogTitle>{slashResult?.title}</DialogTitle>
         <DialogContent dividers sx={{ overflowWrap: 'anywhere' }}>
@@ -5650,7 +5652,7 @@ export default function ChatDetailPage() {
                     }
                     setCallView(true);
                   }}>
-                  <VideocamOutlinedIcon fontSize="small" />
+                  <CallOutlinedIcon fontSize="small" />
                 </IconButton>
               </Tooltip>
             ) : null}
@@ -5848,6 +5850,7 @@ export default function ChatDetailPage() {
         </LazyPanel>
       ) : null}
 
+      </>}</ChatSurface>
       <AppSnackbar
         open={snackbar.open}
         autoHideDuration={3000}
