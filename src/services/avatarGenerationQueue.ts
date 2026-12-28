@@ -29,6 +29,7 @@ export interface AvatarGenerationTaskState {
 
 interface AvatarGenerationTask extends AvatarGenerationTaskState {
   errorReporting?: 'queue' | 'caller';
+  portrait?: boolean;
   galleryCharacterId?: string;
   referenceImage?: ImageReferenceInput;
   prompt: string;
@@ -67,7 +68,7 @@ class AvatarGenerationQueueService {
   private dismissedErrorIds = new Set<string>();
   private runningTaskId: string | null = null;
 
-  enqueue(profile: AIModelProfile, prompt: string, options: { galleryCharacterId?: string; targetKey: string; referenceImage?: ImageReferenceInput; characterId?: string | null; accountAvatar?: boolean; negativePrompt?: string; seed?: string | number | null; description?: string; errorReporting?: 'queue' | 'caller' }) {
+  enqueue(profile: AIModelProfile, prompt: string, options: { galleryCharacterId?: string; targetKey: string; referenceImage?: ImageReferenceInput; characterId?: string | null; accountAvatar?: boolean; negativePrompt?: string; seed?: string | number | null; description?: string; portrait?: boolean; errorReporting?: 'queue' | 'caller' }) {
     assertWorkspaceActive();
     if (options.referenceImage && (!profile.imageCapabilities?.referenceImage || !options.referenceImage.url.trim())) {
       throw new Error('A primary image and reference-image support are required.');
@@ -83,6 +84,7 @@ class AvatarGenerationQueueService {
       createdAt: Date.now(),
       targetKey: options.targetKey,
       galleryCharacterId: options.galleryCharacterId,
+      portrait: options.portrait,
       characterId: options.characterId || null,
       accountAvatar: options.accountAvatar === true,
       prompt,
@@ -334,7 +336,9 @@ class AvatarGenerationQueueService {
         prompt: task.prompt,
         count: 1,
         referenceImages: task.referenceImage ? [task.referenceImage] : undefined,
-        size: '1024x1024',
+        ...(task.portrait
+          ? (/^gpt-image-/i.test(task.profile.model) ? { size: '1024x1536' } : { aspectRatio: '3:4' })
+          : { size: '1024x1024' }),
         intent: 'character-reference',
         negativePrompt: task.negativePrompt,
         seed: task.seed,

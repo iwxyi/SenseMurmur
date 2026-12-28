@@ -21,7 +21,7 @@ interface Props {
   canCancel: boolean;
   onCancel: () => void;
   onUpload: () => void;
-  onGenerate: (direction: string, variationLabel?: string) => void;
+  onGenerate: (direction: string, variationLabel?: string, callPortrait?: boolean) => void;
 }
 
 export default function VisualAssetActions({ advancedOpen, onToggleAdvanced, primaryUrl, useReferences, onToggle, disabledReason, busy, canCancel, onCancel, onGenerate, onUpload }: Props) {
@@ -31,13 +31,18 @@ export default function VisualAssetActions({ advancedOpen, onToggleAdvanced, pri
   const [mode, setMode] = useState<'portrait' | 'variation' | null>(null);
   const variation = mode === 'variation';
   const [direction, setDirection] = useState('');
+  const portrait = zh
+    ? ['通话近景', '保留主图的长相和画风，平视镜头，头肩自然入画，眼睛和嘴唇清晰，背景柔和。']
+    : ['Call portrait', 'Keep the face and art style of the primary image. Frame the head and shoulders at eye level, with clear eyes and lips against a soft background.'];
   const presets = zh ? [
+    portrait,
     ['45° 侧脸', '向左转头约 45°，取肩部以上近景，清晰呈现眉骨、鼻梁和下颌线。'],
     ['全身', '自然站立，从头到脚完整入画，展现身材比例、服装层次和鞋履。'],
     ['表情', '正面半身近景，放松地微笑，眼角自然弯起，眉眼和嘴部清晰。'],
     ['背景', '换到傍晚的街边，背景柔和虚化，人物自然回望镜头。'],
     ['细节', '拉近镜头，突出原有服饰、配件的材质、纹理和佩戴方式。'],
   ] : [
+    portrait,
     ['Angle', 'Turn the head 45° to the left for a close view of the brow, nose and jawline.'],
     ['Full body', 'Stand naturally, framed head to toe to show proportions, clothing layers and shoes.'],
     ['Expression', 'Face the camera with a relaxed smile, clear eyes and mouth in a medium close-up.'],
@@ -107,7 +112,9 @@ export default function VisualAssetActions({ advancedOpen, onToggleAdvanced, pri
             </Stack>}
             <TextField
               slotProps={{ htmlInput: { 'aria-label': zh ? '画面要求' : 'Shot request' } }}
-              placeholder={zh ? '可指定动作、表情、地点或角度，留空由 AI 自行设计。' : 'Suggest a pose, expression, setting or angle, or leave it to AI.'}
+              placeholder={variation
+                ? (zh ? '选择上方预设，或描述想改变的细节。' : 'Choose a preset or describe the change.')
+                : (zh ? '留空生成适合通话的单人近景，也可指定景别、动作或场景。' : 'Leave blank for a close portrait or describe a shot, pose or setting.')}
               value={direction}
               onChange={(event) => setDirection(event.target.value)} multiline minRows={3} maxRows={6}
               helperText={variation && disabledReason} />
@@ -116,8 +123,8 @@ export default function VisualAssetActions({ advancedOpen, onToggleAdvanced, pri
         <DialogActions>
           <Button onClick={() => setMode(null)}>{zh ? '取消' : 'Cancel'}</Button>
           <Button variant="contained" disabled={busy || (variation && Boolean(disabledReason))} onClick={() => {
-            const label = presets.find(([, text]) => text === direction.trim())?.[0];
-            onGenerate(direction.trim(), variation ? label || (zh ? '衍生图' : 'Variation') : undefined);
+            const selected = presets.find(([, text]) => text === direction.trim());
+            onGenerate(direction.trim(), variation ? selected?.[0] || (zh ? '衍生图' : 'Variation') : undefined, selected === portrait);
             setMode(null);
           }}>{zh ? '生成 1 张' : 'Generate 1 image'}</Button>
         </DialogActions>

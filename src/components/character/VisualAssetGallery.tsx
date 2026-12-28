@@ -70,7 +70,7 @@ export default function VisualAssetGallery({ assets, busy, onPrimary, onDescribe
         return (
           <Card key={asset.id} variant="outlined" onContextMenu={(event) => showMenu(event, asset)}
             sx={{ overflow: 'hidden', borderColor: asset.isPrimary ? 'primary.main' : 'divider' }}>
-            <Box component="img" src={asset.url} alt={label} sx={{ width: '100%', aspectRatio: '1 / 1', objectFit: 'cover', display: 'block', bgcolor: 'action.hover' }} />
+            <Box component="img" src={asset.url} alt={label} sx={{ width: '100%', aspectRatio: '1 / 1', objectFit: 'cover', objectPosition: 'center 20%', display: 'block', bgcolor: 'action.hover' }} />
             <Box sx={{ display: 'flex', alignItems: 'center', px: 0.75, py: 0.5, gap: 0.5 }}>
               {asset.isPrimary && <StarIcon color="primary" fontSize="small" titleAccess={zh ? '主形象图' : 'Primary image'} />}
               <Typography variant="caption" noWrap sx={{ flex: 1 }} title={label}>{label}</Typography>

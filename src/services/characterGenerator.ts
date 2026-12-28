@@ -41,12 +41,27 @@ export interface CharacterVisualIdentityDraftInput {
 interface CharacterVisualShotInput extends CharacterVisualIdentityDraftInput {
   direction?: string;
   variation?: boolean;
+  callPortrait?: boolean;
 }
 
 export interface CharacterVisualGenerationPlan {
   prompt: string;
   negativePrompt: string;
   fallbackUsed: boolean;
+  portraitLabel?: string;
+}
+
+function portraitShot(input: CharacterVisualShotInput, language: 'zh' | 'en') {
+  if (!input.callPortrait && (input.variation || input.direction?.trim())) return;
+  return language === 'zh' ? {
+    label: '通话近景',
+    framing: '竖幅单人胸像近景，平视，取景到胸口以下，完整保留发顶、双肩和部分上臂。头部约占画面高度的四成，发顶到画面上沿留一小段背景，眼睛在画面上三分之一附近。脸接近正面，眼睛和唇线清楚，发丝、手和物件避开口鼻。非人角色依其原本形态取景。画面干净，无文字、边框或界面。',
+    direction: '像对方刚听见熟悉的声音，目光落在镜头附近。把性格和经历藏进视线、眼睑、嘴角和肩颈的细微变化里，表情自然，不强求微笑。保留有辨识度的长相、年龄感和原有画风。未指定画风的人类角色采用自然生活摄影质感。从发型、领口或配饰里挑一处精致细节表现个人品味，避免堆叠职业符号。让有方向的柔光照亮眼神、勾出发丝和脸部层次，肤质自然。背景只留一处符合角色生活的虚焦线索，色彩和明暗衬托面部，不安排手持道具或剧情动作。',
+  } : {
+    label: 'Call portrait',
+    framing: 'Vertical eye-level portrait of one subject, framed below the chest with relaxed shoulders and part of the upper arms visible. Keep the whole head in frame at about two fifths of the height, with visible space above the hair and eyes near the upper third. Near-frontal face, clear eyes and lips, hair, hands and objects clear of the mouth. Frame nonhuman subjects according to their own anatomy. No text, borders or interface.',
+    direction: 'Capture the moment they recognize a familiar voice. Convey temperament and history through the gaze near the lens, eyelids, corners of the mouth and posture. No forced smile. Keep distinctive features, age and established medium. For a human with no specified style, use natural candid photography. Suggest personal taste with a detail in the hair, neckline or an accessory. Avoid stacking symbols of their job. Soft directional light shapes the face, catches in the eyes and separates strands of hair. Preserve natural texture. Use a single defocused hint of their surroundings with gentle tonal separation. Avoid staged actions and handheld props.',
+  };
 }
 
 function characterVisualGlobalNegativePrompt(language: 'zh' | 'en') {
@@ -70,15 +85,17 @@ function visualShotInstructions(input: CharacterVisualShotInput, language: 'zh' 
 
 export function buildFallbackCharacterVisualImagePrompt(input: CharacterVisualShotInput, language: 'zh' | 'en') {
   const visual = input.visualIdentity || {};
+  const portrait = portraitShot(input, language);
   return [
+    portrait?.framing,
     language === 'zh' ? `为聊天角色“${input.name.trim() || '未命名角色'}”生成一张标志性形象图。` : `Generate an iconic character image for the chat character "${input.name.trim() || 'Unnamed character'}".`,
     visual.description?.trim() ? (language === 'zh' ? `视觉形象：${visual.description.trim()}` : `Visual identity: ${visual.description.trim()}`) : '',
     input.background?.trim() ? (language === 'zh' ? `角色背景：${input.background.trim()}` : `Background: ${input.background.trim()}`) : '',
     input.speakingStyle?.trim() ? (language === 'zh' ? `表达气质：${input.speakingStyle.trim()}` : `Speaking vibe: ${input.speakingStyle.trim()}`) : '',
     visual.styleHint?.trim() ? (language === 'zh' ? `风格：${visual.styleHint.trim()}` : `Style: ${visual.styleHint.trim()}`) : '',
-    language === 'zh'
-      ? '以一个和身份、欲望、能力或气质直接相关的标志性瞬间构图；单人主体，脸部、发型、服装轮廓和标志性道具清晰，环境与光影服务于人物。'
-      : 'Compose one iconic moment directly tied to identity, desire, ability, or temperament; one clear subject with recognizable face, hair, silhouette, signature props, and character-serving environment and lighting.',
+    portrait?.direction ?? (language === 'zh'
+      ? '按要求设计单人画面，保留可见的标志性特征，环境与光影服务于人物。'
+      : 'Honor the requested shot of a single subject. Preserve visible distinguishing features and let the setting and lighting support them.'),
     visualShotInstructions(input, language),
   ].filter(Boolean).join('\n');
 }
@@ -112,13 +129,23 @@ function normalizeVisualPlan(value: unknown): Omit<CharacterVisualGenerationPlan
 }
 
 export async function generateCharacterVisualGenerationPlan(config: APIConfig, input: CharacterVisualShotInput, language: 'zh' | 'en'): Promise<CharacterVisualGenerationPlan> {
-  const source = [visualDirectorSource(input, language), visualShotInstructions(input, language)].join('\n\n');
+  const portrait = portraitShot(input, language);
+  const habits = input.coreProfile?.expressionHabits?.slice(0, 2).join(language === 'zh' ? '、' : ', ');
+  const personality = input.personality;
+  const source = [
+    visualDirectorSource(input, language),
+    habits && (language === 'zh' ? `惯常神态与表达：${habits}` : `Typical expressions: ${habits}`),
+    personality && (language === 'zh'
+      ? `性格倾向（满分 100，仅供推敲神态）：外向 ${personality.extroversion ?? 50}，亲和 ${personality.agreeableness ?? 50}，坚定 ${personality.assertiveness ?? 50}，幽默 ${personality.humor ?? 50}`
+      : `Personality cues for expression only (out of 100): outgoing ${personality.extroversion ?? 50}, agreeable ${personality.agreeableness ?? 50}, assertive ${personality.assertiveness ?? 50}, playful ${personality.humor ?? 50}`),
+    visualShotInstructions(input, language),
+  ].filter(Boolean).join('\n\n');
   const system = language === 'zh'
     ? `你是角色形象图的视觉导演。只输出严格 JSON：{"prompt":"...","negativePrompt":"..."}。prompt 是独立完整、直接交给图片模型的中文提示词，约 300–500 字。图片模型不会另收到人物档案或用户的文字要求。
-优先落实本次画面要求，用户只指定一部分时，自行设计其余部分。结合角色经历和气质，描绘一个具体地点、正在进行的动作、手与物件接触的方式、眼神和嘴角的细微变化、身体重心、景别、角度、背景层次和有明确来源的光影。只选一个可信瞬间。
+${portrait ? `构图已固定，直接描写镜头里的这个人，省略角色名、性格分数与拍摄指令。\n${portrait.framing}\n${portrait.direction}` : '优先落实本次画面要求，用户只指定一部分时，自行设计其余部分。结合角色经历和气质，描绘一个具体地点、正在进行的动作、眼神和嘴角的细微变化、身体重心、景别、角度、背景层次和有明确来源的光影。只选一个可信瞬间。'}
 保留既有外貌特征，沿用长期艺术方向。根据实际景别细化可见部位：脸型与下颌转折、眉眼间距和眼尾走向、鼻唇轮廓、肤色和纹理、发际线与发丝从分缝到发梢的走向、肩颈体态、衣料剪裁与磨损、配饰的位置和材质。非人角色按自身形态处理。衍生图优先遵循主图，避免编造会改变身份的新特征。不要套用固定审美、堆砌画质词或罗列备选方案。`
     : `Direct one character image. Return strict JSON only: {"prompt":"...","negativePrompt":"..."}. Write a standalone English image prompt of about 180–300 words. The image model receives no separate profile or written request.
-Honor all specified shot choices and invent only what is missing. Use personal history and temperament to choose one moment, setting, physical action, contact with a prop, gaze, subtle expression, weight distribution, framing, viewpoint, depth and motivated lighting.
+${portrait ? `The framing is fixed. Describe this person in the frame. Omit names, trait scores and instructions.\n${portrait.framing}\n${portrait.direction}` : 'Honor all specified shot choices and invent only what is missing. Use personal history and temperament to choose one moment, setting, physical action, gaze, subtle expression, weight distribution, framing, viewpoint, depth and motivated lighting.'}
 Preserve recognizable features and art direction. Detail what the framing reveals: jaw and cheek contours, brow spacing, eye tilt, nose and lips, skin tone and texture, hairline, part and curl, neck and shoulders, garment cut, fabric wear and accessory placement. Adapt to nonhuman anatomy. For variations defer to the reference and avoid inventing identity changes. Avoid beauty defaults, quality tags and alternatives.`;
   const request = async (repair = false) => {
     const content = await generateResponse(config, system, [{ role: 'user', content: repair
@@ -128,12 +155,18 @@ Preserve recognizable features and art direction. Detail what the framing reveal
   };
   const plan = await request() || await request(true);
   if (!plan) throw new Error(language === 'zh' ? '视觉导演未返回有效的形象图方案，请稍后重试。' : 'The visual director did not return a valid image plan. Please try again.');
-  return { ...plan, negativePrompt: [characterVisualGlobalNegativePrompt(language), input.visualIdentity?.negativePrompt?.trim(), plan.negativePrompt].filter(Boolean).join(language === 'zh' ? '；' : '; '), fallbackUsed: false };
+  return {
+    prompt: portrait ? `${portrait.framing}\n${plan.prompt}` : plan.prompt,
+    portraitLabel: portrait?.label,
+    negativePrompt: [characterVisualGlobalNegativePrompt(language), input.visualIdentity?.negativePrompt?.trim(), plan.negativePrompt].filter(Boolean).join(language === 'zh' ? '；' : '; '),
+    fallbackUsed: false,
+  };
 }
 
 export function buildFallbackCharacterVisualGenerationPlan(input: CharacterVisualShotInput, language: 'zh' | 'en'): CharacterVisualGenerationPlan {
   return {
     prompt: buildFallbackCharacterVisualImagePrompt(input, language),
+    portraitLabel: portraitShot(input, language)?.label,
     negativePrompt: [characterVisualGlobalNegativePrompt(language), input.visualIdentity?.negativePrompt?.trim()].filter(Boolean).join(language === 'zh' ? '；' : '; '),
     fallbackUsed: true,
   };

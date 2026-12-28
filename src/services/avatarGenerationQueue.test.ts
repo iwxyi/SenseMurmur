@@ -32,6 +32,20 @@ it('binds running and queued images to the created character without an editor s
 });
 
 describe('gallery variations', () => {
+  it.each([
+    [false, 'nano-banana-pro', { size: '1024x1024' }],
+    [true, 'nano-banana-pro', { aspectRatio: '3:4' }],
+    [true, 'gpt-image-2', { size: '1024x1536' }],
+  ] as const)('uses the requested framing for portrait=%s on %s', async (portrait, model, expected) => {
+    vi.mocked(generateImageWithAdapter).mockResolvedValueOnce([{ dataUrl: 'data:image/png;base64,AQID', mimeType: 'image/png' }]);
+    const id = avatarGenerationQueue.enqueue({ ...DEFAULT_IMAGE_AI_PROFILE, model }, 'portrait', {
+      targetKey: 'character-visual:framing', portrait,
+    });
+    await avatarGenerationQueue.waitForTask(id);
+    expect(generateImageWithAdapter).toHaveBeenCalledTimes(1);
+    expect(generateImageWithAdapter).toHaveBeenCalledWith(expect.objectContaining({ count: 1, ...expected }));
+  });
+
   it('requests one image from the actual primary reference and never changes the avatar', async () => {
     const referenceImage = { url: 'data:image/png;base64,AQID', mimeType: 'image/png' };
     const result = { dataUrl: 'data:image/png;base64,BAUG', mimeType: 'image/png' };

@@ -392,12 +392,12 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const [expertise, setExpertise] = useState<string[]>(initial?.expertise || []);
   const [speakingStyle, setSpeakingStyle] = useState(initial?.speakingStyle || '');
   const [background, setBackground] = useState(initial?.background || '');
-  const [visualIdentity, setVisualIdentity] = useState<CharacterVisualIdentity>(() => ({
+  const [visualDraft, setVisualDraft] = useState<CharacterVisualIdentity>(() => ({
     description: initial?.visualIdentity?.description || '',
     styleHint: initial?.visualIdentity?.styleHint || '',
     negativePrompt: initial?.visualIdentity?.negativePrompt || '',
     seed: initial?.visualIdentity?.seed ?? null,
-    referenceImages: initial?.visualIdentity?.referenceImages || [],
+    referenceImages: initial?.visualIdentity?.referenceImages || initial?.visualReferenceImages || [],
     primaryReferenceImageId: initial?.visualIdentity?.primaryReferenceImageId ?? null,
     defaults: initial?.visualIdentity?.defaults || { useReferenceImages: false },
     live2dModelUrl: initial?.visualIdentity?.live2dModelUrl,
@@ -479,9 +479,15 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const [visualImageTaskStatus, setVisualImageTaskStatus] = useState<AvatarGenerationStatus | null>(null);
   const [visualImageTaskError, setVisualImageTaskError] = useState<string | null>(null);
   const [visualImagePlanWarning, setVisualImagePlanWarning] = useState<string | null>(null);
-  const [visualAssets, setVisualAssets] = useState<CharacterVisualReferenceImage[]>(() => dedupeVisualAssets(initial?.visualIdentity?.referenceImages || initial?.visualReferenceImages || []));
+  // The queue updates an existing gallery independently of the unsaved form fields.
+  const visualIdentity = initial?.id ? {
+    ...visualDraft,
+    referenceImages: initial.visualIdentity?.referenceImages || initial.visualReferenceImages,
+    primaryReferenceImageId: initial.visualIdentity?.primaryReferenceImageId,
+  } : visualDraft;
+  const visualAssets = useMemo(() => dedupeVisualAssets(visualIdentity.referenceImages || []), [visualIdentity.referenceImages]);
   const visualAssetInputRef = useRef<HTMLInputElement | null>(null);
-  const visualAssetsRef = useRef<CharacterVisualReferenceImage[]>(dedupeVisualAssets(initial?.visualIdentity?.referenceImages || initial?.visualReferenceImages || []));
+  const visualAssetsRef = useRef(visualAssets);
   const loadedInitialSignatureRef = useRef<string | null>(initial ? `${initial.id || 'draft'}:${initial.updatedAt || 0}:${initial.characterDetailLoaded ? 'detail' : 'summary'}` : null);
   const processedVisualImageTaskIdsRef = useRef(new Set<string>());
   const avatarTaskTargetKey = initial?.id ? `character:${initial.id}` : `character-form:draft:${modelLabelPrefix}`;
@@ -614,7 +620,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       companionship: initial.generationPreferences?.companionship || 'follow_global',
     });
     setVoiceConfig(initial.voiceConfig || { enabled: false });
-    setVisualIdentity({
+    setVisualDraft({
       description: initial.visualIdentity?.description || '',
       styleHint: initial.visualIdentity?.styleHint || '',
       negativePrompt: initial.visualIdentity?.negativePrompt || '',
@@ -624,7 +630,6 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       defaults: initial.visualIdentity?.defaults || { useReferenceImages: false },
       live2dModelUrl: initial.visualIdentity?.live2dModelUrl,
     });
-    setVisualAssets(dedupeVisualAssets(initial.visualIdentity?.referenceImages || initial.visualReferenceImages || []));
     setCoreProfile({
       ...DEFAULT_CORE_PROFILE,
       ...(initial.coreProfile || {}),
@@ -672,13 +677,8 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       : dedupedAssets.find((asset) => asset.isPrimary)?.id || dedupedAssets[0]?.id || null;
     const normalizedAssets = dedupedAssets.map((asset) => ({ ...asset, isPrimary: asset.id === primaryReferenceImageId }));
     visualAssetsRef.current = normalizedAssets;
-    setVisualAssets(normalizedAssets);
-    setVisualIdentity((prev) => ({
-      ...prev,
-      referenceImages: normalizedAssets,
-      primaryReferenceImageId,
-    }));
     if (initial?.id) onVisualAssetsChange?.(normalizedAssets, primaryReferenceImageId);
+    else setVisualDraft((prev) => ({ ...prev, referenceImages: normalizedAssets, primaryReferenceImageId }));
     return normalizedAssets;
   }, [initial?.id, onVisualAssetsChange]);
 
@@ -760,7 +760,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         setVoiceConfig(voiceDraft);
       }
       setCoreProfile(generated.coreProfile);
-      setVisualIdentity((prev) => ({ ...prev, ...generated.visualIdentity }));
+      setVisualDraft((prev) => ({ ...prev, ...generated.visualIdentity }));
       setBubbleStyleId(generated.bubbleStyle.id);
       setBubbleStyle(generated.bubbleStyle);
       setGeneratedByAI(true);
@@ -905,7 +905,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         group,
         visualIdentity,
       }, i18n.language.startsWith('zh') ? 'zh' : 'en');
-      setVisualIdentity((prev) => ({
+      setVisualDraft((prev) => ({
         ...prev,
         description: draft.description || prev.description || '',
         styleHint: draft.styleHint || prev.styleHint || '',
@@ -1036,6 +1036,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     draft?: { name: string } & Awaited<ReturnType<typeof generateCharacterFromDescription>>['profile'],
     direction = '',
     variationLabel?: string,
+    callPortrait?: boolean,
   ) => {
     if (imageBusy || (variationLabel && variationDisabledReason)) return;
     const imageProfile = selectedImageProfile;
@@ -1054,7 +1055,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     const directorInput = {
       name: source.name, background: source.background, speakingStyle: source.speakingStyle, expertise: source.expertise,
       group, personality: source.personality, coreProfile: source.coreProfile, visualIdentity: nextVisualIdentity,
-      direction, variation: Boolean(variationLabel),
+      direction, variation: Boolean(variationLabel), callPortrait,
     };
     let visualPlan = buildFallbackCharacterVisualGenerationPlan(directorInput, language);
     if (isAIProfileUsable(textProfile)) {
@@ -1072,7 +1073,8 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         targetKey: savedId.current ? `character-visual:${savedId.current}` : visualImageTargetKey,
         galleryCharacterId: savedId.current,
         negativePrompt: visualPlan.negativePrompt,
-        description: variationLabel,
+        description: visualPlan.portraitLabel || variationLabel,
+        portrait: Boolean(visualPlan.portraitLabel),
         referenceImage: variationLabel ? { url: primaryVisual.url, mimeType: primaryVisual.mimeType } : undefined,
         seed: variationLabel ? undefined : nextVisualIdentity.seed,
       });
@@ -1625,7 +1627,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                   size="small"
                   label={i18n.language.startsWith('zh') ? '普通聊天 Live2D 模型' : 'Live2D model for chat'}
                   value={visualIdentity.live2dModelUrl || ''}
-                  onChange={(event) => setVisualIdentity((prev) => ({ ...prev, live2dModelUrl: event.target.value }))}
+                  onChange={(event) => setVisualDraft((prev) => ({ ...prev, live2dModelUrl: event.target.value }))}
                   error={invalidLive2DModelUrl}
                   helperText={i18n.language.startsWith('zh')
                     ? '填写已部署的 .model3.json 入口。支持站内路径和 HTTPS 地址，留空使用头像。'
@@ -1638,7 +1640,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                 label={i18n.language.startsWith('zh') ? '形象描述' : 'Visual description'}
                 placeholder={visualIdentityExamples.description}
                 value={visualIdentity.description || ''}
-                onChange={(e) => setVisualIdentity((prev) => ({ ...prev, description: e.target.value }))}
+                onChange={(e) => setVisualDraft((prev) => ({ ...prev, description: e.target.value }))}
                 multiline
                 minRows={3}
                 maxRows={8}
@@ -1667,12 +1669,12 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                   onUpload={() => visualAssetInputRef.current?.click()}
                   primaryUrl={primaryVisual?.url}
                   useReferences={Boolean(visualIdentity.defaults?.useReferenceImages)}
-                  onToggle={() => setVisualIdentity((prev) => ({
+                  onToggle={() => setVisualDraft((prev) => ({
                     ...prev,
                     defaults: { ...prev.defaults, useReferenceImages: !prev.defaults?.useReferenceImages },
                   }))}
                   disabledReason={variationDisabledReason}
-                  onGenerate={(direction, label) => void handleGenerateVisualImage(undefined, direction, label)}
+                  onGenerate={(direction, label, portrait) => void handleGenerateVisualImage(undefined, direction, label, portrait)}
                 />
               </Box>
 
@@ -1683,21 +1685,21 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                     label={i18n.language.startsWith('zh') ? '风格提示' : 'Style hint'}
                     placeholder={pickRandomExample(visualIdentityExamples.styleHint)}
                     value={visualIdentity.styleHint || ''}
-                    onChange={(e) => setVisualIdentity((prev) => ({ ...prev, styleHint: e.target.value }))}
+                    onChange={(e) => setVisualDraft((prev) => ({ ...prev, styleHint: e.target.value }))}
                   />
                   <TextField
                     size="small"
                     label={i18n.language.startsWith('zh') ? '避免内容' : 'Negative prompt'}
                     placeholder={pickRandomExample(visualIdentityExamples.negativePrompt)}
                     value={visualIdentity.negativePrompt || ''}
-                    onChange={(e) => setVisualIdentity((prev) => ({ ...prev, negativePrompt: e.target.value }))}
+                    onChange={(e) => setVisualDraft((prev) => ({ ...prev, negativePrompt: e.target.value }))}
                   />
                   <TextField
                     size="small"
                     label="Seed"
                     placeholder={pickRandomExample(visualIdentityExamples.seed)}
                     value={visualIdentity.seed ?? ''}
-                    onChange={(e) => setVisualIdentity((prev) => ({ ...prev, seed: e.target.value || null }))}
+                    onChange={(e) => setVisualDraft((prev) => ({ ...prev, seed: e.target.value || null }))}
                   />
                 </Box>
               </Collapse>
