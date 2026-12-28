@@ -357,6 +357,7 @@ describe('cloud no-op sync', () => {
   });
 
   it('does not resurrect deleted characters from cached chat member summaries after tasks finish or hydration', async () => {
+    await import('./useAuthStore');
     const { useCharacterStore } = await import('./useCharacterStore');
     await useCharacterStore.persist.rehydrate();
     useCharacterStore.setState({ characters: [character()] });

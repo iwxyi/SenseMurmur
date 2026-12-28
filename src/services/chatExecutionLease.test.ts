@@ -193,21 +193,42 @@ describe('chat execution lease', () => {
     flush.mockRestore();
   });
 
-  it('waits for a background upload before returning the result or releasing the lease', async () => {
+  it('releases immediately when the last background upload finishes without polling the queues', async () => {
     const flush = vi.spyOn(useMessageStore.getState(), 'flushPendingOperations').mockResolvedValue();
     const running = runWithChatExecutionLease('chat-uploading', async () => {
       const fence = getChatExecutionFence('chat-uploading')!;
       useMessageStore.setState({ pendingOperations: [{ id: 'message-test', chatId: 'chat-uploading', executionFence: fence,
         status: 'syncing', attemptCount: 0, createdAt: Date.now(), kind: 'create' }] });
+      useChatStore.setState({ pendingOperations: [{ id: 'patch-test', entityId: 'chat-uploading', executionFence: fence,
+        status: 'syncing', attemptCount: 0, clientTimestamp: Date.now(), kind: 'patch', patch: { lastMessageAt: 1 }, targetIds: [] }] });
       setTimeout(() => useMessageStore.setState({ pendingOperations: [] }), 2400);
+      setTimeout(() => useChatStore.setState({ pendingOperations: [] }), 2437);
       return 'saved';
     });
-    await vi.advanceTimersByTimeAsync(2000);
+    await vi.advanceTimersByTimeAsync(2436);
     expect(api.releaseChatExecutionLease).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(500);
-    await expect(running).resolves.toBe('saved');
+    await vi.advanceTimersByTimeAsync(1);
     expect(api.releaseChatExecutionLease).toHaveBeenCalledOnce();
+    await expect(running).resolves.toBe('saved');
+    expect(flush).not.toHaveBeenCalled();
     flush.mockRestore();
+  });
+
+  it('keeps a failed background write visible and stops waiting as soon as its status changes', async () => {
+    const running = runWithChatExecutionLease('chat-failure', async () => {
+      const fence = getChatExecutionFence('chat-failure')!;
+      useMessageStore.setState({ pendingOperations: [{ id: 'failed', chatId: 'chat-failure', executionFence: fence,
+        status: 'syncing', attemptCount: 0, createdAt: Date.now(), kind: 'create' }] });
+    });
+    const failed = expect(running).rejects.toThrow('upload rejected');
+    await vi.advanceTimersByTimeAsync(17);
+    useMessageStore.setState(({ pendingOperations }) => ({
+      pendingOperations: pendingOperations.map(op => ({ ...op, status: 'failed', lastError: 'upload rejected' })),
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.releaseChatExecutionLease).toHaveBeenCalledOnce();
+    await failed;
+    expect(useMessageStore.getState().pendingOperations).toHaveLength(1);
   });
 
   it('reports an unconfirmed upload once the sync deadline expires', async () => {
@@ -222,6 +243,21 @@ describe('chat execution lease', () => {
     await result;
     expect(api.releaseChatExecutionLease).toHaveBeenCalledOnce();
     flush.mockRestore();
+  });
+
+  it('stops waiting on hangup without discarding an upload in progress', async () => {
+    const controller = new AbortController();
+    const running = runWithChatExecutionLease('chat-stop', async () => {
+      const fence = getChatExecutionFence('chat-stop')!;
+      useMessageStore.setState({ pendingOperations: [{ id: 'upload', chatId: 'chat-stop', executionFence: fence,
+        status: 'syncing', attemptCount: 0, createdAt: Date.now(), kind: 'create' }] });
+    }, controller.signal);
+    await vi.advanceTimersByTimeAsync(15);
+    controller.abort(new Error('hangup'));
+    await expect(running).rejects.toThrow('hangup');
+    expect(useMessageStore.getState().pendingOperations[0]?.status).toBe('syncing');
+    expect(api.releaseChatExecutionLease).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('confirms local writes before release even when the task itself fails', async () => {

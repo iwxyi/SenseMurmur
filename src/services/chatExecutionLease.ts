@@ -21,27 +21,15 @@ function abortAsCancellation(controller: AbortController, reason: unknown) {
   controller.abort(new DOMException(message, 'AbortError'));
 }
 
-function pendingFencedWrites(
-  chatId: string,
-  fence: ChatExecutionFence,
-  messageOperations: Array<{ executionFence?: ChatExecutionFence; chatId?: string }>,
-  chatOperations: Array<{ executionFence?: ChatExecutionFence; entityId?: string }>,
-) {
-  const matches = (operation: { executionFence?: ChatExecutionFence; chatId?: string; entityId?: string }) => {
-    const operationFence = operation.executionFence;
-    return (operation.chatId === chatId || operation.entityId === chatId)
-      && operationFence?.ownerId === fence.ownerId && operationFence.generation === fence.generation;
-  };
-  return messageOperations.filter(matches).length + chatOperations.filter(matches).length;
-}
-
 async function confirmFencedWrites(chatId: string, fence: ChatExecutionFence, signal?: AbortSignal) {
   const [{ useMessageStore }, { useChatStore }] = await Promise.all([
     import('../stores/useMessageStore'), import('../stores/useChatStore'),
   ]);
-  const pendingCount = () => pendingFencedWrites(chatId, fence,
-    useMessageStore.getState().pendingOperations, useChatStore.getState().pendingOperations);
-  if (!pendingCount()) return;
+  const readPending = () => [...useMessageStore.getState().pendingOperations, ...useChatStore.getState().pendingOperations]
+    .filter(op => ('chatId' in op ? op.chatId : op.entityId) === chatId &&
+      op.executionFence?.ownerId === fence.ownerId && op.executionFence.generation === fence.generation);
+  let pending = readPending();
+  if (!pending.length) return;
   if (typeof navigator !== 'undefined' && !navigator.onLine) throw new Error('本次会话仍有待同步结果；联网后请核对同步状态');
   if (!canAttemptOnlineSync()) {
     const reasons = getCloudSyncSkipDiagnostics().reasons;
@@ -51,34 +39,45 @@ async function confirmFencedWrites(chatId: string, fence: ChatExecutionFence, si
   // current lease owns the writes, including parent messages and chat patches.
   const deadline = Date.now() + FENCED_WRITE_CONFIRM_TIMEOUT_MS;
   let rounds = 0;
-  while (pendingCount() > 0 && Date.now() < deadline && rounds < 12) {
+  while (pending.length && Date.now() < deadline && rounds < 12) {
     signal?.throwIfAborted();
-    await useChatStore.getState().flushPendingOperations();
-    await useMessageStore.getState().flushPendingOperations();
-    await useChatStore.getState().flushPendingOperations();
-    signal?.throwIfAborted();
-    if (!pendingCount()) break;
-    const pending = [...useMessageStore.getState().pendingOperations, ...useChatStore.getState().pendingOperations]
-      .filter((operation) => operation.executionFence?.ownerId === fence.ownerId && operation.executionFence.generation === fence.generation);
-    if (pending.some((operation) => operation.status === 'failed')) break;
-    // A background flush can already own the request. Give it time to
-    // finish without spending the budget for draining additional batches.
-    const syncing = pending.some((operation) => operation.status === 'syncing');
+    if (pending.some(op => op.status === 'pending')) {
+      await useChatStore.getState().flushPendingOperations();
+      await useMessageStore.getState().flushPendingOperations();
+      await useChatStore.getState().flushPendingOperations();
+      signal?.throwIfAborted();
+      pending = readPending();
+    }
+    if (!pending.length || pending.some(op => op.status === 'failed')) break;
+    // An upload already owned by a background worker only needs its acknowledgement.
+    const syncing = pending.some(op => op.status === 'syncing');
     if (!syncing) rounds += 1;
-    const retryTimes = pending.filter((operation) => operation.status === 'pending' && operation.retryAt)
-      .map((operation) => operation.retryAt!);
+    const retryTimes = pending.filter(op => op.status === 'pending' && op.retryAt).map(op => op.retryAt!);
     if (!syncing && !retryTimes.length) continue;
-    const nextRetryAt = syncing ? Date.now() + 100 : Math.min(...retryTimes);
-    const delay = Math.max(50, Math.min(5_000, nextRetryAt - Date.now(), deadline - Date.now()));
+    const remaining = deadline - Date.now();
+    const delay = retryTimes.length ? Math.max(50, Math.min(5_000, Math.min(...retryTimes) - Date.now())) : remaining;
     await new Promise<void>((resolve, reject) => {
-      const abort = () => { clearTimeout(timer); signal?.removeEventListener('abort', abort); reject(signal?.reason || new Error('会话同步确认已中断')); };
-      const timer = setTimeout(() => { signal?.removeEventListener('abort', abort); resolve(); }, delay);
-      signal?.addEventListener('abort', abort, { once: true });
+      const finish = () => {
+        clearTimeout(timer);
+        unsubscribeMessages?.();
+        unsubscribeChats?.();
+        signal?.removeEventListener('abort', finish);
+        if (signal?.aborted) reject(signal.reason);
+        else resolve();
+      };
+      const changed = (state: { pendingOperations: unknown[] }, previous: typeof state) => {
+        if (state.pendingOperations === previous.pendingOperations) return;
+        const next = readPending();
+        if (next.length !== pending.length || next.some((op, i) => op !== pending[i])) finish();
+      };
+      const timer = setTimeout(finish, Math.min(delay, remaining));
+      const unsubscribeMessages = syncing ? useMessageStore.subscribe(changed) : undefined;
+      const unsubscribeChats = syncing ? useChatStore.subscribe(changed) : undefined;
+      signal?.addEventListener('abort', finish, { once: true });
     });
+    pending = readPending();
   }
-  if (pendingCount()) {
-    const pending = [...useMessageStore.getState().pendingOperations, ...useChatStore.getState().pendingOperations]
-      .filter((operation) => operation.executionFence?.ownerId === fence.ownerId && operation.executionFence.generation === fence.generation);
+  if (pending.length) {
     const reason = pending.find((operation) => operation.lastError)?.lastError;
     const summary = pending.map((operation) => {
       const kind = 'kind' in operation ? String(operation.kind) : '更新';
