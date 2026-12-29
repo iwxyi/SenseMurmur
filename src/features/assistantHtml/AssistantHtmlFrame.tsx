@@ -1,3 +1,4 @@
+import HtmlFeedback from './HtmlFeedback';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Button, CircularProgress, Typography } from '@mui/material';
 import ContentCopyOutlinedIcon from '@mui/icons-material/ContentCopyOutlined';
@@ -263,6 +264,12 @@ export default function AssistantHtmlFrame({
         }}
         sx={{ width: '100%', height: fillContainer ? 'auto' : inline ? height : 'calc(100dvh - 110px)', minHeight: fillContainer ? 0 : inline ? 160 : 420, flex: fillContainer ? 1 : undefined, border: 0, display: 'block', pointerEvents: interactive ? 'auto' : 'none', bgcolor: theme.palette.mode === 'dark' ? '#181a20' : '#fff' }}
       />
+      {interactive && !readOnly && <HtmlFeedback key={channelToken} frame={frameRef} version={version} manifest={manifest}
+        channelToken={channelToken} disabled={!loaded || submitting} onCloseFrame={onCloseFrame}
+        onSubmit={onSubmit && manifest.submission ? async payload => {
+          if (!manifest.submission) throw new Error('提交不可用');
+          await onSubmit({ artifactId, baseVersionId, interactionId, resultType: manifest.submission.resultType, payload });
+        } : undefined} />}
       {!loaded ? <Typography variant="caption" color="warning.main" sx={{ display: 'block', mt: 0.5 }}>正在加载交互内容…</Typography> : null}
       {error ? (
         <Box

@@ -67,6 +67,7 @@ import { getWebDirectoryPickerSupport } from '../services/localWorkspaceService'
 import { SETTINGS_TAB_KEYS, buildSettingsPath, getSettingsTabForCard, resolveSettingsTab, type SettingsTabKey } from '../routes/settingsRoute';
 import { clearAllCachedSpeechPlayback } from '../services/speechPlaybackCache';
 import ChatReplyPreferencesSection from '../components/settings/ChatReplyPreferencesSection';
+import ChatExtensionsSection from '../components/settings/ChatExtensionsSection';
 import AssistantSkillsSection from '../components/settings/AssistantSkillsSection';
 import AssistantMcpSection from '../components/settings/AssistantMcpSection';
 import { normalizeChatReplyPreferences } from '../types/chatReplyPreferences';
@@ -1986,7 +1987,7 @@ export default function SettingsPage() {
     general: i18n.language.startsWith('zh') ? '通用' : 'General',
     models: i18n.language.startsWith('zh') ? '模型' : 'Models',
     chat: i18n.language.startsWith('zh') ? '聊天' : 'Chat',
-    plugins: i18n.language.startsWith('zh') ? '扩展' : 'Extensions',
+    plugins: i18n.language.startsWith('zh') ? '能力与扩展' : 'Capabilities & extensions',
   };
   const settingsTabItems = SETTINGS_TAB_KEYS.map((value) => ({ value, label: settingsTabLabels[value] }));
 
@@ -2733,34 +2734,9 @@ export default function SettingsPage() {
     ),
     plugins: (): ReactNode => (
         <>
-          <SurfaceCard id="settings-card-plugins" contentSx={buildCardBodySx()}>
-            <Box sx={buildSectionBodySx()}>
-              <SectionHeader
-                title={i18n.language.startsWith('zh') ? '实验' : 'Experiments'}
-              />
-              <Box sx={{ display: 'grid', gap: 0.25 }}>
-                    {[
-                      i18n.language.startsWith('zh') ? 'LLM 记忆闸门' : 'LLM memory gate',
-                      i18n.language.startsWith('zh') ? '向量召回' : 'Vector recall',
-                    ].map((label) => (
-                      <Box key={label} sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
-                        <FormControlLabel sx={{ m: 0 }} control={<Switch size="small" disabled />} label={label} />
-                        <Chip size="small" variant="outlined" label={i18n.language.startsWith('zh') ? '评估中' : 'Evaluating'} />
-                      </Box>
-                    ))}
-              </Box>
-            </Box>
-          </SurfaceCard>
+          <ChatExtensionsSection contentSx={buildCardBodySx()} key={authMode + ':' + user?.id} owner={authMode + ':' + (user?.id ?? 'local')} isZh={i18n.language.startsWith('zh')} />
           <SurfaceCard id="settings-card-skills" contentSx={buildCardBodySx()}>
             <AssistantSkillsSection isZh={i18n.language.startsWith('zh')} />
-          </SurfaceCard>
-          <SurfaceCard id="settings-card-hooks" contentSx={buildCardBodySx()}>
-            <Box sx={buildSectionBodySx()}>
-              <SectionHeader title={i18n.language.startsWith('zh') ? '钩子' : 'Hooks'} />
-              <Typography variant="body2" color="text.secondary">
-                {i18n.language.startsWith('zh') ? '暂无钩子' : 'No hooks installed'}
-              </Typography>
-            </Box>
           </SurfaceCard>
           <SurfaceCard id="settings-card-mcp" contentSx={buildCardBodySx()}>
             <AssistantMcpSection isZh={i18n.language.startsWith('zh')} />

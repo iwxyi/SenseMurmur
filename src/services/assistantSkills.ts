@@ -56,12 +56,13 @@ export function resolveAssistantSkillPermissions(permissions?: AssistantSkillPer
   return resolved;
 }
 
-export function isAssistantSkillsEnabled(chat: GroupChat) {
+export function isAssistantAgentEnabled(chat: GroupChat) {
   return chat.type === 'assistant' && Boolean(chat.modeState.agentCapabilities?.enabled || chat.modeState.assistantCapabilities?.agent);
 }
 
 export function allowsAssistantSkill(chat: GroupChat, permission: AssistantSkillPermission) {
-  return isAssistantSkillPermissionAvailable(permission) && isAssistantSkillsEnabled(chat) && (chat.modeState.assistantSkillPermissions?.[permission] ?? assistantSkillPermissions[permission].defaultValue);
+  return isAssistantSkillPermissionAvailable(permission) && (permission === 'read' || isAssistantAgentEnabled(chat))
+    && (chat.modeState.assistantSkillPermissions?.[permission] ?? assistantSkillPermissions[permission].defaultValue);
 }
 
 export interface AssistantSkill {

@@ -82,10 +82,13 @@ describe('character runtime persistence', () => {
     localStorage.setItem(storageKey('token'), 'test-token');
   });
 
-  it('uploads local draft portraits after creation and replaces their temporary IDs', async () => {
+  it.each(['generated', 'uploaded'] as const)('syncs a %s draft portrait after creation and replaces its temporary ID', async (source) => {
     const { api } = await import('../services/api');
+    const images = await import('../utils/avatarUpload');
     const { __characterRuntimePersistenceForTests } = await import('./useCharacterStore');
-    const draft = { id: 'local-visual-1', assetId: 'local-visual-1', url: 'data:image/png;base64,AA==', isPrimary: true, createdAt: 1 };
+    const draft = { id: 'local-visual-1', assetId: 'local-visual-1', url: 'data:image/png;base64,AA==', isPrimary: true, createdAt: 1, source };
+    const prepared = 'data:image/webp;base64,AQ==';
+    const prepare = vi.spyOn(images, 'prepareGeneratedPortraitUpload').mockResolvedValue(prepared);
     const create = vi.spyOn(api, 'createCharacter').mockResolvedValue({ ...character() });
     const upload = vi.spyOn(api, 'createCharacterVisualAsset').mockResolvedValue({
       id: 'asset-1', characterId: 'character-1', url: '/portrait.png', source: 'generated', isPrimary: true, createdAt: 2, mimeType: 'image/png', sizeBytes: 1,
@@ -95,10 +98,14 @@ describe('character runtime persistence', () => {
         visualIdentity: { referenceImages: [draft], primaryReferenceImageId: draft.id },
       }));
       expect(create.mock.calls[0][0].visualIdentity?.referenceImages).toEqual([]);
-      expect(upload).toHaveBeenCalledWith('character-1', expect.objectContaining({ dataUrl: draft.url, isPrimary: true }));
+      expect(prepare).toHaveBeenCalledTimes(source === 'generated' ? 1 : 0);
+      expect(upload).toHaveBeenCalledWith('character-1', expect.objectContaining({
+        dataUrl: source === 'generated' ? prepared : draft.url, source, isPrimary: true,
+      }));
       expect(result.visualIdentity?.primaryReferenceImageId).toBe('asset-1');
       expect(result.visualReferenceImages?.[0].url).toBe('/portrait.png');
     } finally {
+      prepare.mockRestore();
       create.mockRestore();
       upload.mockRestore();
     }

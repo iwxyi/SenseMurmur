@@ -97,7 +97,7 @@ try {
     ${bootstrap}
     const restored = await runtime.read(runId);
     const source = await (await fetch('/src/main.tsx')).text();
-    const dependency = (name) => source.split('"').find((part) => part.startsWith('/node_modules/.vite/deps/' + name + '.js?'));
+    const dependency = (name) => source.split('"').find((part) => part.startsWith('/node_modules/.vite/') && part.includes('/deps/' + name + '.js?'));
     const [react, dom, { default: Panel }] = await Promise.all([import(dependency('react')), import(dependency('react-dom_client')), import('/src/components/chat/TeamApprovalPanel.tsx')]);
     const container = document.createElement('div');
     container.style.cssText = 'position:fixed;inset:0;background:white;padding:16px;box-sizing:border-box;z-index:99999;overflow:auto';

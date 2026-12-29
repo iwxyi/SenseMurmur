@@ -42,6 +42,14 @@ function manualDevUpdatePlugin(): Plugin {
   return {
     name: 'pneumata-manual-dev-update',
     apply: 'serve',
+    // A second dev server can replace optimized chunks while the first still
+    // serves its old module graph, loading two copies of React on lazy routes.
+    config(config, env) {
+      if (config.cacheDir || env.mode === 'test' || env.isPreview) return
+      const port = config.server?.port
+      const scope = config.server?.middlewareMode || !port ? 'process-' + process.pid : 'port-' + port
+      return { cacheDir: 'node_modules/.vite/' + scope }
+    },
     configureServer(server) {
       server.middlewares.use('/__pneumata_dev_updates', (request, response, next) => {
         if (request.method !== 'GET') {

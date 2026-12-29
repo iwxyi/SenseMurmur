@@ -79,7 +79,7 @@ try {
   await cdp.evaluate(`(async () => {
     const mainSource = await (await fetch('/src/main.tsx')).text();
     const dependencyUrl = (name) => {
-      const path = mainSource.split('"').find((part) => part.startsWith('/node_modules/.vite/deps/' + name + '.js?'));
+      const path = mainSource.split('"').find((part) => part.startsWith('/node_modules/.vite/') && part.includes('/deps/' + name + '.js?'));
       if (!path) throw new Error('Cannot resolve Vite dependency: ' + name);
       return path;
     };
@@ -1113,7 +1113,7 @@ try {
       import('/src/components/chat/TeamBudgetPanel.tsx'),
     ]);
     const main = await (await fetch('/src/main.tsx')).text();
-    const dependency = (name) => main.split('"').find((part) => part.startsWith('/node_modules/.vite/deps/' + name + '.js?'));
+    const dependency = (name) => main.split('"').find((part) => part.startsWith('/node_modules/.vite/') && part.includes('/deps/' + name + '.js?'));
     const [react, dom] = await Promise.all([import(dependency('react')), import(dependency('react-dom_client'))]);
     const React = react.default || react;
     const auth = useAuthStore.getState();

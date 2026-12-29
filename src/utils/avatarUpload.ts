@@ -11,6 +11,13 @@ function loadImage(src: string) {
   });
 }
 
+// Keep the full portrait framing, including 1024 × 1536 generations. Small
+// images can go straight to storage without another lossy encode.
+export async function prepareGeneratedPortraitUpload(dataUrl: string) {
+  if (estimateDataUrlBytes(dataUrl) <= DEFAULT_MAX_BYTES) return dataUrl;
+  return prepareAvatarUploadDataUrl(dataUrl, { maxSize: 1536, quality: 0.9 });
+}
+
 export async function prepareAvatarUploadDataUrl(dataUrl: string, options?: { maxSize?: number; quality?: number }) {
   if (!dataUrl.startsWith('data:image/')) {
     return dataUrl;
@@ -34,7 +41,9 @@ export async function prepareAvatarUploadDataUrl(dataUrl: string, options?: { ma
 
   context.drawImage(image, 0, 0, width, height);
 
-  const estimatedMaxBytes = DEFAULT_MAX_BYTES;
+  // Let the browser encode off the UI thread. Only base64-encode the chosen copy.
+  const encode = (type: string, quality: number) =>
+    new Promise<Blob | null>(resolve => canvas.toBlob(resolve, type, quality));
   const candidates = [
     { mimeType: 'image/webp', qualities: [quality, 0.76, 0.68] },
     { mimeType: 'image/jpeg', qualities: [quality, 0.76, 0.68] },
@@ -42,19 +51,22 @@ export async function prepareAvatarUploadDataUrl(dataUrl: string, options?: { ma
 
   for (const candidate of candidates) {
     for (const candidateQuality of candidate.qualities) {
-      const encoded = canvas.toDataURL(candidate.mimeType, candidateQuality);
-      if (encoded && encoded !== 'data:,' && estimateDataUrlBytes(encoded) <= estimatedMaxBytes) {
-        return encoded;
-      }
+      const encoded = await encode(candidate.mimeType, candidateQuality);
+      if (encoded?.size && encoded.size <= DEFAULT_MAX_BYTES) return readDataUrl(encoded);
     }
   }
 
-  const fallback = canvas.toDataURL('image/jpeg', 0.62);
-  if (fallback && fallback !== 'data:,') {
-    return fallback;
-  }
+  const fallback = await encode('image/jpeg', 0.62);
+  return fallback?.size ? readDataUrl(fallback) : dataUrl;
+}
 
-  return dataUrl;
+function readDataUrl(image: Blob) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(image);
+  });
 }
 
 function estimateDataUrlBytes(dataUrl: string) {

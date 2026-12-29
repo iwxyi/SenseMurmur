@@ -1,6 +1,11 @@
 import { clipboardImages } from '../../utils/clipboardImages';
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ChangeEvent, type DragEvent, type ReactNode, type Ref } from 'react';
-import { Box, ButtonBase, IconButton, Chip, CircularProgress, Tooltip, Alert, Paper, Typography } from '@mui/material';
+import { FlowEditor } from './ReplyFlow';
+import { flowFeedback } from '../../services/replyFlow';
+import OfficeDialog from './OfficeDialog';
+import ReplyBoard from './ReplyBoard';
+import { ReplyContext } from './replyContext';
+import { useContext, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ChangeEvent, type DragEvent, type ReactNode, type Ref } from 'react';
+import { Button, Menu, MenuItem, Box, ButtonBase, IconButton, Chip, CircularProgress, Tooltip, Alert, Paper, Typography } from '@mui/material';
 import SendIcon from '@mui/icons-material/Send';
 import StopRoundedIcon from '@mui/icons-material/StopRounded';
 import CloseIcon from '@mui/icons-material/Close';
@@ -29,9 +34,13 @@ import { captureComposerSendOrigin, type ComposerSendOrigin } from './outgoingMe
 import { prepareJellyComposer, type JellyComposerLaunch } from './jellySendMotion';
 import { shouldUseRichMarkdown } from '../common/MarkdownText';
 
+type Feedback = string | { kind: 'board' | 'snapshot'; url: string; size: number };
+
 export interface ChatInputHandle {
   focus: () => void;
   insertImageRequest: (image: MessageAttachment, request: string) => boolean;
+  editFlow: (source: string) => void;
+  addFeedback: (value: Feedback) => boolean;
   insertText: (value: string) => boolean;
   insertMention: (character: AICharacter) => boolean;
 }
@@ -131,7 +140,24 @@ export default function ChatInput({ slashCommands, inputHandleRef, mentionCharac
   })));
   const capabilities = normalizeInputCapabilities(inputCapabilities);
   const canAttachImages = capabilities.imageInput;
+  const replies = useContext(ReplyContext);
+  const boardEnabled = replies?.canAttach && replies.enabled('board');
+  const [imageMenu, setImageMenu] = useState<HTMLElement | null>(null);
+  const [boardOpen, setBoardOpen] = useState(false);
   const canAttachFiles = capabilities.fileInput;
+  // Keep the editor mounted when a Markdown block rerenders or scrolls out of view.
+  const [flow, setFlow] = useState<string>();
+  const [receipt, setReceipt] = useState<{ before: string; after: string; attachmentId?: string }>();
+  useEffect(() => {
+    if (!receipt) return;
+    const timer = window.setTimeout(() => setReceipt(undefined), 6000);
+    return () => window.clearTimeout(timer);
+  }, [receipt]);
+  const officeEnabled = replies?.enabled('office');
+  const fileActionLabel = officeEnabled ? (canAttachFiles ? '附件与办公文件' : '办公文件') : '添加文件';
+  const [officeOpen, setOfficeOpen] = useState(false);
+  const [fileMenu, setFileMenu] = useState<HTMLElement | null>(null);
+  const uploadRef = useRef<HTMLInputElement>(null);
   const maxAttachments = capabilities.multiImageInput ? capabilities.maxAttachments : 1;
   const acceptMimeTypes = capabilities.supportedMimeTypes.join(',');
   const hasDraftContent = Boolean(text.trim() || attachments.length > 0);
@@ -201,6 +227,32 @@ export default function ChatInput({ slashCommands, inputHandleRef, mentionCharac
     });
   }, [inputFocused, onDraftActivity]);
 
+  const addFeedback = useCallback((value: Feedback) => {
+    if (disabled || (effectiveDisabled && !composerState?.canDraft) || isSending) return false;
+    let after = text;
+    let attachmentId: string | undefined;
+    if (typeof value !== 'string') {
+      if (!replies?.canAttach || !canAttachImages || showStopReply || attachments.length >= maxAttachments ||
+          (acceptMimeTypes && !acceptMimeTypes.split(',').includes('image/png'))) return false;
+      const now = Date.now();
+      const id = buildAttachmentId();
+      attachmentId = id;
+      setAttachments(current => [...current, {
+        id, kind: 'image' as const, status: 'ready' as const, altText: value.kind === 'board' ? '白板.png' : '绘图快照.png',
+        url: value.url, mimeType: 'image/png', sizeBytes: value.size, createdAt: now, updatedAt: now,
+      }]);
+    } else {
+      if (!value.trim()) return false;
+      after = text ? text + '\n' + value : value;
+      setText(after);
+      pendingInsertionCaretRef.current = after.length;
+      publishDraftActivity(after, true);
+    }
+    setReceipt({ before: text, after, attachmentId });
+    return true;
+  }, [acceptMimeTypes, attachments.length, canAttachImages, composerState?.canDraft, disabled, effectiveDisabled,
+    isSending, maxAttachments, publishDraftActivity, replies, showStopReply, text]);
+
   useImperativeHandle(inputHandleRef, () => ({
     focus: () => textInputRef.current?.focus({ preventScroll: true }),
     insertImageRequest: (image, request) => {
@@ -213,6 +265,8 @@ export default function ChatInput({ slashCommands, inputHandleRef, mentionCharac
       publishDraftActivity(nextText, true);
       return true;
     },
+    addFeedback,
+    editFlow: setFlow,
     insertText: (value) => {
       if (disabled || (effectiveDisabled && !composerState?.canDraft) || isSending) return false;
       const input = textInputRef.current;
@@ -244,7 +298,7 @@ export default function ChatInput({ slashCommands, inputHandleRef, mentionCharac
       setText(result.text); setMentions(result.mentions); publishDraftActivity(result.text, true);
       return true;
     },
-  }), [disabled, effectiveDisabled, composerState?.canDraft, isSending, publishDraftActivity, text, mentions, mentionCharacters, canAttachImages, attachments, maxAttachments]);
+  }), [disabled, effectiveDisabled, composerState?.canDraft, isSending, publishDraftActivity, text, mentions, mentionCharacters, canAttachImages, attachments, maxAttachments, addFeedback]);
 
   const speechInput = useSpeechInput({
     profile: sttModel,
@@ -302,6 +356,7 @@ export default function ChatInput({ slashCommands, inputHandleRef, mentionCharac
         sendPressAnimation.current = button.animate([{ opacity: .8 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
       }
     }
+    setReceipt(undefined);
     setIsSending(true);
     setText('');
     setMentions([]);
@@ -634,7 +689,7 @@ export default function ChatInput({ slashCommands, inputHandleRef, mentionCharac
       }}
     >
       {slashMatches.length > 0 && (
-        <Paper role="listbox" aria-label="Agent 命令和技能" elevation={0} sx={{
+        <Paper role="listbox" aria-label="聊天命令和技能" elevation={0} sx={{
           ...composerGlass, backgroundImage: 'none',
           position: 'absolute', bottom: 'calc(100% - 4px)', left: '50%', transform: 'translateX(-50%)',
           width: 'min(440px, calc(100% - 24px))', maxHeight: 220, overflowY: 'auto', '&&': { zIndex: 4 }, py: 0.5,
@@ -689,6 +744,22 @@ export default function ChatInput({ slashCommands, inputHandleRef, mentionCharac
           transition: 'outline-color 160ms ease, background-color 160ms ease',
         }}
       >
+        {receipt && (receipt.attachmentId ? attachments.some(file => file.id === receipt.attachmentId) : receipt.after === text) && (
+          <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', columnGap: 0.5 }}>
+            <Typography role="status" variant="caption" sx={{ mr: 'auto' }}>
+              已加入草稿
+            </Typography>
+            <Button size="small" disabled={disabled || isSending} onClick={() => {
+              if (receipt.attachmentId) setAttachments(files => files.filter(file => file.id !== receipt.attachmentId));
+              else {
+                setText(receipt.before);
+                pendingInsertionCaretRef.current = receipt.before.length;
+                publishDraftActivity(receipt.before, true);
+              }
+              setReceipt(undefined);
+            }}>撤销</Button>
+          </Box>
+        )}
         {topContent ? (
         <Box>
           {topContent}
@@ -781,10 +852,16 @@ export default function ChatInput({ slashCommands, inputHandleRef, mentionCharac
               hidden
               onChange={handlePickImages}
             />
-            <Tooltip title={capabilities.multiImageInput ? '添加图片' : '添加图片'}>
+            {boardEnabled && <Menu anchorEl={imageMenu} open={!!imageMenu} onClose={() => setImageMenu(null)}>
+              <MenuItem onClick={() => { setImageMenu(null); fileInputRef.current?.click(); }}>添加图片</MenuItem>
+              <MenuItem onClick={() => { setImageMenu(null); setBoardOpen(true); }}>白板与标注</MenuItem>
+            </Menu>}
+            {boardEnabled && boardOpen && <ReplyBoard key={draftKey} close={() => setBoardOpen(false)} />}
+            <Tooltip title={boardEnabled ? '添加图片或打开白板' : '添加图片'}>
               <span>
                 <IconButton
-                  onClick={() => fileInputRef.current?.click()}
+                  aria-label={boardEnabled ? '添加图片或打开白板' : '添加图片'}
+                  onClick={event => boardEnabled ? setImageMenu(event.currentTarget) : fileInputRef.current?.click()}
                   disabled={disabled || isSending || attachments.length >= maxAttachments}
                   sx={{ flexShrink: 0, width: 42, height: 42 }}
                 >
@@ -794,14 +871,28 @@ export default function ChatInput({ slashCommands, inputHandleRef, mentionCharac
             </Tooltip>
           </>
         ) : null}
-        {canAttachFiles ? (
-          <>
-            <input id="pneumata-chat-file-upload" type="file" multiple hidden onChange={(event) => { const files = Array.from(event.target.files || []); event.target.value = ''; void addAnyFiles(files); }} />
-            <Tooltip title="添加文件">
-              <span><IconButton onClick={() => document.getElementById('pneumata-chat-file-upload')?.click()} disabled={disabled || isSending || attachments.length >= maxAttachments} sx={{ flexShrink: 0, width: 42, height: 42 }}><AttachFileIcon sx={{ fontSize: 20 }} /></IconButton></span>
-            </Tooltip>
-          </>
-        ) : null}
+        {flow && replies && <FlowEditor source={flow} close={() => setFlow(undefined)}
+          apply={code => addFeedback(flowFeedback(code))} />}
+        {(canAttachFiles || officeEnabled) && <>
+          {canAttachFiles && <input ref={uploadRef} id="pneumata-chat-file-upload" type="file" multiple hidden onChange={(event) => {
+            const files = Array.from(event.target.files || []);
+            event.target.value = '';
+            void addAnyFiles(files);
+          }} />}
+          {officeEnabled && canAttachFiles && <Menu anchorEl={fileMenu} open={!!fileMenu} onClose={() => setFileMenu(null)}>
+            <MenuItem disabled={attachments.length >= maxAttachments} onClick={() => { setFileMenu(null); uploadRef.current?.click(); }}>添加附件</MenuItem>
+            <MenuItem onClick={() => { setFileMenu(null); setOfficeOpen(true); }}>办公文件</MenuItem>
+          </Menu>}
+          {officeEnabled && officeOpen && <OfficeDialog key={draftKey} draft={text} close={() => setOfficeOpen(false)} />}
+          <Tooltip title={fileActionLabel}>
+            <span><IconButton aria-label={fileActionLabel} onClick={event => {
+              if (!officeEnabled) uploadRef.current?.click();
+              else if (canAttachFiles) setFileMenu(event.currentTarget);
+              else setOfficeOpen(true);
+            }} disabled={disabled || isSending || (!officeEnabled && attachments.length >= maxAttachments)}
+              sx={{ flexShrink: 0, width: 42, height: 42 }}><AttachFileIcon sx={{ fontSize: 20 }} /></IconButton></span>
+          </Tooltip>
+        </>}
         <VoiceInputButton
           isRecording={speechInput.isRecording}
           isTranscribing={speechInput.isTranscribing}

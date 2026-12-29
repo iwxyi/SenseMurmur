@@ -333,6 +333,25 @@ describe('autonomous no-send delivery', () => {
 });
 
 describe('chatEngine reply preference injection', () => {
+  it('applies a named skill to the current role reply without replaying it on an AI turn', async () => {
+    const skill = { name: 'summary', description: '提炼', files: { 'SKILL.md': '只选出两个关键细节' } };
+    vi.stubGlobal('localStorage', { getItem: (key: string) => key.startsWith('assistant-skills:v1:') ? JSON.stringify([skill]) : null });
+    try {
+      const speaker = buildCharacter('mei', '美羊羊');
+      const params = { chat: buildChat(), speaker, characters: [speaker, buildCharacter('hui', '灰太狼')], apiConfig: buildProfiles() };
+      const user = buildUserMessage('/summary 帮我概括一下');
+      generateResponseMock.mockReset();
+      generateResponseMock.mockResolvedValue(JSON.stringify({ content: '门口那辆车又来了。' }));
+      await generateSpeakerMessage({ ...params, messages: [user] });
+      expect(generateResponseMock.mock.calls[0]?.[1]).toContain('只选出两个关键细节');
+      generateResponseMock.mockClear();
+      await generateSpeakerMessage({ ...params, messages: [user, buildAiMessage('hui', '灰太狼', '我看到了。', 2)] });
+      expect(generateResponseMock.mock.calls[0]?.[1]).not.toContain('只选出两个关键细节');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(['default', 'custom', 'off'] as const)('carries %s chat preferences into the final request', async (mode) => {
     generateResponseMock.mockReset();
     generateResponseMock.mockResolvedValue(JSON.stringify({ content: '门口那辆车怎么又来了？' }));

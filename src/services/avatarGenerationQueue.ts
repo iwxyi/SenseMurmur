@@ -6,7 +6,7 @@ import { useAuthStore } from '../stores/useAuthStore';
 import type { CharacterVisualReferenceImage } from '../types/character';
 import { api } from './api';
 import { logRecoverableError } from './diagnostics';
-import { prepareAvatarUploadDataUrl } from '../utils/avatarUpload';
+import { prepareAvatarUploadDataUrl, prepareGeneratedPortraitUpload } from '../utils/avatarUpload';
 import { assertWorkspaceActive, isWorkspaceActive, onWorkspaceShutdown } from './workspaceLifecycle';
 
 export type AvatarGenerationStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
@@ -156,7 +156,7 @@ class AvatarGenerationQueueService {
       label: task.description, generationPrompt: task.prompt, isPrimary, createdAt: Date.now(),
     };
     if (!shouldSkipCloudSync()) {
-      const dataUrl = await prepareAvatarUploadDataUrl(url, { maxSize: 1024, quality: 0.9 });
+      const dataUrl = await prepareGeneratedPortraitUpload(url);
       signal.throwIfAborted();
       if (!current()) return;
       const saved = await api.createCharacterVisualAsset(id, {

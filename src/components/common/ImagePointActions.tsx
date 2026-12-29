@@ -11,7 +11,7 @@ import CenterFocusStrongIcon from '@mui/icons-material/CenterFocusStrong';
 import { imagePoint, objectName } from '../../services/visualChat';
 
 export interface PictureActions {
-  identify: (point: { x: number; y: number }, signal: AbortSignal) => Promise<string>;
+  identify?: (point: { x: number; y: number }, signal: AbortSignal) => Promise<string>;
   compose: (request: string) => boolean;
   quick?: boolean;
 }
@@ -75,7 +75,7 @@ export default function ImagePointActions({ image, attachment, actions, close, r
   }
   async function select(left: number, top: number) {
     const el = image.current;
-    if (!el || !actions) return;
+    if (!el || !actions?.identify) return;
     const hit = imagePoint(el.getBoundingClientRect(), el.naturalWidth, el.naturalHeight, left, top);
     if (!hit) { reset(); return; }
     pending.current?.abort();
@@ -114,7 +114,7 @@ export default function ImagePointActions({ image, attachment, actions, close, r
         width: 20, height: 20, borderRadius: '50%', border: '2px solid white', bgcolor: 'primary.main', boxShadow: 3, pointerEvents: 'none' }} />}
       {menu && <ImageActionMenu position={menu} onClose={() => setMenu(null)}
         aiActions={actions ? [
-          { label: '识别此处（使用识图模型）', run: () => { setPicking(true); void select(menu.left, menu.top); } },
+          ...(actions.identify ? [{ label: '识别此处（使用识图模型）', run: () => { setPicking(true); void select(menu.left, menu.top); } }] : []),
           { label: '作为参考', run: () => compose('请把这张图片作为参考，') },
         ] : []}
         actions={[
@@ -131,7 +131,7 @@ export default function ImagePointActions({ image, attachment, actions, close, r
       {fileNotice}
       <AppSnackbar open={downloadFailed} severity="error" message="保存图片失败" onClose={() => setDownloadFailed(false)} />
       {showPrompt && <ImagePromptDialog promptAttachment={attachment} onClose={() => setShowPrompt(false)} />}
-      {actions && <Stack direction="row" sx={{ position: 'absolute', zIndex: 5, top: { xs: 10, sm: 18 }, left: { xs: 156, sm: 164 }, gap: 1 }}>
+      {actions?.identify && <Stack direction="row" sx={{ position: 'absolute', zIndex: 5, top: { xs: 10, sm: 18 }, left: { xs: 156, sm: 164 }, gap: 1 }}>
         <Tooltip title="点选图中物体">
           <IconButton aria-label="点选图中物体" aria-pressed={picking} onClick={() => picking ? reset() : setPicking(true)}
             sx={{ bgcolor: 'background.paper', color: picking ? 'primary.main' : 'text.primary', '&:hover': { bgcolor: 'background.paper' } }}>

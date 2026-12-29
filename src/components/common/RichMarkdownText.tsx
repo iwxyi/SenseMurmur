@@ -1,7 +1,10 @@
+import PluginChoices from '../chat/PluginChoices';
+import { MarkdownTable, MarkdownList } from '../chat/ReplyMarkdown';
 import { Box, Typography } from '@mui/material';
-import { memo, isValidElement, type ReactNode } from 'react';
+import { createContext, useContext, memo, isValidElement, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import ReplyFlow from '../chat/ReplyFlow';
 import MermaidDiagram from './MermaidDiagram';
 import AppSnackbar from './AppSnackbar';
 import { parseAppLink, isLikelyExternalLink } from '../../services/appLink';
@@ -86,6 +89,23 @@ export function transformMarkdownUrl(url: string) {
   return '';
 }
 
+type OpenDiagram = (payload: { source: string; svg: string; dataUrl: string }) => void;
+const DiagramOptions = createContext<{ deferDiagrams: boolean; onOpenDiagram?: OpenDiagram }>({ deferDiagrams: false });
+
+// Keep the component identity stable so chat updates do not reset interactive blocks.
+function MarkdownCodeBlock({ children }: { children?: ReactNode }) {
+  const { deferDiagrams, onOpenDiagram } = useContext(DiagramOptions);
+  const block = extractCodeBlock(children);
+  if (block?.language === 'mermaid') {
+    if (deferDiagrams) return <MermaidDiagramPlaceholder />;
+    return <><MermaidDiagram source={block.source} onOpenFullscreen={onOpenDiagram} /><ReplyFlow key={block.source} source={block.source} /></>;
+  }
+  if (block?.language.startsWith('x-')) {
+    return <PluginChoices key={block.language + block.source} language={block.language} source={block.source}>{children}</PluginChoices>;
+  }
+  return <pre>{children}</pre>;
+}
+
 function RichMarkdownText({
   text,
   softLineBreaks = true,
@@ -98,14 +118,14 @@ function RichMarkdownText({
   text: string;
   softLineBreaks?: boolean;
   deferDiagrams?: boolean;
-  onOpenDiagram?: (payload: { source: string; svg: string; dataUrl: string }) => void;
+  onOpenDiagram?: OpenDiagram;
   mentionCharacters?: AICharacter[];
   mentions?: import('../../types/message').CharacterMention[];
   onCharacterMentionClick?: (character: import('../../services/markdownCharacterMentions').MentionCharacter, anchorEl: HTMLElement) => void;
 }) {
   const appLink = useAppLinkHandler();
   return (
-    <>
+    <DiagramOptions.Provider value={{ deferDiagrams, onOpenDiagram }}>
       <Box
         sx={{
           fontSize: 'inherit',
@@ -236,17 +256,10 @@ function RichMarkdownText({
               );
             },
             p: ({ children }) => <Typography component="p" variant="body2">{children}</Typography>,
-            table: ({ children }) => (
-              <Box sx={{ width: '100%', minWidth: 0, maxWidth: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                <table>{children}</table>
-              </Box>
-            ),
-            pre: ({ children }) => {
-              const block = extractCodeBlock(children);
-              if (block?.language === 'mermaid' && deferDiagrams) return <MermaidDiagramPlaceholder />;
-              if (block?.language === 'mermaid' && !deferDiagrams) return <MermaidDiagram source={block.source} onOpenFullscreen={onOpenDiagram} />;
-              return <pre>{children}</pre>;
-            },
+            table: MarkdownTable,
+            ul: MarkdownList,
+            ol: MarkdownList,
+            pre: MarkdownCodeBlock,
             code: ({ children, className, ...props }) => (
               <code className={className} {...props}>
                 {children}
@@ -264,7 +277,7 @@ function RichMarkdownText({
         action={appLink.feedback.action}
         onClose={appLink.closeFeedback}
       />
-    </>
+    </DiagramOptions.Provider>
   );
 }
 

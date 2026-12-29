@@ -5,7 +5,7 @@ interface MermaidDiagramProps {
   source: string;
   hideLoading?: boolean;
   displayMode?: 'inline' | 'fullscreen';
-  onRenderSettled?: () => void;
+  onRenderSettled?: (success: boolean) => void;
   onOpenFullscreen?: (payload: { source: string; svg: string; dataUrl: string }) => void;
 }
 
@@ -76,13 +76,13 @@ function MermaidDiagram({ source, hideLoading = false, displayMode = 'inline', o
     if (cached?.svg) {
       setSvg(cached.svg);
       setError('');
-      onRenderSettledRef.current?.();
+      onRenderSettledRef.current?.(true);
       return undefined;
     }
     if (cached?.error) {
       setSvg('');
       setError(cached.error);
-      onRenderSettledRef.current?.();
+      onRenderSettledRef.current?.(false);
       return undefined;
     }
 
@@ -102,7 +102,7 @@ function MermaidDiagram({ source, hideLoading = false, displayMode = 'inline', o
         if (!cancelled) {
           cacheMermaidRender(source, { svg: result.svg });
           setSvg(result.svg);
-          onRenderSettledRef.current?.();
+          onRenderSettledRef.current?.(true);
         }
       })
       .catch((err: unknown) => {
@@ -110,7 +110,7 @@ function MermaidDiagram({ source, hideLoading = false, displayMode = 'inline', o
           const nextError = err instanceof Error ? err.message : String(err);
           cacheMermaidRender(source, { error: nextError });
           setError(nextError);
-          onRenderSettledRef.current?.();
+          onRenderSettledRef.current?.(false);
         }
       });
     return () => {

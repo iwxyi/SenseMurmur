@@ -64,7 +64,10 @@ export function avatarCallReplyPlayout(now: number, acknowledgedAt: number, dura
   // The upload acknowledgement is not a playback event. A pause inside the
   // expected speech window must not hand the microphone back to the caller.
   const expectedEnd = firstAudibleAt + durationMs;
-  if (now >= expectedEnd && now - lastAudibleAt >= quietTailMs) return 'finished';
+  // Keep the longer guard for an early dropout. After the final probe, four
+  // quiet samples are enough to yield the floor without waiting through a second tail.
+  const tail = lastAudibleAt >= expectedEnd - AVATAR_PLAYING_PROBE_MS ? 400 : quietTailMs;
+  if (now >= expectedEnd && now - lastAudibleAt >= tail) return 'finished';
   return now >= Math.max(acknowledgedAt, expectedEnd) + AVATAR_CALL_PLAYBACK_GRACE_MS ? 'overrun' : 'pending';
 }
 

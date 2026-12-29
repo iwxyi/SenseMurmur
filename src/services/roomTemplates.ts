@@ -847,6 +847,16 @@ export function filterRoomTemplatesForAvailability(
   return templates.filter(isRoomTemplateAvailableForStandardUsers);
 }
 
+export function isAgentRoomTemplate(template: RoomTemplateDefinition) {
+  const sessionKind = template.sessionKind;
+  return sessionKind.family === 'agent' || sessionKind.scenarioId.includes('agent');
+}
+
+export function listAvailableRoomTemplates(options: { developerMode: boolean; agentEntitled: boolean }) {
+  return filterRoomTemplatesForAvailability(ROOM_TEMPLATES, options)
+    .filter(template => options.agentEntitled || !isAgentRoomTemplate(template));
+}
+
 export function getRoomTemplatePresetLabel(template: RoomTemplateDefinition) {
   return template.presetLabel || template.label;
 }

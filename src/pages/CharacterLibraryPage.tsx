@@ -25,6 +25,7 @@ import { usePaneLayout } from '../components/layout/PaneLayoutContext';
 import { canDeleteCharacterGroup, getCharacterGroupList, getCharactersInGroup, normalizeCharacter, normalizeCharacterGroup, normalizeCharacterName, getDuplicateCharacterBannerText, getDuplicateCharacterCount, getDuplicateCharacters } from '../types/character';
 import { enqueueAvatarGenerationForCharacter } from '../services/avatarGeneration';
 import { avatarGenerationQueue } from '../services/avatarGenerationQueue';
+import { prepareGeneratedPortraitUpload } from '../utils/avatarUpload';
 import { buildFallbackCharacterVisualGenerationPlan, generateCharacterBasicProfileDraft, generateCharacterProfileDraft, generateCharacterVisualGenerationPlan, generateCharacterVisualIdentityDraft, generateCharacterVoiceProfileDraft } from '../services/characterGenerator';
 import { buildCharacterProfileCompletionPatch, isCharacterProfileCompletionMissing } from '../services/characterProfileCompletion';
 import { assignGeneratedVoiceProfile } from '../services/speechVoiceAssignment';
@@ -780,7 +781,8 @@ export default function CharacterLibraryPage() {
             });
             const state = await avatarGenerationQueue.waitForTask(taskId);
             if (!state.imageDataUrl) throw new Error('图片生成未返回图像');
-            await api.createCharacterVisualAsset(current.id, { dataUrl: state.imageDataUrl, generationPrompt: visualPlan.prompt, label: visualPlan.caption, source: 'generated', isPrimary: true });
+            const dataUrl = await prepareGeneratedPortraitUpload(state.imageDataUrl);
+            await api.createCharacterVisualAsset(current.id, { dataUrl, generationPrompt: visualPlan.prompt, label: visualPlan.caption, source: 'generated', isPrimary: true });
             // 视觉资产由独立接口持久化，重新加载详情，避免同一资产同时出现在
             // visual_identity 和 character_visual_assets 中而显示重复。
             await useCharacterStore.getState().loadCharacters();

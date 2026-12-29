@@ -4,6 +4,7 @@ import { persist } from 'zustand/middleware';
 import type { AICharacter, CharacterVisualReferenceImage } from '../types/character';
 import { getPrimaryVisualReferenceImage, normalizeCharacter, normalizeCharacterGroup } from '../types/character';
 import { api, type SyncChangeScope } from '../services/api';
+import { prepareGeneratedPortraitUpload } from '../utils/avatarUpload';
 import { buildApiErrorUserMessage } from '../services/apiErrorMessage';
 import { reportRecoverableError, reportRecoverableWarning } from '../services/diagnostics';
 import { projectEntities, type SyncPatchOperation } from '../services/syncProjector';
@@ -193,8 +194,9 @@ async function createCharacterRemote(charData: CharacterCreatePayload) {
   // create operation retry both steps if an upload fails.
   const assets: CharacterVisualReferenceImage[] = [];
   for (const image of localImages) {
+    const dataUrl = image.source === 'generated' ? await prepareGeneratedPortraitUpload(image.url) : image.url;
     const saved = await api.createCharacterVisualAsset(created.id, {
-      dataUrl: image.url, label: image.label, generationPrompt: image.generationPrompt, source: image.source, isPrimary: image.isPrimary,
+      dataUrl, label: image.label, generationPrompt: image.generationPrompt, source: image.source, isPrimary: image.isPrimary,
     });
     assets.push({ ...saved, assetId: saved.assetId || saved.id, label: saved.label || undefined });
   }

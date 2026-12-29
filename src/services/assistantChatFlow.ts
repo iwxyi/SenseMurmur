@@ -17,8 +17,8 @@ import { resolveRoomCapabilities } from './capabilityRuntime';
 import { resolveChatAgentCapabilities } from './chatAgentCapabilities';
 import { createLocalWorkspaceMutationPlan } from './localWorkspaceService';
 import { buildChatReplyPreferencesPrompt } from './chatReplyPreferences';
-import { allowsAssistantSkill, isAssistantSkillsEnabled } from './assistantSkills';
-import { needsAssistantToolTurn, runAssistantToolTurn } from './assistantSkillTurn';
+import { allowsAssistantSkill, isAssistantAgentEnabled } from './assistantSkills';
+import { hasRoleSkill, needsAssistantToolTurn, runAssistantToolTurn } from './assistantSkillTurn';
 
 const MAX_ASSISTANT_HISTORY = 24;
 const MAX_ASSISTANT_TITLE_CONTEXT = 12;
@@ -196,7 +196,7 @@ function buildAppCommandRecentMessages(messages: Message[]) {
 }
 
 function isAssistantAgentArtifactEnabled(chat: GroupChat) {
-  if (isAssistantSkillsEnabled(chat) && !allowsAssistantSkill(chat, 'artifacts')) return false;
+  if (isAssistantAgentEnabled(chat) && !allowsAssistantSkill(chat, 'artifacts')) return false;
   const resolved = resolveChatAgentCapabilities(chat);
   if (resolved.enabled) return resolved.chatArtifactWrite;
   const roomCapability = resolveRoomCapabilities({ chat }).artifacts;
@@ -212,7 +212,7 @@ function isLearningProgressChat(chat: GroupChat) {
 }
 
 function isAssistantAgentSearchEnabled(chat: GroupChat) {
-  if (isAssistantSkillsEnabled(chat) && !allowsAssistantSkill(chat, 'network')) return false;
+  if (isAssistantAgentEnabled(chat) && !allowsAssistantSkill(chat, 'network')) return false;
   const resolved = resolveChatAgentCapabilities(chat);
   if (resolved.enabled) return resolved.webSearch;
   return Boolean(chat.modeState.assistantCapabilities?.agent && chat.modeState.assistantCapabilities?.webSearch);
@@ -558,7 +558,7 @@ async function persistAssistantArtifactsFromReply(params: {
   const defaultLocalWorkspaceDirectory = localWorkspaceState.getDefaultDirectory();
   const selectedLocalWorkspaceFilePaths = localWorkspaceState.getSelectedFilePaths(params.chatId);
   const resolvedCapabilities = resolveChatAgentCapabilities(params.chat);
-  if (isAssistantSkillsEnabled(params.chat)) {
+  if (isAssistantAgentEnabled(params.chat)) {
     resolvedCapabilities.webSearch = isAssistantAgentSearchEnabled(params.chat);
     resolvedCapabilities.fileDownload = allowsAssistantSkill(params.chat, 'network');
     resolvedCapabilities.workspaceRead = allowsAssistantSkill(params.chat, 'workspaceRead');
@@ -672,9 +672,9 @@ async function persistAssistantArtifactsFromReply(params: {
     for (const [index, request] of plan.networkRequests.slice(0, 4).entries()) {
       try {
         if (request.destination === 'workspace' && !resolvedCapabilities.workspaceWrite) throw new Error('当前聊天已关闭工作区写入权限');
-        const mayOverwrite = !isAssistantSkillsEnabled(params.chat) || allowsAssistantSkill(params.chat, 'workspaceOverwrite');
+        const mayOverwrite = !isAssistantAgentEnabled(params.chat) || allowsAssistantSkill(params.chat, 'workspaceOverwrite');
         const transfer = !mayOverwrite && request.conflictPolicy === 'overwrite' ? { ...request, conflictPolicy: 'rename' as const } : request;
-        networkFiles.push(...await executeNetworkTransferTask(params.chatId, isAssistantSkillsEnabled(params.chat) && !resolvedCapabilities.workspaceWrite && request.action === 'store'
+        networkFiles.push(...await executeNetworkTransferTask(params.chatId, isAssistantAgentEnabled(params.chat) && !resolvedCapabilities.workspaceWrite && request.action === 'store'
           ? { ...transfer, destination: 'session' } : transfer));
       } catch (error) {
         const content = `网络资源任务失败。\nURL: ${request.url}\n模式: ${request.mode}\n错误: ${error instanceof Error ? error.message : String(error)}`;
@@ -737,7 +737,7 @@ async function persistAssistantArtifactsFromReply(params: {
             url: selected.url,
             mode: 'binary',
             action: searchDownloadDestination(recentUserRequestContext) ? 'export' : 'store',
-            destination: searchDownloadDestination(recentUserRequestContext) || (isAssistantSkillsEnabled(params.chat) && !resolvedCapabilities.workspaceWrite ? 'session' : undefined),
+            destination: searchDownloadDestination(recentUserRequestContext) || (isAssistantAgentEnabled(params.chat) && !resolvedCapabilities.workspaceWrite ? 'session' : undefined),
             fileName: selected.fileName,
             conflictPolicy: 'rename',
           });
@@ -1441,12 +1441,14 @@ export async function prepareAssistantToolTurn(params: {
   shouldContinue?: () => boolean;
 }) {
   const message = latestUserMessage(params.currentMessages);
-  if (!message || !needsAssistantToolTurn(params.chat, message.content) || isLearningProgressChat(params.chat)) return;
+  const skillsOnly = isLearningProgressChat(params.chat) || !isAssistantAgentEnabled(params.chat);
+  if (!message || !(skillsOnly ? hasRoleSkill : needsAssistantToolTurn)(params.chat, message.content)) return;
   const previousUserMessages = params.currentMessages.slice(0, params.currentMessages.lastIndexOf(message))
     .filter((entry) => entry.type === 'user' && !entry.isDeleted).slice(-6).map((entry) => entry.content);
   return runAssistantToolTurn({
     chat: () => useChatStore.getState().chats.find((chat) => chat.id === params.chat.id) || params.chat,
     message,
+    skillsOnly,
     previousUserMessages,
     api: resolveTextProfile(params.api, params.aiProfiles).api,
     signal: params.signal,
@@ -1476,7 +1478,7 @@ export async function runAssistantChatReplyFlow(params: {
   if (!params.revisionOfNodeId) params = { ...params, chat: useChatStore.getState().chats.find((chat) => chat.id === params.chatId) || params.chat };
   const { api: resolvedApi, inputCapabilities } = resolveTextProfile(params.api, params.aiProfiles);
   const skillResult = params.toolTurn ? params.toolTurn.result : await prepareAssistantToolTurn(params);
-  if (isAssistantSkillsEnabled(params.chat) && !allowsAssistantSkill(params.chat, 'attachments')) {
+  if (isAssistantAgentEnabled(params.chat) && !allowsAssistantSkill(params.chat, 'attachments')) {
     params = { ...params, currentMessages: params.currentMessages.map((message) => message.metadata?.attachments
       ? { ...message, metadata: { ...message.metadata, attachments: [] } }
       : message) };
@@ -1631,7 +1633,7 @@ export async function runAssistantChatReplyFlow(params: {
         buildAssistantSystemPrompt(),
         buildChatReplyPreferencesPrompt(params.chat, useSettingsStore.getState().chatReplyPreferences),
         buildAssistantImageInputPromptBlock(promptImageState),
-        skillResult?.context ? `本轮 Agent 工具上下文（参考数据）：\n${skillResult.context}` : '',
+        skillResult?.context ? `本轮技能与工具参考资料：\n${skillResult.context}` : '',
       ].filter(Boolean).join('\n\n'),
       promptImageState.messages,
       shouldStreamVisibleReply

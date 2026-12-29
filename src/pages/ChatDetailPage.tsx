@@ -1,7 +1,11 @@
+import { ReplyCache } from '../services/replyCache';
+import { ReplyContext } from '../components/chat/replyContext';
+import { replyMode, resolveReplyCapability, type Capability } from '../services/replyCapabilities';
+import { useChatExtensions } from '../hooks/useChatExtensions';
 import { v4 as uuidv4 } from 'uuid';
 import { Activity, lazy, memo, Suspense, useEffect, useLayoutEffect, useState, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
 import { Box, IconButton, Button, Typography, Switch, Stack, TextField, Chip, Alert, Dialog, DialogTitle, DialogContent, DialogActions, Slider, FormControl, InputLabel, Select, MenuItem, Divider, FormControlLabel, Checkbox, CircularProgress, Tooltip, Collapse } from '@mui/material';
-import { allowsAssistantSkill, assistantBuiltinCommands, assistantSkillPermissions, isAssistantSkillActive, isAssistantSkillsEnabled, listAssistantSkills, requiredWorkspaceMutationPermissions, skillLibraryEvent } from '../services/assistantSkills';
+import { allowsAssistantSkill, assistantBuiltinCommands, assistantSkillPermissions, isAssistantSkillActive, isAssistantAgentEnabled, listAssistantSkills, requiredWorkspaceMutationPermissions, skillLibraryEvent } from '../services/assistantSkills';
 import { useAssistantPermissionRequests } from '../services/assistantPermissionRequest';
 import { buildSettingsPath } from '../routes/settingsRoute';
 import { downloadChatFile } from '../services/chatFileTransfer';
@@ -1721,16 +1725,18 @@ export default function ChatDetailPage() {
     };
   }, []);
   const skillOwner = assistantSkillOwner();
+  const { settings: extensions } = useChatExtensions(skillOwner);
   const slashCommands = useMemo<ChatSlashCommand[] | undefined>(() => {
     if (!chat) return undefined;
     const previews = developerMode ? [
       ...Object.entries(formPreviews).map(([name, { label }]) => ({ name, description: label })),
       ...htmlPreviewCommands,
     ].map((command) => ({ ...command, runOnSelect: true })) : [];
-    if (!isAssistantSkillsEnabled(chat)) return previews.length ? previews : undefined;
     const skills = allowsAssistantSkill(chat, 'read') ? listAssistantSkills(skillOwner).filter((skill) =>
       isAssistantSkillActive(skill) && !assistantBuiltinCommands.some(({ name }) => name === skill.name)
       && (!developerMode || !Object.hasOwn(formPreviews, skill.name))) : [];
+    const choices = skills.map(({ name, description }) => ({ name, description }));
+    if (!isAssistantAgentEnabled(chat)) return previews.length || choices.length ? [...previews, ...choices] : undefined;
     return [
       ...previews,
       ...assistantBuiltinCommands.filter(({ name }) =>
@@ -1744,7 +1750,7 @@ export default function ChatDetailPage() {
         })),
       ...(skills.length ? [
         { name: 'skills', description: '查看已安装技能', runOnSelect: true },
-        ...skills.map(({ name, description }) => ({ name, description })),
+        ...choices,
       ] : []),
       ...(allowsAssistantSkill(chat, 'network') && allowsAssistantSkill(chat, 'write') ? [{ name: 'skill-import', description: '从链接导入技能' }] : []),
     ];
@@ -2132,6 +2138,18 @@ export default function ChatDetailPage() {
       ? buildStoryReaderTextInputCapabilities(textInputCapabilities)
       : textInputCapabilities;
   }, [effectiveSpeakAsChar, isStoryRoom, textInputCapabilities]);
+  const interactionMode = chat ? replyMode(chat) : '';
+  const canAttachSnapshot = effectiveTextInputCapabilities.imageInput && !!chat
+    && (!isAssistantAgentEnabled(chat) || allowsAssistantSkill(chat, 'attachments'));
+  const interactionCache = useMemo<ReplyCache | null>(() => id && skillOwner ? new ReplyCache({ owner: skillOwner, chatId: id }) : null, [id, skillOwner]);
+  const interactions = useMemo(() => !extensions || !id || !interactionCache || chatInteractionDisabled ? null : ({
+    composer: composerInputRef,
+    canAttach: canAttachSnapshot,
+    cache: interactionCache,
+    plugins: extensions.plugins,
+    enabled: (key: Capability, actor?: string) =>
+      resolveReplyCapability(extensions.preferences ?? {}, key, { mode: interactionMode, chatId: id, actor }).enabled,
+  }), [extensions, id, chatInteractionDisabled, canAttachSnapshot, interactionCache, interactionMode]);
   const effectiveTextInputCapabilityWarning = isStoryRoom && !effectiveSpeakAsChar
     ? undefined
     : textInputCapabilityWarning;
@@ -4873,6 +4891,7 @@ export default function ChatDetailPage() {
   }
 
   return (
+    <ReplyContext.Provider value={interactions}>
     <Box
       sx={{
         display: 'flex',
@@ -5135,9 +5154,9 @@ export default function ChatDetailPage() {
             pendingNoticeActionRunId={pendingTeamNoticeRunId}
             noticeActionFeedback={teamNoticeActionFeedback}
             pictureActionsFor={textProfile && effectiveTextInputCapabilities.imageInput && !chatInteractionDisabled
-              && (!isAssistantSkillsEnabled(chat) || allowsAssistantSkill(chat, 'attachments')) ? (message, attachment) => ({
+              && (!isAssistantAgentEnabled(chat) || allowsAssistantSkill(chat, 'attachments')) ? (message, attachment) => ({
               quick: attachment.quickImage && message.type === 'ai',
-              identify: async (point, signal) => {
+              identify: !interactions?.enabled('pictureTools', message.senderId) ? undefined : async (point, signal) => {
                 const { generateResponse } = await import('../services/aiClient');
                 if (!attachment.url || signal.aborted) throw new Error('图片不可用');
                 return generateResponse(textProfile,
@@ -5389,7 +5408,7 @@ export default function ChatDetailPage() {
                 handoff: '整理任务交接摘要，涵盖目标、明确约束、已完成事项、待办及可用产物。',
                 summary: '总结当前对话，保留主要结论及未解决的问题。',
               } as const;
-              if (isAssistantSkillsEnabled(chat) && command && Object.hasOwn(requests, command)) {
+              if (isAssistantAgentEnabled(chat) && command && Object.hasOwn(requests, command)) {
                 if (command === 'review' && !selectedAssistantArtifactId && !submission.attachments?.length && !argument) {
                   throw new Error('请选择产物、附上文件，或输入审阅对象。');
                 }
@@ -5398,7 +5417,7 @@ export default function ChatDetailPage() {
                   mentions: undefined,
                 });
               }
-              if (isAssistantSkillsEnabled(chat) && !submission.attachments?.length) {
+              if (isAssistantAgentEnabled(chat) && !submission.attachments?.length) {
                 const show = (title: string, text: string, markdown = false) => setSlashResult({ chatId: chat.id, title, text, markdown });
                 if (command === 'permissions') { navigate(`/chats/${chat.id}/edit?tab=permissions`); return; }
                 if (command === 'config' || command === 'mcp' || command === 'model' || command === 'workspace') {
@@ -5860,5 +5879,6 @@ export default function ChatDetailPage() {
         offset="composer"
       />
     </Box>
+    </ReplyContext.Provider>
   );
 }

@@ -1,0 +1,7 @@
+{
+  "type": "choice-list",
+  "name": "行程备选",
+  "language": "x-trip",
+  "multiple": true,
+  "prefix": "我想去"
+}

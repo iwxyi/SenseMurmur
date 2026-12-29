@@ -393,7 +393,8 @@ export async function reviewAvatarCallReply(options: {
       }, 'debug', 'avatar-call');
     });
     return { takeReviewedAction: () => {
-      const ready = !signal.aborted && approved;
+      // The deadline limits the request, not how long a reviewed gesture may wait for speech to finish.
+      const ready = approved && !controller.signal.aborted && !options.signal?.aborted;
       controller.abort();
       return ready;
     } };

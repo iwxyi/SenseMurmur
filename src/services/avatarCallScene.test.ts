@@ -489,6 +489,34 @@ describe('avatar call reactions', () => {
     expect(JSON.parse(generate.mock.lastCall![2][0].content).actionCandidate).toBeUndefined();
   });
 
+  it('keeps a listening gesture approved during speech until handoff, once and only for the current turn', async () => {
+    const { situation } = pauseOptions('有件事想慢慢说。', '我听着呢。');
+    const turn = new AbortController();
+    const options = { api: DEFAULT_API_CONFIG, situation, draft: '我听着呢。', action: '眉眼放松', signal: turn.signal };
+    const review = async () => {
+      let finish!: (value: string) => void;
+      vi.mocked(generateJsonResponse)
+        .mockResolvedValueOnce('{"verdict":"keep","history":false,"activityClaims":[]}')
+        .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const result = await reviewAvatarCallReply(options);
+      finish('{"actionGrounded":true,"actionActivityClaims":[]}');
+      return result?.takeReviewedAction;
+    };
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal);
+    try {
+      const take = await review();
+      deadline.abort();
+      expect(take?.()).toBe(true);
+      expect(take?.()).toBe(false);
+      const cancelled = await review();
+      turn.abort();
+      expect(cancelled?.()).toBe(false);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
   it('retains old dialogue as history but only allows current activity to ground speech and actions', async () => {
     const actor = createTestCharacter({ id: 'actor', presence: {
       status: 'online', activity: '擦灶台', locationHint: '厨房', updatedAt: 100,

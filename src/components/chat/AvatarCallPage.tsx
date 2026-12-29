@@ -1476,20 +1476,16 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         lastAudibleAt = now;
       };
       replyAudioProbe.current = window.setInterval(probeAudio, AVATAR_FIRST_AUDIO_PROBE_MS);
-      const repeatingAction = isRepeatingAction();
-      const awaitingScene = expression.actionRequiresScene && !actionReferenceReady();
-      const staleVisual = Boolean(expression.action && !actionStillCurrent());
-      const approvedAction = takeReviewedAction?.() ?? true;
-      const actionAlreadySubmitted = activeAction.current?.id === turnId && activeAction.current.submitted;
-      // The reply can carry the same action ID while the early request is still uncertain.
-      const selectedAction = actionAlreadySubmitted || existingReply || repeatingAction || awaitingScene || staleVisual || !approvedAction ? undefined : expression.action;
-      const action = listening ? undefined : selectedAction;
-      if (!actionAlreadySubmitted && expression.action && !selectedAction) {
-        logDeveloperDiagnostic('avatar-call:action-skipped', {
-          reason: existingReply ? 'replay' : staleVisual ? 'situation-changed' : repeatingAction ? 'repeated'
-            : awaitingScene ? 'scene-unconfirmed' : 'action-review-incomplete',
-        }, 'debug', 'avatar-call');
-      }
+      // Consume the one-shot review only when this gesture is due.
+      const selectAction = () => {
+        if (!expression.action || (activeAction.current?.id === turnId && activeAction.current.submitted)) return;
+        const reason = existingReply ? 'replay' : !actionStillCurrent() ? 'situation-changed' : isRepeatingAction() ? 'repeated'
+          : expression.actionRequiresScene && !actionReferenceReady() ? 'scene-unconfirmed'
+            : takeReviewedAction?.() === false ? 'action-review-incomplete' : undefined;
+        if (!reason) return expression.action;
+        logDeveloperDiagnostic('avatar-call:action-skipped', { reason }, 'debug', 'avatar-call');
+      };
+      const action = listening ? undefined : selectAction();
       if (!audioEnabled.current || autoplayBlocked.current || !audio.current) setSubtitle(response);
       if (action && activeAction.current?.id !== turnId) activeAction.current = {
         id: turnId, sessionId: active.id, text: action, branchName,
@@ -1605,10 +1601,12 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         saveReplayAudio(null);
       }
       if (isUserReply && playout === 'finished') {
-        lastUserReply.current = { at: Date.now(), branch: branchName };
+        // An explicit invitation to keep talking already settles what to do in the next pause.
+        if (!listening) lastUserReply.current = { at: Date.now(), branch: branchName };
         // Vidu takes time to render. Start listening when yielding the floor, before the next transcript.
         const signal = sceneController.current?.signal;
-        if (listening && selectedAction && signal) {
+        const selectedAction = listening && selectAction();
+        if (selectedAction && signal) {
           void sendQuietAction(active, selectedAction, signal, 'listening', actionStillCurrent).catch((failure: unknown) => {
             if (!signal.aborted) logDeveloperDiagnostic('avatar-call:listening-action-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
           });

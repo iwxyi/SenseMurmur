@@ -69,6 +69,9 @@ export default function AssistantSkillsSection({ isZh }: { isZh: boolean }) {
         <SectionHeader title={isZh ? '技能' : 'Skills'} />
         <Button size="small" onClick={() => { setError(''); setImportOpen(true); }}>{isZh ? '导入' : 'Import'}</Button>
       </Box>
+      <Typography variant="body2" color="text.secondary">{isZh
+        ? '所有聊天中的 AI 角色都可以按需选用已启用的技能。也可以在聊天框输入 / 指定技能。脚本和外部工具仍需 Agent 权限。'
+        : 'AI characters can choose enabled skills in any chat. Type / to pick one. Scripts and external tools still require Agent permissions.'}</Typography>
       {error && !importOpen && !editing ? <Alert severity="error">{error}</Alert> : null}
       {!skills.length ? <Typography variant="body2" color="text.secondary">{isZh ? '暂无已安装的技能' : 'No skills installed'}</Typography> : null}
       {skills.map((skill) => (

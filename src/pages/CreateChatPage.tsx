@@ -26,7 +26,7 @@ import { useAuthStore } from '../stores/useAuthStore';
 import type { AICharacter } from '../types/character';
 import { getPreferredAIProfile, isAIProfileUsable } from '../types/settings';
 import type { ChatStyle, GroupChat, RuntimeEvolutionIntensity } from '../types/chat';
-import { ROOM_TEMPLATES, filterRoomTemplatesForAvailability, getRoomTemplate, getRoomTemplateKernel, getRoomTemplateKeyBySessionKind, type RoomTemplateKey } from '../services/roomTemplates';
+import { isAgentRoomTemplate, listAvailableRoomTemplates, getRoomTemplate, getRoomTemplateKernel, getRoomTemplateKeyBySessionKind, type RoomTemplateKey } from '../services/roomTemplates';
 import {
   DEFAULT_CONVERSATION_WORLD_STATE,
   defaultTopologySummaryForConversation,
@@ -189,11 +189,6 @@ function buildSaveAsChatName(sourceName: string, existingNames: string[]) {
     return Math.max(max, Number(match[1]) || 0);
   }, 0);
   return `${baseName}（${maxIndex + 1}）`;
-}
-
-function isAgentRoomTemplate(template: ReturnType<typeof getRoomTemplate>) {
-  const sessionKind = template.sessionKind;
-  return sessionKind.family === 'agent' || sessionKind.scenarioId.includes('agent');
 }
 
 function normalizeReturnPath(path: string) {
@@ -836,7 +831,7 @@ export default function CreateChatPage() {
   const canAutofill = !editingChat && !aiAutofilling && Boolean(name.trim() || topic.trim() || selectedMembers.length);
   const agentEntitled = authMode === 'cloud' && isLoggedIn && currentUser?.agentEntitled === true;
   const availableRoomTemplates = useMemo(
-    () => filterRoomTemplatesForAvailability(ROOM_TEMPLATES, { developerMode }).filter((template) => agentEntitled || !isAgentRoomTemplate(template)),
+    () => listAvailableRoomTemplates({ developerMode, agentEntitled }),
     [agentEntitled, developerMode],
   );
   const roomTemplateAvailable = availableRoomTemplates.some((template) => template.key === roomTemplate);

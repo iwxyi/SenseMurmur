@@ -4707,6 +4707,16 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     { id: 'inline_interaction_contract', layer: 'output', priority: 20, content: interaction.contract },
     { id: 'engine_suffix', layer: 'suffix', priority: 100, content: promptSuffix },
   ];
+  let skillPrompt = '';
+  const turn = activeMessages.findLast(message => message.type !== 'system' && message.type !== 'event');
+  if (!params.opening && turn && isHumanDirectedMessage(turn) && typeof localStorage !== 'undefined') {
+    const { runAssistantToolTurn } = await import('./assistantSkillTurn');
+    const result = await runAssistantToolTurn({
+      chat: () => params.chat, message: turn, api: resolvedApi, signal: params.signal,
+      skillsOnly: true, assertCurrent: () => params.signal?.throwIfAborted(),
+    });
+    if (result.context) skillPrompt = '本轮技能参考资料，保持角色身份与原有输出格式。\n' + result.context;
+  }
   const baseSystemPrompt = isStoryReader
     ? buildStoryReaderSystemPrompt({
       chat: params.chat,
@@ -4718,8 +4728,8 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
       promptSuffix,
     }) + buildChatReplyPreferencesPrompt(params.chat, useSettingsStore.getState().chatReplyPreferences)
     : composePromptBlocks(promptBlocks, promptPlayMode,
-      CHAT_INPUT_UNITS - Math.min(window.units, 3000) - textUnits(recallInstruction) - 160);
-  const systemPrompt = recallInstruction ? baseSystemPrompt + '\n\n' + recallInstruction : baseSystemPrompt;
+      CHAT_INPUT_UNITS - Math.min(window.units, 3000) - textUnits(recallInstruction) - textUnits(skillPrompt) - 160);
+  const systemPrompt = [baseSystemPrompt, recallInstruction, skillPrompt].filter(Boolean).join('\n\n');
   const promptPrepElapsedMs = Number((nowMs() - promptPrepStartedAt).toFixed(2));
   if (diagnostics) diagnostics.preparation = Math.max(0, Math.round(promptPrepElapsedMs) - diagnostics.recall);
   logDeveloperDiagnostic('chat-run:prompt-prep-ready', {

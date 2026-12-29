@@ -9,7 +9,11 @@ import { consumeLongPressRelease } from '../../utils/consumeLongPress';
 import ImagePromptDialog from '../common/ImagePromptDialog';
 import { modelVoiceName } from '../../services/modelVoice';
 import { characterVoiceStyle } from '../../services/characterVoiceStyle';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import OfficeDialog from './OfficeDialog';
+import { ReplyContext } from './replyContext';
+import { sanitizeUserFacingText } from '../../services/displayTextSanitizer';
+import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
+import { memo, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Box, Typography, Avatar, Dialog, DialogContent, DialogTitle, DialogActions, Menu, MenuItem, Tooltip, Divider, Button, TextField, Stack, IconButton, ListItemIcon, CircularProgress } from '@mui/material';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
@@ -177,6 +181,10 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
   const showWithdrawnMessageContent = useSettingsStore((state) => state.developerUI.showWithdrawnMessageContent);
   const navigate = useNavigate();
   const location = useLocation();
+  const replies = useContext(ReplyContext);
+  const canExport = message.type === 'ai' && !pending && !message.isStreaming && !!message.content.trim()
+    && replies?.enabled('office', message.senderId);
+  const [exportOpen, setExportOpen] = useState(false);
   const [viewerOpen, setViewerOpen] = useState(false);
   const [drawingPrompt, setDrawingPrompt] = useState<Pick<MessageAttachment, 'promptText' | 'imageModel'> | null>(null);
   const [promptAttachment, setPromptAttachment] = useState<MessageAttachment | null>(null);
@@ -921,6 +929,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
         ]}
         messageActions={[
           ...(message.content.trim() ? [{ label: '复制消息', run: () => void handleCopy() }] : []),
+          ...(canExport ? [{ label: '导出文档', run: () => setExportOpen(true) }] : []),
           ...(developerMode && message.type === 'ai' && !pending ? [{ label: '查看参数', run: () => setParametersDialogOpen(true) }] : []),
           ...(canRegenerate ? [{ label: '重新回答', run: handleRegenerate }]
             : canEditRevision ? [{ label: '编辑消息文字', run: openRevisionEditor }] : []),
@@ -928,6 +937,9 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
           ...(canDelete ? [{ label: '删除整条消息', run: handleDelete }] : []),
         ]}
       />}
+      {canExport && exportOpen && <OfficeDialog exportOnly
+        draft={sanitizeUserFacingText(message.content, [], { preserveLineBreaks: true })}
+        close={() => setExportOpen(false)} />}
       {fileNotice}
       <AppSnackbar open={downloadFailed} severity="error" message="保存图片失败" onClose={() => setDownloadFailed(false)} />
       <Menu
@@ -951,6 +963,10 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
           <ListItemIcon sx={{ minWidth: 32 }}><ContentCopyIcon fontSize="small" /></ListItemIcon>
           复制
         </MenuItem>
+        {canExport && <MenuItem onClick={() => { closeMenus(); setExportOpen(true); }}>
+          <ListItemIcon sx={{ minWidth: 32 }}><DescriptionOutlinedIcon fontSize="small" /></ListItemIcon>
+          导出文档
+        </MenuItem>}
         {developerMode && message.type === 'ai' && !pending ? <MenuItem onClick={() => { closeMenus(); setParametersDialogOpen(true); }}>
           <ListItemIcon sx={{ minWidth: 32 }}><TuneIcon fontSize="small" /></ListItemIcon>
           查看参数

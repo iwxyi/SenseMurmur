@@ -82,7 +82,7 @@ try {
     const snapshot = await window.__approvalRuntime.resume('${runId}');
     if (snapshot.tasks[0].status !== 'waiting_user' || window.__approvalCalls) throw new Error('Refresh bypassed approval');
     const source = await (await fetch('/src/main.tsx')).text();
-    const dependency = (name) => source.split('"').find((part) => part.startsWith('/node_modules/.vite/deps/' + name + '.js?'));
+    const dependency = (name) => source.split('"').find((part) => part.startsWith('/node_modules/.vite/') && part.includes('/deps/' + name + '.js?'));
     const [react, dom, { default: Panel }] = await Promise.all([import(dependency('react')), import(dependency('react-dom_client')), import('/src/components/chat/TeamApprovalPanel.tsx')]);
     const React = react.default || react;
     window.__approvalRoot = (dom.createRoot || dom.default?.createRoot)(document.querySelector('#root'));

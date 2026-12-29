@@ -20,6 +20,20 @@ describe('reply playback completion', () => {
     expect(avatarCallReplyPlayout(4_700, 4_700, 1_800, 700, 2_500)).toBe('finished');
   });
 
+  it('hands the turn back sooner when the track has covered the expected final syllable', () => {
+    // The actual track fell quiet for part of the reply, then ran beyond the 2064 ms PCM.
+    expect(avatarCallReplyPlayout(19_300, 18_200, 2_064, 17_632, 19_050)).toBe('pending');
+    expect(avatarCallReplyPlayout(20_328, 18_200, 2_064, 17_632, 19_929)).toBe('pending');
+    expect(avatarCallReplyPlayout(20_329, 18_200, 2_064, 17_632, 19_929)).toBe('finished');
+    expect(avatarCallReplyPlayout(20_329, 18_200, 2_064, 17_632, 20_210)).toBe('pending');
+  });
+
+  it('still waits out a gap when sound cuts off before the last playback probe', () => {
+    expect(avatarCallReplyPlayout(3_400, 2_000, 2_000, 1_000, 2_800)).toBe('pending');
+    expect(avatarCallReplyPlayout(3_550, 2_000, 2_000, 1_000, 2_800)).toBe('finished');
+    expect(avatarCallReplyPlayout(3_300, 2_000, 2_000, 1_000, 2_900)).toBe('finished');
+  });
+
   it('keeps first-audio timeout and an abnormally long audible tail distinct', () => {
     expect(avatarCallReplyPlayout(5_999, 1_000, 8_000)).toBe('pending');
     expect(avatarCallReplyPlayout(6_000, 1_000, 8_000)).toBe('no-sound');

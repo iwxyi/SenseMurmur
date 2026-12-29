@@ -23,7 +23,7 @@ import type { AssistantArtifactItem } from '../types/assistantArtifact';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { readAuthSnapshot } from './authSnapshot';
 import { getWorkspaceSignal } from './workspaceLifecycle';
-import { allowsAssistantSkill, isAssistantSkillsEnabled } from './assistantSkills';
+import { allowsAssistantSkill, isAssistantAgentEnabled } from './assistantSkills';
 import { requestAssistantPermission } from './assistantPermissionRequest';
 import { scheduleBackgroundExecution } from './backgroundExecutionScheduler';
 import { runWithConversationExecutionLock } from './conversationExecutionLock';
@@ -1744,13 +1744,13 @@ export async function runAgentTeam(params: { chatId: string; goal: string; runId
   if (params.initialBudget && params.runId) throw new Error('已有任务请在工作台调整预算');
   if (!navigator.locks?.request) throw new Error('此设备不支持安全的团队任务执行');
   const chat = requireActiveAssistantChat(params.chatId);
-  if (isAssistantSkillsEnabled(chat) && !allowsAssistantSkill(chat, 'subAgents')) {
+  if (isAssistantAgentEnabled(chat) && !allowsAssistantSkill(chat, 'subAgents')) {
     const signal = getWorkspaceSignal();
     const decision = await requestAssistantPermission(chat.id, 'subAgents', '允许在此会话中执行团队任务', signal);
     signal.throwIfAborted();
     if (decision !== 'once' && decision !== 'always') throw new Error('团队任务未获授权');
     const current = requireActiveAssistantChat(params.chatId);
-    if (!isAssistantSkillsEnabled(current)) throw new Error('当前会话已关闭 Agent');
+    if (!isAssistantAgentEnabled(current)) throw new Error('当前会话已关闭 Agent');
     if (decision === 'always') await useChatStore.getState().updateChat(current.id, {
       modeState: { ...current.modeState, assistantSkillPermissions: { ...current.modeState.assistantSkillPermissions, subAgents: true } },
     });

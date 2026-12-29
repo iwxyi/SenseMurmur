@@ -1,3 +1,4 @@
+import { feedbackRuntime } from './feedbackRuntime';
 import svgEditorSource from './svgEditor.js?raw';
 import { exportDrawingRuntime, mediaMenuRuntime, mediaPreviewRuntime } from './assistantMediaPreview';
 import type { AssistantHtmlRuntimeManifest } from '../../types/assistantArtifact';
@@ -58,6 +59,7 @@ const nativeOpen=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=fun
 const NativeWebSocket=window.WebSocket;window.WebSocket=function(url,...rest){if(blockedNetworkUrl(String(url).replace(/^ws/i,'http')))throw new Error('已阻止访问应用或本地网络地址');return new NativeWebSocket(url,...rest);};
 const controls=()=>Array.from(document.querySelectorAll('input[name],select[name],textarea[name]'));
 const read=()=>{const result=Object.create(null);for(const field of config.fields){const nodes=controls().filter((node)=>node.name===field.name);if(field.type==='boolean'){result[field.name]=Boolean(nodes[0]&&nodes[0].checked);}else if(field.type==='multi_choice'){result[field.name]=nodes.flatMap((node)=>node instanceof HTMLSelectElement?Array.from(node.selectedOptions,(option)=>option.value):node.checked?[node.value]:[]);}else if(nodes.some((node)=>node.type==='radio')){result[field.name]=nodes.find((node)=>node.checked)?.value||'';}else if(nodes[0]){result[field.name]=nodes[0].value;}}return result;};
+${!params.readOnly && (params.manifest.submission || /<(?:input|select|textarea)\b/i.test(source)) ? feedbackRuntime : ''}
 const restore=()=>{for(const field of config.fields){if(!Object.prototype.hasOwnProperty.call(config.initialState,field.name))continue;const value=config.initialState[field.name];for(const node of controls().filter((item)=>item.name===field.name)){if(field.type==='boolean'){node.checked=Boolean(value);}else if(field.type==='multi_choice'){if(node instanceof HTMLSelectElement){for(const option of node.options)option.selected=Array.isArray(value)&&value.includes(option.value);}else node.checked=Array.isArray(value)&&value.includes(node.value);}else if(node.type==='radio'){node.checked=node.value===String(value);}else if(value!==undefined&&value!==null){node.value=String(value);}}}};
 const applyDisplayMode=()=>{if(!config.hasNativeThemeContract)return;document.documentElement.style.colorScheme=config.displayMode;document.documentElement.setAttribute('data-pneumata-theme',config.displayMode);};
 let timer=0;const autosave=()=>{clearTimeout(timer);timer=setTimeout(()=>send('autosave',{payload:read()}),config.autosaveDebounceMs);};
