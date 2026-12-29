@@ -4489,7 +4489,7 @@ describe('chatEngine streaming preview', () => {
     const draft = '行啊，收完琴包就桥边见。';
     const action = '看向已经装好琴的盒子';
     generateResponseMock.mockResolvedValue(JSON.stringify({ delivery: 'send', messages: [{ content: draft }],
-      avatarPerformance: { action, voiceDelivery: { loudness: 'soft' } } }));
+      avatarPerformance: { action, actionTiming: 'listening', voiceDelivery: { loudness: 'soft' } } }));
     const actor = buildCharacter('actor', '余夏');
     const onAvatarPerformance = vi.fn();
     const reviewAvatarSpeech = vi.fn().mockResolvedValue({ actionAllowed: false });
@@ -4503,7 +4503,7 @@ describe('chatEngine streaming preview', () => {
     expect(generateResponseMock.mock.calls[0]?.[2]?.at(-1)).toMatchObject({ role: 'user', content: expect.stringContaining('要不要去桥边？') });
     expect(reviewAvatarSpeech.mock.calls[0]?.[3]).toBe(action);
     expect(message.content).toBe(draft);
-    expect(onAvatarPerformance).toHaveBeenCalledWith(expect.objectContaining({ action: undefined, voiceDelivery: { loudness: 'soft' } }));
+    expect(onAvatarPerformance).toHaveBeenCalledWith(expect.objectContaining({ action: undefined, actionTiming: undefined, voiceDelivery: { loudness: 'soft' } }));
   });
 
   it.each([
@@ -4538,6 +4538,21 @@ describe('chatEngine streaming preview', () => {
     expect(message.content).toBe('还在收拾。');
     expect(onAvatarPerformance).toHaveBeenCalledWith(expect.objectContaining({ action, actionRequiresScene: true, takeReviewedAction }));
     expect(takeReviewedAction).not.toHaveBeenCalled();
+  });
+
+  it('keeps the approved listening gesture for the next caller turn when speech is revised', async () => {
+    const gesture = { action: '抬起目光专注地听', actionTiming: 'listening' };
+    generateResponseMock.mockResolvedValue(JSON.stringify({ delivery: 'send', messages: [{ content: '跟我说说？' }],
+      avatarPerformance: gesture }));
+    const actor = buildCharacter('actor', '余夏');
+    const onAvatarPerformance = vi.fn();
+    const reviewAvatarSpeech = vi.fn().mockResolvedValue({ line: '慢慢讲，我听着。', actionAllowed: true });
+    const message = await generateSpeakerMessage({ chat: buildChat({ type: 'direct', memberIds: [actor.id] }),
+      speaker: actor, characters: [actor], messages: [buildUserMessage('我想说说今天的事。', 2)],
+      apiConfig: buildProfiles(), onAvatarPerformance, reviewAvatarSpeech });
+    expect(message.content).toBe('慢慢讲，我听着。');
+    expect(reviewAvatarSpeech.mock.calls[0]?.[3]).toBe(gesture.action);
+    expect(onAvatarPerformance).toHaveBeenCalledWith(gesture);
   });
 
   it('does not locally blacklist borrowed emoji markers once style quarantine is in the prompt', async () => {

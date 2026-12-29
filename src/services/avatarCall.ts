@@ -52,6 +52,7 @@ export type AvatarCallReplyDelivery = {
 
 export interface AvatarCallPerformance {
   action?: string;
+  actionTiming?: 'listening';
   takeReviewedAction?: () => boolean;
   actionRequiresScene?: boolean;
   voiceStyle?: string;
@@ -79,8 +80,11 @@ export function readAvatarCallPerformance(value: unknown): AvatarCallPerformance
     && (effect.shape === 'glow' || effect.shape === 'frame' || effect.shape === 'sparks')
     && (effect.tone === 'warm' || effect.tone === 'cool' || effect.tone === 'soft')
     ? { shape: effect.shape, tone: effect.tone } as const : undefined;
+  const listening = fields.actionTiming === 'listening';
+  const action = listening && (fields.actionRequiresScene === true || text('scene', 240)) ? undefined : text('action', 180);
   return {
-    action: text('action', 180),
+    action,
+    actionTiming: action && listening ? 'listening' : undefined,
     ...(typeof fields.takeReviewedAction === 'function' ? { takeReviewedAction: fields.takeReviewedAction as () => boolean } : {}),
     actionRequiresScene: fields.actionRequiresScene === true ? true : undefined,
     voiceStyle: text('voiceStyle', 120),

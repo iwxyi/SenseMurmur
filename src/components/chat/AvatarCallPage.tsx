@@ -44,6 +44,7 @@ const audioOutputStoppedNotice = '数字人声音播放已中断。可以重试�
 const networkInterruptedNotice = '网络中断，上一轮语音可能没有播完。连接恢复后可以重试播放。';
 const videoRecoveryNotice = '数字人画面暂未恢复，仍可听当前回复。';
 const idlePoseResetDelayMs = 1_200;
+const quietActionDurationMs = 2_500;
 const openingActionSceneWaitMs = 1_600;
 type AudioSource = 'mic' | 'avatar';
 // A confirmed location can outlive a reply. Its relevance is checked against the branch and scene.
@@ -450,7 +451,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
   const recentAction = useRef<{ text: string; at: number; branchName: string } | null>(null);
   const activeAction = useRef<{
     id: string; sessionId: string; text: string; activityKey: string | null; branchName: string;
-    stillRelevant?: () => boolean; submitted?: boolean; finished?: boolean;
+    stillRelevant?: () => boolean; submitted?: boolean; finished?: boolean; listening?: boolean;
   } | null>(null);
   const deferredPose = useRef<{ id: string; sessionId: string; branchName: string; sceneKey: string } | null>(null);
   const actionResetTimer = useRef<number | undefined>(undefined);
@@ -864,14 +865,22 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     return actionId;
   }, [readBranchName, showPendingBackground]);
 
-  const sendQuietAction = useCallback(async (active: Session, text: string, signal: AbortSignal, trigger: string, stillRelevant: () => boolean, id: string = uuidv4()) => {
+  const sendQuietAction = useCallback(async (active: Session, text: string, signal: AbortSignal, trigger: string, stillRelevant: () => boolean, turnId?: string) => {
     if (signal.aborted || session.current !== active || poseRestoration.current || !callVideoAvailable() || !stillRelevant()) return;
     const previousActionId = cancelCurrentAction(active, true);
     const action: NonNullable<typeof activeAction.current> = {
-      id, sessionId: active.id, text, activityKey: activityKey.current, branchName: readBranchName(), stillRelevant,
+      id: turnId ?? uuidv4(), sessionId: active.id, text, activityKey: activityKey.current, branchName: readBranchName(), stillRelevant,
+      listening: trigger === 'listening',
     };
     deferredPose.current = null;
     activeAction.current = action;
+    // A standalone gesture has no playback end. Don't extend it for a late acknowledgement.
+    if (!turnId) {
+      window.clearTimeout(actionResetTimer.current);
+      actionResetTimer.current = window.setTimeout(() => {
+        if (session.current === active && activeAction.current === action) cancelCurrentAction(active, true);
+      }, quietActionDurationMs);
+    }
     const { actionSent } = await api.sendAvatarCallAction(active.id, text, signal, action.id, previousActionId);
     const cancellation = actionCancellation.current;
     if (cancellation?.sessionId === active.id && cancellation.actionId === previousActionId) actionCancellation.current = null;
@@ -1209,7 +1218,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
           observedReferences.object?.description ? `渲染服务最近确认的手持物参考：${observedReferences.object.description}` : '',
         ].filter(Boolean).join('\n');
         // Keep the confirmed scene as context before restoration temporarily hides it from readers.
-        previousActionId = cancelCurrentAction(active, false, true);
+        previousActionId = cancelCurrentAction(active, true, !activeAction.current?.listening);
         const result = await requestReply(prompt.trim(), abort.signal, callRecord.current ?? { id: active.id, startedAt }, branchName, context);
         takeAudio = result.takeAudio;
         abort.signal.throwIfAborted();
@@ -1302,7 +1311,8 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         const lastAction = recentAction.current;
         return Boolean(lastAction?.branchName === branchName && lastAction.text === expression.action && Date.now() - lastAction.at < 5_000);
       };
-      if (!playbackSuppressed.current && !planned && !existingReply && !takeReviewedAction && expression.action && !expression.actionRequiresScene &&
+      const listening = isUserReply && expression.actionTiming === 'listening';
+      if (!playbackSuppressed.current && !planned && !existingReply && !listening && !takeReviewedAction && expression.action && !expression.actionRequiresScene &&
         !expression.scene && !isRepeatingAction() && !appearanceInFlight.current && !changingBackground.current &&
         !pendingBackground.current && !poseRestoration.current && audioEnabled.current && !autoplayBlocked.current && audio.current && actionStillCurrent()) {
         earlyAction = true;
@@ -1472,8 +1482,9 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       const approvedAction = takeReviewedAction?.() ?? true;
       const actionAlreadySubmitted = activeAction.current?.id === turnId && activeAction.current.submitted;
       // The reply can carry the same action ID while the early request is still uncertain.
-      const action = actionAlreadySubmitted || existingReply || repeatingAction || awaitingScene || staleVisual || !approvedAction ? undefined : expression.action;
-      if (!actionAlreadySubmitted && expression.action && !action) {
+      const selectedAction = actionAlreadySubmitted || existingReply || repeatingAction || awaitingScene || staleVisual || !approvedAction ? undefined : expression.action;
+      const action = listening ? undefined : selectedAction;
+      if (!actionAlreadySubmitted && expression.action && !selectedAction) {
         logDeveloperDiagnostic('avatar-call:action-skipped', {
           reason: existingReply ? 'replay' : staleVisual ? 'situation-changed' : repeatingAction ? 'repeated'
             : awaitingScene ? 'scene-unconfirmed' : 'action-review-incomplete',
@@ -1593,7 +1604,16 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         priorSpeech.current = { branchName, voiceStyle: recording.voiceStyle, voiceDelivery: recording.voiceDelivery };
         saveReplayAudio(null);
       }
-      if (isUserReply && playout === 'finished') lastUserReply.current = { at: Date.now(), branch: branchName };
+      if (isUserReply && playout === 'finished') {
+        lastUserReply.current = { at: Date.now(), branch: branchName };
+        // Vidu takes time to render. Start listening when yielding the floor, before the next transcript.
+        const signal = sceneController.current?.signal;
+        if (listening && selectedAction && signal) {
+          void sendQuietAction(active, selectedAction, signal, 'listening', actionStillCurrent).catch((failure: unknown) => {
+            if (!signal.aborted) logDeveloperDiagnostic('avatar-call:listening-action-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
+          });
+        }
+      }
       if (planned) lastUserReply.current = undefined;
     } catch (failure) {
       const closedDuringUserReply = isUserReply && abort.signal.aborted && session.current !== active;
@@ -1930,7 +1950,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     onTranscript: setLiveTranscript,
     onUtteranceStart: () => {
       takeUserTurn();
-      if (session.current) cancelCurrentAction(session.current);
+      if (session.current && !activeAction.current?.listening) cancelCurrentAction(session.current, true);
     },
     onLevel: (level) => {
       if (level >= .012) lastVoiceSignal.current = Date.now();

@@ -44,10 +44,24 @@ describe('envelope rejection diagnostics', () => {
     expect(voiceContract).not.toContain('visualEffect');
     const callContract = buildInlineInteractionContract({ ...options, avatarCall: true });
     expect(callContract).toContain('"avatarPerformance":{"action":null');
+    expect(callContract).toContain('"actionTiming":null');
+    expect(callContract).toContain('"actionTiming":"listening"');
+    expect(voiceContract).not.toContain('actionTiming');
+    expect(ordinaryContract).not.toContain('actionTiming');
     expect(callContract).toContain('角色此刻愿意分享的部分');
     expect(callContract).toContain('短暂、自然收住的可见变化');
     expect(voiceContract).not.toContain('眉眼和视线');
     expect(ordinaryContract).not.toContain('眉眼和视线');
+  });
+
+  it('keeps listening gestures separate from speech and drops gestures tied to a scene change', () => {
+    const action = '目光稍稍抬起，安静听着';
+    const gesture = { action, actionTiming: 'listening' };
+    expect(readAvatarCallPerformance(gesture)).toEqual(gesture);
+    expect(readAvatarCallPerformance({ ...gesture, actionRequiresScene: true }).action).toBeUndefined();
+    expect(readAvatarCallPerformance({ ...gesture, scene: '桥边' }).action).toBeUndefined();
+    expect(readAvatarCallPerformance({ actionTiming: 'listening' }).actionTiming).toBeUndefined();
+    expect(readAvatarCallPerformance({ action }).actionTiming).toBeUndefined();
   });
 
   it('accepts only local call effect styles and leaves the character line intact', () => {

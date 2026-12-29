@@ -4793,7 +4793,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
       const revisedVisualIntent = intent.referenceKind && intent.scene
         ? { scene: intent.scene, referenceKind: intent.referenceKind } : undefined;
       const reviewedAction = takeReviewedAction || actionAllowed === true ? {
-        action: intent.action, actionRequiresScene: intent.actionRequiresScene,
+        action: intent.action, actionTiming: intent.actionTiming, actionRequiresScene: intent.actionRequiresScene,
       } : undefined;
       const rawResponse = JSON.stringify({
         messages: [{ content: revised }],
@@ -4809,7 +4809,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
   }
   const performance = generated.parsedEnvelope?.avatarPerformance;
   params.onAvatarPerformance?.(performance && (actionAllowed === false || takeReviewedAction)
-    ? { ...readAvatarCallPerformance(performance), ...(actionAllowed === false ? { action: undefined } : { takeReviewedAction }) }
+    ? { ...readAvatarCallPerformance(performance), ...(actionAllowed === false ? { action: undefined, actionTiming: undefined } : { takeReviewedAction }) }
     : performance);
   const generatedDialogueResponse = generated.fullResponse || '';
   const generatedStoryResponse = generated.fullNarrativeResponse || generatedDialogueResponse || '';
