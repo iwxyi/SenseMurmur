@@ -122,10 +122,21 @@ export interface CharacterVisualReferenceImage {
   createdAt: number;
 }
 
-export function visualImageDescription(image?: CharacterVisualReferenceImage) {
+export function characterPortraitTitle(name: string, language: 'zh' | 'en') {
+  const subject = name.trim();
+  if (language === 'zh') return subject ? `${subject}的肖像` : '人物肖像';
+  return subject ? `Portrait of ${subject}` : 'Portrait';
+}
+
+export function visualImageDescription(image?: CharacterVisualReferenceImage, characterName?: string) {
   const label = image?.label?.trim();
   // Older uploads stored the device filename in the description field.
   if (!label || /\.(?:png|jpe?g|webp|avif|heic|heif|gif|bmp|svg|tiff?)(?:$|[?#])/i.test(label)) return;
+  // Older generated images used the camera preset as a label. Keep the framing hint for calls.
+  if (characterName !== undefined && image?.source === 'generated') {
+    if (label === '通话近景') return characterPortraitTitle(characterName, 'zh');
+    if (label === 'Call portrait') return characterPortraitTitle(characterName, 'en');
+  }
   return label;
 }
 

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import {
   Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton,
-  Menu, MenuItem, Stack, Switch, TextField, Tooltip, Typography,
+  Menu, MenuItem, Stack, Switch, TextField, Tooltip, Typography, useTheme,
 } from '@mui/material';
 import ExpandLessIcon from '@mui/icons-material/ExpandLess';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
@@ -10,7 +10,11 @@ import UploadIcon from '@mui/icons-material/Upload';
 import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
 import { useTranslation } from 'react-i18next';
 
+export type VisualDialogMode = 'portrait' | 'variation' | 'avatar' | null;
+
 interface Props {
+  mode: VisualDialogMode;
+  onModeChange: (mode: VisualDialogMode) => void;
   advancedOpen: boolean;
   onToggleAdvanced: () => void;
   primaryUrl?: string;
@@ -21,19 +25,23 @@ interface Props {
   canCancel: boolean;
   onCancel: () => void;
   onUpload: () => void;
-  onGenerate: (direction: string, variationLabel?: string, callPortrait?: boolean) => void;
+  onGenerate: (direction: string, variation: boolean, callPortrait: boolean) => void;
 }
 
-export default function VisualAssetActions({ advancedOpen, onToggleAdvanced, primaryUrl, useReferences, onToggle, disabledReason, busy, canCancel, onCancel, onGenerate, onUpload }: Props) {
+export default function VisualAssetActions({ mode, onModeChange, advancedOpen, onToggleAdvanced, primaryUrl, useReferences, onToggle, disabledReason, busy, canCancel, onCancel, onGenerate, onUpload }: Props) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith('zh');
+  const noteColor = useTheme().palette.mode === 'dark' ? 'grey.400' : 'grey.600';
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const [mode, setMode] = useState<'portrait' | 'variation' | null>(null);
   const variation = mode === 'variation';
   const [direction, setDirection] = useState('');
+  const closeDialog = () => {
+    setDirection('');
+    onModeChange(null);
+  };
   const portrait = zh
-    ? ['通话近景', '保留主图的长相和画风，平视镜头，头肩自然入画，眼睛和嘴唇清晰，背景柔和。']
-    : ['Call portrait', 'Keep the face and art style of the primary image. Frame the head and shoulders at eye level, with clear eyes and lips against a soft background.'];
+    ? ['正面肖像', '保留主图的长相和画风，平视镜头，头肩自然入画，眼睛和嘴唇清晰，背景柔和。']
+    : ['Front portrait', 'Keep the face and art style of the primary image. Frame the head and shoulders at eye level, with clear eyes and lips against a soft background.'];
   const presets = zh ? [
     portrait,
     ['45° 侧脸', '向左转头约 45°，取肩部以上近景，清晰呈现眉骨、鼻梁和下颌线。'],
@@ -59,11 +67,7 @@ export default function VisualAssetActions({ advancedOpen, onToggleAdvanced, pri
         '& .MuiButton-startIcon': { display: { xs: 'none', sm: 'inline-flex' } },
       }}>
         <Button size="small" variant="outlined" startIcon={<ImageIcon />} disabled={busy && !canCancel}
-          onClick={() => {
-            if (canCancel) return onCancel();
-            setDirection('');
-            setMode('portrait');
-          }}>
+          onClick={() => canCancel ? onCancel() : onModeChange('portrait')}>
           {canCancel ? (zh ? '取消生成' : 'Cancel') : portraitTitle}
         </Button>
         <Button size="small" variant="outlined" startIcon={<UploadIcon />} onClick={onUpload}>
@@ -86,7 +90,7 @@ export default function VisualAssetActions({ advancedOpen, onToggleAdvanced, pri
         <MenuItem role="menuitemcheckbox" aria-checked={useReferences} onClick={onToggle} sx={{ justifyContent: 'space-between', gap: 2 }}>
           <Box>
             {zh ? '出镜' : 'Reference'}
-            <Typography variant="caption" sx={{ display: 'block' }} color="text.secondary">
+            <Typography variant="caption" sx={{ display: 'block', color: noteColor }}>
               {zh ? '聊天生图时优先使用角色参考图' : 'Prefer character references in chat images'}
             </Typography>
           </Box>
@@ -94,12 +98,11 @@ export default function VisualAssetActions({ advancedOpen, onToggleAdvanced, pri
         </MenuItem>
         <MenuItem disabled={Boolean(disabledReason)} sx={{ whiteSpace: 'normal' }} onClick={() => {
           setAnchor(null);
-          setDirection('');
-          setMode('variation');
+          onModeChange('variation');
         }}>{title}</MenuItem>
-        {disabledReason && <Typography variant="caption" component="li" color="text.secondary" sx={{ px: 2, pb: 1 }}>{disabledReason}</Typography>}
+        {disabledReason && <Typography variant="caption" component="li" sx={{ color: noteColor, px: 2, pb: 1 }}>{disabledReason}</Typography>}
       </Menu>
-      <Dialog open={Boolean(mode)} onClose={() => setMode(null)} fullWidth maxWidth="xs">
+      <Dialog open={Boolean(mode)} onClose={closeDialog} fullWidth maxWidth="xs">
         <DialogTitle>{variation ? title : portraitTitle}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ pt: 1 }}>
@@ -114,18 +117,17 @@ export default function VisualAssetActions({ advancedOpen, onToggleAdvanced, pri
               slotProps={{ htmlInput: { 'aria-label': zh ? '画面要求' : 'Shot request' } }}
               placeholder={variation
                 ? (zh ? '选择上方预设，或描述想改变的细节。' : 'Choose a preset or describe the change.')
-                : (zh ? '留空生成适合通话的单人近景，也可指定景别、动作或场景。' : 'Leave blank for a close portrait or describe a shot, pose or setting.')}
+                : (zh ? '留空生成单人肖像，也可以写下服装、动作或场景。' : 'Leave blank for a portrait, or describe an outfit, pose or setting.')}
               value={direction}
               onChange={(event) => setDirection(event.target.value)} multiline minRows={3} maxRows={6}
               helperText={variation && disabledReason} />
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setMode(null)}>{zh ? '取消' : 'Cancel'}</Button>
+          <Button onClick={closeDialog}>{zh ? '取消' : 'Cancel'}</Button>
           <Button variant="contained" disabled={busy || (variation && Boolean(disabledReason))} onClick={() => {
-            const selected = presets.find(([, text]) => text === direction.trim());
-            onGenerate(direction.trim(), variation ? selected?.[0] || (zh ? '衍生图' : 'Variation') : undefined, selected === portrait);
-            setMode(null);
+            onGenerate(direction.trim(), variation, variation && direction.trim() === portrait[1]);
+            closeDialog();
           }}>{zh ? '生成 1 张' : 'Generate 1 image'}</Button>
         </DialogActions>
       </Dialog>

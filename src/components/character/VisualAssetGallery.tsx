@@ -29,7 +29,8 @@ async function pngBlob(url: string) {
   });
 }
 
-export default function VisualAssetGallery({ assets, busy, onPrimary, onDescribe, onDelete }: {
+export default function VisualAssetGallery({ characterName, assets, busy, onPrimary, onDescribe, onDelete }: {
+  characterName: string;
   assets: Asset[];
   busy: boolean;
   onPrimary: (id: string) => Promise<void>;
@@ -66,7 +67,7 @@ export default function VisualAssetGallery({ assets, busy, onPrimary, onDescribe
   return (
     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', sm: 'repeat(3, minmax(0, 1fr))' }, gap: 1 }}>
       {assets.map((asset) => {
-        const label = visualImageDescription(asset) || (asset.source === 'generated' ? (zh ? '生成图' : 'Generated') : (zh ? '参考图' : 'Reference'));
+        const label = visualImageDescription(asset, characterName) || (asset.source === 'generated' ? (zh ? '生成图' : 'Generated') : (zh ? '参考图' : 'Reference'));
         return (
           <Card key={asset.id} variant="outlined" onContextMenu={(event) => showMenu(event, asset)}
             sx={{ overflow: 'hidden', borderColor: asset.isPrimary ? 'primary.main' : 'divider' }}>
@@ -86,7 +87,7 @@ export default function VisualAssetGallery({ assets, busy, onPrimary, onDescribe
           {zh ? '设为主形象图' : 'Set as primary image'}
         </MenuItem>
         <MenuItem disabled={busy || working} onClick={() => {
-          if (selected) setEditing({ asset: selected, text: visualImageDescription(selected) || '' });
+          if (selected) setEditing({ asset: selected, text: visualImageDescription(selected, characterName) || '' });
           setMenu(null);
         }}>{zh ? '编辑画面描述' : 'Edit image description'}</MenuItem>
         <MenuItem onClick={() => { setPromptAsset(selected || null); setMenu(null); }}>{zh ? '查看提示词' : 'View prompt'}</MenuItem>

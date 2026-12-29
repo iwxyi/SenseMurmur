@@ -776,11 +776,11 @@ export default function CharacterLibraryPage() {
             const taskId = avatarGenerationQueue.enqueue(imageProfile, visualPlan.prompt, {
               targetKey: `character-visual:${current.id}`, characterId: null, errorReporting: 'caller',
               description: `${current.name.trim() || '未命名角色'} · 形象图${visualPlan.fallbackUsed ? '（基础模板）' : ''}`,
-              portrait: Boolean(visualPlan.portraitLabel), negativePrompt: visualPlan.negativePrompt, seed: visualIdentity.seed,
+              portrait: visualPlan.portrait, negativePrompt: visualPlan.negativePrompt, seed: visualIdentity.seed,
             });
             const state = await avatarGenerationQueue.waitForTask(taskId);
             if (!state.imageDataUrl) throw new Error('图片生成未返回图像');
-            await api.createCharacterVisualAsset(current.id, { dataUrl: state.imageDataUrl, generationPrompt: visualPlan.prompt, label: visualPlan.portraitLabel || '形象图', source: 'generated', isPrimary: true });
+            await api.createCharacterVisualAsset(current.id, { dataUrl: state.imageDataUrl, generationPrompt: visualPlan.prompt, label: visualPlan.caption, source: 'generated', isPrimary: true });
             // 视觉资产由独立接口持久化，重新加载详情，避免同一资产同时出现在
             // visual_identity 和 character_visual_assets 中而显示重复。
             await useCharacterStore.getState().loadCharacters();

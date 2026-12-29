@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { generateResponse } from './aiClient';
 import { generateCharacterVoiceProfileDraft, buildFallbackCharacterVisualGenerationPlan, generateCharacterVisualGenerationPlan, generateCharacterVisualIdentityDraft, generateCharacterFromDescription, generateCharacterBasicProfileDraft, generateCharacterProfileDraft, parseGeneratedProfile, parseGeneratedProfileMap } from './characterGenerator';
-import { DEFAULT_CHARACTER_BEHAVIOR, DEFAULT_PERSONALITY } from '../types/character';
+import { DEFAULT_CHARACTER_BEHAVIOR, DEFAULT_PERSONALITY, visualImageDescription } from '../types/character';
 
 vi.mock('./aiClient', () => ({ generateResponse: vi.fn() }));
 
@@ -61,7 +61,7 @@ describe('characterGenerator', () => {
     const request = vi.mocked(generateResponse).mockReset();
     const description = 'A narrow face, dark curls behind the ears and a copper stud on the left.';
     const prompt = 'The record shop owner listens with a slight smile, the high window catching her dark curls against a soft blur of shelving.';
-    request.mockResolvedValueOnce(JSON.stringify({ prompt, negativePrompt: 'sunglasses' }));
+    request.mockResolvedValueOnce(JSON.stringify({ prompt, negativePrompt: 'sunglasses', caption: 'Afternoon at the Record Shop' }));
     const plan = await generateCharacterVisualGenerationPlan(
       { provider: 'openai', apiKey: '', baseUrl: '', model: 'test' },
       { name: 'Lin', visualIdentity: { description, negativePrompt: 'hat' } }, 'en',
@@ -72,7 +72,9 @@ describe('characterGenerator', () => {
     expect(plan.prompt).toContain('clear eyes and lips');
     expect(plan.prompt.endsWith(prompt)).toBe(true);
     expect(plan.prompt).not.toContain(description);
-    expect(plan.portraitLabel).toBe('Call portrait');
+    expect(plan.portrait).toBe(true);
+    expect(plan.caption).toBe('Afternoon at the Record Shop');
+    expect(plan.prompt).not.toContain(plan.caption);
     expect(plan.negativePrompt).toContain('hat');
     expect(plan.negativePrompt).toContain('sunglasses');
     expect(request).toHaveBeenCalledTimes(1);
@@ -81,7 +83,7 @@ describe('characterGenerator', () => {
   it('uses expression habits and personality to direct one portrait without disclosing the scores or original files in the image request', async () => {
     const request = vi.mocked(generateResponse).mockReset();
     const prompt = '剪到下颌的栗色微卷短发别在耳后，窗边的柔光落在侧脸。鼻梁上几颗雀斑清晰可见。她习惯先抬起左眉，嘴角才慢慢弯起来。镜头与她的视线齐平，雾蓝色针织领口露出一小段，身后的胶片架虚化成浅色块。';
-    request.mockResolvedValueOnce(JSON.stringify({ prompt }));
+    request.mockResolvedValueOnce(JSON.stringify({ prompt, caption: '窗边的浅笑' }));
     const plan = await generateCharacterVisualGenerationPlan(
       { provider: 'openai', apiKey: '', baseUrl: '', model: 'test' },
       { name: '姜禾', direction: '  ', personality: { extroversion: 21, humor: 83 },
@@ -97,7 +99,10 @@ describe('characterGenerator', () => {
     expect(plan.prompt).toContain('竖幅单人胸像近景');
     expect(plan.prompt).toContain(prompt);
     expect(plan.prompt).not.toContain('外向 21');
-    expect(plan.portraitLabel).toBe('通话近景');
+    expect(system).toContain('caption');
+    expect(plan.portrait).toBe(true);
+    expect(plan.caption).toBe('窗边的浅笑');
+    expect(plan.prompt).not.toContain(plan.caption);
     expect(request).toHaveBeenCalledTimes(1);
   });
 
@@ -106,16 +111,17 @@ describe('characterGenerator', () => {
     const portrait = buildFallbackCharacterVisualGenerationPlan(input, 'zh');
     expect(portrait.prompt).toContain('眼睛和唇线清楚');
     expect(portrait.prompt).toContain('水彩');
-    expect(portrait.portraitLabel).toBe('通话近景');
+    expect(portrait.portrait).toBe(true);
+    expect(portrait.caption).toBe('林晚的肖像');
     const variation = buildFallbackCharacterVisualGenerationPlan({
       ...input, direction: '以主图为准，头肩入镜', variation: true, callPortrait: true,
     }, 'zh');
     expect(variation.prompt).toContain('主图');
-    expect(variation.portraitLabel).toBe(portrait.portraitLabel);
+    expect(variation.portrait).toBe(true);
     const wide = buildFallbackCharacterVisualGenerationPlan({ ...input, direction: '舞台全身远景' }, 'zh');
     expect(wide.prompt).not.toContain('胸像近景');
     expect(wide.prompt).toContain('舞台全身远景');
-    expect(wide.portraitLabel).toBeUndefined();
+    expect(wide.portrait).toBe(false);
   });
 
   it('keeps the appearance and style while changing only the requested shot', () => {
@@ -127,19 +133,19 @@ describe('characterGenerator', () => {
     expect(plan.prompt).toContain('左眉尾有缺口');
     expect(plan.prompt).toContain('水彩');
     expect(plan.prompt).toContain('转头 45°');
-    expect(plan.portraitLabel).toBeUndefined();
+    expect(plan.portrait).toBe(false);
     expect(plan.negativePrompt).toContain('眼镜');
   });
 
   it.each([
-    [false, '在店门口避雨', '在店门口避雨'],
-    [true, '抬眼微笑', '抬眼微笑'],
-    [true, '  ', '自行设计一个不同于主图'],
-  ] as const)('directs a temporary shot (variation=%s, request=%s)', async (variation, direction, expected) => {
+    [false, '在店门口避雨', '在店门口避雨', undefined],
+    [true, '抬眼微笑', '抬眼微笑', '通话近景'],
+    [true, '  ', '自行设计一个不同于主图', '/uploads/portrait.png'],
+  ] as const)('directs a temporary shot (variation=%s, request=%s)', async (variation, direction, expected, caption) => {
     const request = vi.mocked(generateResponse).mockReset();
     const visualIdentity = { description: '栗色短发，方下巴，左眉尾有缺口。' };
     const prompt = '栗色短发的店主左眉尾有一道缺口，方下巴微微抬起。店门外下着细雨，玻璃上的水珠映出街灯的暖色。她把唱片抱在胸前，抬眼微笑，指尖扣着封套磨白的边角。半身侧面构图，焦点落在眼睛上。';
-    request.mockResolvedValueOnce(JSON.stringify({ prompt }));
+    request.mockResolvedValueOnce(JSON.stringify({ prompt, caption }));
     const plan = await generateCharacterVisualGenerationPlan(
       { provider: 'openai', apiKey: '', baseUrl: '', model: 'test' }, { name: '林晚', visualIdentity, variation, direction }, 'zh',
     );
@@ -149,7 +155,18 @@ describe('characterGenerator', () => {
     expect(messages[0].content.includes('图片模型将收到主图')).toBe(variation);
     expect(visualIdentity.description).toBe('栗色短发，方下巴，左眉尾有缺口。');
     expect(plan.prompt).toBe(prompt);
-    expect(plan.portraitLabel).toBeUndefined();
+    expect(plan.portrait).toBe(false);
+    expect(plan.caption).toBe('林晚的肖像');
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the old camera hint out of gallery titles without changing stored or custom captions', () => {
+    const image = { id: 'one', assetId: 'one', url: '/uploads/one.webp', createdAt: 1, source: 'generated' as const, label: '通话近景' };
+    expect(visualImageDescription(image, '林晚')).toBe('林晚的肖像');
+    expect(visualImageDescription(image)).toBe('通话近景');
+    expect(visualImageDescription({ ...image, label: '雨后街角' }, '林晚')).toBe('雨后街角');
+    expect(visualImageDescription({ ...image, label: 'Call portrait' }, 'Lin')).toBe('Portrait of Lin');
+    expect(visualImageDescription({ ...image, label: '' }, '林晚')).toBeUndefined();
   });
 
   it('rejects a missing name instead of treating the whole description as the name', async () => {

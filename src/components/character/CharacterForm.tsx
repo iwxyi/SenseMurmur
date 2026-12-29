@@ -48,7 +48,7 @@ import type { BubbleStyleDefinition } from '../../types/bubbleStyle';
 import { DEFAULT_PERSONALITY, DEFAULT_CHARACTER_BEHAVIOR, DEFAULT_CHARACTER_MEMORY, DEFAULT_CHARACTER_INTERVENTION, DEFAULT_CORE_PROFILE } from '../../types/character';
 import VisualAssetGallery from './VisualAssetGallery';
 import { shouldSkipCloudSync } from '../../stores/storeSyncHelpers';
-import VisualAssetActions from './VisualAssetActions';
+import VisualAssetActions, { type VisualDialogMode } from './VisualAssetActions';
 import { buildFallbackCharacterVisualGenerationPlan, generateCharacterFromDescription, generateCharacterProfileDraft, generateCharacterVisualGenerationPlan, generateCharacterVisualIdentityDraft, generateCharacterVoiceProfileDraft } from '../../services/characterGenerator';
 import { buildGeneratedCharacterDraft } from '../../services/generatedCharacterDraft';
 import { useSettingsStore } from '../../stores/useSettingsStore';
@@ -465,6 +465,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const [editingTraits, setEditingTraits] = useState<string | null>(null);
   const [voiceAdvanced, setVoiceAdvanced] = useState(false);
   const [visualIdentityExpanded, setVisualIdentityExpanded] = useState(false);
+  const [visualDialog, setVisualDialog] = useState<VisualDialogMode>(null);
   const [voiceIdentityExpanded, setVoiceIdentityExpanded] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -571,6 +572,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const canConfigureVoice = isAIProfileUsable(selectedTtsProfile) && Boolean(selectedTtsProfile.provider);
   const canGenerateImage = isAIProfileUsable(selectedImageProfile) && selectedImageProfile.imageCapabilities?.textToImage !== false;
   const avatarBusy = avatarTaskStatus === 'queued' || avatarTaskStatus === 'running';
+  const avatarControlsBusy = avatarBusy || generatingVisualDescription;
   const primaryVisual = getPrimaryVisualReferenceImage({ visualIdentity });
   const usePrimaryAsAvatar = Boolean(visualIdentity.defaults?.usePrimaryAsAvatar);
   const avatar = getCharacterAvatar({ avatar: customAvatar, visualIdentity });
@@ -583,6 +585,13 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     setAvatarTaskError(null);
   }, [setUsePrimaryAsAvatar]);
   const imageBusy = visualImageTaskStatus === 'queued' || visualImageTaskStatus === 'running';
+  const handlePrimaryAvatarChange = (checked: boolean) => {
+    if (checked && !primaryVisual?.url && !imageBusy) {
+      setVisualDialog('avatar');
+      return;
+    }
+    setUsePrimaryAsAvatar(checked);
+  };
   const variationDisabledReason = !primaryVisual?.url
     ? (isZh ? '请先上传或生成主图' : 'Upload or generate a primary image first')
     : !isAIProfileUsable(selectedImageProfile) || !selectedImageProfile.imageCapabilities?.referenceImage
@@ -724,7 +733,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
 
 
   const handleGenerate = async (confirmed = false) => {
-    if (!description.trim() || generating || avatarBusy || imageBusy || isSaving) return;
+    if (!description.trim() || generating || avatarBusy || imageBusy || generatingVisualDescription || isSaving) return;
     if (!isAIProfileUsable(selectedTextProfile)) {
       setAutoError(getGenerateNoKeyError(i18n.language));
       return;
@@ -897,7 +906,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     if (generatingVisualDescription) return;
     const selectedProfile = selectedTextProfile;
     if (!isAIProfileUsable(selectedProfile)) {
-      setVisualImageTaskError(getGenerateNoKeyError(i18n.language));
+      setVisualImageTaskError(isZh ? '请先配置文本模型，或手动填写形象描述。' : 'Set up a text model or enter a visual description.');
       return;
     }
     setGeneratingVisualDescription(true);
@@ -911,15 +920,16 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         group,
         visualIdentity,
       }, i18n.language.startsWith('zh') ? 'zh' : 'en');
-      setVisualDraft((prev) => ({
-        ...prev,
-        description: draft.description || prev.description || '',
-        styleHint: draft.styleHint || prev.styleHint || '',
-        negativePrompt: draft.negativePrompt || prev.negativePrompt || '',
-        seed: draft.seed ?? prev.seed ?? null,
-      }));
+      const fields = {
+        description: draft.description,
+        styleHint: visualIdentity.styleHint || draft.styleHint,
+        negativePrompt: visualIdentity.negativePrompt || draft.negativePrompt,
+      };
+      setVisualDraft(prev => ({ ...prev, ...fields }));
+      return fields;
     } catch (error) {
-      setVisualImageTaskError(error instanceof Error ? error.message : String(error));
+      console.warn('[visual-description]', error instanceof Error ? error.name : 'Generation failed');
+      setVisualImageTaskError(isZh ? '形象描述生成失败，请重试或手动填写。' : 'Could not generate a visual description. Try again or enter it manually.');
     } finally {
       setGeneratingVisualDescription(false);
     }
@@ -1062,27 +1072,37 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const handleGenerateVisualImage = async (
     draft?: { name: string } & Awaited<ReturnType<typeof generateCharacterFromDescription>>['profile'],
     direction = '',
-    variationLabel?: string,
+    variation = false,
     callPortrait?: boolean,
   ) => {
-    if (imageBusy || (variationLabel && variationDisabledReason)) return;
+    if (imageBusy || generatingVisualDescription || (variation && variationDisabledReason)) return;
     const imageProfile = selectedImageProfile;
-    if (!imageProfile || (!variationLabel && !canGenerateImage)) {
+    if (!imageProfile || (!variation && !canGenerateImage)) {
       setVisualImageTaskStatus('failed');
       setVisualImageTaskError(isZh ? '请先配置文生图模型' : 'Configure a text-to-image model first.');
       return;
     }
-    setVisualImageTaskStatus('queued');
     const language = isZh ? 'zh' : 'en';
     const textProfile = selectedTextProfile;
     const source = draft || { name, background, speakingStyle, expertise, personality, coreProfile, visualIdentity };
     setVisualImageTaskError(null);
     setVisualImagePlanWarning(null);
     const nextVisualIdentity = { ...visualIdentity, ...source.visualIdentity };
+    if (visualDialog === 'avatar') {
+      setVisualIdentityExpanded(true);
+      if (!nextVisualIdentity.description?.trim()) {
+        const fields = await handleGenerateVisualDescription();
+        if (!fields) return;
+        // React applies the draft on the next render. Use the new description for this request too.
+        Object.assign(nextVisualIdentity, fields);
+      }
+      setUsePrimaryAsAvatar(true);
+    }
+    setVisualImageTaskStatus('queued');
     const directorInput = {
       name: source.name, background: source.background, speakingStyle: source.speakingStyle, expertise: source.expertise,
       group, personality: source.personality, coreProfile: source.coreProfile, visualIdentity: nextVisualIdentity,
-      direction, variation: Boolean(variationLabel), callPortrait,
+      direction, variation, callPortrait,
     };
     let visualPlan = buildFallbackCharacterVisualGenerationPlan(directorInput, language);
     if (isAIProfileUsable(textProfile)) {
@@ -1100,10 +1120,10 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         targetKey: savedId.current ? `character-visual:${savedId.current}` : visualImageTargetKey,
         galleryCharacterId: savedId.current,
         negativePrompt: visualPlan.negativePrompt,
-        description: visualPlan.portraitLabel || variationLabel,
-        portrait: Boolean(visualPlan.portraitLabel),
-        referenceImage: variationLabel ? { url: primaryVisual.url, mimeType: primaryVisual.mimeType } : undefined,
-        seed: variationLabel ? undefined : nextVisualIdentity.seed,
+        description: visualPlan.caption,
+        portrait: visualPlan.portrait,
+        referenceImage: variation ? { url: primaryVisual.url, mimeType: primaryVisual.mimeType } : undefined,
+        seed: variation ? undefined : nextVisualIdentity.seed,
       });
     } catch (error) {
       console.warn('[visual-queue]', error instanceof Error ? error.name : 'Enqueue failed');
@@ -1156,7 +1176,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
 
   const handleSubmit = async () => {
     const normalizedName = name.trim();
-    if (!normalizedName || generating || isSaving || invalidLive2DModelUrl) return;
+    if (!normalizedName || generating || generatingVisualDescription || isSaving || invalidLive2DModelUrl) return;
     const isSameAsInitial = initial?.name?.trim().toLowerCase() === normalizedName.toLowerCase();
     const duplicated = !isSameAsInitial && existingNames.some((item) => item.trim().toLowerCase() === normalizedName.toLowerCase());
     if (duplicated) {
@@ -1688,9 +1708,11 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                   onChange={(event) => void handleVisualAssetUpload(event.target.files?.[0] || null)}
                 />
                 <VisualAssetActions
+                  mode={visualDialog}
+                  onModeChange={setVisualDialog}
                   advancedOpen={visualAdvanced}
                   onToggleAdvanced={() => setVisualAdvanced((prev) => !prev)}
-                  busy={generating || imageBusy || isSaving}
+                  busy={generating || imageBusy || generatingVisualDescription || isSaving}
                   canCancel={Boolean(visualImageTaskId)}
                   onCancel={() => visualImageTaskId && avatarGenerationQueue.cancel(visualImageTaskId)}
                   onUpload={() => visualAssetInputRef.current?.click()}
@@ -1701,7 +1723,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                     defaults: { ...prev.defaults, useReferenceImages: !prev.defaults?.useReferenceImages },
                   }))}
                   disabledReason={variationDisabledReason}
-                  onGenerate={(direction, label, portrait) => void handleGenerateVisualImage(undefined, direction, label, portrait)}
+                  onGenerate={(direction, variation, portrait) => void handleGenerateVisualImage(undefined, direction, variation, portrait)}
                 />
               </Box>
 
@@ -1731,7 +1753,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                 </Box>
               </Collapse>
               {visualAssets.length ? (
-                <VisualAssetGallery assets={visualAssets} busy={imageBusy}
+                <VisualAssetGallery characterName={name} assets={visualAssets} busy={imageBusy}
                   onPrimary={handleSetPrimaryVisualAsset} onDescribe={handleDescribeVisualAsset} onDelete={handleDeleteVisualAsset} />
               ) : null}
             </Box>
@@ -2268,7 +2290,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         onCancel={() => setConfirmReplace(false)}
         onConfirm={() => { setConfirmReplace(false); return handleGenerate(true); }}
       />
-      <Dialog open={avatarPickerOpen} onClose={() => setAvatarPickerOpen(false)} maxWidth="xs" fullWidth>
+      <Dialog open={avatarPickerOpen && visualDialog !== 'avatar'} onClose={() => setAvatarPickerOpen(false)} maxWidth="xs" fullWidth>
         <DialogTitle sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           {t('character.avatar')}
           <Button size="small" onClick={() => setAvatarPickerOpen(false)}>{isZh ? '完成' : 'Done'}</Button>
@@ -2279,13 +2301,14 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
             <Stack spacing={0.75} sx={{ minWidth: 0 }}>
               <FormControlLabel
                 label={isZh ? '使用主形象图' : 'Use primary portrait'}
-                control={<Switch size="small" checked={usePrimaryAsAvatar} disabled={avatarBusy}
-                  onChange={(_, checked) => setUsePrimaryAsAvatar(checked)} />}
+                control={<Switch size="small" checked={usePrimaryAsAvatar && Boolean(primaryVisual?.url || imageBusy)}
+                  disabled={avatarControlsBusy}
+                  onChange={(_, checked) => handlePrimaryAvatarChange(checked)} />}
               />
               <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 1 }}>
-                <Button component="label" size="small" variant="outlined" disabled={avatarBusy}>
+                <Button component="label" size="small" variant="outlined" disabled={avatarControlsBusy}>
                   {isZh ? '上传' : 'Upload'}
-                  <input type="file" accept="image/*" hidden disabled={avatarBusy} onChange={(event) => {
+                  <input type="file" accept="image/*" hidden disabled={avatarControlsBusy} onChange={(event) => {
                     handleAvatarUpload(event.target.files?.[0]);
                     event.target.value = '';
                   }} />
@@ -2293,7 +2316,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                 <Tooltip title={!avatarTaskId ? avatarGenerateDisabledReason : ''}>
                   <Box component="span">
                     <Button size="small" variant="outlined" onClick={() => void handleAvatarAutoGenerate()}
-                      disabled={avatarPlanResolving || (!avatarTaskId && (!!avatarGenerateDisabledReason || generating))}>
+                      disabled={avatarPlanResolving || (!avatarTaskId && (!!avatarGenerateDisabledReason || generating || generatingVisualDescription))}>
                       {avatarGenerateLabel}
                     </Button>
                   </Box>
@@ -2301,6 +2324,13 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
               </Stack>
             </Stack>
           </Stack>
+          {!primaryVisual?.url && (generatingVisualDescription || imageBusy || visualImageTaskError) && (
+            <Typography variant="caption" color={visualImageTaskError ? 'error' : 'text.secondary'} sx={{ display: 'block', mb: 1 }}>
+              {visualImageTaskError || (generatingVisualDescription
+                ? (isZh ? '正在生成形象描述…' : 'Generating visual description…')
+                : (isZh ? '正在生成形象图…' : 'Generating portrait…'))}
+            </Typography>
+          )}
           {avatarTaskStatus === 'running' ? (
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
               {i18n.language.startsWith('zh') ? '正在生成头像…' : 'Generating avatar...'}
@@ -2318,7 +2348,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
           ) : null}
           <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 1 }}>
             {AVATAR_OPTIONS.map((emoji) => (
-              <Box key={emoji} component="button" type="button" disabled={avatarBusy}
+              <Box key={emoji} component="button" type="button" disabled={avatarControlsBusy}
                 onClick={() => { chooseCustomAvatar(emoji); setAvatarPickerOpen(false); }}
                 sx={buildAvatarOptionSx(!usePrimaryAsAvatar && customAvatar === emoji)}>{emoji}</Box>
             ))}
@@ -2354,7 +2384,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         label={t('character.save')}
         ariaLabel={t('character.save')}
         onClick={handleSubmit}
-        disabled={!name.trim() || generating || isSaving || invalidLive2DModelUrl}
+        disabled={!name.trim() || generating || generatingVisualDescription || isSaving || invalidLive2DModelUrl}
         sx={{ position: 'fixed', right: { xs: 24, sm: 32, md: 36 }, bottom: { xs: 24, sm: 32, md: 36 } }}
         expandedWidth={132}
       />}

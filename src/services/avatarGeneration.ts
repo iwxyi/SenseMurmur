@@ -274,7 +274,7 @@ export async function enqueuePortraitsForNewCharacters(
     }
     avatarGenerationQueue.enqueue(imageProfile, plan.prompt, {
       targetKey: `character-visual:${character.id}`, galleryCharacterId: character.id,
-      description: plan.portraitLabel, portrait: true, negativePrompt: plan.negativePrompt,
+      description: plan.caption, portrait: plan.portrait, negativePrompt: plan.negativePrompt,
       seed: character.visualIdentity?.seed,
     });
   }

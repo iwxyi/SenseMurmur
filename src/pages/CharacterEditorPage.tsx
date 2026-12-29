@@ -49,8 +49,7 @@ export default function CharacterEditorPage() {
   const syncArtifactCloud = useCharacterArtifactStore((state) => state.syncCloud);
   const marketUploadEntitled = useAuthStore((state) => state.user?.marketUploadEntitled === true);
   const syncedDiaryCharacterIdsRef = useRef(new Set<string>());
-  const [bootstrapComplete, setBootstrapComplete] = useState(false);
-  const characterDataReady = bootstrapComplete || characters.length > 0;
+  const [loadedEditId, setLoadedEditId] = useState<string | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [marketMenuAnchor, setMarketMenuAnchor] = useState<HTMLElement | null>(null);
   const [marketUploadDraft, setMarketUploadDraft] = useState<MarketUploadDraft | null>(null);
@@ -85,16 +84,13 @@ export default function CharacterEditorPage() {
     if (editId) {
       void loadCharacter(editId)
         .finally(() => {
-          if (!cancelled) setBootstrapComplete(true);
+          if (!cancelled) setLoadedEditId(editId);
         });
       void initializePresets();
     } else {
       markCharactersWarm();
       void prefetchCharacters();
-      void initializePresets()
-        .finally(() => {
-          if (!cancelled) setBootstrapComplete(true);
-        });
+      void initializePresets();
     }
     return () => {
       cancelled = true;
@@ -157,7 +153,6 @@ export default function CharacterEditorPage() {
   }, [editChar, editId]);
 
   const duplicateNameErrorText = i18n.language.startsWith('zh') ? '已存在同名角色' : 'A character with the same name already exists';
-  const shouldWaitForCharacter = Boolean(editId && !editChar && !bootstrapComplete);
   if (isRemoteDeletedCharacter) {
     return (
       <Box sx={{ p: 3, pt: { xs: 1, sm: 1, md: 3 }, maxWidth: 600, mx: 'auto', display: 'grid', gap: 1.5 }}>
@@ -178,28 +173,25 @@ export default function CharacterEditorPage() {
       </Box>
     );
   }
-  if (editId && !editChar && !shouldWaitForCharacter) {
+  // The editor initializes the draft once. A list summary omits background and speaking style.
+  if (editId && (!editChar || (!editChar.isPreset && editChar.characterDetailLoaded === false))) {
+    const zh = i18n.language.startsWith('zh');
     return (
       <Box sx={{ p: 3, pt: { xs: 1, sm: 1, md: 3 }, maxWidth: 600, mx: 'auto' }}>
-        {characterDataReady ? (
-          <Typography variant="body2" color="text.secondary">
-            {i18n.language.startsWith('zh') ? '未找到这个角色' : 'Character not found'}
-          </Typography>
+        {loadedEditId !== editId ? (
+          <LoadingState title={zh ? '正在打开角色' : 'Opening character'} />
         ) : (
-          <LoadingState
-            title={i18n.language.startsWith('zh') ? '正在打开角色' : 'Opening character'}
-          />
+          <>
+            <Typography variant="body2" color="text.secondary">
+              {editChar ? (zh ? '角色资料未加载完整' : 'Could not load the full profile')
+                : (zh ? '未找到这个角色' : 'Character not found')}
+            </Typography>
+            <Button onClick={() => {
+              setLoadedEditId(null);
+              void loadCharacter(editId).finally(() => setLoadedEditId(editId));
+            }}>{zh ? '重试' : 'Retry'}</Button>
+          </>
         )}
-      </Box>
-    );
-  }
-
-  if (shouldWaitForCharacter) {
-    return (
-      <Box sx={{ p: 3, pt: { xs: 1, sm: 1, md: 3 }, maxWidth: 760, mx: 'auto' }}>
-        <LoadingState
-          title={i18n.language.startsWith('zh') ? '正在打开角色' : 'Opening character'}
-        />
       </Box>
     );
   }
