@@ -87,7 +87,7 @@ export default function ReplyTable({ headers, original, cells, storageKey, impor
       </TextField>}
       <Typography variant="caption" color="text.secondary" sx={{ ml: 'auto' }}>{selected.length ? '已选 ' + selected.length + ' 行' : rows.length + ' 行'}</Typography>
       <Button size="small" onClick={() => downloadChatFile({ name: '表格.csv', mimeType: 'text/csv;charset=utf-8',
-        textContent: tableCsv(output) })}>{selected.length ? '已选 CSV' : '导出 CSV'}</Button>
+        textContent: tableCsv(output) }, true)}>{selected.length ? '已选 CSV' : '导出 CSV'}</Button>
       {office && <Button size="small" disabled={exporting} onClick={async () => {
         setExporting(true);
         try {

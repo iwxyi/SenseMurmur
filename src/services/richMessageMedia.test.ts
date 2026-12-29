@@ -1720,3 +1720,14 @@ describe('processRichMessageMedia', () => {
     });
   });
 });
+
+it('sends only a file reference in cloud message metadata without mutating the local attachment', () => {
+  const file = {
+    id: 'upload', kind: 'file' as const, status: 'ready' as const, altText: 'notes.txt',
+    checksum: 'a'.repeat(64), url: 'blob:device', textContent: 'private notes', createdAt: 1, updatedAt: 1,
+  };
+  const metadata = scrubLocalMediaUrlsForCloud(buildQueuedImageMessage({ metadata: { attachments: [file] } }));
+  expect(metadata?.attachments?.[0]).toMatchObject({ checksum: file.checksum, url: undefined, textContent: undefined });
+  expect(file.textContent).toBe('private notes');
+  expect(file.url).toBe('blob:device');
+});

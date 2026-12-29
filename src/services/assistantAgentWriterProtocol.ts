@@ -33,8 +33,27 @@ function resolveContents(manifest: unknown, blocks: Map<string, string>) {
   return manifest;
 }
 
+// Some writers leave the JSON fence open around the source blocks. Only
+// move/insert that delimiter; the manifest and all block checks still apply.
+function closeManifestFence(raw: string) {
+  const opening = /^\s*(`{3,})[ \t]*json[ \t]*\r?\n/.exec(raw);
+  if (!opening) return raw;
+  const source = /^ {0,3}~{4,}artifact-content[ \t]+[a-zA-Z0-9_-]{1,80}[ \t]*\r?$/m.exec(raw);
+  if (!source) return raw;
+  const prefix = raw.slice(0, source.index);
+  if (!prefix.trimEnd().endsWith('}')) return raw;
+
+  const fence = opening[1];
+  let body = raw.slice(source.index);
+  const lastLine = body.trimEnd().lastIndexOf('\n');
+  if (body.slice(lastLine + 1).trim() === fence && body.slice(0, lastLine).trimEnd().endsWith(END_MARKER)) {
+    body = body.slice(0, lastLine);
+  }
+  return prefix + fence + '\n' + body;
+}
+
 export function parseAssistantAgentWriterOutput(raw: string, parseLegacyJson: (value: string) => unknown): unknown {
-  const nodes = parser.parse(raw).children;
+  const nodes = parser.parse(closeManifestFence(raw)).children;
   const manifestNode = nodes[0];
   const isMultipart = nodes.some((node) => node.type === 'code' && node.lang === 'artifact-content')
     || nodes.some((node) => node.type === 'html' && node.value.trim() === END_MARKER)

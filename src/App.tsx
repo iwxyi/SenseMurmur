@@ -1,3 +1,4 @@
+import { watchResources } from './services/resourceSync';
 import { Activity, createContext, lazy, Suspense, useCallback, useContext, useMemo, useEffect, useRef, useState } from 'react';
 import { BrowserRouter, HashRouter, Routes, Route, Navigate, Outlet, useLocation, useNavigate, useNavigationType, useParams, UNSAFE_LocationContext } from 'react-router-dom';
 import { Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, ThemeProvider, CssBaseline, Typography, useMediaQuery } from '@mui/material';
@@ -289,14 +290,15 @@ function AuthBootstrap() {
   const token = useAuthStore((s) => s.token);
   const authMode = useAuthStore((s) => s.authMode);
   const checkAuth = useAuthStore((s) => s.checkAuth);
+  const hasToken = Boolean(token);
   const location = useLocation();
   const isAdminRoute = location.pathname.startsWith('/admin');
 
   useEffect(() => {
     if (isAdminRoute) return;
-    if (authMode !== 'cloud' || !token) return;
+    if (authMode !== 'cloud' || !hasToken) return;
     void checkAuth();
-  }, [authMode, checkAuth, isAdminRoute, token]);
+  }, [authMode, checkAuth, isAdminRoute, hasToken]);
 
   useEffect(() => {
     if (isAdminRoute || authMode !== 'cloud' || !token) return;
@@ -371,6 +373,12 @@ function DataLoader({ children, initialRouteReady }: { children: React.ReactNode
   const loadSettings = useSettingsStore((s) => s.loadSettings);
   const location = useLocation();
   const isAdminRoute = location.pathname.startsWith('/admin');
+  const resourceAccount = useAuthStore(state => state.user?.id);
+  useEffect(() => {
+    if (!isAdminRoute && isWorkspaceReady && isLoggedIn && authMode === 'cloud' && resourceAccount) {
+      return watchResources(resourceAccount);
+    }
+  }, [authMode, isAdminRoute, isLoggedIn, isWorkspaceReady, resourceAccount]);
   const settingsReady = useRef<Promise<void> | null>(null);
 
   useEffect(() => {

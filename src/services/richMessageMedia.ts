@@ -1290,6 +1290,7 @@ export function scrubLocalMediaUrlsForCloud(message: Message) {
   return {
     ...message.metadata,
     attachments: message.metadata.attachments.map((attachment) => {
+      if (attachment.kind === 'file' && attachment.checksum) return { ...attachment, url: undefined, textContent: undefined };
       if (attachment.status === 'ready' && typeof attachment.url === 'string' && attachment.url.startsWith('data:')) {
         return {
           ...attachment,

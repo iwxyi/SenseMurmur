@@ -33,6 +33,32 @@ describe('assistant writer content transport', () => {
     });
   });
 
+  it.each(['', '\n```'])('recovers a missing JSON closing fence before HTML with suffix %j', (suffix) => {
+    const html = [
+      '<!DOCTYPE html>', '<html lang="zh-CN">', '<style>:root { --bg: #f4f7fb; }</style>',
+      '<form><input name="city"></form>', '<script>const state = { city: "北京" };</script>', '</html>',
+    ].join('\n');
+    const patch = { action: 'create', kind: 'html', title: '旅行偏好调查', htmlRuntime: {} };
+    const raw = [
+      '```json', JSON.stringify({ patches: [{ ...patch, contentRef: 'source-1' }] }),
+      '~~~~artifact-content source-1', html, '~~~~', '<!-- assistant-patch-set:end -->',
+    ].join('\n') + suffix;
+    expect(parseAssistantAgentWriterOutput(raw, JSON.parse)).toEqual({ patches: [{ ...patch, content: html }] });
+  });
+
+  it('repairs only the manifest boundary for multiple blocks and CRLF', () => {
+    const raw = output({ patches: [{ contentRef: 'one' }, { contentRef: 'two' }] },
+      [['one', 'first'], ['two', 'second']]).replace('\n```\n', '\n').replaceAll('\n', '\r\n');
+    expect(parseAssistantAgentWriterOutput(raw, JSON.parse)).toEqual({ patches: [{ content: 'first' }, { content: 'second' }] });
+  });
+
+  it.each(['', '\n~~~~', '\n<!-- assistant-patch-set:end -->', '\n~~~~\n<!-- assistant-patch-set:end -->\nextra'])(
+    'rejects incomplete or ambiguous HTML even when the JSON fence was omitted (%j)', suffix => {
+      const raw = ['```json', '{"patches":[{"contentRef":"page"}]}', '~~~~artifact-content page', '<form>'].join('\n');
+      expect(() => parseAssistantAgentWriterOutput(raw + suffix, JSON.parse)).toThrow();
+    },
+  );
+
   it('accepts legacy JSON and metadata-only results', () => {
     const manifest = { assistantMessage: '没有变更', patches: [] };
     expect(parseAssistantAgentWriterOutput(JSON.stringify(manifest), JSON.parse)).toEqual(manifest);

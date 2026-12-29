@@ -100,7 +100,7 @@ async function uploadGuestMessagesToCloud() {
           senderId: message.senderId,
           senderName: message.senderName,
           content: message.content,
-          metadata: hasLocalDataUrlMedia(message) ? scrubLocalMediaUrlsForCloud(message) : message.metadata,
+          metadata: scrubLocalMediaUrlsForCloud(message),
           emotion: message.emotion,
         }) as unknown as Message;
         if (hasLocalDataUrlMedia(message)) {
@@ -761,7 +761,7 @@ function createPendingMessageOperation(message: Message): PendingMessageOperatio
 
 function messagePayloadForCloud(message: Message, operationId: string, executionFence?: { ownerId: string; generation: number }) {
   const compactedMetadata = compactMessageMetadata(
-    hasLocalDataUrlMedia(message) ? scrubLocalMediaUrlsForCloud(message) : message.metadata,
+    scrubLocalMediaUrlsForCloud(message),
     { dropContextText: true },
   );
   const metadata = compactedMetadata && typeof compactedMetadata === 'object' && !Array.isArray(compactedMetadata)

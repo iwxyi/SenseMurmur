@@ -282,6 +282,7 @@ export default function SessionComposerHost({ immediateFormKey, onDismissSurface
       <Box sx={{ position: 'relative', zIndex: 1, mt: -2.5, pointerEvents: 'none' }}>
       {!primarySurface || primarySurface.type !== 'text' ? (
         <ChatInput
+          chatId={chatId}
           slashCommands={slashCommands}
           inputHandleRef={inputHandleRef}
           key={composerDraftKey(chatId || '', `fallback:${draftActorId || ''}`)}
@@ -322,6 +323,7 @@ export default function SessionComposerHost({ immediateFormKey, onDismissSurface
           );
         return (
           <ChatInput
+            chatId={chatId}
             slashCommands={slashCommands}
             inputHandleRef={inputHandleRef}
             key={composerDraftKey(chatId || '', `${primarySurface.key}:${draftActorId || ''}`)}

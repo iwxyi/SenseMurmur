@@ -86,6 +86,61 @@ describe('shared backend session renewal', () => {
     expect(new Headers(fetchMock.mock.calls[2][1].headers).has('Content-Type')).toBe(false);
   });
 
+  function restoreJwt(secondsLeft: number) {
+    const exp = Math.floor(Date.now() / 1000) + secondsLeft;
+    const token = `header.${btoa(JSON.stringify({ exp }))}.signature`;
+    localStorage.setItem('pneumata-auth-session', JSON.stringify({
+      version: 1, generation: 'session', mode: 'cloud', user: null, token, refreshToken: 'valid-refresh',
+    }));
+    return token;
+  }
+
+  it('renews a restored expired JWT before any startup request, sharing a transient retry', async () => {
+    restoreJwt(-60);
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json({}, 503))
+      .mockResolvedValueOnce(json({ token: 'new-access', refreshToken: 'valid-refresh' }))
+      .mockImplementation(async () => json({ items: [] }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await Promise.all([api.getMe(), marketApi.list(), listAvailableModels(official)]);
+    expect(fetchMock.mock.calls.slice(0, 2).map(([url]) => url)).toEqual(['/api/auth/refresh', '/api/auth/refresh']);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+    for (const [, init] of fetchMock.mock.calls.slice(2)) {
+      expect(new Headers(init.headers).get('Authorization')).toBe('Bearer new-access');
+    }
+    expect(authSession.dispatchAuthSessionExpired).not.toHaveBeenCalled();
+  });
+
+  it('keeps a restored session on persistent network failure without sending expired credentials', async () => {
+    restoreJwt(-60);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const fetchMock = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(api.getMe()).rejects.toMatchObject({ code: 'AUTH_REFRESH_UNAVAILABLE' });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/auth/refresh', '/api/auth/refresh']);
+    expect(authSession.dispatchAuthSessionExpired).not.toHaveBeenCalled();
+  });
+
+  it('stops on a rejected renewal and leaves public login available', async () => {
+    restoreJwt(-60);
+    const fetchMock = vi.fn().mockResolvedValueOnce(json({}, 401)).mockResolvedValueOnce(json({ required: false }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(api.getMe()).rejects.toMatchObject({ status: 401 });
+    expect(authSession.dispatchAuthSessionExpired).toHaveBeenCalledWith(expect.objectContaining({ refreshStatus: 401 }));
+    await api.getLoginCaptchaRequirement('test');
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/auth/refresh', '/api/auth/login-captcha-required?phone=test']);
+  });
+
+  it('sends a valid restored JWT directly', async () => {
+    const token = restoreJwt(3600);
+    const fetchMock = vi.fn().mockResolvedValueOnce(json({}));
+    vi.stubGlobal('fetch', fetchMock);
+    await api.getMe();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(new Headers(fetchMock.mock.calls[0][1].headers).get('Authorization')).toBe(`Bearer ${token}`);
+  });
+
   it('shares one refresh between concurrent requests', async () => {
     const fetchMock = vi.fn().mockImplementation(async (url: string, options: RequestInit) => {
       if (url === '/api/auth/refresh') {

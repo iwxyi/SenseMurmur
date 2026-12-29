@@ -268,6 +268,30 @@ describe('assistantAgentOrchestrator validation', () => {
     expect(patchSet.patches).toEqual([]);
   });
 
+  it('preserves a long travel form after an unclosed JSON manifest without retrying the writer', async () => {
+    const html = [
+      '<!DOCTYPE html>', '<html lang="zh-CN"><head><style>',
+      ...Array.from({ length: 800 }, (_, i) => `.field-${i} { margin-bottom: 12px; }`),
+      '</style></head><body><form><input name="city"></form></body></html>',
+    ].join('\n');
+    generateResponseMock.mockResolvedValue([
+      '```json',
+      JSON.stringify({ assistantMessage: '已创建调查页面。', patches: [
+        { action: 'create', kind: 'html', title: '旅行偏好调查', language: 'html', contentRef: 'source-1', htmlRuntime: {} },
+      ] }),
+      '~~~~artifact-content source-1', html, '~~~~', '<!-- assistant-patch-set:end -->',
+    ].join('\n'));
+    const result = await writeAssistantAgentPatchSet({
+      api: { provider: 'openai', apiKey: 'k', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1' },
+      chatId: 'chat-a', messages: [], existingArtifacts: [],
+      userMessage: { id: 'message-user', chatId: 'chat-a', type: 'user', senderId: 'user', senderName: '用户', content: '生成旅行偏好调查页面', emotion: 0, timestamp: 1, isDeleted: false },
+      plan: { intent: 'create', responseExperience: 'interactive_workspace', scope: { targetMode: 'unknown', artifactIds: [] },
+        operations: [{ kind: 'create', instruction: '生成旅行偏好调查页面' }], requiresConfirmation: false, confidence: 1 },
+    });
+    expect(result.patches[0]).toMatchObject({ kind: 'html', content: html });
+    expect(generateResponseMock).toHaveBeenCalledTimes(1);
+  });
+
   it('allows a local calculator without a chat submission schema', async () => {
     generateResponseMock.mockResolvedValue(JSON.stringify({
       assistantMessage: '可以直接换算。',

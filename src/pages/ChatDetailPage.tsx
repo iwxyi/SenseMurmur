@@ -338,7 +338,7 @@ function ChatPageSettingsDialog({
       },
     });
   };
-  const artifactSyncHelp = '仅同步文档、代码、图表源码、表格、JSON、纯文本和图片引用；Office、PDF、压缩包和工程文件仍走 WebDAV / 本地存储。';
+  const artifactSyncHelp = '同步文档、代码、图表、网页、表格和图片引用。普通文件可在资源库中单独开启同步。';
   return (
     <Dialog open={open} onClose={onClose} maxWidth="xs" fullWidth>
       <DialogTitle>聊天页设置</DialogTitle>
@@ -376,9 +376,9 @@ function ChatPageSettingsDialog({
                 <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center', justifyContent: 'space-between', minWidth: 0 }}>
                   <Box sx={{ minWidth: 0 }}>
                     <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-                      <Typography variant="body2" sx={{ fontWeight: 700 }}>同步 AI 文本产物</Typography>
+                      <Typography variant="body2" sx={{ fontWeight: 700 }}>同步 AI 产物</Typography>
                       <Tooltip title={artifactSyncHelp} arrow>
-                        <IconButton size="small" aria-label="同步 AI 文本产物说明" sx={{ width: 24, height: 24 }}>
+                        <IconButton size="small" aria-label="同步 AI 产物说明" sx={{ width: 24, height: 24 }}>
                           <HelpOutlineIcon fontSize="inherit" />
                         </IconButton>
                       </Tooltip>
@@ -393,7 +393,7 @@ function ChatPageSettingsDialog({
                     checked={artifactCloudSyncEnabled && artifactCloudSyncAvailable}
                     disabled={!artifactCloudSyncAvailable}
                     onChange={(event) => handleArtifactCloudSyncToggle(event.target.checked)}
-                    slotProps={{ input: { 'aria-label': '同步 AI 文本产物' } }}
+                    slotProps={{ input: { 'aria-label': '同步 AI 产物' } }}
                   />
                 </Stack>
               </Box>
@@ -3125,6 +3125,14 @@ export default function ChatDetailPage() {
     setRightPanelOpen(true);
   }, [setRightPanelOpen]);
 
+  useEffect(() => {
+    const target = new URLSearchParams(location.search).get('artifact');
+    if (!target || !id || chat?.id !== id) return;
+    handleOpenAssistantArtifact(target);
+    void useAssistantArtifactStore.getState().refreshArtifactsFromCloud(id)
+      .catch(() => showErrorToast('暂时无法读取云端产物'));
+  }, [id, chat?.id, location.search, handleOpenAssistantArtifact, showErrorToast]);
+
   const handleOpenAssistantHtmlFullscreen = useCallback((artifactId: string) => {
     logDeveloperDiagnostic('html-artifact:open-request', { chatId: id, artifactId, capability: chat ? hasRoomCapability(chat, 'html-interactive') : false }, 'info', 'chat-window');
     setFullscreenAssistantArtifactId(artifactId);
@@ -5462,7 +5470,7 @@ export default function ChatDetailPage() {
                   const messages = currentChatMessages.filter((message) => !message.isDeleted && (message.type === 'user' || message.type === 'ai') && message.content.trim());
                   if (!messages.length) throw new Error('当前分支暂无可导出的消息。');
                   const textContent = messages.map((message) => `## ${message.senderName.replace(/[\r\n]+/g, ' ')}\n\n${message.content}`).join('\n\n');
-                  downloadChatFile({ name: `${chat.name.replace(/[<>:"/\\|?*\r\n]/g, '_')}.md`, mimeType: 'text/markdown;charset=utf-8', textContent });
+                  downloadChatFile({ name: `${chat.name.replace(/[<>:"/\\|?*\r\n]/g, '_')}.md`, mimeType: 'text/markdown;charset=utf-8', textContent }, true);
                   return;
                 }
                 if (command === 'diff') {

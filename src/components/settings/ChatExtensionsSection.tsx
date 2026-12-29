@@ -60,7 +60,6 @@ export default function ChatExtensionsSection({ owner, isZh, contentSx }: { owne
             }} />
           </Button>} />
         <Box>
-          <Typography variant="body2" color="text.secondary">{t('让 AI 用指定的代码块逐行列出选项。点选后可加入草稿。插件仅保存在本机当前账号。', 'Ask AI to list one option per line in the specified code block. Pick options to add to your draft. Plugins are local to this account and device.')}</Typography>
           <Button size="small" download="chat-plugin.json" href={import.meta.env.BASE_URL + 'examples/chat-plugin.json'}>{t('下载示例 · 行程备选', 'Download example · Trip options')}</Button>
         </Box>
         {!preview && !remove && feedback}

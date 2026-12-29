@@ -1,10 +1,10 @@
+import { resourceOwner, saveLibraryFile, syncOptions } from '../../services/resourceFiles';
 import { clipboardImages } from '../../utils/clipboardImages';
 import { FlowEditor } from './ReplyFlow';
 import { flowFeedback } from '../../services/replyFlow';
 import OfficeDialog from './OfficeDialog';
-import ReplyBoard from './ReplyBoard';
 import { ReplyContext } from './replyContext';
-import { useContext, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ChangeEvent, type DragEvent, type ReactNode, type Ref } from 'react';
+import { lazy, Suspense, useContext, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ChangeEvent, type DragEvent, type ReactNode, type Ref } from 'react';
 import { Button, Menu, MenuItem, Box, ButtonBase, IconButton, Chip, CircularProgress, Tooltip, Alert, Paper, Typography } from '@mui/material';
 import SendIcon from '@mui/icons-material/Send';
 import StopRoundedIcon from '@mui/icons-material/StopRounded';
@@ -34,6 +34,12 @@ import { captureComposerSendOrigin, type ComposerSendOrigin } from './outgoingMe
 import { prepareJellyComposer, type JellyComposerLaunch } from './jellySendMotion';
 import { shouldUseRichMarkdown } from '../common/MarkdownText';
 
+const ReplyBoard = lazy(() => import('./ReplyBoard').catch(() => ({
+  default: function BoardLoadFailure({ close }: { close: () => void }) {
+    return <Alert severity="error" onClose={close}>白板加载失败，请检查网络并刷新页面。</Alert>;
+  },
+})));
+
 type Feedback = string | { kind: 'board' | 'snapshot'; url: string; size: number };
 
 export interface ChatInputHandle {
@@ -52,6 +58,7 @@ export interface ChatSlashCommand {
 }
 
 interface ChatInputProps {
+  chatId?: string;
   slashCommands?: ChatSlashCommand[];
   inputHandleRef?: Ref<ChatInputHandle>;
   mentionCharacters?: AICharacter[];
@@ -117,7 +124,7 @@ function buildAttachmentId() {
   return `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export default function ChatInput({ slashCommands, inputHandleRef, mentionCharacters = [], draftKey, mode, characterName, onSend, onClose, placeholderOverride, isStoryRoom = false, sendingLabel, hideSpeakAsChip, onSendError, onOpenPanel, onDraftActivity, inputCapabilities, inputCapabilityWarning, autoFocus, topContent, injectedAttachments, onInjectedAttachmentsConsumed, isReplyPending = false, onStopReply, disabled = false, disabledReason, composerState }: ChatInputProps) {
+export default function ChatInput({ chatId, slashCommands, inputHandleRef, mentionCharacters = [], draftKey, mode, characterName, onSend, onClose, placeholderOverride, isStoryRoom = false, sendingLabel, hideSpeakAsChip, onSendError, onOpenPanel, onDraftActivity, inputCapabilities, inputCapabilityWarning, autoFocus, topContent, injectedAttachments, onInjectedAttachmentsConsumed, isReplyPending = false, onStopReply, disabled = false, disabledReason, composerState }: ChatInputProps) {
   const [text, setText] = useState(() => readComposerDraft(draftKey).text);
   const [mentions, setMentions] = useState<CharacterMention[]>(() => readComposerDraft(draftKey).mentions);
   const [attachments, setAttachments] = useState<MessageAttachment[]>(() => readComposerDraft(draftKey).attachments);
@@ -159,6 +166,14 @@ export default function ChatInput({ slashCommands, inputHandleRef, mentionCharac
   const [fileMenu, setFileMenu] = useState<HTMLElement | null>(null);
   const uploadRef = useRef<HTMLInputElement>(null);
   const maxAttachments = capabilities.multiImageInput ? capabilities.maxAttachments : 1;
+  const imageDisabled = disabled || isSending || attachments.length >= maxAttachments;
+  const imagePress = useRef<{ timer: number; x: number; y: number } | null>(null);
+  const suppressImageClick = useRef(false);
+  const cancelImagePress = useCallback(() => {
+    if (imagePress.current) window.clearTimeout(imagePress.current.timer);
+    imagePress.current = null;
+  }, []);
+  useEffect(() => cancelImagePress, [boardEnabled, canAttachImages, imageDisabled, draftKey, cancelImagePress]);
   const acceptMimeTypes = capabilities.supportedMimeTypes.join(',');
   const hasDraftContent = Boolean(text.trim() || attachments.length > 0);
   const { pending: effectivePending, showStop: showStopReply, sendDisabled: effectiveDisabled, buttonDisabled } = resolveComposerControls({
@@ -367,7 +382,16 @@ export default function ChatInput({ slashCommands, inputHandleRef, mentionCharac
       textInputRef.current?.focus({ preventScroll: true });
     });
     try {
+      const owner = resourceOwner();
       await onSend(content, outgoingAttachments.length ? outgoingAttachments : undefined, outgoingMentions.length ? outgoingMentions : undefined, origin);
+      if (owner && resourceOwner() === owner) {
+        for (const file of outgoingAttachments) {
+          if (file.kind !== 'file' || !file.url?.startsWith('blob:')) continue;
+          void fetch(file.url).then(response => response.blob()).then(blob =>
+            saveLibraryFile(owner, file.fileName || file.altText, blob, syncOptions(owner).files, { source: 'chat', chatId }))
+            .catch(() => onSendError?.('消息已发送，文件未能存入资源库。'));
+        }
+      }
     } catch (error) {
       origin?.jelly?.cancel();
       if (!draftRef.current.text) {
@@ -465,7 +489,7 @@ export default function ChatInput({ slashCommands, inputHandleRef, mentionCharac
       const remaining = Math.max(0, maxAttachments - attachments.length);
       const uploaded = await readUploadedChatFiles(selectedFiles, { maxFiles: remaining || 1 });
       const now = Date.now();
-      const next = uploaded.map((file) => ({ id: file.id, kind: 'file' as const, status: 'ready' as const, altText: file.name, fileName: file.name, textContent: file.textContent, url: file.url, mimeType: file.mimeType, sizeBytes: file.sizeBytes, createdAt: now, updatedAt: now }));
+      const next = uploaded.map((file) => ({ id: file.id, checksum: file.checksum, kind: 'file' as const, status: 'ready' as const, altText: file.name, fileName: file.name, textContent: file.textContent, url: file.url, mimeType: file.mimeType, sizeBytes: file.sizeBytes, createdAt: now, updatedAt: now }));
       setAttachments((current) => [...current, ...next].slice(0, maxAttachments));
     } catch (error) {
       onSendError?.(error instanceof Error ? error.message : '读取文件失败');
@@ -856,14 +880,54 @@ export default function ChatInput({ slashCommands, inputHandleRef, mentionCharac
               <MenuItem onClick={() => { setImageMenu(null); fileInputRef.current?.click(); }}>添加图片</MenuItem>
               <MenuItem onClick={() => { setImageMenu(null); setBoardOpen(true); }}>白板与标注</MenuItem>
             </Menu>}
-            {boardEnabled && boardOpen && <ReplyBoard key={draftKey} close={() => setBoardOpen(false)} />}
-            <Tooltip title={boardEnabled ? '添加图片或打开白板' : '添加图片'}>
+            {boardEnabled && boardOpen && <Suspense fallback={<CircularProgress size={20} aria-label="加载白板" />}>
+              <ReplyBoard key={draftKey} close={() => setBoardOpen(false)} />
+            </Suspense>}
+            <Tooltip disableTouchListener title={boardEnabled ? '添加图片（长按打开菜单）' : '添加图片'}>
               <span>
                 <IconButton
-                  aria-label={boardEnabled ? '添加图片或打开白板' : '添加图片'}
-                  onClick={event => boardEnabled ? setImageMenu(event.currentTarget) : fileInputRef.current?.click()}
-                  disabled={disabled || isSending || attachments.length >= maxAttachments}
-                  sx={{ flexShrink: 0, width: 42, height: 42 }}
+                  aria-label="添加图片"
+                  aria-haspopup={boardEnabled ? 'menu' : undefined}
+                  aria-expanded={boardEnabled ? !!imageMenu : undefined}
+                  onPointerDown={event => {
+                    if (!event.isPrimary || event.button !== 0) return;
+                    cancelImagePress();
+                    suppressImageClick.current = false;
+                    if (!boardEnabled) return;
+                    const button = event.currentTarget;
+                    const timer = window.setTimeout(() => {
+                      imagePress.current = null;
+                      suppressImageClick.current = true;
+                      setImageMenu(button);
+                    }, 520);
+                    imagePress.current = { timer, x: event.clientX, y: event.clientY };
+                  }}
+                  onPointerMove={event => {
+                    const press = imagePress.current;
+                    if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 10) {
+                      suppressImageClick.current = true;
+                      cancelImagePress();
+                    }
+                  }}
+                  onTouchEnd={event => {
+                    // A synthetic click after a long press would hit the new menu backdrop.
+                    if (suppressImageClick.current) event.preventDefault();
+                  }}
+                  onPointerUp={cancelImagePress}
+                  onPointerLeave={cancelImagePress}
+                  onPointerCancel={cancelImagePress}
+                  onContextMenu={event => { if (boardEnabled) event.preventDefault(); }}
+                  onKeyDown={event => {
+                    if (boardEnabled && event.key === 'ArrowDown') {
+                      event.preventDefault();
+                      setImageMenu(event.currentTarget);
+                    }
+                  }}
+                  onClick={event => {
+                    if (!suppressImageClick.current || event.detail === 0) fileInputRef.current?.click();
+                  }}
+                  disabled={imageDisabled}
+                  sx={{ flexShrink: 0, width: 42, height: 42, WebkitTouchCallout: 'none' }}
                 >
                   <ImageIcon sx={{ fontSize: 20 }} />
                 </IconButton>

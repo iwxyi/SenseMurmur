@@ -1,3 +1,4 @@
+import { downloadResourceFile, resourceOwner } from '../../services/resourceFiles';
 import { ReplySource } from './replyContext';
 import { useEffect, useState, type MouseEvent } from 'react';
 import { Box, Button, CircularProgress, Dialog, LinearProgress, Typography, keyframes } from '@mui/material';
@@ -18,6 +19,28 @@ const typingBounce = keyframes`
   0%, 60%, 100% { transform: translateY(0); opacity: 0.5; }
   30% { transform: translateY(-4px); opacity: 1; }
 `;
+
+function FileDownload({ attachment }: { attachment: MessageAttachment }) {
+  const [status, setStatus] = useState<'idle' | 'loading' | 'failed'>('idle');
+  async function download() {
+    const name = attachment.fileName || attachment.altText;
+    const owner = resourceOwner();
+    setStatus('loading');
+    try {
+      if (owner && attachment.checksum && /^[a-f0-9]{64}$/.test(attachment.checksum)) {
+        await downloadResourceFile(owner, attachment.checksum, name);
+      } else if (!downloadChatFile({ ...attachment, name })) {
+        throw new Error('文件不可用');
+      }
+      setStatus('idle');
+    } catch {
+      setStatus('failed');
+    }
+  }
+  return <Button size="small" disabled={status === 'loading'} onClick={() => void download()}>
+    {status === 'failed' ? '文件不可用，重试' : status === 'loading' ? '下载中' : '下载'}
+  </Button>;
+}
 
 export function PendingTypingDots() {
   return (
@@ -525,7 +548,7 @@ export function MessageContent({ message, onRetryMedia, onOpenImage, onOpenPromp
       return (
         <Box key={attachment.id} sx={{ display: 'flex', alignItems: 'center', gap: 1, p: 1, border: '1px solid', borderColor: 'divider', borderRadius: 1.5, minWidth: 0, maxWidth: 'min(360px, 100%)', width: 'fit-content' }}>
           <Typography variant="body2" sx={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{attachment.fileName || attachment.altText}</Typography>
-          <Button size="small" onClick={() => downloadChatFile({ name: attachment.fileName || attachment.altText, mimeType: attachment.mimeType, url: attachment.url, textContent: attachment.textContent })}>下载</Button>
+          <FileDownload attachment={attachment} />
         </Box>
       );
     }

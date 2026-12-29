@@ -1,3 +1,4 @@
+import { queueGeneratedFile } from './resourceFiles';
 import { strToU8, Unzip, UnzipInflate, zipSync } from 'fflate';
 import { parse } from 'csv-parse/browser/esm/sync';
 
@@ -54,6 +55,7 @@ export function downloadOffice(content: string | string[][]) {
   const blob = new Blob([new Uint8Array(officeBytes(content))], { type: mime + (word ? 'wordprocessingml.document' : 'spreadsheetml.sheet') });
   const link = document.createElement('a');
   link.download = word ? '文档.docx' : '表格.xlsx';
+  queueGeneratedFile(link.download, blob);
   link.href = URL.createObjectURL(blob);
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(link.href), 30000);

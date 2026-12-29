@@ -290,8 +290,13 @@ export default defineConfig(({ mode }) => {
           clientsClaim: false,
           skipWaiting: false,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
-          globIgnores: ['**/ffmpeg-core*', '**/typescript-*.js', '**/AvatarCallPage-*.js', '**/AgoraRTC_N-production-*.js', '**/avatarCallAudio-*.js', '**/avatarCallScene-*.js', '**/avatarCallSituation-*.js', '**/Live2DCharacterPortrait-*.js', '**/vendor-live2d-*.js', '**/cubism4.es-*.js'],
+          globIgnores: ['**/ReplyBoard-*.js', '**/ffmpeg-core*', '**/typescript-*.js', '**/AvatarCallPage-*.js', '**/AgoraRTC_N-production-*.js', '**/avatarCallAudio-*.js', '**/avatarCallScene-*.js', '**/avatarCallSituation-*.js', '**/Live2DCharacterPortrait-*.js', '**/vendor-live2d-*.js', '**/cubism4.es-*.js'],
           runtimeCaching: [
+            {
+              urlPattern: /\/assets\/ReplyBoard-[^/]+\.js$/,
+              handler: 'CacheFirst',
+              options: { cacheName: 'reply-board', expiration: { maxEntries: 2 } },
+            },
             {
               urlPattern: /\/assets\/ffmpeg-core-[^/]+\.(?:js|wasm)$/,
               handler: 'CacheFirst',
@@ -331,11 +336,16 @@ export default defineConfig(({ mode }) => {
     build: {
       rollupOptions: {
         output: {
-          manualChunks(id) {
+          manualChunks(id, { getModuleInfo }) {
             if (id.includes('node_modules')) {
               if (id.includes('/@pixi/') || id.includes('/pixi.js/')) return 'vendor-live2d'
               if (id.includes('@mui/x-charts')) return 'vendor-mui-charts'
-              if (id.includes('@mui/icons-material')) return 'vendor-mui-icons'
+              if (id.includes('@mui/icons-material')) {
+                // Let icons used only by the lazy board stay in its chunk.
+                const users = getModuleInfo(id)?.importers
+                if (users?.length && users.every(path => path.endsWith('/components/chat/ReplyBoard.tsx'))) return
+                return 'vendor-mui-icons'
+              }
               if (id.includes('@emotion/')) return 'vendor-emotion'
               if (id.includes('@mui/')) return 'vendor-mui-core'
               if (id.includes('react-router') || id.includes('@remix-run/')) return 'vendor-router'

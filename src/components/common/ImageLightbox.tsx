@@ -109,6 +109,8 @@ export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imag
   const activeImage = images[safeIndex];
   const activeSrcRequest = activeImage?.fullSrc || activeImage?.src || '';
   const activeSrc = resolvedActiveSrc?.request === activeSrcRequest ? resolvedActiveSrc.src : activeSrcRequest;
+  // Percentage-sized SVGs have no intrinsic pixel width in a shrink-to-fit grid.
+  const fitSvg = !sourceRect && activeSrc.startsWith('data:image/svg+xml');
   const hasMultiple = images.length > 1;
   const canUseGalleryNavigation = zoomScale <= 1.01;
   const canGoPrev = hasMultiple && safeIndex > 0;
@@ -465,7 +467,7 @@ export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imag
                   <Box
                     data-media-stage={sourceRect ? true : undefined}
                     sx={{
-                      width: sourceRect ? `min(calc(88dvh * ${sourceRect.width / sourceRect.height}), calc(100vw - 24px))` : 'auto',
+                      width: sourceRect ? `min(calc(88dvh * ${sourceRect.width / sourceRect.height}), calc(100vw - 24px))` : fitSvg ? '100%' : 'auto',
                       maxWidth: '100%',
                       maxHeight: '88dvh',
                       aspectRatio: sourceRect ? `${sourceRect.width / sourceRect.height}` : undefined,
@@ -481,14 +483,14 @@ export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imag
                       draggable={false}
                       style={enableImageMenu || pictureActions ? { pointerEvents: 'auto', WebkitTouchCallout: 'none' } : undefined}
                       sx={{
-                        width: sourceRect ? '100%' : undefined,
+                        width: sourceRect || fitSvg ? '100%' : undefined,
                         height: sourceRect ? '100%' : undefined,
                         maxWidth: '100%',
                         maxHeight: '88vh',
                         objectFit: 'contain',
                         userSelect: 'none',
                         borderRadius: activeSrc.startsWith('data:image/svg') ? 2 : 1.25,
-                        boxShadow: (theme) => theme.palette.mode === 'light' ? '0 28px 80px rgba(15,23,42,0.18)' : '0 28px 80px rgba(0,0,0,0.34)',
+                        boxShadow: (theme) => fitSvg ? 'none' : theme.palette.mode === 'light' ? '0 28px 80px rgba(15,23,42,0.18)' : '0 28px 80px rgba(0,0,0,0.34)',
                         transform: `translateX(${dragOffset}px) scale(${dragOffset ? 0.985 : 1})`,
                         transition: dragOffset ? 'none' : 'transform 180ms cubic-bezier(0.2, 0, 0, 1), opacity 180ms ease',
                         willChange: 'transform',

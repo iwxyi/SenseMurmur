@@ -14,7 +14,6 @@ export interface ChatExtensions {
   plugins: Array<UserPlugin & { enabled: boolean }>;
 }
 
-export const defaultExtensions: ChatExtensions = { plugins: [] };
 export const extensionStorageKey = (owner: string) => 'chat-extensions:v1:' + owner;
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -43,7 +42,7 @@ export function pluginChoices(source: string) {
 }
 
 export function readExtensions(raw: string | null): ChatExtensions {
-  if (raw === null) return defaultExtensions;
+  if (raw === null) return { plugins: [] };
   const data: unknown = JSON.parse(raw);
   if (!record(data) || !Array.isArray(data.plugins)) throw new Error('Invalid settings');
   const preferences: ReplyPreferences = {};

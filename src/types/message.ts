@@ -7,6 +7,7 @@ export type MessageAttachmentKind = 'image' | 'audio' | 'video' | 'sticker' | 'f
 export type ChatFileSource = 'message_upload' | 'chat_artifact' | 'workspace_file' | 'generated_file';
 
 export interface ChatFileAttachment {
+  checksum?: string;
   id: string;
   source: ChatFileSource;
   name: string;

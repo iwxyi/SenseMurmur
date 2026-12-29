@@ -641,6 +641,27 @@ class ApiClient {
     );
   }
 
+  private async requestRenewal(refreshToken: string, signal: AbortSignal) {
+    const send = () => fetch(backendUrl(`${API_BASE}/auth/refresh`), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshToken }),
+    });
+    // The server keeps the refresh token valid across retries. Only retry
+    // transient failures of an expired session, inside the shared promise.
+    const expired = (this.getAccessTokenExpiresAt() ?? Infinity) <= Date.now();
+    try {
+      const response = await send();
+      if (!expired || ![500, 502, 503, 504].includes(response.status)) return response;
+    } catch (error) {
+      if (!expired || !(error instanceof TypeError) || signal.aborted) throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, 350));
+    assertWorkspaceActive(signal);
+    if (readAuthSnapshot().refreshToken !== refreshToken) {
+      throw new DOMException('会话已更新', 'AbortError');
+    }
+    return send();
+  }
+
   private async refreshAuthSession(): Promise<boolean> {
     const workspaceSignal = getWorkspaceSignal();
     assertWorkspaceActive(workspaceSignal);
@@ -654,9 +675,7 @@ class ApiClient {
     }
     this.authRefreshInFlight = (async () => {
       try {
-        const response = await fetch(backendUrl(`${API_BASE}/auth/refresh`), {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshToken }),
-        });
+        const response = await this.requestRenewal(refreshToken, workspaceSignal);
         if (!response.ok) {
           // Another tab may have rotated the token while this request was in flight.
           // Re-read storage before treating the session as expired.
@@ -739,23 +758,25 @@ class ApiClient {
   async fetchWithAuth(url: string, options: RequestInit = {}): Promise<Response> {
     const workspaceSignal = getWorkspaceSignal();
     assertWorkspaceActive(workspaceSignal);
-    const send = () => {
-      const token = this.getToken();
+    const send = (token = this.getToken()) => {
       const headers = new Headers(options.headers);
       if (token) headers.set('Authorization', `Bearer ${token}`);
       else headers.delete('Authorization');
       return { token, response: fetch(url, { ...options, headers }) };
     };
-    const initial = send();
-    let response = await initial.response;
+    // A restored workspace can start many requests before the refresh timer runs.
+    // Skip the first send entirely when the stored JWT is already expired.
+    const session = readAuthSnapshot();
+    const expired = session.refreshToken && (this.getAccessTokenExpiresAt(session.token) ?? Infinity) <= Date.now();
+    const initial = expired ? null : send(session.token);
+    let response = initial ? await initial.response : null;
     assertWorkspaceActive(workspaceSignal);
-    if (!await this.isAuthRejection(response)) return response;
+    if (response && !await this.isAuthRejection(response)) return response;
 
-    // A late 401 can belong to an access token that another request has
-    // already renewed. Retry with the current token without renewing again.
+    // A late rejection may belong to a token another request has already renewed.
     const currentToken = this.getToken();
     assertWorkspaceActive(workspaceSignal);
-    const alreadyRefreshed = Boolean(currentToken && currentToken !== initial.token);
+    const alreadyRefreshed = Boolean(initial && currentToken && currentToken !== initial.token);
     const refreshed = alreadyRefreshed || await this.refreshAuthSession();
     if (refreshed) {
       assertWorkspaceActive(workspaceSignal);
@@ -773,17 +794,21 @@ class ApiClient {
     }
     assertWorkspaceActive(workspaceSignal);
     dispatchAuthSessionExpired({
-      status: response.status,
+      status: response?.status ?? 401,
       path: url,
       refreshStatus: failure?.status,
       reason: failure?.reason || 'access_token_rejected',
       diagnostic: failure?.diagnostic,
     });
+    if (!response) throw new ApiError('登录已过期，请重新登录', { code: 'AUTH_EXPIRED', status: 401 });
     return response;
   }
 
   async request<T>(method: string, path: string, body?: unknown, options: { signal?: AbortSignal; keepalive?: boolean } = {}): Promise<T> {
-    const response = await this.fetchWithAuth(backendUrl(`${API_BASE}${path}`), {
+    // Login endpoints must remain usable even with stale stored credentials.
+    const publicAuth = /^\/auth\/(login|password-login|send-code|login-captcha-required)(?:\?|$)/.test(path);
+    const send = publicAuth ? fetch : this.fetchWithAuth.bind(this);
+    const response = await send(backendUrl(`${API_BASE}${path}`), {
       method,
       headers: { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -1503,7 +1528,7 @@ class ApiClient {
     if (params?.limit) query.set('limit', String(params.limit));
     if (params?.offset) query.set('offset', String(params.offset));
     if (params?.trash === 'unreferenced') query.set('unreferenced', 'true');
-    return this.request<{ items: Array<{ id: string; name: string; url: string; mimeType: string; sizeBytes: number; kind: string; category: string; createdAt: number; deletedAt: number | null; chatId: string; messageId: string; attachmentId?: string; checksum?: string; description?: string; promptText?: string; syncStatus?: 'local-only' | 'cloud-only' | 'synced' | 'metadata-only' | 'missing'; characterId?: string; characterName?: string; sourceType?: string }> }>('GET', `/files${query.toString() ? `?${query}` : ''}`);
+    return this.request<{ hasMore?: boolean; items: Array<{ id: string; name: string; url: string; mimeType: string; sizeBytes: number; kind: string; category: string; createdAt: number; deletedAt: number | null; chatId: string; messageId: string; attachmentId?: string; checksum?: string; description?: string; promptText?: string; syncStatus?: 'local-only' | 'cloud-only' | 'synced' | 'metadata-only' | 'missing'; characterId?: string; characterName?: string; sourceType?: string }> }>('GET', `/files${query.toString() ? `?${query}` : ''}`);
   }
 
   async deleteFiles(ids: string[]) {

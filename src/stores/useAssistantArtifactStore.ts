@@ -259,11 +259,20 @@ async function refreshArtifactsViaLegacyEndpoint(chatId: string) {
   assistantArtifactSyncScopes.markChecked(assistantArtifactSyncScope(chatId), { applied: true, fresh: false });
 }
 
+function uploadInBackground(chatId: string, ids: string[]) {
+  const account = getAssistantArtifactStorageKey();
+  const notify = (event: string) => {
+    if (account === getAssistantArtifactStorageKey()) window.dispatchEvent(new Event(event));
+  };
+  void useAssistantArtifactStore.getState().pushArtifactsToCloud(chatId, ids)
+    .then(() => notify('artifact-upload-complete'), () => notify('artifact-upload-failed'));
+}
+
 function scheduleArtifactCloudPush(chatId: string, artifactIds: string[]) {
   if (!shouldSyncAssistantArtifactsToCloud() || !artifactIds.length) return;
   if (typeof window === 'undefined') return;
   window.setTimeout(() => {
-    void useAssistantArtifactStore.getState().pushArtifactsToCloud(chatId, artifactIds).catch(() => undefined);
+    uploadInBackground(chatId, artifactIds);
   }, 0);
 }
 
@@ -274,7 +283,7 @@ function scheduleHtmlAutosaveCloudPush(chatId: string, artifactId: string) {
   if (existingTimer) window.clearTimeout(existingTimer);
   const timer = window.setTimeout(() => {
     htmlAutosaveCloudPushTimers.delete(key);
-    void useAssistantArtifactStore.getState().pushArtifactsToCloud(chatId, [artifactId]).catch(() => undefined);
+    uploadInBackground(chatId, [artifactId]);
   }, 4_000);
   htmlAutosaveCloudPushTimers.set(key, timer);
 }
@@ -622,17 +631,18 @@ export const useAssistantArtifactStore = create<AssistantArtifactStore>()(
 
       pushArtifactsToCloud: async (chatId, artifactIds) => {
         if (!shouldSyncAssistantArtifactsToCloud()) return;
+        const account = getAssistantArtifactStorageKey();
         const items = artifactIds
           ? get().items.filter((item) => item.chatId === chatId && artifactIds.includes(item.id))
           : orderedChatArtifacts(get().items, chatId);
         if (!items.length) return;
         if (items.length === 1) {
           const result = await api.upsertAssistantArtifact(artifactPayloadForCloud(items[0]));
-          mergeCloudArtifacts([result.item]);
+          if (account === getAssistantArtifactStorageKey() && shouldSyncAssistantArtifactsToCloud()) mergeCloudArtifacts([result.item]);
           return;
         }
         const result = await api.upsertAssistantArtifacts(chatId, items.map(artifactPayloadForCloud));
-        mergeCloudArtifacts(result.items);
+        if (account === getAssistantArtifactStorageKey() && shouldSyncAssistantArtifactsToCloud()) mergeCloudArtifacts(result.items);
       },
 
       confirmWorkflowArtifactsInCloud: async (chatId, artifactIds) => {
