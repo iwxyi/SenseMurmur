@@ -56,10 +56,10 @@ export interface CharacterVisualGenerationPlan {
 function portraitShot(input: CharacterVisualShotInput, language: 'zh' | 'en') {
   if (!input.callPortrait && (input.variation || input.direction?.trim())) return;
   return language === 'zh' ? {
-    framing: '竖幅单人胸像近景，平视，取景到胸口以下，完整保留发顶、双肩和部分上臂。头部约占画面高度的四成，发顶到画面上沿留一小段背景，眼睛在画面上三分之一附近。脸接近正面，眼睛和唇线清楚，发丝、手和物件避开口鼻。非人角色依其原本形态取景。画面干净，无文字、边框或界面。',
+    framing: '竖幅单人半身肖像，镜头平视，取景到腰上方。发顶上方留出约一成画高的背景，双肩外沿与两侧上臂完整入画，两侧留有空间。发顶到下巴约占画面高度的四成。头自然端正，脸接近正面，双眼大致水平，看向镜头附近，眼睛和唇线清楚。双唇放松，发丝、手和物件避开五官。非人角色按原本形态取景。画面干净，无文字、边框或界面。',
     direction: '像对方刚听见熟悉的声音，目光落在镜头附近。把性格和经历藏进视线、眼睑、嘴角和肩颈的细微变化里，表情自然，不强求微笑。保留有辨识度的长相、年龄感和原有画风。未指定画风的人类角色采用自然生活摄影质感。从发型、领口或配饰里挑一处精致细节表现个人品味，避免堆叠职业符号。让有方向的柔光照亮眼神、勾出发丝和脸部层次，肤质自然。背景只留一处符合角色生活的虚焦线索，色彩和明暗衬托面部，不安排手持道具或剧情动作。',
   } : {
-    framing: 'Vertical eye-level portrait of one subject, framed below the chest with relaxed shoulders and part of the upper arms visible. Keep the whole head in frame at about two fifths of the height, with visible space above the hair and eyes near the upper third. Near-frontal face, clear eyes and lips, hair, hands and objects clear of the mouth. Frame nonhuman subjects according to their own anatomy. No text, borders or interface.',
+    framing: 'Vertical half-length portrait of one subject at eye level, framed just above the waist. Leave about a tenth of the frame above the hair and space beside both shoulders and upper arms. Crown to chin takes about two fifths of the height. Head comfortably upright, near-frontal with level eyes looking near the lens, clear eyes and lips, mouth relaxed. Keep hair, hands and objects clear of the face. Frame nonhuman subjects according to their own anatomy. No text, borders or interface.',
     direction: 'Capture the moment they recognize a familiar voice. Convey temperament and history through the gaze near the lens, eyelids, corners of the mouth and posture. No forced smile. Keep distinctive features, age and established medium. For a human with no specified style, use natural candid photography. Suggest personal taste with a detail in the hair, neckline or an accessory. Avoid stacking symbols of their job. Soft directional light shapes the face, catches in the eyes and separates strands of hair. Preserve natural texture. Use a single defocused hint of their surroundings with gentle tonal separation. Avoid staged actions and handheld props.',
   };
 }

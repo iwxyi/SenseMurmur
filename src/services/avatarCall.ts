@@ -30,6 +30,8 @@ export const avatarCallSpeakingBoundaryPrompt = '结合当前关系、共同经�
 
 export const avatarCallVoiceDeliveryPrompt = '根据关系、情绪、性格和处境，一起决定台词与实际的说话方式。需要调整语速或音量时，用 voiceDelivery 传给播放器：pace 为 slow、normal 或 fast，loudness 为 soft、normal 或 firm，可以只选一项。角色这句会压低声音时，填写 loudness: soft，不能只在台词里说自己会小声。保持平常语速与音量时省略。voiceStyle 可补充声调和语气，台词只写实际说出口的话。';
 
+export const avatarCallExpressionPrompt = '先想这一刻哪里触动了角色，再决定是否用 action。熟悉的细节、意外或欲言又止，都可以让神态先有反应，无需等对方要求。结合角色惯常神态、心情和亲疏，写一个短暂、自然收住的可见变化。说话时优先用眉眼和视线传情，留出口型。避免持续歪头、定格摆拍和换词重复上个动作。没有触动可以不动。';
+
 export function avatarCallVoiceGain(delivery?: AvatarCallVoiceDelivery) {
   return delivery?.loudness === 'soft' ? 0.72 : delivery?.loudness === 'firm' ? 1.12 : 1;
 }

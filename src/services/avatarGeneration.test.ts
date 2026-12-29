@@ -40,7 +40,7 @@ describe('new character portraits', () => {
     expect(draft.visualIdentity.defaults.usePrimaryAsAvatar).toBe(true);
     await enqueuePortraitsForNewCharacters([{ ...draft, id: 'new' }], [DEFAULT_IMAGE_AI_PROFILE], 'zh');
     expect(avatarGenerationQueue.enqueue).toHaveBeenCalledTimes(1);
-    expect(avatarGenerationQueue.enqueue).toHaveBeenCalledWith(DEFAULT_IMAGE_AI_PROFILE, expect.stringContaining('胸像近景'),
+    expect(avatarGenerationQueue.enqueue).toHaveBeenCalledWith(DEFAULT_IMAGE_AI_PROFILE, expect.stringContaining('半身肖像'),
       expect.objectContaining({ targetKey: 'character-visual:new', galleryCharacterId: 'new', portrait: true, description: '林晚的肖像' }));
     expect(vi.mocked(avatarGenerationQueue.enqueue).mock.calls[0][2].characterId).toBeUndefined();
   });

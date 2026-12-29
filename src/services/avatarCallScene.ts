@@ -1,7 +1,7 @@
 import { generateImageWithAdapter, generateJsonWithAdapter } from './aiGenerationAdapter';
 import { api } from './api';
 import { generateJsonResponse, type PublicAiRequestError } from './aiClient';
-import { avatarCallCamera, avatarCallSpeakingBoundaryPrompt, avatarCallVisualEffectPrompt, avatarCallVoiceDeliveryPrompt, isSharedAvatarCallMessage, readAvatarCallPerformance, type AvatarCallPerformance, type AvatarCallReplyReviewer } from './avatarCall';
+import { avatarCallCamera, avatarCallExpressionPrompt, avatarCallSpeakingBoundaryPrompt, avatarCallVisualEffectPrompt, avatarCallVoiceDeliveryPrompt, isSharedAvatarCallMessage, readAvatarCallPerformance, type AvatarCallPerformance, type AvatarCallReplyReviewer } from './avatarCall';
 import type { buildAvatarCallSituation } from './avatarCallSituation';
 import { assertMultimediaGenerationPermission } from './multimediaPermission';
 import { sanitizeUserFacingText } from './displayTextSanitizer';
@@ -750,7 +750,9 @@ export async function planAvatarScene(options: {
       '如要提到手头的事，按记录原有的进度说。进行中的工作可以说正在做，只有明确记录了某个进度才可以说刚做完、快做完、只剩几项、收尾了或能歇一会儿。单纯打招呼或接续共同约定时，可以省略工作进度。',
       '把是否换景、是否做动作、是否开口作为三个独立判断。接通时可以接一个已有的话题、约定或习惯。没有自然的开场理由，可以用表情接电话，省略寒暄和占位台词。关系和性格决定表达的亲疏、节奏与音量，已确认的事实仍然成立。',
       '活动变化本身只影响镜头。若这件事会影响对方的行动、共同安排、正在谈的事，或者角色与对方有明确分享这类经历的习惯，才考虑开口。日常工作、整理、检查或移动即使带来新画面，也不需要向对方汇报。没有由对话、关系或记忆支持的发言理由时省略 utterance。',
-      ...(pause ? [pausePrompt, '可以只让镜头看见听完这句话后的反应。按角色此刻的心情和相处分寸选一个短暂表情或动作，也可以安静不动。previousAction 只是上次提交的动作提示，不能证明执行过。避免重复同一种反应，动作里只写镜头看得见的变化。'] : []),
+      avatarCallExpressionPrompt,
+      ...(options.previousAction ? ['previousAction 只是上次提交的动作提示，不能证明执行过。'] : []),
+      ...(pause ? [pausePrompt, '对方还在说、需要陪伴或现场要安静时，别用台词打断。想回应时可以只给一个无声表情，省略 utterance。'] : []),
       ...(!maySpeak() ? ['这次只考虑无声反应，省略 utterance。'] : []),
       '信件内容、有没有拆过、谁完成了什么、别人知道什么等事实只按确有的证据说。信息还缺时用询问、意图或感受表达，避免把猜到的新细节当成发生过的事。',
       '服装、手持物也可以传达角色此刻的意图。仅在当前处境自然需要且素材明确描述了对应服装或手持物时，选素材编号 asset，并指定 referenceKind 为 garment 或 object。一次只选一张素材。新道具或衣服尚未在镜头里时，不编排依赖它的动作，也不说已经换好了。',
@@ -765,7 +767,7 @@ export async function planAvatarScene(options: {
     ].join('\n'),
     messages: [{ role: 'user', content: JSON.stringify(audioOnly ? context : {
       ...context,
-      previousAction: pause ? options.previousAction : undefined,
+      previousAction: options.previousAction,
       shownBackground: options.previousScene,
       camera: options.camera || '取景未知，没有证据表明手、腿或物件在画面中',
       assets: JSON.parse(describeAvatarSceneAssets(options.assets)),

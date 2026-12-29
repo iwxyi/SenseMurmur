@@ -45,6 +45,9 @@ describe('envelope rejection diagnostics', () => {
     const callContract = buildInlineInteractionContract({ ...options, avatarCall: true });
     expect(callContract).toContain('"avatarPerformance":{"action":null');
     expect(callContract).toContain('角色此刻愿意分享的部分');
+    expect(callContract).toContain('短暂、自然收住的可见变化');
+    expect(voiceContract).not.toContain('眉眼和视线');
+    expect(ordinaryContract).not.toContain('眉眼和视线');
   });
 
   it('accepts only local call effect styles and leaves the character line intact', () => {

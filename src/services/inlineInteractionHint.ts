@@ -17,7 +17,7 @@ import { sanitizeUserFacingText } from './displayTextSanitizer';
 import { currentGroupCalendar, dormantSoloActivity } from './worldEventPrompt';
 import { projectWorldCalendar } from './worldRuntimeProjection';
 import { buildPendingSocialIntentContext } from './socialIntentArtifact';
-import { avatarCallSpeakingBoundaryPrompt, avatarCallVisualEffectPrompt, avatarCallVoiceDeliveryPrompt } from './avatarCall';
+import { avatarCallExpressionPrompt, avatarCallSpeakingBoundaryPrompt, avatarCallVisualEffectPrompt, avatarCallVoiceDeliveryPrompt } from './avatarCall';
 
 export interface InlineStoryChoice {
   label: string;
@@ -827,7 +827,7 @@ ${split ? '' : interactionRule}
 Address people naturally from context. No forced names, @ mentions or invented familiarity.
 ${split ? '' : addressedTargetRule}
 ${params.avatarCall ? avatarCallSpeakingBoundaryPrompt : ''}
-${params.avatarCall === 'voice' ? avatarCallVoiceDeliveryPrompt : params.avatarCall ? 'avatarPerformance is optional and independent of spoken words. When your character chooses a visible action, including an appropriate action directly requested by the caller, use action with one brief physical description. Saying or agreeing to do something does not perform it. Keep this field out of content and do not add an action just to fill the field. voiceStyle describes speech delivery. If a current activity or an explicit agreement makes a visible change appropriate, use scene for a short description of what to show and referenceKind for background, garment, object, or appearance. Use appearance only for a reason to change the same character’s full visual appearance. For an agreed introduction clip, describe it with the appearance intent. The application selects the files separately; do not output asset or transition numbers. If there is no reason to change what is shown, leave scene and referenceKind empty. Do not say a new image or clip is already visible. If the action needs the proposed image, set actionRequiresScene to true. All fields can be null. ' + avatarCallVoiceDeliveryPrompt + ' ' + avatarCallVisualEffectPrompt : ''}
+${params.avatarCall === 'voice' ? avatarCallVoiceDeliveryPrompt : params.avatarCall ? 'avatarPerformance is optional and independent of spoken words. For a visible response or a suitable gesture requested by the caller, use action. Keep the action out of content. ' + avatarCallExpressionPrompt + ' voiceStyle describes speech delivery. If a current activity or an explicit agreement makes a visible change appropriate, use scene for a short description of what to show and referenceKind for background, garment, object, or appearance. Use appearance only for a reason to change the same character’s full visual appearance. For an agreed introduction clip, describe it with the appearance intent. The application selects the files separately; do not output asset or transition numbers. If there is no reason to change what is shown, leave scene and referenceKind empty. Do not say a new image or clip is already visible. If the action needs the proposed image, set actionRequiresScene to true. All fields can be null. ' + avatarCallVoiceDeliveryPrompt + ' ' + avatarCallVisualEffectPrompt : ''}
 ${split && !continuityContext ? '' : continuityRule}${split ? '' : roomRules}
 ${split ? '' : outingRule}
 ${pendingRule}

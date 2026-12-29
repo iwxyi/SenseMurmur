@@ -52,6 +52,7 @@ describe('avatar call reactions', () => {
     expect(plan.action || plan.asset || plan.visualEffect).toBeUndefined();
     const request = model.mock.lastCall![0];
     expect(request.systemPrompt).toContain('双方都还没开口');
+    expect(request.systemPrompt).not.toContain('眉眼和视线');
     expect(request.systemPrompt).not.toContain('你已经回应过');
     const context = JSON.parse(request.messages[0].content);
     expect(context.trigger).toBe('opening');
@@ -111,6 +112,7 @@ describe('avatar call reactions', () => {
       .mockResolvedValueOnce('{"actionGrounded":true,"actionActivityClaims":[],"grounded":true,"timely":true,"activityClaims":[]}');
     const plan = await planAvatarScene({ ...options, audioOnly: false, previousAction: '抿嘴' });
     expect(JSON.parse(model.mock.lastCall![0].messages[0].content).previousAction).toBe('抿嘴');
+    expect(model.mock.lastCall![0].systemPrompt).toContain('只给一个无声表情');
     rememberRecallHold(speaker.id, messages[0], true, getWorkspaceSignal());
     try {
       await expect(plan.reviewPerformance?.(options.signal)).resolves.toEqual({ speech: false, action: true });
@@ -757,6 +759,7 @@ describe('avatar call reactions', () => {
     });
     const request = vi.mocked(generateJsonWithAdapter).mock.lastCall?.[0];
     expect(request?.systemPrompt).toContain('角色此刻愿意分享的部分');
+    expect(request?.systemPrompt).toContain('短暂、自然收住的可见变化');
     expect(JSON.parse(request!.messages[0].content)).toMatchObject({
       trigger: 'opening', camera: '脸部特写', callerCamera: false, recentDialogue: [], character: { speakingStyle: '熟人面前说话轻' },
     });
@@ -770,7 +773,10 @@ describe('avatar call reactions', () => {
     const situation = buildAvatarCallSituation({ chat, character, characters: [character], messages: [], knownConversations: [] });
     const signal = new AbortController().signal;
     vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce('{"scene":"虚构的笔记","action":"打开笔记","utterance":"我拿到你的信了。"}');
-    const plan = await planAvatarScene({ situation, signal, assets: [], profile: { ...imageProfile, type: 'text' }, trigger: 'world-change' });
+    const plan = await planAvatarScene({ situation, signal, assets: [], profile: { ...imageProfile, type: 'text' }, trigger: 'world-change', previousAction: '抬眼微笑' });
+    const sceneRequest = vi.mocked(generateJsonWithAdapter).mock.lastCall![0];
+    expect(JSON.parse(sceneRequest.messages[0].content).previousAction).toBe('抬眼微笑');
+    expect(sceneRequest.systemPrompt).toContain('不能证明执行过');
     vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce('{"grounded":"true","timely":true,"activityClaims":[]}');
     await expect(plan.reviewPerformance?.(signal, { transitionCompleted: false })).resolves.toEqual({ speech: false, action: false });
     const request = vi.mocked(generateJsonWithAdapter).mock.lastCall?.[0];

@@ -2815,7 +2815,8 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
           <Stack component="footer" sx={{ position: 'relative', zIndex: 1, gap: 1.25, px: 2,
             pt: { xs: 1.25, sm: 2 }, pb: 'max(15px, env(safe-area-inset-bottom))', alignItems: 'center' }}>
             {notice ? <Alert severity="warning" variant="outlined" sx={callNoticeSx}>{notice}</Alert> : null}
-            {micStatus || meterActive || hasReplyControl ? <Stack direction="row" spacing={1} sx={{ minHeight: 32, color: callColors.muted, alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap' }}>
+            {/* Keep the video framing steady when the reply controls appear with the microphone off. */}
+            {videoMode || micStatus || meterActive || hasReplyControl ? <Stack direction="row" spacing={1} sx={{ minHeight: 32, color: callColors.muted, alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap' }}>
               <Typography variant="caption" role="status">{micStatus}</Typography>
               {meterActive ? <CallAudioMeter ref={audioMeter} label={meterLabel} source={busy ? 'avatar' : 'mic'} /> : null}
               {hasReplyControl ? <Button sx={{ color: callColors.accent, py: 0 }} size="small"

@@ -70,6 +70,7 @@ describe('characterGenerator', () => {
     expect(request.mock.calls[0][2][0].content).toContain('Choose a moment');
     expect(request.mock.calls[0][1]).toContain('gaze near the lens');
     expect(plan.prompt).toContain('clear eyes and lips');
+    expect(plan.prompt).toContain('above the hair');
     expect(plan.prompt.endsWith(prompt)).toBe(true);
     expect(plan.prompt).not.toContain(description);
     expect(plan.portrait).toBe(true);
@@ -91,12 +92,13 @@ describe('characterGenerator', () => {
         visualIdentity: { description: '短卷发', referenceImages: ['private-asset'] } }, 'zh',
     );
     const [, system, messages] = request.mock.calls[0];
-    expect(system).toContain('头部约占画面高度的四成');
+    expect(system).toContain('发顶到下巴约占画面高度的四成');
     expect(system).not.toContain('手与物件接触');
     expect(messages[0].content).toContain('先挑左眉');
     expect(messages[0].content).toContain('外向 21');
     expect(JSON.stringify(messages)).not.toContain('private-asset');
-    expect(plan.prompt).toContain('竖幅单人胸像近景');
+    expect(plan.prompt).toContain('竖幅单人半身肖像');
+    expect(plan.prompt).toContain('双眼大致水平');
     expect(plan.prompt).toContain(prompt);
     expect(plan.prompt).not.toContain('外向 21');
     expect(system).toContain('caption');
@@ -118,8 +120,9 @@ describe('characterGenerator', () => {
     }, 'zh');
     expect(variation.prompt).toContain('主图');
     expect(variation.portrait).toBe(true);
+    expect(variation.prompt).toContain('双肩外沿与两侧上臂');
     const wide = buildFallbackCharacterVisualGenerationPlan({ ...input, direction: '舞台全身远景' }, 'zh');
-    expect(wide.prompt).not.toContain('胸像近景');
+    expect(wide.prompt).not.toContain('半身肖像');
     expect(wide.prompt).toContain('舞台全身远景');
     expect(wide.portrait).toBe(false);
   });

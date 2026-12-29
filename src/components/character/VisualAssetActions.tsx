@@ -40,8 +40,8 @@ export default function VisualAssetActions({ mode, onModeChange, advancedOpen, o
     onModeChange(null);
   };
   const portrait = zh
-    ? ['正面肖像', '保留主图的长相和画风，平视镜头，头肩自然入画，眼睛和嘴唇清晰，背景柔和。']
-    : ['Front portrait', 'Keep the face and art style of the primary image. Frame the head and shoulders at eye level, with clear eyes and lips against a soft background.'];
+    ? ['正面肖像', '保留主图的长相和画风，自然正视镜头，发顶留白，双肩和上臂入画，眼睛和嘴唇清晰，背景柔和。']
+    : ['Front portrait', 'Keep the face and art style of the primary image. Look toward the lens at eye level. Leave space above the hair and show both shoulders and upper arms, with clear eyes and lips against a soft background.'];
   const presets = zh ? [
     portrait,
     ['45° 侧脸', '向左转头约 45°，取肩部以上近景，清晰呈现眉骨、鼻梁和下颌线。'],
