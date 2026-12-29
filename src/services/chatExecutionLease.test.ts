@@ -53,6 +53,57 @@ afterEach(() => {
 });
 
 describe('chat execution lease', () => {
+  it.each([new TypeError('Failed to fetch'), Object.assign(new ApiError('Unavailable'), { status: 503 })])(
+    'retries a dropped acquisition with the same owner and runs the reply once (%s)', async (error) => {
+      const acquire = vi.mocked(api.acquireChatExecutionLease).mockRejectedValueOnce(error);
+      const work = vi.fn(async () => 'reply');
+      const result = expect(runWithChatExecutionLeaseWhenAvailable('call', work)).resolves.toBe('reply');
+      await Promise.all([result, vi.advanceTimersByTimeAsync(600)]);
+      expect(acquire).toHaveBeenCalledTimes(2);
+      expect(acquire.mock.calls[1]).toEqual(acquire.mock.calls[0]);
+      expect(work).toHaveBeenCalledOnce();
+      expect(api.releaseChatExecutionLease).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('stops after one reconnect and explains that the server is unreachable', async () => {
+    vi.mocked(api.acquireChatExecutionLease).mockRejectedValue(new TypeError('Load failed'));
+    const work = vi.fn();
+    const result = expect(runWithChatExecutionLease('call', work)).rejects.toThrow('暂时无法连接服务器');
+    await Promise.all([result, vi.advanceTimersByTimeAsync(5_000)]);
+    expect(api.acquireChatExecutionLease).toHaveBeenCalledTimes(2);
+    expect(work).not.toHaveBeenCalled();
+  });
+
+  it.each(['hangup', 'logout'])('cancels a pending reconnect on %s', async (reason) => {
+    vi.mocked(api.acquireChatExecutionLease).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    const controller = new AbortController();
+    const work = vi.fn();
+    const result = runWithChatExecutionLease('call', work, controller.signal).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(10);
+    if (reason === 'hangup') controller.abort();
+    else localStorage.removeItem(AUTH_SNAPSHOT_KEY);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await result).toMatchObject({ name: 'AbortError' });
+    expect(api.acquireChatExecutionLease).toHaveBeenCalledOnce();
+    expect(work).not.toHaveBeenCalled();
+  });
+
+  it('does not reconnect on permission errors', async () => {
+    const denied = Object.assign(new ApiError('Access denied'), { status: 403 });
+    vi.mocked(api.acquireChatExecutionLease).mockRejectedValueOnce(denied);
+    await expect(runWithChatExecutionLease('call', vi.fn())).rejects.toBe(denied);
+    expect(api.acquireChatExecutionLease).toHaveBeenCalledOnce();
+  });
+
+  it('does not replay a failed model request after acquiring the lease', async () => {
+    const error = new TypeError('Failed to fetch');
+    const work = vi.fn().mockRejectedValue(error);
+    await expect(runWithChatExecutionLeaseWhenAvailable('call', work)).rejects.toBe(error);
+    expect(api.acquireChatExecutionLease).toHaveBeenCalledOnce();
+    expect(work).toHaveBeenCalledOnce();
+  });
+
   it('does not replace a completed result when the release request fails', async () => {
     vi.mocked(api.releaseChatExecutionLease).mockRejectedValue(new Error('network unavailable'));
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);

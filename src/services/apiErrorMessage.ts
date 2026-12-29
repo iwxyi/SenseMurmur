@@ -26,7 +26,7 @@ function isAuthExpiredCode(code?: string) {
   return Boolean(code && AUTH_EXPIRED_CODES.has(code.toUpperCase()));
 }
 
-function isNetworkError(error: unknown) {
+export function isNetworkError(error: unknown) {
   const message = error instanceof Error ? error.message : String(error || '');
   const normalized = message.toLowerCase();
   return NETWORK_ERROR_PATTERNS.some((pattern) => normalized.includes(pattern));

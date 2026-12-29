@@ -2,6 +2,7 @@ import { v4 as createLeaseOwnerId } from 'uuid';
 import { readAuthSnapshot } from './authSnapshot';
 import { isCloudSyncEnabled } from './cloudSyncPreference';
 import { api, ApiError } from './api';
+import { isNetworkError } from './apiErrorMessage';
 import { clearChatExecutionFence, getChatExecutionFence, setChatExecutionFence, type ChatExecutionFence } from './chatExecutionFence';
 import { canAttemptOnlineSync, getCloudSyncSkipDiagnostics } from '../stores/storeSyncHelpers';
 
@@ -111,6 +112,26 @@ export class ChatExecutionLeaseOwnedError extends Error {
   }
 }
 
+function waitForLeaseRetry(ms: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason || new Error('任务已取消'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+  });
+}
+
+function leaseConnectionFailed(error: unknown) {
+  return (error instanceof TypeError && isNetworkError(error)) ||
+    (error instanceof ApiError && [500, 502, 503, 504].includes(error.status ?? 0));
+}
+
 export async function runWithChatExecutionLease<T>(chatId: string, work: (signal: AbortSignal) => Promise<T>, externalSignal?: AbortSignal): Promise<T> {
   if (externalSignal?.aborted) throw externalSignal.reason || new Error('任务已取消');
   const auth = readAuthSnapshot();
@@ -127,13 +148,21 @@ export async function runWithChatExecutionLease<T>(chatId: string, work: (signal
   }
 
   const ownerId = createLeaseOwnerId();
+  const acquire = () => api.acquireChatExecutionLease(chatId, ownerId);
   let lease: Awaited<ReturnType<typeof api.acquireChatExecutionLease>>;
   try {
-    lease = await api.acquireChatExecutionLease(chatId, ownerId);
+    // A lost response may already have granted this owner the lease. Only retry acquisition, before any work starts.
+    lease = await acquire().catch(async (error: unknown) => {
+      if (!leaseConnectionFailed(error)) throw error;
+      await waitForLeaseRetry(600, externalSignal);
+      if (readAuthSnapshot().generation !== auth.generation) throw new DOMException('登录状态已变更', 'AbortError');
+      return acquire();
+    });
   } catch (error) {
     if (error instanceof ApiError && error.code === 'CHAT_EXECUTION_OWNED') {
       throw new ChatExecutionLeaseOwnedError(error.message);
     }
+    if (leaseConnectionFailed(error)) throw new Error('暂时无法连接服务器，请检查网络后重试。', { cause: error });
     throw error;
   }
   const fence: ChatExecutionFence = { ownerId, generation: lease.generation };
@@ -217,19 +246,7 @@ export async function runWithChatExecutionLeaseWhenAvailable<T>(
       return await runWithChatExecutionLease(chatId, work, externalSignal);
     } catch (error) {
       if (!(error instanceof ChatExecutionLeaseOwnedError)) throw error;
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          externalSignal?.removeEventListener('abort', onAbort);
-          resolve();
-        }, LEASE_OWNED_RETRY_MS);
-        const onAbort = () => {
-          clearTimeout(timer);
-          externalSignal?.removeEventListener('abort', onAbort);
-          reject(externalSignal?.reason || new Error('任务已取消'));
-        };
-        externalSignal?.addEventListener('abort', onAbort, { once: true });
-        if (externalSignal?.aborted) onAbort();
-      });
+      await waitForLeaseRetry(LEASE_OWNED_RETRY_MS, externalSignal);
     }
   }
 }
