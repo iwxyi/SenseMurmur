@@ -499,6 +499,7 @@ describe('avatar call reactions', () => {
         .mockResolvedValueOnce('{"verdict":"keep","history":false,"activityClaims":[]}')
         .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
       const result = await reviewAvatarCallReply(options);
+      expect(result?.takeReviewedAction?.('if-ready')).toBe(false);
       finish('{"actionGrounded":true,"actionActivityClaims":[]}');
       return result?.takeReviewedAction;
     };
@@ -507,8 +508,10 @@ describe('avatar call reactions', () => {
     try {
       const take = await review();
       deadline.abort();
-      expect(take?.()).toBe(true);
+      expect(take?.('if-ready')).toBe(true);
       expect(take?.()).toBe(false);
+      const atHandoff = await review();
+      expect(atHandoff?.()).toBe(true);
       const cancelled = await review();
       turn.abort();
       expect(cancelled?.()).toBe(false);

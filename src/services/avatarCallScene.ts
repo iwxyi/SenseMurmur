@@ -368,7 +368,7 @@ export async function reviewAvatarCallReply(options: {
     maxTokens: 4096,
     aiUsage: { type: 'direct_chat' as const, label: '通话回复事实校验', scope: 'chat' as const, resourceId: options.situation.generationInputs.chat.id },
   };
-  const reviewActionForLine = (action: string, finalLine: string) => {
+  const reviewActionForLine = (action: string, finalLine: string): Pick<AvatarCallPerformance, 'takeReviewedAction'> => {
     const controller = new AbortController();
     const timeout = AbortSignal.timeout(9000);
     const signal = AbortSignal.any([controller.signal, timeout, ...(options.signal ? [options.signal] : [])]);
@@ -392,10 +392,10 @@ export async function reviewAvatarCallReply(options: {
         errorType: failure instanceof Error ? failure.name : 'unknown',
       }, 'debug', 'avatar-call');
     });
-    return { takeReviewedAction: () => {
+    return { takeReviewedAction: (mode) => {
       // The deadline limits the request, not how long a reviewed gesture may wait for speech to finish.
       const ready = approved && !controller.signal.aborted && !options.signal?.aborted;
-      controller.abort();
+      if (ready || mode !== 'if-ready') controller.abort();
       return ready;
     } };
   };

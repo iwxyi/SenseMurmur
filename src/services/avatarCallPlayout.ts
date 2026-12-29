@@ -53,6 +53,14 @@ export function avatarCallPcmDurationMs(pcm: string) {
   return bytes / 48; // 24 kHz, signed 16-bit mono PCM.
 }
 
+export function avatarCallListeningCueDue(now: number, durationMs: number,
+  firstAudibleAt?: number, lastAudibleAt?: number, outputStoppedAt?: number) {
+  if (firstAudibleAt === undefined || lastAudibleAt === undefined || outputStoppedAt !== undefined ||
+    lastAudibleAt <= firstAudibleAt || now - lastAudibleAt > AVATAR_PLAYING_PROBE_MS) return false;
+  const remaining = firstAudibleAt + durationMs - now;
+  return remaining > 0 && remaining <= Math.min(1_000, durationMs / 2);
+}
+
 export function avatarCallReplyPlayout(now: number, acknowledgedAt: number, durationMs: number,
   firstAudibleAt?: number, lastAudibleAt?: number, outputStoppedAt?: number) {
   if (outputStoppedAt !== undefined) {

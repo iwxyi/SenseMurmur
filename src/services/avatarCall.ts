@@ -7,13 +7,14 @@ import { sanitizeUserFacingText } from './displayTextSanitizer';
 import type { buildAvatarCallSituation } from './avatarCallSituation';
 
 export type AvatarCallReferenceKind = 'background' | 'garment' | 'object' | 'appearance';
+type TakeReviewedAction = (mode?: 'if-ready') => boolean;
 export type AvatarCallReplyReviewer = (draft: string, api: APIConfig, signal?: AbortSignal, action?: string,
   activityUpdate?: NonNullable<Message['metadata']>['activityUpdate'], recalled?: () => string[]) =>
   Promise<{
     line?: string;
     actionAllowed?: boolean;
     activityUpdateAllowed?: boolean;
-    takeReviewedAction?: () => boolean;
+    takeReviewedAction?: TakeReviewedAction;
     currentActivityStillSupported?: (situation: ReturnType<typeof buildAvatarCallSituation>) => boolean;
     citedMemoryStillSupported?: (situation: ReturnType<typeof buildAvatarCallSituation>) => boolean;
   } | undefined>;
@@ -53,7 +54,7 @@ export type AvatarCallReplyDelivery = {
 export interface AvatarCallPerformance {
   action?: string;
   actionTiming?: 'listening';
-  takeReviewedAction?: () => boolean;
+  takeReviewedAction?: TakeReviewedAction;
   actionRequiresScene?: boolean;
   voiceStyle?: string;
   voiceDelivery?: AvatarCallVoiceDelivery;
@@ -85,7 +86,7 @@ export function readAvatarCallPerformance(value: unknown): AvatarCallPerformance
   return {
     action,
     actionTiming: action && listening ? 'listening' : undefined,
-    ...(typeof fields.takeReviewedAction === 'function' ? { takeReviewedAction: fields.takeReviewedAction as () => boolean } : {}),
+    ...(typeof fields.takeReviewedAction === 'function' ? { takeReviewedAction: fields.takeReviewedAction as TakeReviewedAction } : {}),
     actionRequiresScene: fields.actionRequiresScene === true ? true : undefined,
     voiceStyle: text('voiceStyle', 120),
     ...(pace || loudness ? { voiceDelivery: { ...(pace ? { pace } : {}), ...(loudness ? { loudness } : {}) } } : {}),

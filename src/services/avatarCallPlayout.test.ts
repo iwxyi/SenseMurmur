@@ -1,5 +1,22 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { avatarCallAudioNeedsReplay, avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout, monitorInterruptedAudioTail } from './avatarCallPlayout';
+import { avatarCallAudioNeedsReplay, avatarCallListeningCueDue, avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout, monitorInterruptedAudioTail } from './avatarCallPlayout';
+
+describe('listening gesture timing', () => {
+  it('leads the end of audible speech by at most a second and never precedes the midpoint', () => {
+    expect(avatarCallListeningCueDue(38_046, 2_064, 36_983, 38_020)).toBe(false);
+    expect(avatarCallListeningCueDue(38_050, 2_064, 36_983, 38_020)).toBe(true);
+    expect(avatarCallListeningCueDue(39_047, 2_064, 36_983, 39_020)).toBe(false);
+    expect(avatarCallListeningCueDue(1_299, 600, 1_000, 1_250)).toBe(false);
+    expect(avatarCallListeningCueDue(1_300, 600, 1_000, 1_250)).toBe(true);
+  });
+
+  it('waits for handoff on silence, a pause or a stopped output', () => {
+    expect(avatarCallListeningCueDue(2_300, 2_000)).toBe(false);
+    expect(avatarCallListeningCueDue(2_300, 2_000, 1_000, 1_200)).toBe(false);
+    expect(avatarCallListeningCueDue(2_300, 2_000, 1_000, 2_290, 2_295)).toBe(false);
+    expect(avatarCallListeningCueDue(1_040, 80, 1_000, 1_000)).toBe(false);
+  });
+});
 
 describe('reply playback completion', () => {
   it('derives the sample duration without decoding the base64 upload again', () => {

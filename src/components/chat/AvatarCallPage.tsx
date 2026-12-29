@@ -24,7 +24,7 @@ import type { PublicAiRequestError } from '../../services/aiClient';
 import { avatarCallBackgroundKey, avatarCallCamera, avatarCallImageIssue, avatarCallImages, avatarCallPreview, avatarCallProfile, avatarCallVoiceGain, type AvatarCallPerformance, type AvatarCallReplyDelivery, type AvatarCallVisualEffect } from '../../services/avatarCall';
 import type { AvatarCallReaction, AvatarSceneAsset } from '../../services/avatarCallScene';
 import { captureAvatarScene, coverAvatarPoseRestoration, observeAvatarScenePlayback } from '../../services/avatarCallScenePlayback';
-import { AVATAR_FIRST_AUDIO_PROBE_MS, AVATAR_PLAYING_PROBE_MS, AVATAR_CALL_OUTPUT_STOP_GRACE_MS, AVATAR_CALL_PLAYBACK_GRACE_MS, avatarCallAudioNeedsReplay, avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout, monitorInterruptedAudioTail, type AvatarCallPlayoutSample } from '../../services/avatarCallPlayout';
+import { AVATAR_FIRST_AUDIO_PROBE_MS, AVATAR_PLAYING_PROBE_MS, AVATAR_CALL_OUTPUT_STOP_GRACE_MS, AVATAR_CALL_PLAYBACK_GRACE_MS, avatarCallAudioNeedsReplay, avatarCallListeningCueDue, avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout, monitorInterruptedAudioTail, type AvatarCallPlayoutSample } from '../../services/avatarCallPlayout';
 import { AVATAR_CALL_REPLY_VIDEO_WAIT_MS, observeAvatarCallVideoLag, observeAvatarCallVideoProgress } from '../../services/avatarCallVideoHealth';
 import type { Message } from '../../types/message';
 import type { GroupChat } from '../../types/chat';
@@ -347,7 +347,6 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     videoStalledRef.current = stalled;
     setVideoStalled(stalled);
   }, []);
-  const transportPaused = !online || reconnecting || videoStalled;
   const audioMeter = useRef<CallAudioMeterHandle>(null);
   const [videoReady, setVideoReady] = useState(false);
   const currentVideoReady = useRef(false);
@@ -480,6 +479,14 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
   const saveRecord = useRef(onRecord);
   saveRecord.current = onRecord;
   const controller = useRef<AbortController | null>(null);
+  const voiceReply = useRef(false);
+  const connected = phase === 'connected';
+  const inCall = connected || phase === 'connecting';
+  const cameraPending = phase === 'connecting' || (videoMode && (connectedAt.current == null || voiceReply.current));
+  const showVideo = videoMode && !cameraPending;
+  const visibleFrame = showVideo && videoReady;
+  const readyForInput = !showVideo || videoReady;
+  const transportPaused = !online || (showVideo && (reconnecting || videoStalled));
   const replySettled = useRef<Promise<void> | null>(null);
   const textSubmission = useRef(false);
   const playbackRequest = useRef<{
@@ -560,14 +567,14 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     return () => { abort.abort(); window.clearInterval(interval); };
   }, [pendingSettlement]);
 
-  const closeTransport = useCallback(async () => {
-    controller.current?.abort();
+  const closeTransport = useCallback(async (videoOnly = false) => {
+    if (!videoOnly || !voiceReply.current) controller.current?.abort();
     sceneController.current?.abort();
     poseRestoration.current?.cancel();
     poseRestoration.current = null;
     deferredPose.current = null;
     initialScene.current = undefined;
-    saveReplayAudio(null);
+    if (!videoOnly || replayAudio.current?.sessionId !== callRecord.current?.id) saveReplayAudio(null);
     releasePreparedMicrophone();
     window.clearTimeout(firstFrameTimer.current);
     window.clearTimeout(actionResetTimer.current);
@@ -623,11 +630,11 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     if (closingVideo.current) return;
     closingVideo.current = true;
     setVideoClosing(true);
-    const result = closeTransport();
+    const result = closeTransport(true);
     setVideoMode(false);
     setVideoMenu(null);
     setReconnecting(false);
-    setSoundBlocked(false);
+    if (!voiceReply.current && !replayAudio.current) setSoundBlocked(false);
     setError(reason || '');
     if (callRecord.current && phaseRef.current !== 'ended') {
       sceneController.current = new AbortController();
@@ -1534,11 +1541,29 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       }
       if (firstAudibleAt === undefined) setReplyStage('waiting-audio');
       const duration = avatarCallPcmDurationMs(pcm);
+      // A listening gesture takes time to render. Only lead the handoff over speech we can hear.
+      let listeningPending = listening && Boolean(expression.action);
+      const startListening = () => {
+        listeningPending = false;
+        const signal = sceneController.current?.signal;
+        const selectedAction = selectAction();
+        if (!selectedAction || !signal) return;
+        void sendQuietAction(active, selectedAction, signal, 'listening', actionStillCurrent).catch((failure: unknown) => {
+          if (!signal.aborted) logDeveloperDiagnostic('avatar-call:listening-action-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
+        });
+      };
       let playout: ReturnType<typeof avatarCallReplyPlayout> = 'pending';
       while (audioEnabled.current && !playback.blocked && !playback.trackLost && !abort.signal.aborted) {
-        playout = avatarCallReplyPlayout(performance.now(), acknowledgedAt, duration, firstAudibleAt, lastAudibleAt, outputStoppedAt);
+        const now = performance.now();
+        playout = avatarCallReplyPlayout(now, acknowledgedAt, duration, firstAudibleAt, lastAudibleAt, outputStoppedAt);
         if (playout !== 'pending') break;
-        await new Promise<void>((resolve) => window.setTimeout(resolve, 100));
+        if (listeningPending && !expression.actionRequiresScene && !poseRestoration.current && !changingBackground.current &&
+          avatarCallListeningCueDue(now, duration, firstAudibleAt, lastAudibleAt, outputStoppedAt) &&
+          (takeReviewedAction?.('if-ready') ?? true)) {
+          takeReviewedAction = undefined;
+          startListening();
+        }
+        await new Promise<void>((resolve) => window.setTimeout(resolve, AVATAR_PLAYING_PROBE_MS));
       }
       abort.signal.throwIfAborted();
       void tracePlayout('reply-ended');
@@ -1574,6 +1599,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         }
       }
       if (session.current === active) {
+        if (!audioEnabled.current && activeAction.current?.listening) cancelCurrentAction(active, true);
         const finishedAction = activeAction.current?.id === turnId;
         if (playout === 'finished' && (finishedAction || deferredPose.current)) {
           // The original background needs no scene restoration. Start returning to rest before the next turn.
@@ -1603,14 +1629,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       if (isUserReply && playout === 'finished') {
         // An explicit invitation to keep talking already settles what to do in the next pause.
         if (!listening) lastUserReply.current = { at: Date.now(), branch: branchName };
-        // Vidu takes time to render. Start listening when yielding the floor, before the next transcript.
-        const signal = sceneController.current?.signal;
-        const selectedAction = listening && selectAction();
-        if (selectedAction && signal) {
-          void sendQuietAction(active, selectedAction, signal, 'listening', actionStillCurrent).catch((failure: unknown) => {
-            if (!signal.aborted) logDeveloperDiagnostic('avatar-call:listening-action-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
-          });
-        }
+        if (listeningPending) startListening();
       }
       if (planned) lastUserReply.current = undefined;
     } catch (failure) {
@@ -1651,6 +1670,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     const record = callRecord.current;
     const output = voiceOutput.current;
     if (!record || !output || !tts || controller.current || !prompt.trim()) return;
+    voiceReply.current = true;
     const abort = new AbortController();
     controller.current = abort;
     let completeReply!: () => void;
@@ -1662,6 +1682,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       setError('');
       setSoundBlocked(false);
       if (!replay) {
+        hasSpoken.current = true;
         interactionEpoch.current++;
         lastUserReply.current = undefined;
         openingGreetingAvailable.current = false;
@@ -1670,7 +1691,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         setSubtitle('');
         setReplyStage('thinking');
       }
-      const result = replay ?? await requestReply(prompt, abort.signal, record, branchName);
+      const result = replay ?? await requestReply(prompt, abort.signal, { ...record, mode: 'voice' }, branchName);
       delivery = result.delivery;
       abort.signal.throwIfAborted();
       const text = speechTextFromMessage(result.text).slice(0, 1600);
@@ -1722,19 +1743,25 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         setError(failure instanceof Error ? failure.message : '语音回复失败');
       }
     } finally {
+      voiceReply.current = false;
       controller.current = null;
       replySettled.current = null;
       completeReply();
       if (mounted.current) setReplyStage(null);
     }
   };
-  const sendReply = videoMode ? speak : speakVoice;
+  // The room can become ready mid-turn. Finish each reply on the output it started on.
+  const sendReply = (text: string, replay?: ReplayableAudio) => {
+    const local = replay ? replay.sessionId === callRecord.current?.id
+      : phaseRef.current === 'connecting' || connectedAt.current == null;
+    return local ? speakVoice(text, replay) : speak(text, replay);
+  };
 
   const interruptReply = useCallback(async (recoveryNotice?: string, waitingForNetwork = false) => {
     const reply = controller.current;
     const active = session.current;
     if (!reply || pendingInterrupt.current) return false;
-    if (!active) {
+    if (!active || voiceReply.current) {
       reply.abort();
       saveReplayAudio(null);
       return true;
@@ -1751,6 +1778,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       saveReplayAudio(null);
     }
     if (startedPlayback) {
+      if (activeAction.current?.listening) cancelCurrentAction(active, true);
       window.clearInterval(replyAudioProbe.current);
       playbackSuppressed.current = true;
       audio.current?.stop();
@@ -1867,7 +1895,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         if (!valid() || awaitingReplay()) return;
         const branchName = readBranchName();
         const key = `call-speech-${record.id}-${++speechSequence.current}`;
-        const delivery = await onCharacterSpeech(response, signal, record, key, () => valid(key));
+        const delivery = await onCharacterSpeech(response, signal, { ...record, mode: 'voice' }, key, () => valid(key));
         if (!delivery) return;
         if (!valid(key)) {
           await delivery.withdrawUnplayedReply();
@@ -1940,9 +1968,8 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     lastUserReply.current = undefined;
     pendingReaction.current?.abort();
   };
-  const readyForInput = !videoMode || videoReady;
   const speech = useSpeechInput({
-    profile: stt ?? undefined, disabled: phase !== 'connected' || !readyForInput || transportPaused || busy || stopNeedsRetry || !micEnabled || textInputOpen, autoStop: true, language,
+    profile: stt ?? undefined, disabled: !inCall || !readyForInput || transportPaused || busy || stopNeedsRetry || !micEnabled || textInputOpen, autoStop: true, language,
     takePreparedStream,
     getBaseText: () => '',
     onTranscript: setLiveTranscript,
@@ -1973,18 +2000,17 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
   const typing = hasTextDraft.current || composingText.current;
   userInputPending.current = textSubmission.current || typing || isTranscribing || Boolean(liveTranscript.trim());
   useEffect(() => {
-    if (phase === 'connected' && readyForInput && !transportPaused && micEnabled && stt && !textInputOpen && !stopNeedsRetry &&
+    if (inCall && readyForInput && !transportPaused && micEnabled && stt && !textInputOpen && !stopNeedsRetry &&
       !busy && !isRecording && !isStarting && !isTranscribing) {
       void startRecording();
     }
-  }, [phase, readyForInput, transportPaused, micEnabled, stt, textInputOpen, stopNeedsRetry, busy, isRecording, isStarting, isTranscribing, startRecording]);
+  }, [inCall, readyForInput, transportPaused, micEnabled, stt, textInputOpen, stopNeedsRetry, busy, isRecording, isStarting, isTranscribing, startRecording]);
   useEffect(() => {
-    if (phase === 'connecting' || (phase === 'connected' && !readyForInput && connectedAt.current == null && !transportPaused)) return;
-    if (phase !== 'connected' || !readyForInput || transportPaused) {
+    if (!inCall || !readyForInput || transportPaused) {
       cancelRecording();
       if (transportPaused) setLiveTranscript('');
     }
-  }, [phase, readyForInput, transportPaused, cancelRecording]);
+  }, [inCall, readyForInput, transportPaused, cancelRecording]);
 
   useEffect(() => {
     const signal = sceneController.current?.signal;
@@ -2154,7 +2180,6 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       const seconds = Math.max(0, Math.ceil((active.expiresAt - Date.now()) / 1000));
       setVideoEndingSoon(seconds > 0 && seconds <= 20);
       if (!seconds) {
-        cancelRecording();
         void stopVideo('本次视频已达到时长上限，已切回语音通话。');
       }
       void showOpeningAction();
@@ -2165,12 +2190,11 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     const heartbeat = window.setInterval(() => {
       void api.keepAvatarCallAlive(active.id, connectedAt.current != null).then(() => { lastHeartbeat = Date.now(); }).catch(() => {
         if (session.current !== active || Date.now() - lastHeartbeat < 15_000) return;
-        cancelRecording();
         void stopVideo('视频连接已断开，已切回语音通话。');
       });
     }, 8000);
     return () => { window.clearInterval(clock); window.clearInterval(heartbeat); };
-  }, [phase, videoMode, cancelRecording, stopVideo, showOpeningAction]);
+  }, [phase, videoMode, stopVideo, showOpeningAction]);
 
   const startVoice = () => {
     if (phaseRef.current !== 'preview' || !tts || !navigator.onLine) return;
@@ -2202,7 +2226,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
   const startVideo = async () => {
     if (!provider || !model) { setError('请先设置视频通话模型'); return; }
     if (browserIssue) { setError(browserIssue); return; }
-    if (!callRecord.current || phaseRef.current !== 'connected' || videoStarting || closingVideo.current || controller.current || !navigator.onLine) return;
+    if (!callRecord.current || phaseRef.current !== 'connected' || videoStarting || closingVideo.current || (controller.current && !voiceReply.current) || !navigator.onLine) return;
     const issue = avatarCallImageIssue(reference);
     if (issue) { setError(issue); return; }
     // Keep the framing and the asset sent to the server together for this call.
@@ -2211,15 +2235,12 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     const startedAt = performance.now();
     setError('');
     setSceneNotice('');
-    setSpeechNotice('');
     autoplayBlocked.current = false;
-    setSoundBlocked(false);
+    if (!replayAudio.current) setSoundBlocked(false);
     setHasAudioTrack(false);
     setReconnecting(false);
     setVideoStarting(true);
     voiceOpeningBranch.current = null;
-    cancelRecording();
-    setLiveTranscript('');
     setVideoMode(true);
     changePhase('connecting');
     sceneController.current?.abort();
@@ -2240,9 +2261,8 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     openingAction.current = undefined;
     lastUserReply.current = undefined;
     preparingOpeningReference.current = false;
-    hasSpoken.current = false;
+    hasSpoken.current = voiceReply.current;
     activityKey.current = null;
-    lastVoiceSignal.current = 0;
     const openingEpoch = interactionEpoch.current;
     const reportOpeningError = (failure: unknown) => {
       if (!backgroundController.signal.aborted) logDeveloperDiagnostic('avatar-call:opening-scene-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
@@ -2393,7 +2413,6 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
             setError(videoRecoveryNotice);
             return;
           }
-          cancelRecording();
           void stopVideo('数字人画面未恢复，已切回语音通话。');
         }, 18_000);
       };
@@ -2600,7 +2619,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
           forgetVideoScene();
           updateVideoReady(false);
           updateVideoStalled(false);
-          cancelRecording();
+          if (connectedAt.current != null) cancelRecording();
           watchForVideo();
         }
       });
@@ -2610,7 +2629,6 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         if (state === 'RECONNECTING') updatePlaybackConnectivity(false);
         if (state === 'CONNECTED' && navigator.onLine) updatePlaybackConnectivity(true);
         if (state === 'DISCONNECTED' && reason !== 'LEAVE' && phaseRef.current === 'connected') {
-          cancelRecording();
           void stopVideo('数字人音视频已断开，已切回语音通话。');
         }
       });
@@ -2652,8 +2670,6 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       audio.current?.stop();
     }
   };
-  const connected = phase === 'connected';
-  const inCall = connected || phase === 'connecting';
   useEffect(() => {
     if (!inCall || !videoMode || !navigator.wakeLock) return;
     let lock: Promise<WakeLockSentinel | undefined> | undefined;
@@ -2676,9 +2692,8 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       release();
     };
   }, [inCall, videoMode]);
-  const cameraPending = phase === 'connecting' || (videoMode && !videoReady && connectedAt.current == null);
   const preview = avatarCallPreview(character, reference);
-  const phaseLabel = !online ? '网络已断开' : cameraPending ? videoProgress : reconnecting ? '视频正在重连'
+  const phaseLabel = !online ? '网络已断开' : cameraPending ? videoProgress + ' · 可继续聊' : reconnecting ? '视频正在重连'
     : videoStalled ? '角色画面暂停' : !readyForInput ? '等待角色画面'
       : videoMode ? videoEndingSoon ? '视频即将结束' : '视频通话中' : '语音通话中';
   const replyStatus = interrupting ? '正在停止回复' : sendingText && !replyStage ? '正在提交文字'
@@ -2693,11 +2708,11 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
   const micStatus = busy ? replyStatus : stopNeedsRetry ? '等待停止上一轮回复' : isTranscribing ? '正在转写'
     : !micOn || !readyForInput || transportPaused ? ''
       : isRecording ? speech.signalMissing ? '未检测到麦克风声音' : '正在聆听' : '正在开启麦克风';
-  const canSendText = connected && readyForInput && !transportPaused && !interrupting && !sendingText && Boolean(input.trim()) && Boolean(tts);
+  const canSendText = inCall && readyForInput && !transportPaused && !interrupting && !sendingText && Boolean(input.trim()) && Boolean(tts);
   const sendText = async () => {
-    const active = session.current;
+    const active = connectedAt.current == null ? null : session.current;
     const record = callRecord.current;
-    if (!record || !canSendText || textSubmission.current || pendingInterrupt.current || !callTransportAvailable(rtc.current)) return;
+    if (!record || !canSendText || textSubmission.current || pendingInterrupt.current || !callTransportAvailable(active ? rtc.current : null)) return;
     const draft = input;
     const branch = readBranchName();
     const previousReply = replySettled.current;
@@ -2713,8 +2728,8 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         await previousReply;
       }
       if (active && !await confirmReplyStopped(active)) return;
-      if (!mounted.current || callRecord.current !== record || session.current !== active || phaseRef.current !== 'connected' ||
-        (active && !callVideoAvailable()) || readBranchName() !== branch) return;
+      if (!mounted.current || callRecord.current !== record || readBranchName() !== branch ||
+        (active && (session.current !== active || !callVideoAvailable()))) return;
       setInput((value) => value === draft ? '' : value);
       void sendReply(draft);
     } finally {
@@ -2722,7 +2737,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       if (mounted.current) setSendingText(false);
     }
   };
-  const meterActive = busy ? videoMode && replyStage === 'playing' : micOn && isRecording;
+  const meterActive = busy ? showVideo && replyStage === 'playing' : micOn && isRecording;
   const meterLabel = busy ? '角色声音' : '麦克风输入';
   const hasReplyControl = Boolean(replyStage || interrupting || stopNeedsRetry);
 
@@ -2773,22 +2788,22 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
           gap: inCall ? 0 : 2.5, px: { xs: 2, sm: 4 },
           pb: inCall ? 0 : 'max(24px, env(safe-area-inset-bottom))' }}>
           <Box sx={{ position: 'relative', overflow: 'hidden', width: '100%', mx: 'auto', display: 'grid', placeItems: 'center',
-            borderRadius: 3, bgcolor: videoMode && !videoReady ? '#261d2c' : 'transparent',
+            borderRadius: 3, bgcolor: showVideo && !videoReady ? '#261d2c' : 'transparent',
             alignSelf: inCall ? 'stretch' : 'center',
             maxWidth: 1260,
           }}>
-            {!videoReady ? <CallPortrait images={images} reference={reference} preview={preview} connecting={videoMode}
+            {!visibleFrame ? <CallPortrait images={images} reference={reference} preview={preview} connecting={showVideo}
               onChoose={callProfile && !videoMode && (phase === 'preview' || connected) ? chooseImage : undefined} /> : null}
-            <Box ref={videoHost} sx={{ position: 'absolute', inset: 0, opacity: videoReady ? 1 : 0, pointerEvents: videoReady ? 'auto' : 'none',
+            <Box ref={videoHost} sx={{ position: 'absolute', inset: 0, opacity: visibleFrame ? 1 : 0, pointerEvents: visibleFrame ? 'auto' : 'none',
               '& > div': { backgroundColor: 'transparent !important' },
               '& > video': { width: '100%', height: '100%', objectFit: 'contain' } }} />
             <Box component="canvas" ref={heldVideoFrame} aria-hidden hidden sx={{ position: 'absolute', inset: 0,
               width: '100%', height: '100%', objectFit: 'contain', pointerEvents: 'none' }} />
-            {videoReady && visualEffect ? <CallVisualEffect effect={visualEffect} hostRef={videoHost} /> : null}
+            {visibleFrame && visualEffect ? <CallVisualEffect effect={visualEffect} hostRef={videoHost} /> : null}
             {inCall && (subtitle || liveTranscript || userSubtitle) ? (
-              <Stack sx={{ position: videoMode ? 'absolute' : 'relative', bottom: videoMode ? 8 : undefined,
-                insetInline: videoMode ? 8 : undefined, mx: 'auto', width: videoMode ? undefined : '100%',
-                alignSelf: 'end', maxWidth: 600, maxHeight: videoReady ? '48%' : { xs: 82, sm: 104 }, gap: .75, overflowY: 'auto' }}>
+              <Stack sx={{ position: showVideo ? 'absolute' : 'relative', bottom: showVideo ? 8 : undefined,
+                insetInline: showVideo ? 8 : undefined, mx: 'auto', width: showVideo ? undefined : '100%',
+                alignSelf: 'end', maxWidth: 600, maxHeight: visibleFrame ? '48%' : { xs: 82, sm: 104 }, gap: .75, overflowY: 'auto' }}>
                 {[{ text: liveTranscript || userSubtitle, own: true }, { text: liveTranscript ? '' : subtitle, own: false }].filter(({ text }) => text).map(({ text, own }) => (
                   <Typography key={String(own)} aria-live="polite" aria-label={own ? '我的字幕' : '角色字幕'} variant="body2"
                     sx={{ alignSelf: own ? 'flex-end' : 'flex-start', maxWidth: { xs: '88%', sm: '76%' },
@@ -2874,7 +2889,8 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
               </Box>
             ) : null}
             {replayableAudio?.branchName === selectedBranchName && !busy ? <Button sx={{ color: callColors.accent }}
-              disabled={!connected || !readyForInput || transportPaused || muted || soundBlocked || (videoMode && !hasAudioTrack) || stopNeedsRetry}
+              disabled={!inCall || !readyForInput || transportPaused || muted || soundBlocked ||
+                (replayableAudio.sessionId !== callRecord.current?.id && !hasAudioTrack) || stopNeedsRetry}
               onClick={() => void sendReply(replayableAudio.text, replayableAudio)}>重试播放上一轮回复</Button> : null}
             <Box sx={{ display: 'grid', gridTemplateColumns: `repeat(${stt ? 5 : 4}, minmax(0, 1fr))`, width: '100%', maxWidth: 420,
               alignItems: 'start', textAlign: 'center', gap: { xs: 0.75, sm: 1.25 } }}>
@@ -2908,9 +2924,9 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
               <Stack sx={{ alignItems: 'center', gap: 0.625 }}>
                 <IconButton aria-label={cameraPending ? '取消开启视频' : videoMode ? '关闭摄像头' : '打开摄像头'}
                   title={videoMode ? undefined : '开启角色视频'}
-                  disabled={!videoMode && (busy || isTranscribing || videoStarting || videoClosing || !online)}
+                  disabled={!videoMode && ((busy && !voiceReply.current) || videoStarting || videoClosing || !online)}
                   onClick={() => void (videoMode ? stopVideo() : startVideo())}
-                  sx={videoReady ? { ...iconButtonSx, color: callColors.accentInk, bgcolor: callColors.accent, '&:hover': { bgcolor: '#f4eaff' } } : iconButtonSx}>
+                  sx={visibleFrame ? { ...iconButtonSx, color: callColors.accentInk, bgcolor: callColors.accent, '&:hover': { bgcolor: '#f4eaff' } } : iconButtonSx}>
                   {cameraPending ? <CircularProgress size={19} color="inherit" aria-hidden /> : videoMode ? <VideocamRounded /> : <VideocamOffRounded />}
                 </IconButton>
                 <Typography variant="caption" sx={{ color: callColors.muted }}>{cameraPending ? '取消' : '摄像头'}</Typography>
