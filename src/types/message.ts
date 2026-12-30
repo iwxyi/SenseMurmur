@@ -277,6 +277,7 @@ export interface CharacterMention {
 }
 
 export interface MessageMetadata {
+  simulationMinute?: number;
   avatarCall?: { id: string; startedAt: number; endedAt?: number; mode?: 'voice' | 'video' };
   directReplyToUserMessageId?: string;
   assistantReplyToUserMessageId?: string;

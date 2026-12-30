@@ -1,4 +1,4 @@
-import type { ConversationPhase, GroupChat, RuntimeContext } from '../../types/chat';
+import type { ConversationPhase, GroupChat } from '../../types/chat';
 import { applyGovernanceToParticipant, mergeGovernanceActionSchema, type SessionActionSchema, type SessionEngineActionContext } from '../../types/sessionEngine';
 import type { AICharacter } from '../../types/character';
 import type { RuntimeEventV2 } from '../../types/runtimeEvent';
@@ -19,7 +19,6 @@ export function pickWerewolfRole(index: number, total: number) {
 }
 
 export function buildWerewolfScenarioState(conversation: GroupChat) {
-  const total = conversation.memberIds.length;
   const turnOrder = conversation.memberIds;
   return {
     ...(conversation.scenarioState || {}),
@@ -31,7 +30,7 @@ export function buildWerewolfScenarioState(conversation: GroupChat) {
       { factionId: 'werewolves', label: '狼人阵营' },
     ],
     seats: turnOrder.map((memberId, index) => {
-      const roleId = pickWerewolfRole(index, total);
+      const roleId = getWerewolfScenarioRole(conversation, memberId);
       const existingSeat = conversation.scenarioState?.seats?.find((seat) => seat.actorId === memberId);
       return {
         ...(existingSeat || {}),
@@ -42,8 +41,8 @@ export function buildWerewolfScenarioState(conversation: GroupChat) {
         teamId: roleId === 'werewolf' ? 'werewolves' : 'villagers',
       };
     }),
-    roleAssignments: turnOrder.map((memberId, index) => {
-      const roleId = pickWerewolfRole(index, total);
+    roleAssignments: turnOrder.map((memberId) => {
+      const roleId = getWerewolfScenarioRole(conversation, memberId);
       return { actorId: memberId, roleId, factionId: roleId === 'werewolf' ? 'werewolves' : 'villagers', summary: roleId === 'werewolf' ? '负责夜晚协同行动与白天伪装' : roleId === 'seer' ? '负责夜晚查验与白天引导' : '负责白天讨论与投票' };
     }),
   };
@@ -66,7 +65,7 @@ export function buildWerewolfScenarioPatch(conversation: GroupChat) {
     memoryLayerSummary: { characterCore: true, relationship: true, conversation: true, scenario: true },
     scenarioMemorySummary: { conversationId: conversation.id, summary: '当前会话按狼人杀场景运行。' },
     roleMemorySummaries: buildWerewolfScenarioState(conversation).roleAssignments.map((item) => ({ actorId: item.actorId, roleId: item.roleId, summary: item.summary })),
-    growthSnapshots: conversation.memberIds.map((memberId, index) => ({ actorId: memberId, conversationSummary: `在该群内承担 ${pickWerewolfRole(index, conversation.memberIds.length)} 职责` })),
+    growthSnapshots: conversation.memberIds.map(memberId => ({ actorId: memberId, conversationSummary: '参加狼人杀对局' })),
     topologySummary: { topology: 'table' as const, description: 'table:deduction:werewolf-classic' },
   };
 }
@@ -81,17 +80,18 @@ export function buildWerewolfParticipants(conversation: GroupChat) {
   return conversation.memberIds.map((memberId, index) => {
     const seat = scenarioState.seats?.find((item) => item.actorId === memberId);
     const role = getWerewolfScenarioRole(conversation, memberId);
+    const alive = memberId !== conversation.scenarioState?.eliminatedActorId;
     return applyGovernanceToParticipant(conversation, {
       participantId: `${conversation.id}:${memberId}`,
       conversationId: conversation.id,
-      entityType: 'ai' as const,
+      entityType: memberId === 'user' ? 'user' as const : 'ai' as const,
       entityRefId: memberId,
       seatIndex: seat?.seatIndex ?? index,
-      canSpeak: true,
-      canAct: true,
+      canSpeak: alive,
+      canAct: alive,
       roleKey: role,
       faction: seat?.teamId || null,
-      flags: { role, alive: true },
+      flags: { role, alive },
     });
   });
 }
@@ -113,7 +113,7 @@ export function buildWerewolfActionSchemaWithGovernance(context: SessionEngineAc
   return mergeGovernanceActionSchema(buildWerewolfActionSchema(context.conversation), context);
 }
 
-export function getWerewolfVisiblePanels(_context: RuntimeContext) {
+export function getWerewolfVisiblePanels() {
   return [
     { key: 'members', title: '玩家', type: 'members' as const, tabKey: 'members' as const },
     { key: 'runtime', title: '局势', type: 'runtime' as const, tabKey: 'world' as const },
@@ -125,17 +125,40 @@ export function getWerewolfAvailableActions(context: { conversation: GroupChat }
   return buildWerewolfActionSchema(context.conversation).actions.map((action) => ({ type: action.type }));
 }
 
+export function privateNightResult(chat: GroupChat, viewerId?: string | null) {
+  if (!viewerId || chat.sessionKind?.scenarioId !== 'werewolf-classic' || !chat.memberIds.includes(viewerId)) return;
+  const state = chat.scenarioState;
+  const role = getWerewolfScenarioRole(chat, viewerId);
+  if (role === 'seer' && state?.lastInspection?.actorId === viewerId && state.lastInspectionTargetId) {
+    const seat = chat.memberIds.indexOf(state.lastInspectionTargetId) + 1;
+    if (seat) return `你查验了 ${seat} 号，结果为${state.lastInspection.wolf ? '狼人' : '好人'}阵营。`;
+  }
+  if (role === 'werewolf' && state?.lastNightWolfIds?.includes(viewerId) && state.lastNightTargetId) {
+    const seat = chat.memberIds.indexOf(state.lastNightTargetId) + 1;
+    if (seat) return `狼队昨夜选择了 ${seat} 号。`;
+  }
+}
+
 export function buildWerewolfGenerationPromptContext(params: { conversation: GroupChat; speaker: AICharacter }) {
   const role = getWerewolfScenarioRole(params.conversation, params.speaker.id);
+  const result = privateNightResult(params.conversation, params.speaker.id);
   return {
     promptPrefix: `You are speaking inside a werewolf social deduction game as ${role}. Preserve hidden-role incentives and public plausibility.`,
-    additionalConstraints: [params.conversation.worldState.phase === 'warming' ? 'Night-phase speech should stay covert and implication-heavy.' : 'Day-phase speech should sound accusatory, defensive, or analytical in-character.'],
+    additionalConstraints: [...(result ? [`仅你可见的局内信息，是否公开由你决定。${result}`] : []), werewolfPhase(params.conversation) === 'warming' ? 'Night-phase speech should stay covert and implication-heavy.' : 'Day-phase speech should sound accusatory, defensive, or analytical in-character.'],
   };
 }
 
+export function werewolfPhase(chat: GroupChat) {
+  const phase = chat.scenarioState?.phase;
+  if (phase === 'night') return 'warming';
+  if (phase === 'day_discussion') return 'debating';
+  if (phase === 'vote_resolution') return 'aligned';
+  return phase || chat.worldState.phase;
+}
+
 export function resolveWerewolfTurnPolicy(params: { conversation: GroupChat }) {
-  const phase = params.conversation.worldState.phase;
-  return { runChat: phase !== 'idle' && phase !== 'aligned', runAction: phase === 'warming' || phase === 'aligned' || phase === 'idle', interleaveAction: phase === 'debating' };
+  const phase = werewolfPhase(params.conversation);
+  return { runChat: phase === 'debating' || phase === 'chaotic', runAction: phase === 'warming' || phase === 'aligned' || phase === 'idle', interleaveAction: phase === 'debating' };
 }
 
 export function createStructuredWerewolfEvent(params: { conversationId: string; kind: RuntimeEventV2['kind']; summary: string; actorIds?: string[]; payload?: RuntimeEventV2['payload']; visibility?: RuntimeEventV2['visibility']; visibleToRoles?: string[] }) {

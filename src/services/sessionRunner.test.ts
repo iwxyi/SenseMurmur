@@ -293,6 +293,7 @@ describe('runSessionLoop', () => {
     await runSessionLoop({ ...params, executionMode: 'single_turn', getUserDraftActivity: () => ({ active: true, updatedAt: Date.now() }), onWaitingForInput: waiting } as never);
     expect(runOneRoundMock).not.toHaveBeenCalled();
     expect(waiting).toHaveBeenCalledOnce();
+    expect(waiting).toHaveBeenCalledWith('input_hold');
   });
 
   it('does not hold a single-turn slot while another commit is unsettled', async () => {
@@ -348,6 +349,7 @@ describe('runSessionLoop', () => {
     const onWaitingForInput = vi.fn();
     await runSessionLoop({ ...waiting, executionMode: 'single_turn', continuation, onContinuation, onWaitingForInput } as never);
     expect(onWaitingForInput).toHaveBeenCalledTimes(1);
+    expect(onWaitingForInput).toHaveBeenCalledWith('all_passed');
     expect(runOneRoundMock).toHaveBeenCalledTimes(2);
 
     messages = [...messages, { id: 'input-2', type: 'user', content: '换个话题', timestamp: 2 } as Message];
@@ -976,8 +978,8 @@ describe('runSessionLoop', () => {
     expect(params.onLoopError).not.toHaveBeenCalled();
   });
 
-  it('skips chat ticks when engine policy disallows werewolf speaking', async () => {
-    const params = buildLoopParams(buildChat({ mode: 'werewolf', sessionKind: { topology: 'table', family: 'deduction', scenarioId: 'werewolf-classic', surfaceProfile: 'hybrid' }, worldState: { phase: 'warming', mood: '', focus: '', recentEvent: '', conflictAxes: [] } as never }));
+  it('waits without speaking or acting for a human wolf', async () => {
+    const params = buildLoopParams(buildChat({ mode: 'werewolf', memberIds: ['a', 'user'], sessionKind: { topology: 'table', family: 'deduction', scenarioId: 'werewolf-classic', surfaceProfile: 'hybrid' }, worldState: { phase: 'warming', mood: '', focus: '', recentEvent: '', conflictAxes: [] } as never }));
     await runSessionLoop(params as never);
     expect(runOneRoundMock).not.toHaveBeenCalled();
     expect(params.onIdle).toHaveBeenCalled();

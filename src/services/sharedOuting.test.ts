@@ -276,3 +276,15 @@ it('does not promote a recollection to attendance or a new fact source', () => {
     expect(useFactArchiveStore.getState().chats[room.id].nodes[m.id]).toBeDefined();
   } finally { useFactArchiveStore.setState(saved,true); }
 });
+
+it('anchors short date phrases to the invitation even across year boundaries', () => {
+  const sent = new Date(2026, 11, 31, 23, 55).getTime();
+  expect(outingWindow('明早去河边吗？', sent)).toEqual({
+    from: new Date(2027, 0, 1, 6).getTime(), until: new Date(2027, 0, 1, 10).getTime(),
+  });
+  expect(outingWindow('明晚看展', sent)?.from).toBe(new Date(2027, 0, 1, 18).getTime());
+  expect(outingWindow('明早或明晚', sent)).toBeUndefined();
+  expect(outingWindow('明早六点前', sent)).toBeUndefined();
+  expect(outingWindow('明早，等材料到了再说', sent)).toBeUndefined();
+  expect(outingWindow('明早去河边吗？', Number.NaN)).toBeUndefined();
+});

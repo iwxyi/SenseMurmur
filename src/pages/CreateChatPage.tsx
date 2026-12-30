@@ -1,3 +1,4 @@
+import { simulationStep } from '../services/simulationClock';
 import { lazy, Suspense, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useLayoutHeaderActions } from '../components/layout/AppLayoutContext';
 import {
@@ -36,6 +37,7 @@ import {
 } from '../types/chat';
 import {
   buildGroupChatDraft,
+  scenarioStateAfterEdit,
   composeGroupMemberIds,
   normalizeOperatorIdsInput,
   stripUserMemberId,
@@ -112,6 +114,7 @@ function buildInitialSessionResetPatch(chat: GroupChat): Partial<GroupChat> {
     storyOutline: String(chat.scenarioState?.storyOutline || ''),
     studyGoalLabel: chat.scenarioState?.goals?.find((item) => item.goalId === 'study-goal')?.label || '',
     agentGoalLabel: chat.scenarioState?.goals?.find((item) => item.goalId === 'agent-goal')?.label || '',
+    simulationStepMinutes: chat.scenarioState?.simulationStepMinutes,
     boardColumns: chat.scenarioState?.board?.schema?.columns || 8,
     boardRows: chat.scenarioState?.board?.schema?.rows || 8,
     deductionFactionCount: chat.scenarioState?.factions?.length || 2,
@@ -291,6 +294,8 @@ export default function CreateChatPage() {
   const [teacherExpertise, setTeacherExpertise] = useState('');
   const [assessmentPolicy, setAssessmentPolicy] = useState('evidence_only');
   const [agentGoalLabel, setAgentGoalLabel] = useState('');
+  const [allowQuietPlans, setAllowQuietPlans] = useState(false);
+  const [simulationStepMinutes, setSimulationStepMinutes] = useState(() => simulationStep(undefined));
   const [boardColumns, setBoardColumns] = useState(8);
   const [boardRows, setBoardRows] = useState(8);
   const [deductionFactionCount, setDeductionFactionCount] = useState(2);
@@ -489,6 +494,8 @@ export default function CreateChatPage() {
         setTeacherExpertise(editingChat.scenarioState?.learning?.teacherExpertise || '');
         setAssessmentPolicy(editingChat.scenarioState?.learning?.assessmentPolicy || 'evidence_only');
         setAgentGoalLabel(editingChat.scenarioState?.goals?.find((item) => item.goalId === 'agent-goal')?.label || '');
+        setAllowQuietPlans(editingChat.scenarioState?.allowQuietPlans === true);
+        setSimulationStepMinutes(simulationStep(editingChat.scenarioState?.simulationStepMinutes));
         setBoardColumns(editingChat.scenarioState?.board?.schema?.columns || 8);
         setBoardRows(editingChat.scenarioState?.board?.schema?.rows || 8);
         setDeductionFactionCount(editingChat.scenarioState?.factions?.length || 2);
@@ -540,6 +547,8 @@ export default function CreateChatPage() {
         setTeacherExpertise(importedChat.scenarioState?.learning?.teacherExpertise || '');
         setAssessmentPolicy(importedChat.scenarioState?.learning?.assessmentPolicy || 'evidence_only');
         setAgentGoalLabel(importedChat.scenarioState?.goals?.find((item) => item.goalId === 'agent-goal')?.label || '');
+        setAllowQuietPlans(false);
+        setSimulationStepMinutes(simulationStep(importedChat.scenarioState?.simulationStepMinutes));
         setBoardColumns(importedChat.scenarioState?.board?.schema?.columns || 8);
         setBoardRows(importedChat.scenarioState?.board?.schema?.rows || 8);
         setDeductionFactionCount(importedChat.scenarioState?.factions?.length || 2);
@@ -571,6 +580,8 @@ export default function CreateChatPage() {
       setStoryBranchMode('guided');
       setStudyGoalLabel('');
       setAgentGoalLabel('');
+      setAllowQuietPlans(false);
+      setSimulationStepMinutes(simulationStep(undefined));
       setBoardColumns(8);
       setBoardRows(8);
       setDeductionFactionCount(2);
@@ -635,6 +646,8 @@ export default function CreateChatPage() {
       teacherExpertise,
       assessmentPolicy,
       agentGoalLabel,
+      allowQuietPlans,
+      simulationStepMinutes,
       boardColumns,
       boardRows,
       deductionFactionCount,
@@ -693,6 +706,8 @@ export default function CreateChatPage() {
       setTeacherExpertise(String(draft.teacherExpertise || ''));
       setAssessmentPolicy(String(draft.assessmentPolicy || 'evidence_only'));
       setAgentGoalLabel(String(draft.agentGoalLabel || ''));
+      setAllowQuietPlans(draft.allowQuietPlans === true);
+      setSimulationStepMinutes(simulationStep(draft.simulationStepMinutes));
       setBoardColumns(Number(draft.boardColumns || 8));
       setBoardRows(Number(draft.boardRows || 8));
       setDeductionFactionCount(Number(draft.deductionFactionCount || 2));
@@ -1400,6 +1415,8 @@ export default function CreateChatPage() {
     teachingMode: teachingMode as 'entertainment' | 'casual' | 'serious',
     teacherExpertise,
     assessmentPolicy: assessmentPolicy as 'evidence_only' | 'guided_estimate' | 'strict',
+    allowQuietPlans,
+    simulationStepMinutes,
     agentGoalLabel,
     boardColumns,
     boardRows,
@@ -1579,6 +1596,7 @@ export default function CreateChatPage() {
         );
         await updateChat(editingChat.id, {
           ...nextDraft,
+          scenarioState: scenarioStateAfterEdit(editingChat, nextDraft),
           modeState: {
               ...nextDraft.modeState,
               // Detail-page initialization owns this lifecycle. Keep a completed
@@ -1945,6 +1963,10 @@ export default function CreateChatPage() {
             onAssessmentPolicyChange={setAssessmentPolicy}
             agentGoalLabel={agentGoalLabel}
             onAgentGoalLabelChange={setAgentGoalLabel}
+            allowQuietPlans={allowQuietPlans}
+            onAllowQuietPlansChange={setAllowQuietPlans}
+            simulationStepMinutes={simulationStepMinutes}
+            onSimulationStepChange={setSimulationStepMinutes}
             boardColumns={boardColumns}
             boardRows={boardRows}
             onBoardColumnsChange={setBoardColumns}

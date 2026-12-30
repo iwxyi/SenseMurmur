@@ -283,6 +283,7 @@ export const DEFAULT_SESSION_FAMILY_REGISTRY: SessionFrameworkRegistry = {
   },
   scenarios: {
     'general-assistant': { scenarioId: 'general-assistant', label: 'general-assistant', family: 'assistant', surfaceProfile: 'text' },
+    'world-simulation': { scenarioId: 'world-simulation', label: '世界模拟', family: 'simulation', surfaceProfile: 'timeline' },
     'open-chat': { scenarioId: 'open-chat', label: 'open-chat', family: 'conversation', surfaceProfile: 'text' },
     'direct-chat': { scenarioId: 'direct-chat', label: 'direct-chat', family: 'conversation', surfaceProfile: 'text' },
     'ai-private-thread': { scenarioId: 'ai-private-thread', label: 'ai-private-thread', family: 'conversation', surfaceProfile: 'text' },

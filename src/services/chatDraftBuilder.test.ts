@@ -1,7 +1,9 @@
+import { createTestChat } from '../test/fixtures';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildAssistantChatDraft,
   buildGroupChatDraft,
+  scenarioStateAfterEdit,
   composeGroupMemberIds,
   normalizeOperatorIdsInput,
   stripUserMemberId,
@@ -359,4 +361,22 @@ describe('chatDraftBuilder composeGroupMemberIds', () => {
     expect(result.effectiveIds).toEqual(['host_moderator', 'topic_guide_bot']);
     expect(result.filteredCount).toBe(2);
   });
+});
+
+it('keeps the world clock across edits but never copies it to ordinary chat', () => {
+  const current = createTestChat({ sessionKind: getRoomTemplate('social_simulation').sessionKind,
+    scenarioState: { lastSimulationMinute: 2500, simulationStepMinutes: 30 } });
+  expect(scenarioStateAfterEdit(current, { ...current, scenarioState: { simulationStepMinutes: 120 } }))
+    .toEqual({ lastSimulationMinute: 2500, simulationStepMinutes: 120 });
+  expect(scenarioStateAfterEdit(current, createTestChat())?.lastSimulationMinute).toBeUndefined();
+});
+
+it('keeps a claimed plan on rename, clearing it when permission or membership changes', () => {
+  const wake = { at: 10, sourceAt: 1, planId: 'plan', actorId: 'a', claimed: true };
+  const current = createTestChat({ memberIds: ['a','b'], isActive: false, lastMessageAt: 1,
+    scenarioState: { allowQuietPlans: true, quietPlanWake: wake } });
+  const draft = { ...current, name: '新群名', scenarioState: { allowQuietPlans: true } };
+  expect(scenarioStateAfterEdit(current, draft)?.quietPlanWake).toEqual(wake);
+  expect(scenarioStateAfterEdit(current, { ...draft, memberIds: ['a','c'] })?.quietPlanWake).toBeUndefined();
+  expect(scenarioStateAfterEdit(current, { ...draft, scenarioState: {} })?.quietPlanWake).toBeUndefined();
 });

@@ -1,3 +1,4 @@
+import { getWerewolfScenarioRole, werewolfPhase } from '../sessionScenarios/werewolfScenario';
 import type { GroupChat } from '../../types/chat';
 import type { DirectorInterventionPayload, RuntimeEventV2 } from '../../types/runtimeEvent';
 import type { SessionActionDefinition, SessionActionExecutionResult } from '../../types/sessionEngine';
@@ -97,6 +98,16 @@ function validateAction(action: SessionActionDefinition) {
 
 function canActorExecuteAction(chat: GroupChat, action: SessionActionDefinition) {
   const actorId = typeof action.payload?.actorId === 'string' ? action.payload.actorId : action.actorId;
+  if (action.type === 'wolf_vote' || action.type === 'inspect_player' || action.type === 'vote_player') {
+    if (chat.sessionKind?.scenarioId !== 'werewolf-classic' || !actorId || !chat.memberIds.includes(actorId)
+      || (action.actorId && actorId !== action.actorId) || action.targetIds?.length !== 1
+      || (action.payload?.targetId !== undefined && action.payload.targetId !== action.targetIds[0])
+      || actorId === chat.scenarioState?.eliminatedActorId || action.targetIds[0] === chat.scenarioState?.eliminatedActorId) return false;
+    if (action.type === 'vote_player') return werewolfPhase(chat) === 'debating';
+    if (werewolfPhase(chat) !== 'warming' || actorId === action.targetIds[0]) return false;
+    if (action.type === 'inspect_player' && chat.scenarioState?.lastInspectionTargetId) return false;
+    return getWerewolfScenarioRole(chat, actorId) === (action.type === 'wolf_vote' ? 'werewolf' : 'seer');
+  }
   if (!actorId) return true;
   if (action.type === 'choose_story_branch' && actorId === 'user') return true;
   if (action.type === 'mute_member' || action.type === 'unmute_member') {
@@ -261,35 +272,39 @@ function handleMemberMute(chat: GroupChat, action: SessionActionDefinition) {
 }
 
 function handleWolfVote(chat: GroupChat, action: SessionActionDefinition) {
-  const prompt = getPrompt(action);
   const targetId = action.targetIds?.[0] || '';
-  const summary = `狼人夜晚刀口${getTargetLabel(chat, action)}${prompt ? `：${truncate(prompt, 32)}` : ''}`;
+  const wolves = chat.memberIds.filter(id => getWerewolfScenarioRole(chat, id) === 'werewolf');
+  if (wolves.includes(targetId)) return null;
   return {
     chatPatch: {
-      ...buildPhasePatch(chat, 'debating', summary),
+      ...buildPhasePatch(chat, 'debating', '夜晚结束，进入白天讨论。'),
       scenarioState: {
         ...(chat.scenarioState || {}),
-        phase: 'day_discussion',
+        phase: 'debating',
         eliminatedActorId: targetId,
         lastNightTargetId: targetId,
+        lastNightWolfIds: wolves,
       },
     },
-    runtimeEvents: [buildActionRuntimeContract(chat, action.type, action.payload || {}, action.actorId, { eventType: 'werewolf_night_action', title: '狼人夜晚袭击结算', summary, metrics: { targetIds: action.targetIds || [], prompt }, visibilityScope: action.visibility || 'pair_private' })],
+    // The result is projected directly from the seat's state, never a message.
+    runtimeEvents: [],
   };
 }
 
 function handleInspectPlayer(chat: GroupChat, action: SessionActionDefinition) {
   const targetId = action.targetIds?.[0] || '';
-  const summary = `预言家查验${getTargetLabel(chat, action)}`;
+  const actorId = getPayloadText(action, 'actorId') || action.actorId;
+  if (!actorId) return null;
   return {
     chatPatch: {
-      ...buildPhasePatch(chat, 'warming', summary),
       scenarioState: {
         ...(chat.scenarioState || {}),
         lastInspectionTargetId: targetId,
+        lastInspection: { actorId, wolf: getWerewolfScenarioRole(chat, targetId) === 'werewolf' },
       },
     },
-    runtimeEvents: [buildActionRuntimeContract(chat, action.type, action.payload || {}, action.actorId, { eventType: 'werewolf_inspection', title: '预言家夜晚查验', summary, metrics: { targetIds: action.targetIds || [] }, visibilityScope: action.visibility || 'role_private' })],
+    // The result is projected directly from the seat's state, never a message.
+    runtimeEvents: [],
   };
 }
 
@@ -302,7 +317,7 @@ function handleVotePlayer(chat: GroupChat, action: SessionActionDefinition) {
       ...buildPhasePatch(chat, 'aligned', summary),
       scenarioState: {
         ...(chat.scenarioState || {}),
-        phase: 'vote_resolution',
+        phase: 'aligned',
         eliminatedActorId: targetId,
       },
     },
@@ -544,28 +559,40 @@ function handleBoardMove(chat: GroupChat, action: SessionActionDefinition) {
 }
 
 function handleSearchClue(chat: GroupChat, action: SessionActionDefinition) {
-  const clueId = typeof action.payload?.clueId === 'string' ? action.payload.clueId : '';
-  const prompt = getPrompt(action);
-  const summary = `搜证：${clueId || '线索'}${prompt ? ` · ${truncate(prompt, 36)}` : ''}`;
-  const result = buildActionResult(chat, action, '推进搜证', summary, 'mystery_clue', { clueId, prompt });
+  const state = chat.scenarioState;
+  if (chat.sessionKind?.scenarioId !== 'murder-mystery' || state?.phase !== 'investigation') return null;
+  const clueId = getPayloadText(action, 'clueId');
+  const branches = state.branches || [];
+  const index = branches.findIndex(branch => branch.branchId === clueId && branch.status === 'available');
+  if (!clueId || index < 0) return null;
+  const next = branches.map((branch, i) => i === index ? { ...branch, status: 'chosen' as const } : branch);
+  if (!next.some(branch => branch.status === 'available')) {
+    const locked = next.find(branch => branch.status === 'locked');
+    if (locked) next[next.indexOf(locked)] = { ...locked, status: 'available' };
+  }
+  const value = next.filter(branch => branch.status === 'chosen' || branch.status === 'completed').length;
+  const target = next.length;
+  const finished = value === target;
+  const progress = { key: 'mystery-progress', label: '搜证进度', value, target };
+  const result = buildActionResult(chat, action, '搜证记录', `已调查第 ${index + 1} 处，共 ${value}/${target} 处`,
+    'mystery_clue', { clueId, value, target });
   return {
     ...result,
     chatPatch: {
       ...result.chatPatch,
       scenarioState: {
-        ...(chat.scenarioState || {}),
-        phase: 'investigation',
-        branches: (chat.scenarioState?.branches || []).map((branch) => ({
-          ...branch,
-          status: branch.branchId === clueId ? 'chosen' as const : branch.status,
-        })),
+        ...state, branches: next, phase: finished ? 'reconstruction' : 'investigation',
+        progress: [...(state.progress || []).filter(item => item.key !== progress.key), progress],
+        goals: state.goals?.map(goal => goal.goalId === 'mystery-goal' ? { ...goal, progress: value / target } : goal),
       },
     },
   };
 }
 
 function handleReconstructCase(chat: GroupChat, action: SessionActionDefinition) {
-  const hypothesis = typeof action.payload?.hypothesis === 'string' ? action.payload.hypothesis : getPrompt(action);
+  const hypothesis = getPayloadText(action, 'hypothesis');
+  if (!hypothesis || chat.sessionKind?.scenarioId !== 'murder-mystery'
+    || chat.scenarioState?.phase !== 'reconstruction') return null;
   const summary = `还原案件：${truncate(hypothesis, 48)}`;
   const result = buildActionResult(chat, action, '案件还原', summary, 'mystery_reconstruct', { hypothesis });
   return {
@@ -735,7 +762,11 @@ function getHandler(action: SessionActionDefinition) {
   return null;
 }
 
-export function executeNonChatActionScaffold(chat: GroupChat, action: SessionActionDefinition) {
+export function hasSessionActionHandler(action: SessionActionDefinition) {
+  return getHandler(action) !== null;
+}
+
+export function executeNonChatActionScaffold(chat: GroupChat, action: SessionActionDefinition): SessionActionExecutionResult | null {
   const prepared = prepareAction(action);
   if (!validateAction(prepared)) return null;
   if (!canActorExecuteAction(chat, prepared)) return null;

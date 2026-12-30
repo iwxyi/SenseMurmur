@@ -1,3 +1,4 @@
+import { isWorldSimulation, simulationStep } from './simulationClock';
 import type { ChatStyle, DiscussionMode, GroupChat, RuntimeEvolutionIntensity, SessionKind } from '../types/chat';
 import {
   DEFAULT_CONVERSATION_DIRECTOR_CONTROLS,
@@ -28,6 +29,8 @@ export interface ChatDraftInput {
   teacherExpertise?: string;
   assessmentPolicy?: 'evidence_only' | 'guided_estimate' | 'strict';
   agentGoalLabel?: string;
+  allowQuietPlans?: boolean;
+  simulationStepMinutes?: number;
   boardColumns?: number;
   werewolfRoleConfig?: string;
   werewolfPostGameMode?: string;
@@ -125,13 +128,6 @@ function pickLastMatch(texts: string[], pattern: RegExp) {
 function pickFirstMatch(text: string, pattern: RegExp) {
   pattern.lastIndex = 0;
   return Array.from(text.matchAll(pattern))[0]?.[0] || '';
-}
-
-function pickLastMatchingSentence(sentences: string[], pattern: RegExp) {
-  return sentences.slice().reverse().find((sentence) => {
-    pattern.lastIndex = 0;
-    return pattern.test(sentence);
-  }) || '';
 }
 
 function pickFirstMatchingSentence(sentences: string[], pattern: RegExp) {
@@ -368,6 +364,9 @@ export function buildGroupChatDraft(input: ChatDraftInput): Omit<GroupChat, 'id'
       label: sessionKind.scenarioId,
     },
     scenarioState: {
+      ...(sessionKind.scenarioId === 'open-chat' && sessionKind.family === 'conversation' && input.allowQuietPlans
+        ? { allowQuietPlans: true } : {}),
+      ...(sessionKind.scenarioId === 'world-simulation' ? { simulationStepMinutes: simulationStep(input.simulationStepMinutes) } : {}),
       turnOrder: input.memberIds,
       currentTurnActorId: isOrderedDiscussionMode(discussionMode)
         ? input.memberIds.filter((id) => id !== 'user')[0] || null
@@ -616,4 +615,20 @@ export function buildAssistantChatDraft(options: { agentAvailable?: boolean; aiS
     worldState: { ...DEFAULT_CONVERSATION_WORLD_STATE, mood: 'neutral', focus: '', recentEvent: '' },
     directorControls: { allowSpeakAs: false, allowDirectorMode: false, allowEventInjection: false, allowForcedReply: false },
   };
+}
+
+// Editing settings is distinct from cloning or resetting a session.
+export function scenarioStateAfterEdit(current: GroupChat, draft: Pick<GroupChat, 'type' | 'sessionKind' | 'scenarioState' | 'memberIds'>) {
+  const state = draft.scenarioState;
+  if (isWorldSimulation(current) && isWorldSimulation(draft)) {
+    return { ...state, lastSimulationMinute: current.scenarioState?.lastSimulationMinute };
+  }
+  const wake = current.scenarioState?.quietPlanWake;
+  if (wake && current.sessionKind?.scenarioId === 'open-chat' && draft.sessionKind?.scenarioId === 'open-chat'
+    && current.scenarioState?.allowQuietPlans && state?.allowQuietPlans && !current.isActive
+    && wake.sourceAt === current.lastMessageAt && draft.memberIds.length === current.memberIds.length
+    && current.memberIds.every(id => draft.memberIds.includes(id))) {
+    return { ...state, quietPlanWake: wake };
+  }
+  return state;
 }

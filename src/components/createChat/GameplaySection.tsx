@@ -45,6 +45,10 @@ interface GameplaySectionProps {
   onAssessmentPolicyChange: (value: string) => void;
   agentGoalLabel: string;
   onAgentGoalLabelChange: (value: string) => void;
+  allowQuietPlans: boolean;
+  onAllowQuietPlansChange: (enabled: boolean) => void;
+  simulationStepMinutes: number;
+  onSimulationStepChange: (minutes: number) => void;
   boardColumns: number;
   boardRows: number;
   onBoardColumnsChange: (value: number) => void;
@@ -118,6 +122,8 @@ function getFieldValue(field: RoomTemplateFieldDefinition, props: GameplaySectio
     case 'teacherExpertise': return props.teacherExpertise;
     case 'assessmentPolicy': return props.assessmentPolicy;
     case 'agentGoalLabel': return props.agentGoalLabel;
+    case 'allowQuietPlans': return props.allowQuietPlans ? 'true' : 'false';
+    case 'simulationStepMinutes': return props.simulationStepMinutes;
     case 'boardColumns': return props.boardColumns;
     case 'boardRows': return props.boardRows;
     case 'deductionFactionCount': return props.deductionFactionCount;
@@ -144,6 +150,8 @@ function setFieldValue(field: RoomTemplateFieldDefinition, value: string, props:
     case 'teacherExpertise': props.onTeacherExpertiseChange(value); break;
     case 'assessmentPolicy': props.onAssessmentPolicyChange(value); break;
     case 'agentGoalLabel': props.onAgentGoalLabelChange(value); break;
+    case 'allowQuietPlans': props.onAllowQuietPlansChange(value === 'true'); break;
+    case 'simulationStepMinutes': props.onSimulationStepChange(Number(value)); break;
     case 'boardColumns': props.onBoardColumnsChange(Math.max(2, Number(value) || 2)); break;
     case 'boardRows': props.onBoardRowsChange(Math.max(2, Number(value) || 2)); break;
     case 'deductionFactionCount': props.onDeductionFactionCountChange(Math.max(2, Number(value) || 2)); break;
@@ -161,7 +169,7 @@ function setFieldValue(field: RoomTemplateFieldDefinition, value: string, props:
   }
 }
 
-function renderField(field: RoomTemplateFieldDefinition, props: GameplaySectionProps, isZh: boolean) {
+function renderField(field: RoomTemplateFieldDefinition, props: GameplaySectionProps) {
   const value = getFieldValue(field, props);
   return (
     <TextField
@@ -201,7 +209,7 @@ function renderConfigGroup(
       {!options.hideTitle ? <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>{group.label}</Typography> : null}
       {group.description ? <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>{group.description}</Typography> : null}
       <Stack spacing={1.25}>
-        {requiredFields.map((field) => renderField(field, props, isZh))}
+        {requiredFields.map((field) => renderField(field, props))}
         {advancedFields.length ? (
           <Accordion
             disableGutters
@@ -214,7 +222,7 @@ function renderConfigGroup(
               <Typography variant="body2" sx={{ fontWeight: 600 }}>{isZh ? '高级设定（可选）' : 'Advanced settings (optional)'}</Typography>
             </AccordionSummary>
             <AccordionDetails>
-              <Stack spacing={1.25}>{advancedFields.map((field) => renderField(field, props, isZh))}</Stack>
+              <Stack spacing={1.25}>{advancedFields.map((field) => renderField(field, props))}</Stack>
             </AccordionDetails>
           </Accordion>
         ) : null}

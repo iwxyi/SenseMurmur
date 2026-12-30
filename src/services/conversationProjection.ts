@@ -1,3 +1,4 @@
+import { simulationTimeLabel } from './simulationClock';
 import { CHAT_INPUT_UNITS, messageUnits, textUnits } from './chatContextBudget';
 import type { AICharacter } from '../types/character';
 import type { GroupChat } from '../types/chat';
@@ -18,6 +19,8 @@ export interface ConversationProjectionOptions {
   chatType?: GroupChat['type'];
   imageAttachmentMode?: 'none' | 'latest-user' | 'all';
   historyFormat?: 'room-record';
+  groupTurnAt?: number;
+  simulationMinute?: number;
   // Fixed application guidance, never historical text or user data.
   recordTask?: string;
 }
@@ -167,12 +170,19 @@ function projectWindow(input: ConversationProjectionInput, visible: Message[], l
     const projected: ProjectedChatMessage[] = [];
     if (visible.length) {
       const attachments: NonNullable<ProjectedChatMessage['attachments']> = [];
-      const sends = visible.map((message) => {
+      const sends = visible.map((message, index) => {
+        const previous = visible[index - 1];
+        const hoursAgo = options.groupTurnAt !== undefined && options.chatType === 'group'
+          ? Math.floor((options.groupTurnAt - message.timestamp) / 3600000) : undefined;
+        const startsSession = !previous || message.timestamp - previous.timestamp >= 6 * 3600000;
         const images = shouldProjectImageAttachments(message, visible, options.imageAttachmentMode)
           ? buildProjectedImageAttachments(message) : undefined;
         const imageStart = attachments.length;
         if (images) attachments.push(...images);
         return {
+          ...(startsSession && hoursAgo !== undefined && hoursAgo >= 0 && (hoursAgo >= 6 || previous) ? { sessionStart: hoursAgo > 0 ? hoursAgo + '小时前' : '刚才' } : {}),
+          ...(options.simulationMinute !== undefined && message.metadata?.simulationMinute !== undefined
+            ? { time: simulationTimeLabel(message.metadata.simulationMinute) } : {}),
           speaker: buildTranscriptHeader(message, input.characters),
           content: [contentFor(message), buildImageAttachmentText(message),
             buildAudioAttachmentText(message), buildOtherAttachmentText(message)].filter(Boolean).join('\n'),
@@ -193,7 +203,11 @@ function projectWindow(input: ConversationProjectionInput, visible: Message[], l
       role: 'user',
       content: (speakerName
         ? `Current turn: ${speakerName} is deciding what to send in the room now. Generate only this person's next turn using the system output contract.`
-        : "Current turn: generate the current speaker's next turn in the room using the system output contract.") + (options.recordTask || ''),
+        : "Current turn: generate the current speaker's next turn in the room using the system output contract.") + (options.simulationMinute === undefined ? '' :
+          '\n场景现在是' + simulationTimeLabel(options.simulationMinute) + (visible.length
+            ? '。对照每条记录发生的时间，考虑此时你自己在做什么，哪些话仍值得回应。'
+            : '。房间内还没有人说过话。根据自己的处境决定是否开口，不要假设已有对话。'))
+        + (options.recordTask || ''),
     });
     return projected;
   }

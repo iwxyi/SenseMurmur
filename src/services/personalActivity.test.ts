@@ -260,3 +260,48 @@ it('lets repeated practice fade, and only recognizes a return from fresh action'
   record(115,'cancelled','这次到此为止。');
   expect(ask(116)).toBe('');
 });
+
+it('keeps a public invitation opportunity after a willing private step without disclosing its text', async () => {
+  const { groupInterest, quietPlan } = await import('./personalActivity');
+  const { circleOpening } = await import('./sharedOuting');
+  const { chat } = example();
+  const plan = chat.runtimeEventsV2![0];
+  const life = { ...plan, id: 'life', kind: 'artifact' as const, visibility: 'role_private' as const,
+    createdAt: start + 3 * day, payload: { artifactType: 'life_step', planId: plan.id,
+      choice: 'action', text: '我刚买了一只秘密花盆。', discuss: true } };
+  const room = { ...chat, type: 'group' as const, memberIds: ['a','b'], isActive: true,
+    lastMessageAt: start + day, runtimeEventsV2: [plan, life] };
+  const rows = [
+    { id: 'one', type: 'ai', senderId: 'a', content: '明天想在阳台种花。', timestamp: start },
+    { id: 'peer', type: 'ai', senderId: 'b', senderName: '小乙', content: '我也想试试阳台种花。', timestamp: start + day },
+  ] as Message[];
+  const now = start + 4 * day;
+  expect(quietPlan(room, 'a', now, () => rows)).toBeUndefined();
+  const interest = groupInterest(room, 'a', now, rows);
+  const cue = circleOpening(room, 'a', rows, now, new Set(['b']), interest);
+  expect(cue).toContain('小乙');
+  expect(cue).not.toContain('秘密花盆');
+  expect(groupInterest(room, 'a', now, rows.slice(1))).toBeUndefined();
+  expect(groupInterest({ ...room, lastMessageAt: now }, 'a', now, rows)).toBeUndefined();
+  expect(groupInterest(room, 'a', now + 4 * day, rows)).toBeUndefined();
+  life.payload.discuss = false;
+  expect(groupInterest(room, 'a', now, rows)).toBeUndefined();
+});
+
+it('uses a recorded solo start, never waking early or converting elapsed time into progress', async () => {
+  const { afterGroupSilence, quietPlan } = await import('./personalActivity');
+  const plan = example().chat.runtimeEventsV2![0];
+  const at = start + day;
+  const room = createTestChat({ memberIds: ['a','b'], isActive: true, lastMessageAt: start,
+    scenarioState: { allowQuietPlans: true },
+    runtimeEventsV2: [{ ...plan, payload: { ...plan.payload, startAt: at } }] });
+  const stop = afterGroupSilence(room, start);
+  const wake = stop.scenarioState?.quietPlanWake;
+  expect(wake?.at).toBe(at);
+  if (!wake) throw Error('missing scheduled plan');
+  const current = { ...room, ...stop, scenarioState: { ...stop.scenarioState, quietPlanWake: { ...wake, claimed: true } } };
+  const read = () => [{ id: 'one', type: 'ai', senderId: 'a', content: '明天想在阳台种花。' } as Message];
+  expect(quietPlan(current, 'a', at - 1, read, wake)).toBeUndefined();
+  expect(quietPlan(current, 'a', at, read, wake)?.stage).toBe('planned');
+  expect(quietPlan(current, 'a', at, () => [], wake)).toBeUndefined();
+});

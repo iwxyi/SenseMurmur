@@ -1,7 +1,8 @@
+import { createApplicationSocialScheduler } from '../hooks/useApplicationSocialFlow';
 import { useMessageStore } from '../stores/useMessageStore';
 import { applyPresenceUpdateToTransition } from './characterPresence';
 import { currentActivityMessages, peerActivityCue } from './factualMemory';
-import { diaryActivities } from './personalActivity';
+import { afterGroupSilence, clearQuietWake, diaryActivities } from './personalActivity';
 import type { Message } from '../types/message';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GroupChat } from '../types/chat';
@@ -12,7 +13,7 @@ import type { MemoryItem } from './memoryTypes';
 import { setAIGenerationRuntimeConfig } from './aiGenerationRuntimeConfig';
 import { generateImageWithAdapter, generateJsonWithAdapter } from './aiGenerationAdapter';
 import { persistGeneratedMomentMedia } from './momentMediaStorage';
-import { DailyMomentFlowError, getDailyMomentMemories, runDailyMomentFlow } from './dailyMomentRuntime';
+import { DailyMomentFlowError, getDailyMomentMemories, runDailyMomentFlow, runQuietGroupPlan } from './dailyMomentRuntime';
 import { projectWorldMoments } from './worldRuntimeProjection';
 import { hasPendingAutoSocialEventCandidate } from '../hooks/useChatAutoSocialFlow';
 import { retainRuntimeEvents } from './runtimeEventRetention';
@@ -63,6 +64,75 @@ describe('daily moments from character memories', () => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
+
+  it('does not let a simulated room claim or delay ordinary life for the same character', async () => {
+    const simulated = createTestChat({ ...chats[0], id: 'aaa', lastMessageAt: Date.now(),
+      sessionKind: { scenarioId: 'world-simulation', family: 'simulation', topology: 'group', surfaceProfile: 'timeline' } });
+    chats.push(simulated);
+    await runDailyMomentFlow(simulated.id, ops());
+    expect(generateJsonWithAdapter).not.toHaveBeenCalled();
+    await runDailyMomentFlow('room-a', ops());
+    expect(generateJsonWithAdapter).toHaveBeenCalledTimes(1);
+    expect(simulated.runtimeEventsV2).toEqual([]);
+  });
+
+  it.each(['natural', 'disabled', 'manual', 'revoked', 'withdrawn', 'restarted', 'late', 'changed'])
+    ('only reconsiders an authorized plan after natural silence (%s)', async mode => {
+      const previous = useMessageStore.getState();
+      const chat = chats[0];
+      const content = '我想用棉纸试印藏书印。';
+      const message: Message = { id: 'source', chatId: chat.id, type: 'ai', senderId: 'a', senderName: '甲',
+        timestamp: Date.now(), content, emotion: 0, isDeleted: false, metadata: {
+          memoryAudience: ['user', 'a'], activityUpdate: { title: '刻印', kind: 'activity',
+            status: 'planned', durationMinutes: 30, evidenceText: content },
+        } };
+      actor.generationPreferences = { diaries: 'on', moments: 'off' };
+      chat.lastMessageAt = message.timestamp;
+      chat.scenarioState = { allowQuietPlans: mode !== 'disabled' };
+      const change = applyPresenceUpdateToTransition({ chat, message, characters: [actor],
+        transition: { chatPatch: {}, characterPatches: [], runtimeEvents: [] } });
+      Object.assign(chat, change.chatPatch);
+      Object.assign(chat, mode === 'manual' ? { isActive: false } : afterGroupSilence(chat, Date.now()));
+      const wake = chat.scenarioState?.quietPlanWake;
+      if (mode !== 'disabled' && mode !== 'manual') expect(wake?.at).toBe(Date.now() + 2 * 86400000);
+      else expect(wake).toBeFalsy();
+      const scheduler = createApplicationSocialScheduler();
+      const publicFlow = vi.fn();
+      const errors = vi.fn();
+      const source = ops();
+      const run = (room: GroupChat) => runQuietGroupPlan(room, source, new AbortController().signal);
+      const initial = structuredClone(chat);
+      vi.mocked(generateJsonWithAdapter).mockImplementation(async () => {
+        if (mode === 'late') Object.assign(chats[0], clearQuietWake(chats[0]));
+        return JSON.stringify({ choice: 'plan', text: '我想先试一小块棉纸。', discuss: false });
+      });
+      try {
+        useMessageStore.setState({ messages: [message] });
+        scheduler.update(chats, publicFlow, errors, run);
+        await vi.advanceTimersByTimeAsync(2 * 86400000 - 1);
+        expect(generateJsonWithAdapter).not.toHaveBeenCalled();
+        if (mode === 'revoked') chat.scenarioState.allowQuietPlans = false;
+        if (mode === 'withdrawn') useMessageStore.setState({ messages: [{ ...message, isDeleted: true }] });
+        if (mode === 'restarted') chat.isActive = true;
+        if (mode === 'changed') chat.lastMessageAt++;
+        scheduler.update(chats, publicFlow, errors, run);
+        await vi.advanceTimersByTimeAsync(1);
+        if (mode === 'natural') expect(generateJsonWithAdapter).toHaveBeenCalledTimes(1);
+        await run(initial);
+        expect(errors).not.toHaveBeenCalled();
+        expect(generateJsonWithAdapter).toHaveBeenCalledTimes(mode === 'natural' || mode === 'late' ? 1 : 0);
+        expect(publicFlow).not.toHaveBeenCalled();
+        const choices = chats[0].runtimeEventsV2?.filter(e => 'artifactType' in e.payload && e.payload.artifactType === 'life_step');
+        expect(choices).toHaveLength(mode === 'natural' ? 1 : 0);
+        if (mode === 'natural') {
+          expect(choices?.[0]).toMatchObject({ visibility: 'role_private', actorIds: ['a'], evidenceMessageIds: ['source'] });
+          expect(chats[0].isActive).toBe(false);
+        }
+      } finally {
+        scheduler.dispose();
+        useMessageStore.setState(previous, true);
+      }
+    });
 
   it.each(['private','discuss','withdraw','disabled','skip'])('advances a quiet plan once without a post (%s)', async mode => {
     const previous = useMessageStore.getState();

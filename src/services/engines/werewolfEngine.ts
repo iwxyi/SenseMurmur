@@ -1,7 +1,7 @@
-import type { GroupChat } from '../../types/chat';
+import type { DriverMessageCommitResult, GroupChat } from '../../types/chat';
 import type { SessionEngineDefinition, SessionRuntimeContextBundle } from '../../types/sessionEngine';
 import type { Message } from '../../types/message';
-import { WEREWOLF_PHASES, buildWerewolfActionSchemaWithGovernance, buildWerewolfGenerationPromptContext, buildWerewolfParticipants, buildWerewolfScenarioPatch, buildWerewolfScenarioState, createStructuredWerewolfEvent, getWerewolfAvailableActions, getWerewolfScenarioRole, getWerewolfVisiblePanels, resolveWerewolfTurnPolicy } from '../sessionScenarios/werewolfScenario';
+import { werewolfPhase, WEREWOLF_PHASES, buildWerewolfActionSchemaWithGovernance, buildWerewolfGenerationPromptContext, buildWerewolfParticipants, buildWerewolfScenarioPatch, buildWerewolfScenarioState, createStructuredWerewolfEvent, getWerewolfAvailableActions, getWerewolfScenarioRole, getWerewolfVisiblePanels, resolveWerewolfTurnPolicy } from '../sessionScenarios/werewolfScenario';
 
 function getPhaseDefinitions() {
   return WEREWOLF_PHASES;
@@ -9,10 +9,6 @@ function getPhaseDefinitions() {
 
 function buildParticipants(conversation: GroupChat) {
   return buildWerewolfParticipants(conversation);
-}
-
-function getVisiblePanels(context: Parameters<typeof getWerewolfVisiblePanels>[0]) {
-  return getWerewolfVisiblePanels(context);
 }
 
 function getAvailableActions(context: { conversation: GroupChat }) {
@@ -34,9 +30,9 @@ function buildRuntimeContextBundle(params: { conversation: GroupChat; speaker: {
       speakerId: params.speaker.id,
       obligation: 'must',
       moveClass: 'perform',
-      targetScope: params.conversation.worldState.phase === 'warming' ? 'scene' : 'person',
+      targetScope: werewolfPhase(params.conversation) === 'warming' ? 'scene' : 'person',
       depth: 'normal',
-      channelId: params.conversation.worldState.phase === 'warming' ? 'role-private' : 'public',
+      channelId: werewolfPhase(params.conversation) === 'warming' ? 'role-private' : 'public',
       reason: `werewolf:${role}`,
     },
     expressionPlan: {
@@ -47,7 +43,7 @@ function buildRuntimeContextBundle(params: { conversation: GroupChat; speaker: {
     },
     realizationPlan: {
       moveClass: 'perform',
-      targetScope: params.conversation.worldState.phase === 'warming' ? 'scene' : 'person',
+      targetScope: werewolfPhase(params.conversation) === 'warming' ? 'scene' : 'person',
       noveltyGoal: 'none',
       surfaceDepth: 'normal',
       emotionalPosture: 'tense',
@@ -71,28 +67,32 @@ function onMessageCommitted(params: {
   characters: Parameters<SessionEngineDefinition['onMessageCommitted']>[0]['characters'];
   message: Pick<Message, 'content' | 'type' | 'senderId'>;
   previousAiMessage?: Pick<Message, 'senderId'> | null;
-}) {
+}): DriverMessageCommitResult {
   const speaker = params.characters.find((character) => character.id === params.message.senderId);
   const speakerName = speaker?.name || '玩家';
   const summary = params.message.content.trim().slice(0, 56);
-  const nextPhase: GroupChat['worldState']['phase'] = params.conversation.worldState.phase === 'warming' ? 'debating' : params.conversation.worldState.phase;
+  const phase = werewolfPhase(params.conversation);
+  const nextPhase = phase === 'debating' || phase === 'chaotic' ? phase : undefined;
   const speakerRole = getScenarioRole(params.conversation, params.message.senderId);
   const scenarioState = buildWerewolfScenarioState(params.conversation);
+  if (!nextPhase) {
+    const privateEvent = createStructuredWerewolfEvent({
+      conversationId: params.conversation.id, kind: 'artifact', summary: '夜间记录',
+      actorIds: [params.message.senderId], visibility: speakerRole === 'werewolf' ? 'pair_private' : 'role_private',
+      visibleToRoles: [speakerRole], payload: { role: speakerRole, nightOnly: true },
+    });
+    return { chatPatch: phase === 'warming' && (speakerRole === 'werewolf' || speakerRole === 'seer')
+      ? { runtimeEventsV2: [...(params.conversation.runtimeEventsV2 || []), privateEvent].slice(-120) } : {},
+      characterPatches: [], runtimeEvents: [] };
+  }
   const runtimeEventsV2 = [
     ...(params.conversation.runtimeEventsV2 || []),
-    createStructuredWerewolfEvent({ conversationId: params.conversation.id, kind: 'message_generated', summary, actorIds: [params.message.senderId], payload: { text: summary, phase: params.conversation.worldState.phase, role: speakerRole } }),
-    createStructuredWerewolfEvent({ conversationId: params.conversation.id, kind: 'room_shift', summary: `局势变化：${speakerName} 发言推进了白天讨论`, actorIds: [params.message.senderId], payload: { heat: params.conversation.worldState.phase === 'debating' ? 34 : 18, cohesion: -8, topicDrift: 8, delta: { heat: 4, cohesion: -1, topicDrift: 0 } } }),
-    ...(params.conversation.worldState.phase === 'warming'
-      ? [createStructuredWerewolfEvent({
-          conversationId: params.conversation.id,
-          kind: 'artifact',
-          summary: `${speakerName} 的夜晚身份相关动作仅私有可见`,
-          actorIds: [params.message.senderId],
-          visibility: speakerRole === 'werewolf' ? 'pair_private' : 'role_private',
-          visibleToRoles: speakerRole === 'werewolf' ? ['werewolf'] : [speakerRole],
-          payload: { role: speakerRole, nightOnly: true },
-        })]
-      : []),
+    createStructuredWerewolfEvent({ conversationId: params.conversation.id, kind: 'message_generated', summary,
+      actorIds: [params.message.senderId], payload: { text: summary, phase: nextPhase } }),
+    createStructuredWerewolfEvent({ conversationId: params.conversation.id, kind: 'room_shift',
+      summary: `局势变化：${speakerName} 发言`, actorIds: [params.message.senderId],
+      payload: { heat: nextPhase === 'debating' ? 34 : 18, cohesion: -8, topicDrift: 8,
+        delta: { heat: 4, cohesion: -1, topicDrift: 0 } } }),
   ].slice(-120);
 
   return {
@@ -106,7 +106,7 @@ function onMessageCommitted(params: {
         ...params.conversation.worldState,
         phase: nextPhase,
         mood: params.conversation.worldState.mood || 'suspecting',
-        focus: params.conversation.scenarioState?.werewolfRoleConfig || params.conversation.worldState.focus || '找出狼人',
+        focus: params.conversation.topic || '找出狼人',
         recentEvent: `${speakerName} 发言：${summary}${params.message.content.trim().length > 56 ? '…' : ''}`,
       },
       runtimeEventsV2,
@@ -130,7 +130,7 @@ export const WEREWOLF_ENGINE: SessionEngineDefinition = {
   createInitialState: () => ({ phase: 'idle', round: 0 }),
   buildParticipants,
   getPhaseDefinitions,
-  getVisiblePanels,
+  getVisiblePanels: getWerewolfVisiblePanels,
   getAvailableActions,
   getActionSchema: buildWerewolfActionSchemaWithGovernance,
   buildGenerationPromptContext,

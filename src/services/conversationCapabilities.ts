@@ -134,8 +134,7 @@ function hasUnsatisfiedRequiredFields(action: SessionActionDefinition) {
 }
 
 export function isAutoRunnableSessionAction(action: SessionActionDefinition) {
+  if (action.autoRun === false || hasUnsatisfiedRequiredFields(action)) return false;
   if (action.autoRun === true) return true;
-  if (action.autoRun === false) return false;
-  if (hasUnsatisfiedRequiredFields(action)) return false;
   return !MANUAL_SESSION_ACTION_TYPES.has(action.type) && action.visibility !== 'moderator_only';
 }

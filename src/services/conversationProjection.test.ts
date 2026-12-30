@@ -19,6 +19,16 @@ function message(patch: Partial<Message>): Message {
 }
 
 describe('projectConversationForModel', () => {
+  it('marks old and current scene time only in the simulation transcript', () => {
+    const messages = [message({ content: '你还在吗？', metadata: { simulationMinute: 1200 } })];
+    const options = { historyFormat: 'room-record' as const, chatType: 'group' as const };
+    const input = { messages, characters: new Map<string, AICharacter>(), limit: 10, options };
+    const projected = projectConversationForModel({ ...input, options: { ...options, simulationMinute: 1560 } });
+    expect(projected[0].content).toContain('第 1 天 20:00');
+    expect(projected[1].content).toContain('第 2 天 02:00');
+    expect(projectConversationForModel(input).map(item => item.content).join('')).not.toContain('第 1 天');
+  });
+
   it('keeps named history intact and separates the current generation task from recorded sends', () => {
     const projected = projectConversationForModel({
       messages: [
@@ -363,4 +373,18 @@ it('reuses an attributed room transcript and isolates the last task across retri
   expect(first.messages[1].content).toMatch(/原任务 临时提示$/);
   expect(window.fit('').messages[1].content).not.toContain('临时提示');
   expect(window.fit('', ' 临时提示').messages).toEqual(first.messages);
+});
+
+it('marks separated sessions on autonomous group records without changing the spoken text', () => {
+  const hour = 3600000;
+  const messages = [1, 2, 25].map(t => message({ id: String(t), timestamp: t * hour, content: '原话' }));
+  const project = (groupTurnAt?: number) => prepareConversationWindow({
+    messages, characters: new Map(), options: { chatType: 'group', historyFormat: 'room-record', groupTurnAt },
+  }).fit('', '当前任务').messages[0].content;
+  expect(project()).not.toContain('sessionStart');
+  expect(JSON.parse(project(25 * hour).split('\n')[1])).toEqual([
+    { speaker: '甲', content: '原话', sessionStart: '24小时前' },
+    { speaker: '甲', content: '原话' },
+    { speaker: '甲', content: '原话', sessionStart: '刚才' },
+  ]);
 });

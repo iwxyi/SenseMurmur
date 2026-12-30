@@ -1,3 +1,4 @@
+import { isWorldSimulation } from './simulationClock';
 import type { AICharacter, CharacterPresenceState } from '../types/character';
 import type { DriverMessageCommitTransition, GroupChat } from '../types/chat';
 import type { Message, MessageActivityUpdate, MessagePresenceUpdate } from '../types/message';
@@ -76,6 +77,7 @@ export function applyPresenceUpdateToTransition(params: {
   now?: number;
 }): DriverMessageCommitTransition {
   const now = params.now ?? Date.now();
+  if (params.chat && isWorldSimulation(params.chat)) return params.transition;
   let patch = buildPresencePatchFromMessage({ message: params.message, now });
   if (!canCommitActivity(params.message) || (params.chat && !params.chat.memberIds.includes(params.message.senderId))) return params.transition;
   const speaker = params.characters?.find((character) => character.id === params.message.senderId);

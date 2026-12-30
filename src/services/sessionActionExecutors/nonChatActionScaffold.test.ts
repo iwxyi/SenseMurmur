@@ -157,31 +157,46 @@ describe('executeNonChatActionScaffold', () => {
     expect(structuredEvent?.payload).toMatchObject({ intent: 'force_reply', targetActorIds: ['candidate-a'], pressure: 0.95, maxTurns: 2 });
   });
 
+  it('rejects missing, mismatched and wrong-night seats, and prevents an override of private scope', () => {
+    const chat = buildWerewolfChat();
+    const action = { type: 'inspect_player', targetIds: ['wolf-b'], visibility: 'public' as const };
+    expect(executeNonChatActionScaffold(chat, action)).toBeNull();
+    expect(executeNonChatActionScaffold(chat, { ...action, actorId: 'villager-a' })).toBeNull();
+    expect(executeNonChatActionScaffold(chat, { ...action, actorId: 'wolf-b', payload: { actorId: 'seer' } })).toBeNull();
+    const inspection = executeNonChatActionScaffold(chat, { ...action, actorId: 'seer' });
+    expect(inspection?.runtimeEvents).toEqual([]);
+    expect(inspection?.chatPatch?.scenarioState?.lastInspection).toEqual({ actorId: 'seer', wolf: true });
+    chat.worldState.phase = 'debating';
+    expect(executeNonChatActionScaffold(chat, { ...action, actorId: 'seer' })).toBeNull();
+  });
+
   it('turns wolf_vote into night resolution output', () => {
     const result = executeNonChatActionScaffold(buildWerewolfChat(), {
-      type: 'wolf_vote',
+      type: 'wolf_vote', actorId: 'wolf-b',
       targetIds: ['villager-a'],
       payload: { targetId: 'villager-a', prompt: '先处理发言最强势的。' },
     });
     expect(result?.chatPatch?.worldState?.phase).toBe('debating');
-    expect(result?.runtimeEvents?.[0]?.eventType).toBe('werewolf_night_action');
-    expect(result?.runtimeEvents?.[0]?.title).toContain('夜晚袭击');
+    expect(result?.runtimeEvents).toEqual([]);
+    expect(result?.chatPatch?.scenarioState?.lastNightTargetId).toBe('villager-a');
   });
 
   it('turns inspect_player into seer inspection output', () => {
     const result = executeNonChatActionScaffold(buildWerewolfChat(), {
-      type: 'inspect_player',
+      type: 'inspect_player', actorId: 'seer',
       targetIds: ['wolf-a'],
       payload: { targetId: 'wolf-a' },
     });
-    expect(result?.chatPatch?.worldState?.phase).toBe('warming');
-    expect(result?.runtimeEvents?.[0]?.eventType).toBe('werewolf_inspection');
-    expect(result?.runtimeEvents?.[0]?.title).toContain('查验');
+    expect(result?.chatPatch?.worldState).toBeUndefined();
+    expect(result?.runtimeEvents).toEqual([]);
+    expect(result?.chatPatch?.scenarioState?.lastInspectionTargetId).toBe('wolf-a');
   });
 
   it('turns vote_player into day vote resolution output', () => {
-    const result = executeNonChatActionScaffold(buildWerewolfChat(), {
-      type: 'vote_player',
+    const chat = buildWerewolfChat();
+    chat.worldState.phase = 'debating';
+    const result = executeNonChatActionScaffold(chat, {
+      type: 'vote_player', actorId: 'villager-a',
       targetIds: ['wolf-b'],
       payload: { targetId: 'wolf-b', prompt: '他的站边前后矛盾。' },
     });

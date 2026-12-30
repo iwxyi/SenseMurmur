@@ -132,3 +132,12 @@ it('respects the delivery options and separates strong from paraphrased callback
   expect(groupReplyReminder(false,false,false)).not.toMatch(/no_send|分开发/);
   expect(groupReplyReminder(true,true,true)).toMatch(/亲历.*分开发.*no_send/);
 });
+
+it('distinguishes optional peer speech, a quiet reopening and an owed reply', () => {
+  expect(groupReplyReminder(true, false, true)).toContain('不一定要接');
+  expect(groupReplyReminder(true, false, true)).toContain('{"delivery":"no_send","messages":[]}');
+  expect(groupReplyReminder(false, false, true)).not.toContain('怕冷场');
+  expect(groupReplyReminder(true, false, true, true)).toContain('上次的话留作背景');
+  expect(groupReplyReminder(false, false, true, true)).not.toMatch(/背景|no_send|不一定要接/);
+  expect(groupReplyReminder(true, false, false, true)).not.toContain('上次的话');
+});

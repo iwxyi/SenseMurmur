@@ -259,6 +259,16 @@ describe('known activity writeback context', () => {
     payload: { calendarItemId: 'patrol', ...payload },
   });
 
+  it('distinguishes open calls for volunteers from confirmed shared outings', () => {
+    const options = { chat: createTestChat({ memberIds: ['speaker', 'other'] }),
+      speaker, characters: [speaker, other], recentMessages: [] };
+    const contract = buildInlineInteractionSections({ ...options, allowNoSend: true }).contract;
+    expect(contract).toContain('本人之外的明确参与者或受邀者');
+    expect(contract).toContain('open issue');
+    expect(contract).toContain('泛泛感兴趣不算承诺');
+    expect(buildInlineInteractionSections(options).contract).not.toContain('向全群征集');
+  });
+
   it('keeps personal data and mutable outing state after the reusable protocol', () => {
     const sections = (events: RuntimeEventV2[]) => buildInlineInteractionSections({
       chat: createTestChat({ id: 'room', memberIds: ['speaker', 'other'], runtimeEventsV2: events }),

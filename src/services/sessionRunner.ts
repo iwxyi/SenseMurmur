@@ -201,7 +201,10 @@ async function maybeRunNonChatAction(
 ) {
   const context = createSessionRuntimeContext(engine, chat);
   const actionSchema = engine.getActionSchema?.({ conversation: chat, participants: context.participants }) || null;
-  const nonChatAction = actionSchema?.actions.find((action) => action.type !== 'send_message' && action.type !== 'speak' && isAutoRunnableSessionAction(action)) || null;
+  const phase = getCurrentSessionPhase(engine, chat);
+  const nonChatAction = actionSchema?.actions.find(action => action.type !== 'send_message' && action.type !== 'speak'
+    && (phase.allowedActions.includes('all') || phase.allowedActions.includes(action.type))
+    && isAutoRunnableSessionAction(action)) || null;
   if (!nonChatAction) return false;
 
   const actionChance = getFallbackActionChance(chat);
@@ -301,6 +304,7 @@ export async function runSessionLoop(params: {
   replyToUserMessageId?: string;
   groupTurnTaskId?: string;
   onCommittedMessage?: (message: Message) => void;
+  onActionCommitted?: () => void;
   continuation?: SessionLoopContinuation;
   onContinuation?: (continuation: SessionLoopContinuation) => void | Promise<void>;
   chatId: string;
@@ -322,13 +326,13 @@ export async function runSessionLoop(params: {
   onCommitSettled?: () => boolean;
   onCommitStarted?: () => void;
   onCommitFinished?: () => void;
-  pauseLoop?: () => void;
+  pauseLoop?: (cause?: 'settled') => void;
   onTurnWorkStarted?: () => void;
   onTurnWorkFinished?: () => void;
   onIdle?: (reason: string) => void;
   onQuiet?: () => void;
   onNoSendDecision?: () => void;
-  onWaitingForInput?: () => void;
+  onWaitingForInput?: (reason: 'all_passed' | 'input_hold') => void;
   onMessageChunk: (content: string) => void;
   onStreamingComplete?: () => void;
   onMessageDisplayAnomaly?: (message: string) => void;
@@ -430,7 +434,7 @@ export async function runSessionLoop(params: {
             && !hasPendingReply
             && waitingMembers.every((character) => getEffectiveCharacterPresence(character).status === 'away' || consumedSpeakerIds.has(character.id))) {
             console.info('[chat-run:waiting-input] 当前可发言角色均选择不发言，停止运行，等待用户输入。');
-            params.onWaitingForInput?.();
+            params.onWaitingForInput?.('all_passed');
             await saveContinuation();
             return;
           }
@@ -467,7 +471,7 @@ export async function runSessionLoop(params: {
         turnWorkActive = false;
         params.onTurnWorkFinished?.();
         if (params.executionMode === 'single_turn') {
-          params.onWaitingForInput?.();
+          params.onWaitingForInput?.('input_hold');
           return;
         }
         markSessionLoop(params.loopId, { phase: 'sleeping' });
@@ -493,7 +497,14 @@ export async function runSessionLoop(params: {
         continue;
       }
 
-      const effectiveCharacters = loopCharacters.length ? loopCharacters : currentCharacters;
+      const members = loopCharacters.length ? loopCharacters : currentCharacters;
+      const effectiveCharacters = currentChat.sessionKind?.scenarioId === 'werewolf-classic'
+        ? members.filter(member => member.id !== currentChat.scenarioState?.eliminatedActorId) : members;
+      if (!effectiveCharacters.length && members.length) {
+        params.onIdle?.('当前没有可行动的角色');
+        params.pauseLoop?.();
+        return;
+      }
       const roundContextKey = getAutonomousContextKey(currentChat, currentMessages);
       if (roundContextKey !== noSendContextKey) {
         consumedSpeakerIds.clear();
@@ -556,9 +567,28 @@ export async function runSessionLoop(params: {
         }, 'warn', 'chat-run');
       }
 
+      if (loopDecision.runAction && !loopDecision.runChat && currentChat.sessionKind?.scenarioId === 'werewolf-classic') {
+        const { chooseNightAction } = await import('./sessionScenarios/nightChoice');
+        const current = () => isActiveLoop(params) && params.isRunning() && !params.isPaused()
+          ? (params.getCurrentChat ? params.getCurrentChat() : currentChat) : undefined;
+        if (!current()) return;
+        const action = await chooseNightAction(currentChat, effectiveCharacters, resolveCommitApiConfig(params.api), current, params.signal);
+        if (action?.chatPatch && current()) {
+          await params.updateChat(currentChat.id, action.chatPatch);
+          for (const event of action.runtimeEvents || []) await params.appendEventMessage(currentChat.id, event);
+          params.onActionCommitted?.();
+          turnWorkActive = false;
+          params.onTurnWorkFinished?.();
+          await saveContinuation();
+          if (params.executionMode === 'single_turn') return;
+          continue;
+        }
+      }
+
       if (loopDecision.canRun && loopDecision.actionFirst) {
         const handled = await maybeRunNonChatAction(engine, currentChat, params.updateChat, params.appendEventMessage, random);
         if (handled) {
+          params.onActionCommitted?.();
           turnWorkActive = false;
           params.onTurnWorkFinished?.();
           await saveContinuation();
@@ -887,7 +917,7 @@ export async function runSessionLoop(params: {
         if (!isDeveloperDiagnosticScopeEnabled('chat-run')) {
           console.info('[chat-run:settled-pause-evaluated]', pauseDetails);
         }
-        params.pauseLoop?.();
+        params.pauseLoop?.('settled');
         conversationRunStart = null;
         await params.appendEventMessage(params.chatId, {
           eventType: 'conversation_paused',

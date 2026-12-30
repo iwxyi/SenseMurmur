@@ -1,3 +1,4 @@
+import { afterGroupSilence, clearQuietWake } from './personalActivity';
 import type { GroupChat } from '../types/chat';
 import type { Message } from '../types/message';
 import { useChatStore } from '../stores/useChatStore';
@@ -97,7 +98,9 @@ async function executeTurn(task: WorkflowTask, signal: AbortSignal) {
   const engine = await loadSessionEngine(chat);
   let running = true;
   let stopped = false;
+  let reason: 'settled' | 'all_passed' | 'input_hold' | 'phase_idle' | 'loop_paused' | undefined;
   let declined = false;
+  let acted = false;
   let committed: Message | null = null;
   let failure: Error | null = null;
   const currentChat = () => useChatStore.getState().chats.find((item) => item.id === chatId);
@@ -116,17 +119,18 @@ async function executeTurn(task: WorkflowTask, signal: AbortSignal) {
     isRunning: () => running && !signal.aborted,
     isPaused: () => !running || signal.aborted,
     isActiveLoop: () => running && !signal.aborted && currentChat()?.type === expectedType && currentChat()?.deletedAt == null,
-    pauseLoop: () => { running = false; stopped = true; },
+    pauseLoop: (cause) => { running = false; stopped = true; reason ??= cause || 'loop_paused'; },
     onSpeakerSelected: () => undefined,
     onMessageChunk: () => undefined,
     onDiscardStreamingMessage: () => undefined,
     onNoSendDecision: () => { declined = true; },
     onQuiet: () => { declined = true; },
-    onIdle: () => { stopped = true; },
-    onWaitingForInput: () => { stopped = true; declined = true; },
+    onIdle: () => { stopped = true; reason = 'phase_idle'; },
+    onWaitingForInput: (cause) => { stopped = true; declined = true; reason = cause; },
     onClearStreamingState: () => undefined,
     onEngineError: (error) => { failure = error; running = false; },
     onLoopError: (error) => { failure = error instanceof Error ? error : new Error(String(error)); running = false; },
+    onActionCommitted: () => { acted = true; },
     onCommittedMessage: (message) => { committed = message; },
     onCommit: (args) => engine.onMessageCommitted(args),
     upsertMessage: (message) => useMessageStore.getState().upsertMessage(message),
@@ -143,9 +147,11 @@ async function executeTurn(task: WorkflowTask, signal: AbortSignal) {
   });
   if (failure) throw failure;
   const reply = committed || committedTurn(chatId, task.id);
-  if (!reply && !declined && !stopped && !signal.aborted) throw new Error('群聊回合未确认提交，结果需要核对');
+  if (!reply && !acted && !declined && !stopped && !signal.aborted) throw new Error('群聊回合未确认提交，结果需要核对');
   flushBufferedPersistenceWrites();
-  return { output: reply ? { outcome: 'committed', messageId: reply.id } : { outcome: stopped ? 'stopped' : 'no_reply' } };
+  if (reason === 'settled') return { output: { outcome: 'stopped', reason, messageId: reply?.id } };
+  if (acted && !reply) return { output: { outcome: 'action_committed' } };
+  return { output: reply ? { outcome: 'committed', messageId: reply.id } : { outcome: stopped ? 'stopped' : 'no_reply', reason } };
 }
 
 const runtime = createWorkflowRunRuntime(indexedDbWorkflowRepository, { execute: executeTurn });
@@ -195,7 +201,7 @@ async function startBackgroundConversationOnce(chatId: string, type: 'group' | '
       await runtime.addTasksOnce(runId, snapshot.run.planVersion, [nextTask(snapshot, taskKind)]);
     }
   }
-  await useChatStore.getState().updateChat(chatId, { isActive: true });
+  await useChatStore.getState().updateChat(chatId, { isActive: true, ...clearQuietWake(chat) });
   return resumeBackgroundConversation(chatId, type);
 }
 
@@ -213,6 +219,10 @@ function startBackgroundConversation(chatId: string, type: 'group' | 'ai_direct'
 
 export function startGroupBackgroundConversation(chatId: string) { return startBackgroundConversation(chatId, 'group'); }
 export function startAiDirectBackgroundConversation(chatId: string) { return startBackgroundConversation(chatId, 'ai_direct'); }
+
+export function backgroundConversationDelayMs(chat: Pick<GroupChat, 'speed'>) {
+  return Math.max(300, 900 / (chat.speed || 1));
+}
 
 async function resumeBackgroundConversation(chatId: string, type: 'group' | 'ai_direct') {
   if (!canContinueConversationsInBackground()) throw new Error('会话后台运行未启用或当前连接不支持');
@@ -257,10 +267,15 @@ async function resumeBackgroundConversation(chatId: string, type: 'group' | 'ai_
       if (type === 'ai_direct'
         || (latest.tasks.at(-1)?.output as { outcome?: string } | undefined)?.outcome === 'stopped'
         || (type === 'group' && waitsForReaderOrLearner(chat))) {
-        await useChatStore.getState().updateChat(chatId, { isActive: false });
+        const output = latest.tasks.at(-1)?.output as { reason?: string } | undefined;
+        const source = useChatStore.getState().getChat(chatId);
+        if (source?.isActive) {
+          await useChatStore.getState().updateChat(chatId, output?.reason === 'all_passed' || output?.reason === 'settled'
+            ? afterGroupSilence(source, Date.now()) : { isActive: false });
+        }
         break;
       }
-      await new Promise((resolve) => setTimeout(resolve, Math.max(300, 900 / (chat.speed || 1))));
+      await new Promise((resolve) => setTimeout(resolve, backgroundConversationDelayMs(chat)));
     }
     const final = await runtime.read(runId);
     if (final?.run.status === 'active' && !useChatStore.getState().chats.find((item) => item.id === chatId)?.isActive) {
@@ -276,7 +291,7 @@ export async function resumeGroupBackgroundConversation(chatId: string) { return
 export async function resumeAiDirectBackgroundConversation(chatId: string) { return resumeBackgroundConversation(chatId, 'ai_direct'); }
 
 export async function pauseGroupBackgroundConversation(chatId: string) {
-  await useChatStore.getState().updateChat(chatId, { isActive: false });
+  await useChatStore.getState().updateChat(chatId, { isActive: false, ...clearQuietWake(useChatStore.getState().getChat(chatId)) });
   const runId = groupConversationRunId(chatId);
   if (await runtime.read(runId)) await runtime.requestPauseAfterCurrentBatch(runId);
   publish();

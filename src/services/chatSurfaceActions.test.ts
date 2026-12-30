@@ -78,6 +78,13 @@ function buildContext(): ChatSurfaceActionContext {
 }
 
 describe('chatSurfaceActions', () => {
+  it.each(['inspect_player','wolf_vote','search_clue','reconstruct_case'])('never publishes a rejected %s as a public intent', async type => {
+    const context = buildContext();
+    await runSessionActionImpl(context, { type }, { targetId: 'b', prompt: '不应公开的内容' }, vi.fn());
+    expect(context.updateChat).not.toHaveBeenCalled();
+    expect(context.appendEventMessage).not.toHaveBeenCalled();
+    expect(context.setSnackbar).toHaveBeenCalledWith(expect.objectContaining({ severity: 'error' }));
+  });
   it.each(['deleted', 'account_changed'] as const)('rejects social writes after the source becomes %s during execution', async (reason) => {
     const context = buildContext();
     const source = context.chat!;

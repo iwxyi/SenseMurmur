@@ -1,3 +1,4 @@
+import { afterGroupSilence, clearQuietWake } from '../services/personalActivity';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createTurnWorkTracker } from '../services/turnWorkTracker';
 import type { AICharacter } from '../types/character';
@@ -69,7 +70,7 @@ export function shouldCreateSpeakerStreamingPlaceholder(chat?: Pick<GroupChat, '
 
 export function usesPersistentConversationExecution(chat: GroupChat) {
   const family = resolveSessionFamilyKey(chat);
-  return (chat.type === 'group' && (family === 'conversation' || family === 'study' || family === 'analysis'))
+  return (chat.type === 'group' && (family === 'conversation' || family === 'study' || family === 'analysis' || chat.sessionKind?.scenarioId === 'world-simulation'))
     || chat.type === 'ai_direct';
 }
 
@@ -280,11 +281,13 @@ export function useChatRunLoop(params: {
         onCommitFinished: () => {
           workTracker.change(loopId, 'commit', -1);
         },
-        pauseLoop: () => {
+        pauseLoop: (cause) => {
           if (current.loopTokenRef.current !== loopId) return;
           current.isPausedRef.current = true;
           current.pause();
-          void current.updateChat(current.chatId!, { isActive: false });
+          const source = useChatStore.getState().getChat(current.chatId!);
+          void current.updateChat(current.chatId!, source && cause === 'settled'
+            ? afterGroupSilence(source, Date.now()) : { isActive: false });
         },
         onTurnWorkStarted: () => {
           workTracker.change(loopId, 'turn', 1);
@@ -358,14 +361,16 @@ export function useChatRunLoop(params: {
           current.setCurrentSpeaker(null);
           setRunLoopError(null);
         },
-        onWaitingForInput: () => {
+        onWaitingForInput: (reason) => {
           if (current.loopTokenRef.current !== loopId || current.activeChatIdRef.current !== current.chatId) return;
           setIsWaitingForInput(true);
           current.isRunningRef.current = false;
           current.isPausedRef.current = false;
           current.loopTokenRef.current = null;
           current.stop();
-          void current.updateChat(current.chatId!, { isActive: false });
+          const source = useChatStore.getState().getChat(current.chatId!);
+          void current.updateChat(current.chatId!, source && reason === 'all_passed'
+            ? afterGroupSilence(source, Date.now()) : { isActive: false });
         },
         onClearStreamingState: () => {
           if (current.loopTokenRef.current !== loopId) return;
@@ -578,7 +583,7 @@ export function useChatRunLoop(params: {
     current.isRunningRef.current = true;
     current.isPausedRef.current = false;
     current.start(newLoopToken);
-    current.updateChat(conversationChat.id, { isActive: true });
+    current.updateChat(conversationChat.id, { isActive: true, ...clearQuietWake(conversationChat) });
     logDeveloperDiagnostic('story-run:started', {
       chatId: conversationChat.id,
       loopToken: newLoopToken,
@@ -662,7 +667,7 @@ export function useChatRunLoop(params: {
     setThinkingId(null);
     current.setCurrentSpeaker(null);
     current.stop();
-    if (current.chatId) void current.updateChat(current.chatId, { isActive: false });
+    if (current.chatId) void current.updateChat(current.chatId, { isActive: false, ...clearQuietWake(current.chat) });
   }, [workTracker]);
 
   const resetRunLoopUiState = useCallback(() => {

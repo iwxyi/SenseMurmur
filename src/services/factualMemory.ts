@@ -3,7 +3,7 @@ import { measureModel, observed, replyTrace, recordEvidence, type Evidence, type
 import { withBackgroundSlot } from './chatRequestBudget';
 import { sharedCue, circleOpening, outingOpportunity, meetingAccount } from './sharedOuting';
 import { peerBoundary, peerExchange, type ActivitySource } from './experienceEvidence';
-import { personalActivityCue, quietPlan } from './personalActivity';
+import { personalActivityCue, groupInterest } from './personalActivity';
 import { readActiveCompanionshipCareTopicsFromEvents } from './directCompanionshipCare';
 import { formatMemoryPerspectiveText } from './memoryDisclosure';
 import { publishedMomentCue, publishedPosts } from './publishedMomentMemory';
@@ -887,7 +887,7 @@ export async function voluntaryGroupCue(chat: GroupChat, actor: string, availabl
   signal?.throwIfAborted();
   const social = chat.runtimeEventsV2?.some(e => 'eventKind' in e.payload && e.payload.eventKind === 'social_outing');
   const rows = await outingRows(chat,actor,now,Boolean(social),signal);
-  return circleOpening(chat, actor, rows, now, available, quietPlan(chat,actor,now,() => rows)?.title);
+  return circleOpening(chat, actor, rows, now, available, groupInterest(chat, actor, now, rows));
 }
 
 // Only this speaker's witnessed activity or reciprocal public dialogue in

@@ -92,6 +92,30 @@ describe('background group conversation', () => {
     expect(useChatStore.getState().chats.find((item) => item.id === chatId)?.isActive).toBe(false);
   });
 
+  it('retains a natural stop alongside the final committed message', async () => {
+    const chatId = setup();
+    runLoop.mockImplementation(async (params: { onCommittedMessage: (message: Message) => void; pauseLoop: (reason: 'settled') => void }) => {
+      params.onCommittedMessage({ id: 'goodnight', chatId } as Message);
+      params.pauseLoop('settled');
+    });
+    await startGroupBackgroundConversation(chatId);
+    const [snapshot] = await listGroupBackgroundConversations(chatId);
+    expect(snapshot.tasks).toHaveLength(1);
+    expect(snapshot.tasks[0].output).toEqual({ outcome: 'stopped', reason: 'settled', messageId: 'goodnight' });
+    expect(useChatStore.getState().getChat(chatId)?.isActive).toBe(false);
+  });
+
+  it.each(['all_passed', 'input_hold'] as const)('persists %s without starting another turn', async (reason) => {
+    const chatId = setup();
+    runLoop.mockImplementation(async (params: { onWaitingForInput: (cause: typeof reason) => void }) =>
+      params.onWaitingForInput(reason));
+    await startGroupBackgroundConversation(chatId);
+    const [snapshot] = await listGroupBackgroundConversations(chatId);
+    expect(snapshot.tasks).toHaveLength(1);
+    expect(snapshot.tasks[0].output).toEqual({ outcome: 'stopped', reason });
+    expect(useChatStore.getState().getChat(chatId)?.isActive).toBe(false);
+  });
+
   it('runs analysis rooms through the persistent background turn executor', async () => {
     const chatId = setup();
     const current = useChatStore.getState().chats[0];

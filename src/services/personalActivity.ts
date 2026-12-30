@@ -8,7 +8,7 @@ import { historyTerms, semanticText } from './memoryHistory';
 import { recallScope } from './recallScope';
 
 const stages = { planned: '打算做', in_progress: '当时在做', completed: '明确做完了', cancelled: '已取消' };
-type Step = { messageId: string; id: string; title: string; stage: keyof typeof stages; time: number; quote: string };
+type Step = { messageId: string; id: string; title: string; stage: keyof typeof stages; time: number; quote: string; startAt?: number };
 const cache = new WeakMap<RuntimeEventV2[], Map<string, Map<string, Step[]>>>();
 
 // Use committed first-person calendar updates, never a calendar's estimated
@@ -39,7 +39,9 @@ function activities(chat: GroupChat, actor: string) {
       const byId = actors.get(author) || new Map<string, Step[]>();
       const steps = byId.get(id) || [];
       if (!steps.length && (!Array.isArray(p.participantIds) || !p.participantIds.includes(author))) continue;
-      steps.push({ messageId: event.evidenceMessageIds[0], id: event.id, title, stage: p.status as Step['stage'], time: event.createdAt, quote });
+      steps.push({ messageId: event.evidenceMessageIds[0], id: event.id, title, stage: p.status as Step['stage'], time: event.createdAt, quote,
+        startAt: typeof p.startAt === 'number' && Number.isSafeInteger(p.startAt) && p.startAt > event.createdAt
+          ? p.startAt : undefined });
       byId.set(id, steps);
       actors.set(author, byId);
     }
@@ -269,8 +271,65 @@ export function diaryActivities(chats: GroupChat[], actor: string, now: number,
 
 // One quiet opportunity per outstanding solo plan. A generated reflection
 // never becomes a calendar patch and therefore cannot schedule itself.
-export function quietPlan(chat: GroupChat, actor: string, now: number, read: () => Message[]) {
-  if (chat.type === 'group' ? !chat.isActive : chat.type !== 'direct' || chat.memberIds.length !== 1 || chat.isActive) return;
+export type QuietPlanWake = NonNullable<NonNullable<GroupChat['scenarioState']>['quietPlanWake']>;
+
+function allowsQuietPlans(chat: GroupChat) {
+  return chat.type === 'group' && chat.mode === 'open_chat' && chat.deletedAt == null
+    && chat.sessionKind?.scenarioId === 'open-chat' && chat.sessionKind.family === 'conversation'
+    && chat.scenarioState?.allowQuietPlans === true;
+}
+
+export function currentQuietWake(chat: GroupChat) {
+  const wake = chat.scenarioState?.quietPlanWake;
+  if (!wake || !allowsQuietPlans(chat) || chat.isActive || !chat.memberIds.includes(wake.actorId)
+    || !Number.isSafeInteger(wake.at) || chat.lastMessageAt !== wake.sourceAt) return;
+  return wake;
+}
+
+export function clearQuietWake(chat: GroupChat | undefined): Partial<GroupChat> {
+  return chat?.scenarioState?.quietPlanWake ? { scenarioState: { ...chat.scenarioState, quietPlanWake: null } } : {};
+}
+
+function soloEvidence(step: Step) {
+  return !/你|我们|他|她|大家|朋友|同事|家人|一起|用户/.test(step.quote + step.title);
+}
+
+function planReviewTime(step: Step) {
+  return step.startAt ?? step.time + 2 * day;
+}
+
+// One bounded opportunity after a natural stop. Never infer authorization from inactivity.
+export function afterGroupSilence(chat: GroupChat, now: number): Partial<GroupChat> {
+  const stopped = { isActive: false, ...clearQuietWake(chat) };
+  if (!chat.isActive || !allowsQuietPlans(chat)) return stopped;
+  let wake: QuietPlanWake | undefined;
+  for (const actorId of chat.memberIds) {
+    if (actorId === 'user') continue;
+    const history = activities(chat, actorId);
+    if (!history) continue;
+    const prior = (chat.runtimeEventsV2 || []).filter(e => e.kind === 'artifact' && e.actorIds?.[0] === actorId
+      && 'artifactType' in e.payload && e.payload.artifactType === 'life_step');
+    for (const steps of history.values()) {
+      const plan = steps.at(-1);
+      if (!plan || plan.stage !== 'planned' || !soloEvidence(plan) || prior.some(e => 'planId' in e.payload && e.payload.planId === plan.id)) continue;
+      const due = new Date(Math.max(now, chat.lastMessageAt + 18 * 60000, planReviewTime(plan),
+        ...prior.map(e => e.createdAt + 2 * day)));
+      if (due.getHours() >= 22) due.setDate(due.getDate() + 1);
+      if (due.getHours() < 8 || due.getHours() >= 22) due.setHours(8, 0, 0, 0);
+      const at = due.getTime();
+      if (!Number.isSafeInteger(at) || at > plan.time + 14 * day || (wake && at >= wake.at)) continue;
+      wake = { at, actorId, planId: plan.id, sourceAt: chat.lastMessageAt };
+    }
+  }
+  return wake ? { isActive: false, scenarioState: { ...chat.scenarioState, quietPlanWake: wake } } : stopped;
+}
+
+export function quietPlan(chat: GroupChat, actor: string, now: number, read: () => Message[], wake?: QuietPlanWake) {
+  if (wake) {
+    const current = currentQuietWake(chat);
+    if (!current?.claimed || current.at !== wake.at || current.planId !== wake.planId || current.actorId !== actor
+      || current.sourceAt !== wake.sourceAt || now < current.at) return;
+  } else if (chat.type === 'group' ? !chat.isActive : chat.type !== 'direct' || chat.memberIds.length !== 1 || chat.isActive) return;
   if (now - chat.lastMessageAt < 18 * 60000) return;
   const history = activities(chat, actor);
   if (!history?.size) return;
@@ -282,8 +341,9 @@ export function quietPlan(chat: GroupChat, actor: string, now: number, read: () 
     used.add((e.payload as Record<string, unknown>).planId);
   }
   const candidates = [...history.values()].map(steps => steps.at(-1)!)
-    .filter(s => s.stage !== 'cancelled' && now - s.time >= 2 * day && now - s.time <= 14 * day
-      && !used.has(s.id) && !/你|我们|他|她|大家|朋友|同事|家人|一起|用户/.test(s.quote + s.title))
+    .filter(s => (!wake || wake.planId === s.id) && s.stage !== 'cancelled' && now - s.time <= 14 * day
+      && (s.stage === 'planned' ? now >= Math.max(wake ? s.time : s.time + 2 * day, planReviewTime(s)) : now - s.time >= 2 * day)
+      && !used.has(s.id) && soloEvidence(s))
     .sort((a,b) => Number(b.stage === 'planned') - Number(a.stage === 'planned') || b.time - a.time);
   if (!candidates.length) return;
   const visible = new Map(read().filter(m => m.senderId === actor && m.type === 'ai').map(m => [m.id, m.content]));
@@ -327,6 +387,22 @@ function lifeAfter(chat: GroupChat, actor: string, step: Step, before: number, v
   const data = readLifeChoice(event.payload);
   if (!data.text) return;
   return { ...data, id: event.id, time: event.createdAt };
+}
+
+// Taking a private step consumes the planning opportunity. A willing actor
+// may still connect with peers over the original public topic, never the private text.
+export function groupInterest(chat: GroupChat, actor: string, now: number, rows: Message[]) {
+  if (chat.type !== 'group' || !chat.isActive) return;
+  const history = activities(chat, actor);
+  if (!history?.size) return;
+  const visible = new Map(rows.filter(m => m.type === 'ai' && m.senderId === actor).map(m => [m.id, m.content]));
+  for (const steps of history.values()) {
+    const step = steps.at(-1)!;
+    if (step.stage === 'cancelled' || now - step.time > 14 * day || !visible.get(step.messageId)?.includes(step.quote)) continue;
+    const life = lifeAfter(chat, actor, step, now, visible);
+    if (life?.discuss && now - life.time <= 3 * day && life.time > chat.lastMessageAt) return step.title;
+  }
+  return quietPlan(chat, actor, now, () => rows)?.title;
 }
 
 // A private choice is never a public post. For an opening, require the

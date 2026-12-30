@@ -341,14 +341,17 @@ export async function runSessionActionImpl(
     return;
   }
 
-  const { runSessionActionExecutor } = await import('./sessionActionExecutors/sessionActionExecutorRegistry');
-  const executionResult = runSessionActionExecutor(chat, { ...action, payload });
+  const { runSessionActionExecutor, hasSessionActionHandler } = await import('./sessionActionExecutors/sessionActionExecutorRegistry');
+  const seatAction = ['wolf_vote', 'inspect_player', 'vote_player'].includes(action.type);
+  const executionResult = runSessionActionExecutor(chat, seatAction
+    ? { ...action, actorId: 'user', payload: { ...payload, actorId: 'user' } }
+    : { ...action, payload });
   if (executionResult) {
     logDeveloperDiagnostic('session-action:executed', {
       chatId: chat.id,
       actionType: action.type,
       actorId: action.actorId || null,
-      payload,
+      payload: seatAction ? undefined : payload,
       chatPatchKeys: Object.keys(executionResult.chatPatch || {}),
       scenarioPhase: executionResult.chatPatch?.scenarioState?.phase || null,
       scenarioChoiceEpoch: executionResult.chatPatch?.scenarioState?.choiceEpoch || null,
@@ -360,6 +363,11 @@ export async function runSessionActionImpl(
     }
     context.setSnackbar({ open: true, severity: 'success', message: '动作已执行' });
     return executionResult;
+  }
+
+  if (hasSessionActionHandler(action)) {
+    context.setSnackbar({ open: true, severity: 'error', message: '当前身份、阶段或输入不允许执行此动作。' });
+    return;
   }
 
   const { buildDefaultActionIntent, buildSessionIntentSummary } = await import('../types/sessionEngine');

@@ -46,14 +46,14 @@ export function projectSessionInfoCards(params: ProjectSessionInfoCardsParams): 
     cards.push({
       key: 'werewolf-role-config',
       title: isZh ? '角色分配' : 'Role setup',
-      description: clean(String(params.chat.scenarioState.werewolfRoleConfig)),
+      description: isZh ? '身份已配置，具体身份仅在获准的席位视角查看。' : 'Roles configured. Identities are private.',
     });
   }
   if (params.chat.sessionKind?.scenarioId === 'murder-mystery' && params.chat.scenarioState?.mysteryScript) {
     cards.push({
       key: 'mystery-script',
       title: isZh ? '剧本设定' : 'Script setup',
-      description: clean(String(params.chat.scenarioState.mysteryScript)),
+      description: isZh ? '已载入剧本，按当前阶段调查。' : 'Script loaded. Investigate within the current phase.',
     });
   }
   if ((family === 'study' || family === 'agent') && params.chat.scenarioState?.goals?.[0]?.label) {

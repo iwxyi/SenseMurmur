@@ -85,6 +85,7 @@ export function splitGeneratedRoundMessage(message: GeneratedRoundMessage) {
       content: part.content,
       metadata: {
         ...(part.metadata || {}),
+        ...(message.metadata?.simulationMinute !== undefined ? { simulationMinute: message.metadata.simulationMinute } : {}),
         directReplyToUserMessageId: message.metadata?.directReplyToUserMessageId,
         presenceUpdate: stateUpdateForSegment(message.metadata?.presenceUpdate, parts.map((item) => item.content), index),
         activityUpdate: stateUpdateForSegment(message.metadata?.activityUpdate, parts.map((item) => item.content), index),
@@ -131,6 +132,7 @@ export function splitGeneratedRoundMessage(message: GeneratedRoundMessage) {
     content,
     metadata: {
       ...(index === 0 ? baseMessage.metadata : {
+        ...(baseMessage.metadata?.simulationMinute !== undefined ? { simulationMinute: baseMessage.metadata.simulationMinute } : {}),
         eventRetelling: baseMessage.metadata?.eventRetelling,
         format: baseMessage.metadata?.format,
         directReplyToUserMessageId: baseMessage.metadata?.directReplyToUserMessageId,

@@ -168,11 +168,15 @@ export function directReplyReminder(turn: Message | undefined, explicit: boolean
 }
 
 
-export function groupReplyReminder(canPass: boolean | undefined, canSplit: boolean | undefined, followingPeer: boolean) {
+export function groupReplyReminder(canPass: boolean | undefined, canSplit: boolean | undefined, followingPeer: boolean, quietGroup = false) {
+  if (canPass && followingPeer && quietGroup) {
+    return '群里已经安静了至少六小时。上次的话留作背景，没人等你回复。此刻是你自己打开群聊。有什么你本来就想做、愿意让群友知道或想找人一起试的事吗？有就从这件事说起。没什么想说，或只是顺着上一句接话，返回 {"delivery":"no_send","messages":[]}。不编造这段时间的经历、进展或他人的意愿。';
+  }
   return [
     '此刻你在群里。想说的说完就停，半句话也行，不用总结、升华或提问续场。明确要做的事直接给成品。',
-    followingPeer && '接群友的话，别模仿他们的句式、比喻和气泡数。群友的猜测、玩笑别当往事，不补亲历细节。',
+    followingPeer && (canPass ? '群友的话不一定要接。可以只说自己此刻在意的事。' : '接群友的话。'),
+    followingPeer && '别模仿他们的句式、比喻和气泡数。群友的猜测、玩笑别当往事，不补亲历细节。',
     canSplit !== false && '想想自己会在哪儿按发送。反应和补充可以分开发，想讲的也可以细说。',
-    canPass && '别人已经说到你想说的、或大家散了，你可以直接 no_send。',
+    canPass && '先决定自己现在愿不愿意发消息。若只是换个例子重复群友的意思、附和上一句或怕冷场，直接返回 {"delivery":"no_send","messages":[]}。你也可以先去忙自己的事，不用报备。',
   ].filter(Boolean).join('');
 }

@@ -1,0 +1,429 @@
+// Explicit opt-in. Synthetic room only, in-memory database, text transport only.
+import { projectCurrentChatMessages } from '../src/services/currentChatMessages';
+import { buildChatRuntimeDeltaPatch } from '../src/services/chatRuntimeDelta';
+import 'fake-indexeddb/auto';
+import { runSocialEventAutoFlow } from '../src/services/directSessionRuntime';
+import { runPrivateSocialIntentFlow } from '../src/services/privateSocialIntentFlow';
+import { persistLocalFirstMessage } from '../src/services/chatCommitMessage';
+import { flushFactRecording } from '../src/services/factualMemory';
+import { it, vi, expect } from 'vitest';
+import { createTestChat, createTestCharacter } from '../src/test/fixtures';
+import { createChatAutoSocialScheduler } from '../src/hooks/useChatAutoSocialFlow';
+import { backgroundConversationDelayMs } from '../src/services/groupBackgroundConversation';
+import { getRoomTemplate } from '../src/services/roomTemplates';
+import { nextSimulationMinute } from '../src/services/simulationClock';
+import { runSessionLoop } from '../src/services/sessionRunner';
+import { privateNightResult } from '../src/services/sessionScenarios/werewolfScenario';
+import { WEREWOLF_ENGINE } from '../src/services/engines/werewolfEngine';
+import { openChatEngine } from '../src/services/engines/openChatEngine';
+import { afterGroupSilence } from '../src/services/personalActivity';
+import { applyPresenceUpdateToTransition } from '../src/services/characterPresence';
+import { setAIGenerationRuntimeConfig } from '../src/services/aiGenerationRuntimeConfig';
+import { runQuietGroupPlan, runDailyMomentFlow } from '../src/services/dailyMomentRuntime';
+import { useSettingsStore } from '../src/stores/useSettingsStore';
+import { useChatStore } from '../src/stores/useChatStore';
+import { useMessageStore } from '../src/stores/useMessageStore';
+import { DEFAULT_AI_PROFILE } from '../src/types/settings';
+
+import { model, openWorldAcceptanceLedger, outputLimit } from './societyBudget.mjs';
+let ledger;
+const maxCalls = process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
+const softLimit = maxCalls - 4;
+const meter = {
+  calls: 0,
+  receipts: 0,
+  input: 0,
+  cached: 0,
+  output: 0
+};
+
+vi.mock('../src/services/aiClient', async importOriginal => ({
+  ...(await importOriginal()),
+  generateImage: async () => {
+    throw Error('Text only');
+  },
+  generateResponse: (_, prompt, messages, stream, opts) => request(prompt, messages, opts?.responseFormat, opts?.onUsage),
+  generateJsonResponse: (_, prompt, messages, opts) => request(prompt, messages, 'json', opts?.onUsage)
+}));
+
+async function request(prompt, messages, format, onUsage) {
+  if (process.env.SOCIETY_SCENARIO === 'simulation') {
+    expect(prompt).toContain('当前是模拟世界的');
+    expect(messages.at(-1).content).toContain('场景现在是');
+  }
+  if (meter.calls >= maxCalls || meter.input >= 400000) throw Error('Trial budget exhausted');
+  const reservation = ledger.reserve((process.env.SOCIETY_SCENARIO || 'windows') + '-' + (process.env.SOCIETY_SEED || '17'));
+  meter.calls++;
+  const response = await fetch('https://api.deepseek.com/chat/completions', {
+    method: 'POST',
+    signal: AbortSignal.timeout(45000),
+    headers: {
+      Authorization: 'Bearer ' + process.env.DEEPSEEK_API_KEY,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      model,
+      temperature: 0.35,
+      max_tokens: outputLimit,
+      thinking: {
+        type: 'disabled'
+      },
+      response_format: format === 'json' ? {
+        type: 'json_object'
+      } : undefined,
+      messages: [{
+        role: 'system',
+        content: prompt
+      }, ...messages.map(({
+        role,
+        content
+      }) => ({
+        role,
+        content
+      }))]
+    })
+  });
+  if (!response.ok) throw Error('Model HTTP ' + response.status);
+  const {
+    usage,
+    model: served,
+    choices
+  } = await response.json();
+  ledger.settle(reservation, usage, served);
+  meter.receipts++;
+  meter.input += usage.prompt_tokens;
+  meter.cached += usage.prompt_cache_hit_tokens || 0;
+  meter.output += usage.completion_tokens;
+  onUsage?.(usage);
+  const task = messages.at(-1)?.content || '';
+  console.log('FRAME', JSON.stringify({
+    canPass: prompt.includes('delivery":"no_send') || task.includes('delivery":"no_send'),
+    quiet: task.includes('上次的话留作背景'),
+    peer: task.includes('不一定要接'), activity: prompt.includes('activityUpdate'),
+    hadChoice: prompt.includes('独处，没人在等回复')
+  }));
+  console.log('METER', JSON.stringify(meter), prompt.match(/自主群聊机会|独处，没人在等回复|同群共同经历|你自己说过|同群旧对话/g));
+  return choices[0].message.content;
+}
+
+it.skipIf(process.env.SOCIETY_LIVE !== '1')('observes synthetic characters without user messages', async () => {
+  if (!process.env.DEEPSEEK_API_KEY) throw Error('Set DEEPSEEK_API_KEY');
+  const autonomous = process.env.SOCIETY_SCENARIO === 'autonomous';
+  const scheduled = process.env.SOCIETY_SCENARIO === 'scheduled';
+  const start = scheduled ? Date.now() : new Date('2026-12-01T12:00:00+08:00').getTime();
+  if (!scheduled) {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(start);
+  }
+  let seed = Number(process.env.SOCIETY_SEED || 17);
+  if (!Number.isSafeInteger(seed) || seed < 1 || seed >= 2147483647) throw Error('Invalid trial seed');
+  console.log('TRIAL', process.env.SOCIETY_SCENARIO || 'windows', seed, maxCalls);
+  vi.spyOn(Math, 'random').mockImplementation(() => (seed = seed * 16807 % 2147483647) / 2147483647);
+  const actors = [['晴禾', '花店店员，喜欢水彩和植物，健谈'], ['许墨', '旧书店员，爱刻印和木工，慢热'], ['阿远', '录音师，爱收集街头声音，幽默'], ['苏橙', '爱骑行和摄影的程序员，直爽'], ['南星', '插画师，喜欢观鸟，话少'], ['陈野', '咖啡师，痴迷烘焙和露营，热心'], ['小汐', '电台编辑，喜欢诗歌和老电影，敏感'], ['陶然', '中学老师，喜欢做模型和桌游，爱质疑']].map(([name, background], i) => createTestCharacter({
+    id: 'actor' + i,
+    name,
+    background
+  }));
+  const night = process.env.SOCIETY_SCENARIO === 'night-control';
+  if (night) actors.splice(4);
+  const engine = night ? WEREWOLF_ENGINE : openChatEngine;
+  const simulation = process.env.SOCIETY_SCENARIO === 'simulation';
+  let room = createTestChat({
+    ...(night ? { mode: 'werewolf', sessionKind: getRoomTemplate('werewolf').sessionKind,
+      scenarioState: { phase: 'night' } } : {}),
+    ...(scheduled || autonomous ? { scenarioState: { allowQuietPlans: true } } : {}),
+    ...(simulation ? { sessionKind: getRoomTemplate('social_simulation').sessionKind,
+      scenarioState: { simulationStepMinutes: 360 } } : {}),
+    isActive: true,
+    memberIds: actors.map(a => a.id),
+    name: '街坊群',
+    createdAt: start,
+    updatedAt: start,
+    lastMessageAt: start
+  });
+  const profile = {
+    ...DEFAULT_AI_PROFILE,
+    provider: 'deepseek',
+    model,
+    baseUrl: 'https://api.deepseek.com',
+    apiKey: 'transport-only'
+  };
+  useSettingsStore.setState({
+    aiProfiles: [profile],
+    enableStreamingDisplayAnimation: false
+  });
+  const privateRooms = [];
+  const getChats = () => [room, ...privateRooms];
+  // Only the production scheduler may register non-conversation opportunities.
+  let alarm;
+  const scheduler = autonomous ? createChatAutoSocialScheduler((run, delay) => {
+    const entry = { run, at: Date.now() + delay };
+    alarm = entry;
+    return () => { if (alarm === entry) alarm = undefined; };
+  }) : scheduled ? createChatAutoSocialScheduler() : undefined;
+  if (autonomous) {
+    setAIGenerationRuntimeConfig({ enableDiaries: true, enableMoments: false });
+    for (const actor of actors) actor.generationPreferences = { diaries: 'on', moments: 'off' };
+  }
+  async function advanceUntil(limit) {
+    let count = 0;
+    while (alarm && alarm.at <= limit && meter.calls < softLimit) {
+      if (++count > 100) throw Error('Scheduler did not become idle');
+      vi.setSystemTime(Math.max(Date.now(), alarm.at));
+      console.log('WAKE', Date.now() - start, room.isActive);
+      await alarm.run();
+      if (failure) throw failure;
+    }
+  }
+  let pendingSocial;
+  const sync = () => {
+    useChatStore.setState({ chats: getChats() });
+    scheduler?.update({ chat: room,
+      runQuietPlan: source => runQuietGroupPlan(source, ops, new AbortController().signal),
+      onError: error => fail(error), runAutoSocialEventFlow: () => {
+      pendingSocial = (async () => {
+        console.log('SOCIAL', Date.now() - start);
+        const daily = await runDailyMomentFlow(room.id, ops);
+        await socialTick();
+        return daily;
+      })();
+      return pendingSocial;
+    } });
+  };
+  const messages = () => projectCurrentChatMessages({
+    chatId: room.id,
+    chat: room,
+    activeMessages: [],
+    cachedWindow: useMessageStore.getState().messageWindowsByChatId[room.id]
+  });
+  const patch = async (_, p) => {
+    room = {
+      ...room,
+      ...p
+    };
+    sync();
+  };
+  let continuation,
+    failure,
+    stopped = false;
+  const fail = e => {
+    failure = e;
+    stopped = true;
+  };
+  const events = [];
+  let committedCount = 0;
+  const ops = {
+    getChats,
+    getCharacters: () => actors,
+    getProfiles: () => [profile],
+    isCurrentSource: () => true,
+    loadCharacter: async id => actors.find(a => a.id === id),
+    onImageError: fail,
+    applyChatRuntimePatch: async (id, build) => {
+      const target = getChats().find(c => c.id === id);
+      if (!target) throw Error('Missing trial chat');
+      const p = build(target);
+      if (!p) return false;
+      if (target === room) await patch(id, p);else {
+        Object.assign(target, p);
+        sync();
+      }
+      return true;
+    }
+  };
+  const addChat = async draft => {
+    const now = Date.now();
+    const chat = createTestChat({
+      ...draft,
+      id: 'private-' + privateRooms.length,
+      createdAt: now,
+      updatedAt: now,
+      lastMessageAt: now
+    });
+    privateRooms.push(chat);
+    sync();
+    return chat;
+  };
+  const appendEventMessage = async (_, e) => events.push(night ? e : e.eventType);
+  async function socialTick() {
+    await runSocialEventAutoFlow(room, {
+      chats: getChats(),
+      characters: actors,
+      textApiConfig: profile,
+      allowWorldFallback: room.isActive,
+      imageModelEnabled: false,
+      applyChatRuntimePatch: ops.applyChatRuntimePatch,
+      addChat,
+      appendEventMessage,
+      addMessage: message => persistLocalFirstMessage({
+        message,
+        timestamp: Date.now(),
+        upsertMessage: useMessageStore.getState().upsertMessage
+      })
+    });
+    await runPrivateSocialIntentFlow({
+      getChats,
+      getCharacters: ops.getCharacters,
+      isCurrent: ops.isCurrentSource,
+      addChat,
+      applyPatch: ops.applyChatRuntimePatch
+    });
+  }
+  ledger = openWorldAcceptanceLedger();
+  try {
+    sync();
+    if (process.env.SOCIETY_SCENARIO === 'quiet-control') {
+      // A directed control for the production deadline, never an autonomous-world sample.
+      const actor = actors[1];
+      setAIGenerationRuntimeConfig({ enableDiaries: true, enableMoments: false });
+      actor.generationPreferences = { diaries: 'on', moments: 'off' };
+      room.scenarioState = { allowQuietPlans: true };
+      const content = '我想用棉纸试印藏书印。';
+      const message = { id: 'control', chatId: room.id, senderId: actor.id, senderName: actor.name,
+        type: 'ai', timestamp: start, isDeleted: false, content, emotion: 0,
+        metadata: { memoryAudience: ['user', ...room.memberIds],
+          activityUpdate: { kind: 'activity', title: '刻印', status: 'planned', durationMinutes: 30, evidenceText: content } } };
+      useMessageStore.setState({ messages: [message], activeChatId: room.id });
+      const change = applyPresenceUpdateToTransition({ chat: room, characters: actors, message,
+        transition: { chatPatch: {}, characterPatches: [], runtimeEvents: [] } });
+      await patch(room.id, change.chatPatch);
+      await patch(room.id, afterGroupSilence(room, Date.now()));
+      const wake = room.scenarioState.quietPlanWake;
+      expect(wake?.at).toBeGreaterThan(start);
+      vi.setSystemTime(wake.at);
+      const snapshot = room;
+      await runQuietGroupPlan(snapshot, ops, new AbortController().signal);
+      await runQuietGroupPlan(snapshot, ops, new AbortController().signal);
+      const decisions = room.runtimeEventsV2.filter(e => e.payload.artifactType === 'life_step');
+      expect(decisions).toHaveLength(1);
+      expect(decisions[0].visibility).toBe('role_private');
+      expect(room.isActive).toBe(false);
+      expect(meter.calls).toBe(1);
+      expect(meter.receipts).toBe(1);
+      console.log('CONTROL', wake.at - start, decisions[0].payload.choice);
+      return;
+    }
+    let stopReason;
+    for (const day of night || simulation || scheduled || autonomous ? [0] : [0, 1, 3, 6]) {
+      if (!scheduled) vi.setSystemTime(start + day * 86400000);
+      if (day) await runDailyMomentFlow(room.id, ops);
+      for (let i = 0; i < (night ? 2 : simulation ? 6 : autonomous ? softLimit : scheduled ? 24 : 4) && !stopped && meter.calls < softLimit; i++) {
+        if (autonomous && i) {
+          const next = Date.now() + backgroundConversationDelayMs(room);
+          await advanceUntil(next);
+          if (meter.calls >= softLimit) break;
+          vi.setSystemTime(next);
+        } else if (!scheduled) vi.setSystemTime(start + day * 86400000 + i * 60000);
+        else if (i) await new Promise(resolve => setTimeout(resolve, backgroundConversationDelayMs(room)));
+        if (failure) throw failure;
+        const expectedMinute = nextSimulationMinute(room, messages());
+        const loopId = 'trial-' + day + '-' + i;
+        await runSessionLoop({
+          loopId,
+          executionMode: 'single_turn',
+          groupTurnTaskId: loopId,
+          continuation,
+          onContinuation: async c => {
+            continuation = c;
+          },
+          chatId: room.id,
+          chat: room,
+          characters: actors,
+          api: [profile],
+          getCurrentMessages: messages,
+          getCurrentChat: () => room,
+          getKnownConversations: ops.getChats,
+          getCurrentCharacters: ops.getCharacters,
+          isRunning: () => !stopped,
+          isPaused: () => stopped,
+          isActiveLoop: () => !stopped,
+          pauseLoop: cause => {
+            stopReason = cause;
+            stopped = true;
+          },
+          onSpeakerSelected: id => console.log('SELECT', day, i, id),
+          onMessageChunk: vi.fn(),
+          onDiscardStreamingMessage: vi.fn(),
+          onClearStreamingState: vi.fn(),
+          onNoSendDecision: () => console.log('PASS', day, i),
+          onQuiet: () => console.log('QUIET', day, i),
+          onIdle: r => {
+            console.log('IDLE', r);
+            stopped = true;
+          },
+          onWaitingForInput: reason => {
+            stopReason = reason;
+            console.log('WAIT', reason);
+            stopped = true;
+          },
+          onEngineError: fail,
+          onLoopError: fail,
+          onCommittedMessage: m => {
+            committedCount++;
+            expect(messages().some(x => x.id === m.id)).toBe(true);
+            expect(m.metadata?.simulationMinute).toBe(expectedMinute);
+            if (simulation) console.log('SIMULATION', expectedMinute);
+            console.log('SEND', day, i, m.senderName, m.content, m.metadata?.activityUpdate?.status, m.socialEventHints?.length);
+          },
+          onCommit: args => engine.onMessageCommitted(args),
+          upsertMessage: m => useMessageStore.getState().upsertMessage(m),
+          updateCharacter: async (id, p) => Object.assign(actors.find(a => a.id === id), p),
+          appendEventMessage,
+          updateChat: patch,
+          applyChatRuntimeDelta: (id, d, p) => patch(id, {
+            ...p,
+            ...buildChatRuntimeDeltaPatch(room, d)
+          }),
+          recordSpeak: vi.fn(),
+          resolveSessionEngine: async () => engine,
+          signal: new AbortController().signal
+        });
+        if (failure) throw failure;
+      }
+      if (scheduled || autonomous) {
+        if (stopped) await patch(room.id, stopReason === 'all_passed' || stopReason === 'settled'
+          ? afterGroupSilence(room, Date.now()) : { isActive: false });
+        console.log('NEXT_PERSONAL', room.scenarioState?.quietPlanWake?.at ?? null);
+        if (autonomous && stopped) await advanceUntil(start + 7 * 86400000);
+        console.log('STOP_REASON', stopReason || 'none', 'PENDING', Boolean(alarm));
+        scheduler.dispose();
+        await pendingSocial;
+        console.log('EXIT', stopped ? 'stopped' : 'trial_limit', Date.now() - start);
+      }
+      await flushFactRecording();
+      if (!simulation && !scheduled && !autonomous && !night) await socialTick();
+      if (failure) throw failure;
+      console.log('WORLD', day, JSON.stringify({
+        privateRooms: privateRooms.length,
+        events,
+        relationships: room.relationshipLedger?.length,
+        items: room.worldState.conversationContinuity?.items.map(x => [x.kind, x.status, x.evidenceText])
+      }));
+      console.log('DAY', day, { committedCount, loadedCount: messages().length }, JSON.stringify((room.runtimeEventsV2 || []).reduce((out, e) => {
+        const k = e.payload?.reasonType || e.payload?.artifactType || e.kind;
+        out[k] = (out[k] || 0) + 1;
+        return out;
+      }, {})), stopped);
+    }
+    if (night) {
+      expect(meter.calls).toBe(2);
+      expect(events).toEqual([]);
+      expect(privateNightResult(room, actors[0].id)).toContain('查验');
+      expect(privateNightResult(room, actors[3].id)).toContain('狼队昨夜');
+      expect(privateNightResult(room, actors[1].id)).toBeUndefined();
+      expect(room.worldState.phase).toBe('debating');
+      expect(messages()).toHaveLength(0);
+    }
+    if (simulation) expect(new Set(messages().map(m => m.metadata?.simulationMinute).filter(Number.isFinite)).size).toBeGreaterThan(1);
+    expect(meter.calls).toBeGreaterThan(0);
+    expect(meter.receipts).toBe(meter.calls);
+    expect(messages().every(m => m.type !== 'user')).toBe(true);
+  } finally {
+    scheduler?.dispose();
+    console.log('BUDGET_CNY_UPPER', ledger.total() / 1e6);
+    ledger.close();
+    console.log('TOTAL', JSON.stringify(meter));
+    if (!scheduled) vi.useRealTimers();
+    vi.restoreAllMocks();
+  }
+}, 600000);

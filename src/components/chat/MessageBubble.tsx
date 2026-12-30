@@ -1,3 +1,4 @@
+import { simulationTimeLabel } from '../../services/simulationClock';
 import CharacterAvatar from '../character/CharacterAvatar';
 import { drawingMode, messageHtmlVersion } from '../../features/assistantHtml/svgDrawing';
 import { canRegenerateImage } from '../../services/visualChat';
@@ -697,6 +698,9 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
               <Typography variant="caption" sx={{ fontWeight: 500, textAlign: isUser ? 'right' : 'left', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {displaySenderName}
               </Typography>
+            ) : null}
+            {message.metadata?.simulationMinute !== undefined && !message.metadata.turnSegment?.index ? (
+              <Typography variant="caption">{simulationTimeLabel(message.metadata.simulationMinute)}</Typography>
             ) : null}
             {onSwitchRevision && !message.isStreaming && !pending ? branchVersionInfo?.map((version) => {
               const isParentVersion = version.revisionNodeId !== resolveMessageNodeId(message);

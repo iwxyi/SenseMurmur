@@ -60,7 +60,7 @@ describe('WEREWOLF_ENGINE', () => {
     const warming = WEREWOLF_ENGINE.resolveTurnPolicy?.({ conversation: buildChat({ worldState: { ...buildChat().worldState, phase: 'warming' } }), characters: [], messages: [] });
     const debating = WEREWOLF_ENGINE.resolveTurnPolicy?.({ conversation: buildChat({ worldState: { ...buildChat().worldState, phase: 'debating' } }), characters: [], messages: [] });
     expect(idle).toEqual({ runChat: false, runAction: true, interleaveAction: false });
-    expect(warming).toEqual({ runChat: true, runAction: true, interleaveAction: false });
+    expect(warming).toEqual({ runChat: false, runAction: true, interleaveAction: false });
     expect(debating).toEqual({ runChat: true, runAction: false, interleaveAction: true });
   });
 
@@ -72,7 +72,7 @@ describe('WEREWOLF_ENGINE', () => {
     expect(context?.additionalConstraints?.[0]).toContain('Night-phase speech');
   });
 
-  it('commits night speech into private werewolf artifacts and day transition', async () => {
+  it('keeps legacy night speech private without advancing to day', async () => {
     const chat = buildChat({ worldState: { ...buildChat().worldState, phase: 'warming' } });
     const result = await WEREWOLF_ENGINE.onMessageCommitted({
       conversation: chat,
@@ -80,16 +80,12 @@ describe('WEREWOLF_ENGINE', () => {
       message: { type: 'ai', senderId: 'wolf-b', content: '先刀发言最强的那个。' },
       previousAiMessage: null,
     });
-    expect(result.chatPatch.worldState?.phase).toBe('debating');
-    const runtimeEvents = result.chatPatch.runtimeEventsV2 || [];
-    expect(runtimeEvents).toHaveLength(3);
-    expect(runtimeEvents[0]?.kind).toBe('message_generated');
-    expect(runtimeEvents[1]?.kind).toBe('room_shift');
-    expect(runtimeEvents[2]?.kind).toBe('artifact');
-    expect(runtimeEvents[2]?.visibility).toBe('pair_private');
-    expect(runtimeEvents[2]?.visibleToRoles).toEqual(['werewolf']);
-    expect((runtimeEvents[2]?.payload as { role?: string; nightOnly?: boolean }).role).toBe('werewolf');
-    expect((runtimeEvents[2]?.payload as { role?: string; nightOnly?: boolean }).nightOnly).toBe(true);
+    expect(result.chatPatch.worldState).toBeUndefined();
+    expect(result.runtimeEvents).toEqual([]);
+    const events = result.chatPatch.runtimeEventsV2 || [];
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ kind: 'artifact', visibility: 'pair_private', visibleToRoles: ['werewolf'] });
+    expect(JSON.stringify(events)).not.toContain('先刀发言');
   });
 
   it('commits seer night speech into role-private artifacts', async () => {
@@ -118,5 +114,6 @@ describe('WEREWOLF_ENGINE', () => {
     expect(result.chatPatch.worldState?.recentEvent).toContain('村民甲 发言');
     expect((result.chatPatch.runtimeEventsV2 || []).some((event) => event.kind === 'artifact')).toBe(false);
     expect(result.runtimeEvents[0]?.eventType).toBe('werewolf_discussion');
+    expect(result.chatPatch.runtimeEventsV2?.[0].payload).not.toHaveProperty('role');
   });
 });

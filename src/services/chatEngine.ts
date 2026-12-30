@@ -1,3 +1,4 @@
+import { nextSimulationMinute, simulationTimePrompt } from './simulationClock';
 import { chatImageOptions } from './visualChat';
 import type { ChoicePerspective } from './choicePerspective';
 import { pairVoice } from './pairReplyStyle';
@@ -3573,7 +3574,7 @@ async function generateNonDuplicateResponse(params: {
     && (params.chat.type === 'direct' || (groupChat && (initial || revisit)))
     ? directReplyReminder(current, Boolean(initial), params.recallMode, params.casualReaction, perspective, params.pairVoice, revisit) : '';
   const roomTask = groupChat && !eventTask && !params.guidance
-    ? groupReplyReminder(params.allowNoSend, params.turnPlan?.allowExtraMessages, current?.type === 'ai') : '';
+    ? groupReplyReminder(params.allowNoSend, params.turnPlan?.allowExtraMessages, current?.type === 'ai', params.quietGroup) : '';
   const task = eventTask || (roomTask || (reminder && (initial || params.casualReaction || invitesQuestion(current?.content || '')))
     ? '\n' + [roomTask, reminder].filter(Boolean).join('\n') : '');
   const listening = task ? { system: '', task } : { system: reminder ? '\n' + reminder : '' };
@@ -4642,11 +4643,14 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
   const eventRetelling = Boolean(eventQuestion && isEventRecall(eventQuestion.content));
   const transcript = eventRetelling && eventQuestion
     ? eventTranscript(activeMessages.slice(-MAX_HISTORY_FOR_PROMPT), eventQuestion) : activeMessages;
+  const simulationMinute = nextSimulationMinute(params.chat, activeMessages);
   const window = prepareConversationWindow({ messages: transcript, characters: characterMap, limit: MAX_HISTORY_FOR_PROMPT, options: {
     currentSpeakerId: isStoryReader ? undefined : params.speaker.id,
     chatType: params.chat.type,
     imageAttachmentMode: textInputCapabilities.imageInput ? 'latest-user' : 'none',
-    historyFormat: requiresOrdinaryGroupEnvelope(params.chat) || reactionTask ? 'room-record' : undefined,
+    historyFormat: simulationMinute !== undefined || requiresOrdinaryGroupEnvelope(params.chat) || reactionTask ? 'room-record' : undefined,
+    simulationMinute,
+    groupTurnAt: simulationMinute === undefined && allowNoSend && params.chat.type === 'group' ? Date.now() : undefined,
     recordTask: reactionTask ? '\n' + reactionTask : undefined,
   } });
   if (allowDetails && scope === 'facts' && memoryConfig.enabled) {
@@ -4731,7 +4735,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     }) + buildChatReplyPreferencesPrompt(params.chat, useSettingsStore.getState().chatReplyPreferences)
     : composePromptBlocks(promptBlocks, promptPlayMode,
       CHAT_INPUT_UNITS - Math.min(window.units, 3000) - textUnits(recallInstruction) - textUnits(skillPrompt) - 160);
-  const systemPrompt = [baseSystemPrompt, recallInstruction, skillPrompt].filter(Boolean).join('\n\n');
+  const systemPrompt = [baseSystemPrompt, recallInstruction, skillPrompt, simulationTimePrompt(simulationMinute)].filter(Boolean).join('\n\n');
   const promptPrepElapsedMs = Number((nowMs() - promptPrepStartedAt).toFixed(2));
   if (diagnostics) diagnostics.preparation = Math.max(0, Math.round(promptPrepElapsedMs) - diagnostics.recall);
   logDeveloperDiagnostic('chat-run:prompt-prep-ready', {
@@ -5085,7 +5089,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     addressedTargets,
     replyDebt,
     previousVisibleMessage: activeMessages.filter((message) => !message.isDeleted && message.type !== 'system' && message.type !== 'event').at(-1) || null,
-    metadata: baseMetadata,
+    metadata: simulationMinute === undefined ? baseMetadata : { ...baseMetadata, simulationMinute },
   });
   const visibleMessage = maybeAutoWithdrawMessage(completedMessage, { language: 'zh' });
   if (visibleMessage.metadata?.withdrawal?.withdrawn) {

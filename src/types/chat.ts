@@ -215,6 +215,15 @@ export interface StoryChapterState {
 }
 
 export interface ScenarioState {
+  eliminatedActorId?: string;
+  lastNightTargetId?: string;
+  lastInspectionTargetId?: string;
+  lastInspection?: { actorId: string; wolf: boolean };
+  lastNightWolfIds?: string[];
+  allowQuietPlans?: boolean;
+  quietPlanWake?: { at: number; actorId: string; planId: string; sourceAt: number; claimed?: boolean } | null;
+  simulationStepMinutes?: number;
+  lastSimulationMinute?: number;
   seats?: ScenarioSeat[];
   roleAssignments?: ScenarioRoleAssignment[];
   turnOrder?: string[];

@@ -1,3 +1,4 @@
+import { getWerewolfScenarioRole, privateNightResult, werewolfPhase } from './sessionScenarios/werewolfScenario';
 import type { AICharacter } from '../types/character';
 import type { GroupChat, ParticipantInstance, RuntimePanelDefinition, SessionSurfaceProjection } from '../types/chat';
 import type { MemoryCandidatePayload, RuntimeEventKind, RuntimeEventV2, SocialEventCandidatePayload, SocialEventEffectPayload, RelationshipAxisReason } from '../types/runtimeEvent';
@@ -938,9 +939,12 @@ function buildProjectedParticipants(chat: GroupChat, context: SessionProjectionC
 }
 
 function buildPrivatePanelPayloads(chat: GroupChat, context: SessionProjectionContext) {
+  if (chat.sessionKind?.scenarioId === 'werewolf-classic' && !context.viewerId) return [];
   const scopedPayloads = buildRolePrivatePayloads(chat)
     .filter((payload) => canProjectScope({ scope: payload.visibilityScope, visibleToIds: payload.visibleToIds, visibleToRoles: payload.visibleToRoles }, { viewerId: context.viewerId, viewerRole: context.viewerRole }))
     .map((payload) => ({ key: payload.key, title: payload.title, text: payload.text }));
+  const night = privateNightResult(chat, context.viewerId);
+  if (night) scopedPayloads.push({ key: 'night-result', title: '夜间结果', text: night });
   const participantPayloads = projectPrivateParticipantPayloads(buildProjectedParticipants(chat, context), context.viewerRole);
   return [...scopedPayloads, ...participantPayloads];
 }
@@ -989,6 +993,16 @@ export function projectSessionView(engine: SessionEngineDefinition, context: Ses
 
 function filterActionsByVisibility(actions: SessionActionDefinition[], context: SessionProjectionContext) {
   return actions.filter((action) => {
+    if (context.conversation.sessionKind?.scenarioId === 'werewolf-classic'
+      && ['wolf_vote', 'inspect_player', 'vote_player'].includes(action.type)) {
+      const chat = context.conversation;
+      if (!context.viewerId || !chat.memberIds.includes(context.viewerId)
+        || chat.scenarioState?.eliminatedActorId === context.viewerId) return false;
+      if (action.type === 'vote_player') return werewolfPhase(chat) === 'debating';
+      const role = getWerewolfScenarioRole(chat, context.viewerId);
+      return werewolfPhase(chat) === 'warming' && (action.type === 'wolf_vote'
+        ? role === 'werewolf' : role === 'seer' && !chat.scenarioState?.lastInspectionTargetId);
+    }
     const visibility = action.visibility || (context.conversationType === 'ai_direct' ? 'pair_private' : context.conversationType === 'direct' ? 'pair_private' : 'public');
     return canProjectScope({ scope: visibility, visibleToIds: action.targetIds, visibleToRoles: visibility === 'moderator_only' ? ['moderator', 'interviewer'] : visibility === 'pair_private' ? ['pair_private', 'user_private', 'participant'] : undefined }, { viewerId: context.viewerId, viewerRole: context.viewerRole });
   });
@@ -1009,10 +1023,7 @@ export function createViewerRoleForConversation(conversation: GroupChat, viewerI
   const definition = resolveSessionDefinitionForConversation(conversation);
   if (definition.kind.family === 'interview' && conversation.memberIds[0] === viewerId) return 'interviewer';
   if (definition.kind.scenarioId === 'werewolf-classic' || definition.kind.family === 'deduction') {
-    const seatIndex = conversation.memberIds.indexOf(viewerId);
-    if (seatIndex === 0 && conversation.memberIds.length >= 4) return 'seer';
-    if (seatIndex >= 0 && seatIndex >= conversation.memberIds.length - Math.max(1, Math.floor(conversation.memberIds.length / 4))) return 'werewolf';
-    if (seatIndex >= 0) return 'villager';
+    if (conversation.memberIds.includes(viewerId)) return getWerewolfScenarioRole(conversation, viewerId);
   }
   if (conversation.type === 'direct') return 'user_private';
   if (conversation.type === 'ai_direct') return 'pair_private';

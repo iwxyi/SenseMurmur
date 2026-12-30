@@ -1,3 +1,5 @@
+import { currentQuietWake } from '../services/personalActivity';
+import { isWorldSimulation } from '../services/simulationClock';
 import { useEffect, useRef } from 'react';
 import type { GroupChat } from '../types/chat';
 
@@ -19,6 +21,7 @@ const AUTO_SOCIAL_RETRY_DELAYS_MS = [30_000, 120_000];
 
 interface UseChatAutoSocialFlowParams {
   chat: GroupChat | undefined;
+  runQuietPlan?: (chat: GroupChat) => Promise<void>;
   runAutoSocialEventFlow: (chat: GroupChat) => Promise<unknown>;
   onError: (error: unknown) => void;
 }
@@ -50,7 +53,7 @@ export function getAutoSocialFlowDelayMs(chat: GroupChat, now = Date.now()) {
 }
 
 function getSchedule(chat: GroupChat | undefined, nextWorldAt?: number, skipCandidates = false) {
-  if (!chat || chat.type !== 'group') return null;
+  if (!chat || chat.type !== 'group' || isWorldSimulation(chat)) return null;
   const pendingIds = getPendingCandidateIds(chat);
   if (pendingIds.length && !skipCandidates) {
     return { mode: 'candidate', key: JSON.stringify([chat.id, pendingIds]), delayMs: PENDING_AUTO_SOCIAL_DELAY_MS };
@@ -60,24 +63,35 @@ function getSchedule(chat: GroupChat | undefined, nextWorldAt?: number, skipCand
     delayMs: nextWorldAt === undefined ? WORLD_SOCIAL_TICK_READY_DELAY_MS : Math.max(0, nextWorldAt - Date.now()) };
 }
 
-export function createChatAutoSocialScheduler() {
+function scheduleTimer(callback: () => Promise<void>, delay: number) {
+  const timer = setTimeout(() => { void callback(); }, delay);
+  return () => clearTimeout(timer);
+}
+
+export function createChatAutoSocialScheduler(schedule = scheduleTimer) {
   let latest: UseChatAutoSocialFlowParams | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let cancelTimer: (() => void) | undefined;
   let scheduled: { chatId: string; mode: string; key: string } | undefined;
   let lastAttemptKey: string | undefined;
+  let lastPersonalKey: string | undefined;
   let failure: { key: string; count: number; retryAt: number } | undefined;
   let running = false;
   let disposed = false;
   let nextWorldAt: number | undefined;
 
   const clearTimer = () => {
-    if (timer !== undefined) clearTimeout(timer);
-    timer = undefined;
+    cancelTimer?.();
+    cancelTimer = undefined;
     scheduled = undefined;
   };
 
   const currentPlan = (chat: GroupChat | undefined) => {
     const plan = getSchedule(chat, nextWorldAt);
+    const wake = chat && latest?.runQuietPlan && currentQuietWake(chat);
+    if (wake && !wake.claimed && (wake.at <= Date.now() || !plan || plan.key === lastAttemptKey)) {
+      const key = JSON.stringify([chat?.id, 'personal', wake.planId, wake.at]);
+      if (key !== lastPersonalKey) return { mode: 'personal', key, delayMs: Math.max(0, wake.at - Date.now()) };
+    }
     return plan?.mode === 'candidate' && plan.key === lastAttemptKey
       ? getSchedule(chat, nextWorldAt, true) : plan;
   };
@@ -98,7 +112,7 @@ export function createChatAutoSocialScheduler() {
     const delayMs = failure?.key === plan.key
       ? Math.max(0, failure.retryAt - Date.now())
       : plan.delayMs;
-    timer = setTimeout(() => { void run(); }, delayMs);
+    cancelTimer = schedule(run, delayMs);
   };
 
   const run = async () => {
@@ -108,6 +122,11 @@ export function createChatAutoSocialScheduler() {
     if (disposed || running || !current?.chat || !plan || plan.key === lastAttemptKey) return;
     running = true;
     try {
+      if (plan.mode === 'personal') {
+        lastPersonalKey = plan.key;
+        await current.runQuietPlan?.(current.chat);
+        return;
+      }
       const result = await current.runAutoSocialEventFlow(current.chat);
       const hintedAt = result && typeof result === 'object' && 'nextCheckAt' in result
         && typeof result.nextCheckAt === 'number' && Number.isFinite(result.nextCheckAt)
@@ -121,6 +140,10 @@ export function createChatAutoSocialScheduler() {
       }
       failure = undefined;
     } catch (error) {
+      if (plan.mode === 'personal') {
+        current.onError(error);
+        return;
+      }
       const count = failure?.key === plan.key ? failure.count + 1 : 1;
       const delayMs = AUTO_SOCIAL_RETRY_DELAYS_MS[count - 1];
       if (delayMs === undefined) {

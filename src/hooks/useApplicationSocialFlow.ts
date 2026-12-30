@@ -1,3 +1,9 @@
+import { currentQuietWake } from '../services/personalActivity';
+import { canContinueConversationsInBackground } from '../services/backgroundExecutionPreferences';
+import { scheduleBackgroundExecution } from '../services/backgroundExecutionScheduler';
+import { runWithConversationExecutionLock } from '../services/conversationExecutionLock';
+import { currentWorkflowScope } from '../services/workflowRunRuntime';
+import { getWorkspaceSignal } from '../services/workspaceLifecycle';
 import { useEffect, useRef } from 'react';
 import { useChatStore } from '../stores/useChatStore';
 import { useCharacterStore } from '../stores/useCharacterStore';
@@ -29,7 +35,7 @@ export function getDailyMomentImageErrorMessage(error: unknown) {
 export function createApplicationSocialScheduler() {
   const schedulers = new Map<string, ReturnType<typeof createChatAutoSocialScheduler>>();
   return {
-    update(chats: GroupChat[], run: (chat: GroupChat) => Promise<unknown>, onError: (error: unknown) => void) {
+    update(chats: GroupChat[], run: (chat: GroupChat) => Promise<unknown>, onError: (error: unknown) => void, runQuietPlan?: (chat: GroupChat) => Promise<void>) {
       const available = chats.filter((chat) => chat.type === 'group' && chat.deletedAt == null);
       const ids = new Set(available.map((chat) => chat.id));
       for (const [id, scheduler] of schedulers) {
@@ -44,7 +50,7 @@ export function createApplicationSocialScheduler() {
           scheduler = createChatAutoSocialScheduler();
           schedulers.set(chat.id, scheduler);
         }
-        scheduler.update({ chat, runAutoSocialEventFlow: run, onError });
+        scheduler.update({ chat, runAutoSocialEventFlow: run, onError, runQuietPlan });
       }
     },
     dispose() {
@@ -66,6 +72,30 @@ const appendEventMessage: AutoSocialEventFlowContext['appendEventMessage'] = asy
     upsertMessage: useMessageStore.getState().upsertMessage,
   });
 };
+
+async function runScheduledQuietPlan(chat: GroupChat) {
+  const wake = currentQuietWake(chat);
+  if (!wake || !canContinueConversationsInBackground()) return;
+  const scope = currentWorkflowScope();
+  const workspace = getWorkspaceSignal();
+  const isCurrentSource = () => !workspace.aborted && scope === currentWorkflowScope()
+    && canContinueConversationsInBackground();
+  await scheduleBackgroundExecution(chat.id, () => runWithConversationExecutionLock(scope, chat.id, async signal => {
+    if (!isCurrentSource() || signal.aborted) return;
+    const { runQuietGroupPlan } = await import('../services/dailyMomentRuntime');
+    const loaded = await useChatStore.getState().loadChat(chat.id);
+    const current = loaded && currentQuietWake(loaded);
+    if (!loaded || !current || current.planId !== wake.planId || current.at !== wake.at || !isCurrentSource()) return;
+    await runQuietGroupPlan(loaded, {
+      isCurrentSource,
+      getChats: () => useChatStore.getState().chats,
+      getCharacters: () => useCharacterStore.getState().characters,
+      getProfiles: () => useSettingsStore.getState().aiProfiles,
+      loadCharacter: useCharacterStore.getState().loadCharacter,
+      applyChatRuntimePatch: useChatStore.getState().applyChatRuntimePatch,
+    }, signal);
+  }, workspace), workspace, 'quiet-plan-' + chat.id + '-' + wake.planId);
+}
 
 export function useApplicationSocialFlow() {
   const chats = useChatStore((state) => state.chats);
@@ -145,6 +175,13 @@ export function useApplicationSocialFlow() {
       if (dailyFailure) throw dailyFailure.error;
       return nextCheckAt ? { nextCheckAt } : result;
     }, (error) => reportRecoverableError({ location: 'application-social-flow', error,
-      userMessage: '自动社交活动未完成，将按重试策略处理。' }));
+      userMessage: '自动社交活动未完成，将按重试策略处理。' }), async chat => {
+      try {
+        await runScheduledQuietPlan(chat);
+      } catch (error) {
+        reportRecoverableError({ location: 'quiet-personal-plan', error,
+          userMessage: '角色的个人计划未能处理，本次不会自动重复请求。' });
+      }
+    });
   }, [chats, characters, aiProfiles]);
 }

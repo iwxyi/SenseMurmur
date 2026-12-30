@@ -4,7 +4,7 @@ import { executeNonChatActionScaffold } from './nonChatActionScaffold';
 
 export type SessionActionExecutor = (chat: GroupChat, action: SessionActionDefinition) => SessionActionExecutionResult | null;
 
-const executors: SessionActionExecutor[] = [((chat, action) => executeNonChatActionScaffold(chat, action) as SessionActionExecutionResult | null)];
+const executors: SessionActionExecutor[] = [executeNonChatActionScaffold];
 
 export function registerSessionActionExecutor(executor: SessionActionExecutor) {
   executors.push(executor);
@@ -17,3 +17,5 @@ export function runSessionActionExecutor(chat: GroupChat, action: SessionActionD
   }
   return null;
 }
+
+export { hasSessionActionHandler } from './nonChatActionScaffold';

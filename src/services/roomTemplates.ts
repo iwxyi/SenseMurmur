@@ -1,3 +1,4 @@
+import { simulationSteps } from './simulationClock';
 import type { ChatStyle, DiscussionMode, GroupChat, RuntimeEvolutionIntensity, SessionKind } from '../types/chat';
 import { createDefaultSessionKind } from '../types/chat';
 import roomPresetCatalog from '../data/roomPresetCatalog.json';
@@ -195,6 +196,9 @@ const ROOM_TEMPLATE_KERNELS: RoomTemplateDefinition[] = [
         key: 'social-advanced',
         label: '互动规则',
         fields: [
+          { key: 'allowQuietPlans', label: '群聊安静后的个人计划', kind: 'single_select', advanced: true,
+            helperText: '所有人自然停聊后，允许一位角色稍后私下重新考虑自己的计划。每次最多一次文字模型请求，可能产生费用。需应用运行且已开启后台会话。手动停止不触发。',
+            options: [{ label: '关闭', value: 'false' }, { label: '允许', value: 'true' }] },
           { key: 'allowPrivateThreads', label: '允许角色私聊', kind: 'single_select', advanced: true, options: [{ label: '允许', value: 'true' }, { label: '关闭', value: 'false' }] },
           { key: 'allowCliques', label: '允许小圈子', kind: 'single_select', advanced: true, options: [{ label: '允许', value: 'true' }, { label: '关闭', value: 'false' }] },
           { key: 'allowMockery', label: '允许冲突和嘲讽', kind: 'single_select', advanced: true, options: [{ label: '允许', value: 'true' }, { label: '关闭', value: 'false' }] },
@@ -787,11 +791,11 @@ const ROOM_TEMPLATE_KERNELS: RoomTemplateDefinition[] = [
   createTemplate({
     key: 'social_simulation',
     label: '世界模拟房',
-    description: '适合社区、校园、公司、论坛等长期世界演化。',
+    description: '从第一天早上八点开始，按你选择的步长推进房内时间。暂停时世界停在原处。',
     structure: 'simulation',
     category: 'simulation',
     categoryLabel: '世界模拟',
-    sessionKind: createTemplateSessionKind('group', 'open_chat', { family: 'simulation', scenarioId: 'open-chat', surfaceProfile: 'timeline', topology: 'group' }),
+    sessionKind: createTemplateSessionKind('group', 'open_chat', { family: 'simulation', scenarioId: 'world-simulation', surfaceProfile: 'timeline', topology: 'group' }),
     style: 'roleplay',
     runtimeEvolutionIntensity: 'fast',
     topicPlaceholder: '输入世界背景、群体关系和初始事件',
@@ -801,6 +805,10 @@ const ROOM_TEMPLATE_KERNELS: RoomTemplateDefinition[] = [
         key: 'simulation-advanced',
         label: '世界互动规则',
         fields: [
+          { key: 'simulationStepMinutes', label: '每次角色发言推进', kind: 'single_select',
+            helperText: '同一次发言拆成多条消息只推进一次。不会改变现实时间或发送速度。',
+            options: simulationSteps.map(minutes => ({ value: String(minutes),
+              label: minutes === 1440 ? '1 天' : minutes >= 60 ? `${minutes / 60} 小时` : `${minutes} 分钟` })) },
           { key: 'allowPrivateThreads', label: '允许角色私聊', kind: 'single_select', advanced: true, options: [{ label: '允许', value: 'true' }, { label: '关闭', value: 'false' }] },
           { key: 'allowCliques', label: '允许结盟和派系', kind: 'single_select', advanced: true, options: [{ label: '允许', value: 'true' }, { label: '关闭', value: 'false' }] },
           { key: 'allowMockery', label: '允许冲突和嘲讽', kind: 'single_select', advanced: true, options: [{ label: '允许', value: 'true' }, { label: '关闭', value: 'false' }] },
@@ -833,6 +841,7 @@ const PUBLIC_ROOM_TEMPLATE_KERNEL_KEYS = new Set<RoomTemplateKey>([
   'opinion_review',
   'story_reader',
   'learning_progress',
+  'social_simulation',
 ]);
 
 export function isRoomTemplateAvailableForStandardUsers(template: RoomTemplateDefinition) {

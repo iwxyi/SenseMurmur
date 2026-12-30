@@ -7,7 +7,7 @@ const sessionFamilyToEngineKey = new Map<SessionFamily, GroupChat['mode']>([
   ['conversation', 'open_chat'],
   ['interview', 'interview'],
   ['deduction', 'werewolf'],
-  ['mystery', 'werewolf'],
+  ['mystery', 'murder_mystery'],
   ['study', 'classroom'],
   ['analysis', 'group_discussion'],
   ['board_game', 'board_game'],

@@ -1,4 +1,5 @@
-import { quietPlan, readLifeChoice } from './personalActivity';
+import { isWorldSimulation } from './simulationClock';
+import { currentQuietWake, quietPlan, readLifeChoice, type QuietPlanWake } from './personalActivity';
 import { currentActivityMessages } from './factualMemory';
 import { isCharacterAvailableForScheduling } from './characterPresence';
 import { experienceBoundary, publicationBoundary } from './experienceEvidence';
@@ -156,7 +157,7 @@ function dailyTimingMinutes(actorId: string, now: number, salt: string, base: nu
 
 function nextDailyMomentTime(chats: GroupChat[], actorId: string, memoryAt: number, now: number) {
   const latestConversationAt = Math.max(0, ...chats.filter((item) => item.deletedAt == null
-    && item.type === 'group' && item.isActive && item.memberIds.includes(actorId))
+    && item.type === 'group' && !isWorldSimulation(item) && item.isActive && item.memberIds.includes(actorId))
     .map((item) => item.lastMessageAt || 0).filter((at) => at <= now));
   const memoryDelayMinutes = dailyTimingMinutes(actorId, now, 'memory', 25, 121);
   return Math.max(memoryAt + memoryDelayMinutes * 60_000,
@@ -212,7 +213,29 @@ export async function runDirectLife(chat: GroupChat, actor: AICharacter, ops: Li
   } finally { runningActors.delete(actor.id); }
 }
 
-async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops: LifeOps, now: number, signal?: AbortSignal) {
+export async function runQuietGroupPlan(chat: GroupChat, ops: LifeOps & Pick<DailyMomentOps, 'loadCharacter'>, signal: AbortSignal) {
+  const wake = currentQuietWake(chat);
+  if (!wake || wake.claimed || Date.now() < wake.at || signal.aborted || !ops.isCurrentSource()
+    || runningActors.has(wake.actorId)) return;
+  runningActors.add(wake.actorId);
+  try {
+    const actor = await ops.loadCharacter(wake.actorId);
+    if (!actor || actor.deletedAt != null || actor.id !== wake.actorId || signal.aborted || !ops.isCurrentSource()) return;
+    // Persist the claim before inference. Never retry a possibly billed request after a crash.
+    const claimed = await ops.applyChatRuntimePatch(chat.id, latest => {
+      const current = currentQuietWake(latest);
+      if (!current || current.claimed || current.planId !== wake.planId || current.actorId !== actor.id
+        || current.at !== wake.at || current.sourceAt !== wake.sourceAt || !ops.isCurrentSource() || signal.aborted) return null;
+      return { scenarioState: { ...latest.scenarioState, quietPlanWake: { ...current, claimed: true } } };
+    });
+    const latest = ops.getChats().find(item => item.id === chat.id);
+    if (claimed && latest && ops.isCurrentSource() && !signal.aborted) {
+      await advanceQuietPlan(latest, actor, ops, Date.now(), signal, wake);
+    }
+  } finally { runningActors.delete(wake.actorId); }
+}
+
+async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops: LifeOps, now: number, signal?: AbortSignal, wake?: QuietPlanWake) {
   if (!isCharacterFeatureEnabled(actor, 'diaries') || !isCharacterAvailableForScheduling(actor, now)
     || new Date(now).getHours() < 8 || new Date(now).getHours() >= 22) return;
   const profile = getUsablePreferredAIProfile(ops.getProfiles(), 'text');
@@ -221,7 +244,7 @@ async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops: LifeOp
     && other.memberIds.includes(actor.id) && other.runtimeEventsV2?.some(e => e.actorIds?.[0] === actor.id
       && e.kind === 'artifact' && 'artifactType' in e.payload && e.payload.artifactType === 'life_step'
       && Date.now() - e.createdAt < 2 * 86400000)) ? undefined : quietPlan(room, actor.id, Date.now(),
-    () => currentActivityMessages(room, actor.id, Date.now() + 1));
+    () => currentActivityMessages(room, actor.id, Date.now() + 1), wake);
   const plan = pending(chat);
   if (!plan) return;
   const members = ops.getCharacters().map(c => ({ id: c.id, name: c.name }));
@@ -257,13 +280,13 @@ async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops: LifeOp
 export async function runDailyMomentFlow(chatId: string, ops: DailyMomentOps) {
   if (!ops.isCurrentSource()) return;
   const chat = ops.getChats().find((item) => item.id === chatId);
-  if (!chat || chat.deletedAt != null || chat.type !== 'group' || !chat.isActive) return;
+  if (!chat || chat.deletedAt != null || chat.type !== 'group' || isWorldSimulation(chat) || !chat.isActive) return;
   if (!getUsablePreferredAIProfile(ops.getProfiles(), 'text')) return;
   const failures: DailyMomentFailure[] = [];
   let nextCheckAt: number | undefined;
   for (const actorId of chat.memberIds) {
     if (actorId === 'user' || runningActors.has(actorId)) continue;
-    const ownerRoom = ops.getChats().filter((item) => item.type === 'group' && item.isActive
+    const ownerRoom = ops.getChats().filter((item) => item.type === 'group' && !isWorldSimulation(item) && item.isActive
       && item.deletedAt == null && item.memberIds.includes(actorId)).sort((a, b) => a.id.localeCompare(b.id))[0];
     const posted = hasTodayMoment(ops.getChats(), actorId, Date.now());
     const hasPlan = chat.runtimeEventsV2?.some(e => e.kind === 'calendar_item_patch' && e.actorIds?.[0] === actorId);
@@ -275,7 +298,7 @@ export async function runDailyMomentFlow(chatId: string, ops: DailyMomentOps) {
       if (!ops.isCurrentSource()) return;
       if (!actor || actor.deletedAt != null) continue;
       const currentChat = ops.getChats().find((item) => item.id === chatId);
-      if (!currentChat || !currentChat.isActive || currentChat.deletedAt != null) continue;
+      if (!currentChat || isWorldSimulation(currentChat) || !currentChat.isActive || currentChat.deletedAt != null) continue;
       const now = Date.now();
       if (hasPlan) {
         stage = '独处时的选择';
@@ -438,7 +461,7 @@ export async function runDailyMomentFlow(chatId: string, ops: DailyMomentOps) {
       stage = '保存朋友圈';
       await ops.applyChatRuntimePatch(chatId, (latest) => {
         const latestActor = ops.getCharacters().find((item) => item.id === actorId);
-        if (!ops.isCurrentSource() || !stillValid() || !latest.isActive || latest.deletedAt != null || !latest.memberIds.includes(actorId)
+        if (!ops.isCurrentSource() || !stillValid() || isWorldSimulation(latest) || !latest.isActive || latest.deletedAt != null || !latest.memberIds.includes(actorId)
           || !latestActor || latestActor.deletedAt != null || !isCharacterFeatureEnabled(latestActor, 'moments')
           || hasTodayMoment(ops.getChats(), actorId, Date.now())) return null;
         const nextPublishAt = nextDailyMomentTime(ops.getChats(), actorId, memoryAt, Date.now());

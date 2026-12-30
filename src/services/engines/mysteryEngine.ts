@@ -1,10 +1,10 @@
-import type { ConversationPhase, GroupChat } from '../../types/chat';
+import type { GroupChat } from '../../types/chat';
 import { applyGovernanceToParticipant, mergeGovernanceActionSchema, type SessionEngineActionContext, type SessionEngineDefinition, type SessionRuntimeContextBundle } from '../../types/sessionEngine';
 import type { Message } from '../../types/message';
 
 const MYSTERY_PHASES = [
   { key: 'investigation', label: 'Investigation', allowedActions: ['speak', 'send_message', 'search_clue'] as string[] },
-  { key: 'reconstruction', label: 'Reconstruction', allowedActions: ['speak', 'send_message', 'summarize'] as string[] },
+  { key: 'reconstruction', label: 'Reconstruction', allowedActions: ['speak', 'send_message', 'reconstruct_case'] as string[] },
 ];
 function getPhaseDefinitions() {
   return [...MYSTERY_PHASES];
@@ -70,12 +70,9 @@ function buildRuntimeContextBundle(params: { conversation: GroupChat; speaker: {
   };
 }
 
-function paramsPlaceholder(conversation: GroupChat, fallback: string) {
-  return conversation.scenarioState?.mysteryScript || fallback;
-}
-
 function getActionSchema(conversation: GroupChat) {
-  const clueOptions = (conversation.scenarioState?.branches || []).map((branch) => ({ label: branch.label, value: branch.branchId }));
+  const phase = conversation.scenarioState?.phase;
+  const clueOptions = (conversation.scenarioState?.branches || []).filter(branch => branch.status === 'available').map((branch) => ({ label: branch.label, value: branch.branchId }));
   return {
     title: '剧本动作',
     actions: [
@@ -85,8 +82,8 @@ function getActionSchema(conversation: GroupChat) {
         description: '选择一条线索继续推进。',
         visibility: 'public' as const,
         fields: [
-          { key: 'clueId', label: '线索', type: 'single_select' as const, required: clueOptions.length > 0, options: clueOptions },
-          { key: 'prompt', label: '搜证说明', type: 'textarea' as const, placeholder: paramsPlaceholder(conversation, '重点查看案发现场附近的血迹') },
+          { key: 'clueId', label: '线索', type: 'single_select' as const, required: true, options: clueOptions },
+          { key: 'prompt', label: '搜证说明', type: 'textarea' as const, placeholder: '说明想调查的位置或物品' },
         ],
       },
       {
@@ -98,7 +95,8 @@ function getActionSchema(conversation: GroupChat) {
           { key: 'hypothesis', label: '还原思路', type: 'textarea' as const, required: true, placeholder: '例如：凶手先制造不在场证明，再伪造线索' },
         ],
       },
-    ],
+    ].filter(action => action.type === 'search_clue'
+      ? phase === 'investigation' && clueOptions.length > 0 : phase === 'reconstruction'),
   };
 }
 
@@ -112,42 +110,20 @@ function onMessageCommitted(params: {
   message: Pick<Message, 'content' | 'type' | 'senderId'>;
 }) {
   const summary = params.message.content.trim().slice(0, 72);
-  const currentProgress = params.conversation.scenarioState?.progress?.find((item) => item.key === 'mystery-progress')?.value || 0;
-  const target = params.conversation.scenarioState?.progress?.find((item) => item.key === 'mystery-progress')?.target || 6;
-  const nextProgress = Math.min(target, currentProgress + 1);
-  const nextPhase = nextProgress >= target ? 'reconstruction' : 'investigation';
+  // Only a committed search can change the investigation. Never project the script into public focus.
   return {
-    chatPatch: {
-      scenarioState: {
-        ...(params.conversation.scenarioState || {}),
-        phase: nextPhase,
-        goals: params.conversation.scenarioState?.goals?.length
-          ? params.conversation.scenarioState.goals.map((goal) => ({ ...goal, progress: target > 0 ? nextProgress / target : 0 }))
-          : params.conversation.scenarioState?.goals,
-        progress: [{ key: 'mystery-progress', label: '搜证进度', value: nextProgress, target }],
-      },
-      worldState: {
-        ...params.conversation.worldState,
-        phase: (nextPhase === 'reconstruction' ? 'aligned' : 'debating') as ConversationPhase,
-        focus: params.conversation.scenarioState?.mysteryScript || params.conversation.topic || '案件真相',
-        recentEvent: `搜证推进：${summary}${params.message.content.trim().length > 72 ? '…' : ''}`,
-        mood: nextPhase === 'reconstruction' ? 'revealing' : 'tense',
-      },
-    },
+    chatPatch: { worldState: {
+      ...params.conversation.worldState,
+      focus: params.conversation.topic || '案件讨论',
+      recentEvent: summary ? '案件讨论有新发言' : params.conversation.worldState.recentEvent,
+    } },
     characterPatches: [],
-    runtimeEvents: [{
-      eventType: nextPhase === 'reconstruction' ? 'mystery_reconstruction' : 'mystery_clue_progress',
-      title: nextPhase === 'reconstruction' ? '进入还原阶段' : '搜证推进',
-      summary,
-      eventClass: 'phase',
-      visibilityScope: 'public',
-      channelId: 'public',
-    }],
+    runtimeEvents: [],
   };
 }
 
 export const MYSTERY_ENGINE: SessionEngineDefinition = {
-  key: 'mystery_engine',
+  key: 'murder_mystery',
   createInitialConfig: () => ({ structuredTurns: true, mode: 'murder_mystery', sessionFamily: 'mystery', scenarioId: 'murder-mystery' }),
   createInitialState: () => ({ phase: 'investigation', round: 0 }),
   buildParticipants,

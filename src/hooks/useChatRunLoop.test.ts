@@ -1,3 +1,5 @@
+import { createTestChat } from '../test/fixtures';
+import { getRoomTemplate } from '../services/roomTemplates';
 import { describe, expect, it } from 'vitest';
 import { getConversationLoopStartBlockReason, resolveConversationLoopStartDelayMs, shouldCreateSpeakerStreamingPlaceholder, shouldSkipConversationLoopStart, shouldStartConversationLoop, shouldTreatActiveLoopAsSuccessfulStart, usesPersistentConversationExecution } from './useChatRunLoop';
 
@@ -105,6 +107,7 @@ describe('useChatRunLoop start guard', () => {
   });
 
   it('routes conversation story rooms through the persistent group runner', () => {
+    expect(usesPersistentConversationExecution(createTestChat({ sessionKind: getRoomTemplate('social_simulation').sessionKind }))).toBe(true);
     expect(usesPersistentConversationExecution({ type: 'group', sessionKind: { topology: 'group', family: 'conversation', scenarioId: 'story-reader', surfaceProfile: 'hybrid' } } as never)).toBe(true);
     expect(usesPersistentConversationExecution({ type: 'group', sessionKind: { topology: 'group', family: 'study', scenarioId: 'learning-progress', surfaceProfile: 'hybrid' } } as never)).toBe(true);
     expect(usesPersistentConversationExecution({ type: 'group', sessionKind: { topology: 'group', family: 'analysis', scenarioId: 'opinion-review', surfaceProfile: 'text' } } as never)).toBe(true);
