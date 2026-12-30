@@ -1,3 +1,5 @@
+import type { GroupChat } from '../types/chat';
+import { sameQuietCheckpoint } from './quietReviewSchedule';
 import { commitBufferedPersistenceWrites } from '../stores/storePersistenceScope';
 import { scopedStorageKey } from '../constants/brand';
 import { getLocalDataUserId } from './authStorageScope';
@@ -114,7 +116,8 @@ export async function refreshChatExecutionLeaseBeforeWrite(chatId: string) {
 
 // A paid action must not race the buffered local snapshot or the cloud
 // acknowledgement of its claim. The caller holds the conversation lock.
-export async function commitChatExecutionCheckpoint(chatId: string, signal: AbortSignal) {
+export async function commitChatExecutionCheckpoint(chatId: string, signal: AbortSignal,
+  expected?: { room: GroupChat; addedEventIds: string[] }) {
   signal.throwIfAborted();
   const user = getLocalDataUserId();
   const session = readAuthSnapshot();
@@ -136,6 +139,21 @@ export async function commitChatExecutionCheckpoint(chatId: string, signal: Abor
   if (fence) {
     await confirmFencedWrites(chatId, fence, signal);
     check();
+  }
+  // A successful sync response can still omit fields rejected by the
+  // timestamp merge. Verify the actual claim before any paid continuation.
+  if (expected) {
+    const { readCommittedChatForExecution, useChatStore } = await import('../stores/useChatStore');
+    check();
+    const saved = await readCommittedChatForExecution(chatId);
+    check();
+    const current = useChatStore.getState().getChat(chatId);
+    if (!saved || !current || !sameQuietCheckpoint(expected.room, saved) || !sameQuietCheckpoint(expected.room, current)
+      || expected.addedEventIds.some(id => !saved.runtimeEventsV2?.some(event => event.id === id))) {
+      throw new Error('未能确认个人预约和结果已保存，请同步后核对');
+    }
+  }
+  if (fence) {
     await refreshChatExecutionLeaseBeforeWrite(chatId);
     check();
   }

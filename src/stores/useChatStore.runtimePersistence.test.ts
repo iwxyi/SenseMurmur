@@ -914,6 +914,29 @@ describe('chat runtime persistence', () => {
     expect(useChatStore.getState().pendingOperations[0]?.patch.relationshipLedger).toEqual([nextEntry, concurrentEntry]);
   });
 
+  it.each(['summary first', 'newer name', 'local revocation', 'first grant'])('merges quiet queue versions independently of room timestamps (%s)', async mode => {
+    const { __chatRuntimePersistenceForTests: { mergeChats } } = await import('./useChatStore');
+    const wake = { actorId: 'a', planId: 'one', sourceAt: 1, at: 5 };
+    const local = chat({ updatedAt: mode === 'newer name' ? 40 : 10, runtimeDetailLoaded: true, runtimeDetailHydratedAt: 1,
+      isActive: false, name: '新名字', fieldVersions: { scenarioState: mode === 'local revocation' ? 35 : 10 },
+      scenarioState: mode === 'local revocation' ? { allowQuietPlans: false }
+        : { allowQuietPlans: 'each', quietPlanWake: { ...wake, claimed: true, claimStage: 'private' } } });
+    const remote = chat({ updatedAt: 30, runtimeDetailLoaded: true, runtimeDetailHydratedAt: 2,
+      isActive: false, fieldVersions: { scenarioState: 30 }, scenarioState: { allowQuietPlans: 'each',
+        quietPlanWake: { ...wake, actorId: 'b', planId: 'two' } } });
+    if (mode === 'first grant') {
+      local.scenarioState = undefined;
+      local.fieldVersions = {};
+    }
+    const before = mode === 'summary first' || mode === 'first grant' ? mergeChats([local], [{ ...remote, scenarioState: undefined,
+      runtimeDetailLoaded: false, runtimeDetailHydratedAt: undefined }]) : [local];
+    const [result] = mergeChats(before, [remote]);
+    if (mode === 'newer name') expect(result.name).toBe(local.name);
+    if (mode === 'local revocation') expect(result.scenarioState?.allowQuietPlans).toBe(false);
+    else expect(result.scenarioState?.quietPlanWake?.actorId).toBe('b');
+    expect(result.fieldVersions?.scenarioState).toBe(mode === 'local revocation' ? 35 : 30);
+  });
+
   it('keeps the AI reply visible when an older branch arrives in a newer chat snapshot', async () => {
     const { __chatRuntimePersistenceForTests: { mergeChats } } = await import('./useChatStore');
     const { buildBranchStateWithHead, projectActiveBranchMessages } = await import('../services/messageBranching');

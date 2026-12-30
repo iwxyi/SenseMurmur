@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { isOrdinarySocialGroup } from '../services/recallScope';
 import { latestEntityChanges } from '../services/syncChanges';
 import { persist } from 'zustand/middleware';
 import type { GroupChat } from '../types/chat';
@@ -696,7 +697,8 @@ function buildChatListSignature(chats: GroupChat[]) {
       chat.messageBranchState?.activeLeafNodeId || '',
       chat.worldRuntimeLoaded ? 1 : 0,
       JSON.stringify(chat.sessionKind || {}),
-      JSON.stringify([chat.scenarioState?.allowQuietPlans, chat.scenarioState?.quietPlanWake]),
+      JSON.stringify([chat.fieldVersions?.scenarioState, chat.scenarioState?.allowQuietPlans,
+        chat.scenarioState?.quietPlanWake, chat.scenarioState?.personalTimeRequests]),
       JSON.stringify(chat.modeState || {}),
       JSON.stringify(chat.modeStateSummary || {}),
       chat.runtimeEventsV2?.at(-1)?.id || '',
@@ -831,8 +833,23 @@ function mergeChats(localChats: GroupChat[], remoteChats: GroupChat[], pendingOp
     const fillsMissingDetail = Boolean(remote.runtimeDetailLoaded && !isChatRuntimeDetailLoaded(local));
     const fillsMissingWorldRuntime = Boolean(remote.worldRuntimeLoaded && !local?.worldRuntimeLoaded);
     const remoteBranchStateNewer = !local || compareBranchVersions(local, remote) > 0;
-    if (!local || remote.updatedAt > local.updatedAt || fillsMissingDetail || fillsMissingWorldRuntime || remoteBranchStateNewer) {
-      merged.set(remote.id, normalizeConversation(mergeChatRecord(local, remote)));
+    // Summaries carry field versions without the private queue. Do not
+    // acknowledge that version until its detail actually arrives.
+    const ordinary = local && isOrdinarySocialGroup(local) && isOrdinarySocialGroup(remote);
+    const quiet = ordinary && (local.scenarioState?.allowQuietPlans !== undefined || remote.scenarioState?.allowQuietPlans !== undefined);
+    const localVersion = local?.fieldVersions?.scenarioState ?? 0;
+    const summary = remote.runtimeDetailLoaded === false;
+    const remoteVersion = summary ? 0 : remote.fieldVersions?.scenarioState ?? 0;
+    const newerQueue = quiet && remoteVersion > localVersion;
+    if (!local || remote.updatedAt > local.updatedAt || fillsMissingDetail || fillsMissingWorldRuntime || remoteBranchStateNewer || newerQueue) {
+      const result = mergeChatRecord(local, remote);
+      if ((ordinary && summary && (quiet || remote.fieldVersions?.scenarioState)) || (quiet && localVersion > remoteVersion)) {
+        result.scenarioState = local.scenarioState;
+        result.fieldVersions = { ...result.fieldVersions, scenarioState: localVersion };
+      } else if (newerQueue) {
+        result.scenarioState = remote.scenarioState;
+      }
+      merged.set(remote.id, normalizeConversation(result));
     }
   }
 

@@ -72,12 +72,18 @@ async function runScheduledQuietPlan(chat: GroupChat) {
         const saved = await readCommittedChatForExecution(id);
         if (signal.aborted || !isCurrentSource()) return false;
         if (!saved) throw new Error('无法确认已保存的个人预约');
+        let expected: { room: GroupChat; addedEventIds: string[] } | undefined;
         const changed = await useChatStore.getState().applyChatRuntimePatch(id, room => {
           if (!sameQuietCheckpoint(room, saved)) throw new Error('已保存的个人预约发生变化，请同步后核对');
-          return build(room);
+          const patch = build(room);
+          if (!patch) return null;
+          const previous = new Set(room.runtimeEventsV2?.map(event => event.id));
+          expected = { room: { ...room, ...patch },
+            addedEventIds: patch.runtimeEventsV2?.filter(event => !previous.has(event.id)).map(event => event.id) ?? [] };
+          return patch;
         });
-        if (!changed || !isCurrentSource()) return false;
-        await commitChatExecutionCheckpoint(id, signal);
+        if (!changed || !expected || !isCurrentSource()) return false;
+        await commitChatExecutionCheckpoint(id, signal, expected);
         return isCurrentSource() && !signal.aborted;
       },
     }, signal, async claimed => {

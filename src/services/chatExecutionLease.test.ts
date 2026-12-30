@@ -328,6 +328,24 @@ describe('chat execution lease', () => {
     expect(api.acquireChatExecutionLease).not.toHaveBeenCalled();
   });
 
+  it.each(['saved', 'lost claim', 'lost decision'])('verifies the stored result after an acknowledged merge (%s)', async mode => {
+    const room = createTestChat({ memberIds: ['a'], scenarioState: { allowQuietPlans: true,
+      quietPlanWake: { actorId: 'a', planId: 'one', at: 10, sourceAt: 1, claimed: true, claimStage: 'private' } } });
+    const remote = structuredClone(room);
+    if (mode === 'lost claim') remote.scenarioState!.quietPlanWake!.claimed = false;
+    useChatStore.setState({ chats: [room] });
+    vi.mocked(api.getChat).mockResolvedValue({ ...remote });
+    const infer = vi.fn();
+    const task = runWithChatExecutionLease(room.id, async signal => {
+      await commitChatExecutionCheckpoint(room.id, signal, { room, addedEventIds: mode === 'lost decision' ? ['absent'] : [] });
+      infer();
+    });
+    if (mode === 'saved') await task;
+    else await expect(task).rejects.toThrow('未能确认');
+    expect(infer).toHaveBeenCalledTimes(mode === 'saved' ? 1 : 0);
+    useChatStore.setState({ chats: [] });
+  });
+
   it('blocks the next paid action until the current checkpoint is acknowledged', async () => {
     const infer = vi.fn();
     const running = runWithChatExecutionLease('quiet', async signal => {
