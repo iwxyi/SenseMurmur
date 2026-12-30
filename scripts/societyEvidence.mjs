@@ -1,0 +1,44 @@
+// Synthetic trials only. Public message ordinals link the steps without exporting
+// private text, database keys, hidden actors or the model's internal reasoning.
+export function createReviewAudit() {
+  const messages = new Map();
+  const attempts = [];
+  let queue = [];
+  let sources = [];
+  let captured = false;
+  return {
+    commit(message) {
+      if (!messages.has(message.id)) messages.set(message.id, messages.size + 1);
+    },
+    freeze(room) {
+      captured = true;
+      const wake = room.scenarioState?.quietPlanWake;
+      queue = wake ? [wake, ...wake.remaining || []].map(item => item.planId) : [];
+      sources = (room.runtimeEventsV2 || []).flatMap(event => {
+        const kind = event.payload?.artifactType === 'personal_interest' ? 'interest'
+          : event.kind === 'calendar_item_patch' && event.payload?.source === 'actor_activity'
+            && event.payload.status === 'planned' ? 'plan' : null;
+        if (!kind) return [];
+        const index = queue.indexOf(event.id);
+        return [{ kind, message: messages.get(event.evidenceMessageIds?.[0]) ?? null, slot: index < 0 ? null : index + 1 }];
+      });
+    },
+    start(wake, sourceLoaded, eligible) {
+      const attempt = { slot: queue.indexOf(wake.planId) + 1, sourceLoaded, eligible, outcome: 'interrupted' };
+      attempts.push(attempt);
+      return room => {
+        const event = room.runtimeEventsV2?.find(e => e.payload?.artifactType === 'life_step'
+          && e.payload.planId === wake.planId && e.actorIds?.[0] === wake.actorId);
+        attempt.outcome = !event ? 'no_commit' : ['skip', 'action', 'plan', 'rejected'].includes(event.payload.choice)
+          ? event.payload.choice : 'unknown';
+        attempt.evidence = event?.evidenceMessageIds?.map(id => messages.get(id) ?? null) || [];
+      };
+    },
+    report() {
+      const stage = !captured ? 'no_natural_stop' : !sources.length ? 'no_source' : !queue.length ? 'not_scheduled'
+        : !attempts.length ? 'not_triggered' : attempts.some(a => ['plan','action','skip'].includes(a.outcome))
+          ? 'decision' : 'no_valid_decision';
+      return { stage, sources, scheduled: queue.length, attempts };
+    },
+  };
+}

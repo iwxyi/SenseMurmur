@@ -1,3 +1,4 @@
+import QuietPlanControl from './QuietPlanControl';
 import { currentGroupTexts } from '../../services/factualMemory';
 import { useFactArchiveStore } from '../../stores/useFactArchiveStore';
 import { RecentReplies } from './ReplyDiagnostics';
@@ -394,6 +395,7 @@ export default function ChatRuntimePanel({ chat, members, messages = [], private
           </Stack>
         </SurfaceCard>
 
+        <QuietPlanControl key={chat.id} chat={chat} />
         {works.length ? <SurfaceCard>
           <SectionHeader title="群内共创" dense />
           <Stack spacing={1.5} sx={{ overflowWrap: 'anywhere', minWidth: 0 }}>

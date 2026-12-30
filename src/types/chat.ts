@@ -220,7 +220,14 @@ export function quietPlanPermission(value: unknown): QuietPlanPermission {
   return value === 'offer' || value === 'each' ? value : value === true;
 }
 
-interface PlanReview { at: number; actorId: string; planId: string; sourceAt: number }
+interface PlanReview {
+  at: number;
+  actorId: string;
+  planId: string;
+  sourceAt: number;
+  branchName?: string;
+  branchHead?: string | null;
+}
 
 export interface ScenarioState {
   eliminatedActorId?: string;

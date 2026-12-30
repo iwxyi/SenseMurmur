@@ -27,6 +27,7 @@ import { useChatStore } from '../src/stores/useChatStore';
 import { useMessageStore } from '../src/stores/useMessageStore';
 import { DEFAULT_AI_PROFILE } from '../src/types/settings';
 
+import { createReviewAudit } from './societyEvidence.mjs';
 import { model, openWorldAcceptanceLedger, outputLimit } from './societyBudget.mjs';
 let ledger;
 const interestRegression = process.env.SOCIETY_SCENARIO === 'interest-regression';
@@ -78,7 +79,13 @@ async function request(prompt, messages, format, onUsage) {
   }
   if (meter.calls >= maxCalls || meter.input >= 400000) throw Error('Trial budget exhausted');
   const reservation = ledger.reserve((process.env.SOCIETY_SCENARIO || 'windows') + '-' + (process.env.SOCIETY_SEED || '17'));
-  meter.calls++;
+  const requestNumber = ++meter.calls;
+  const began = performance.now();
+  const personal = prompt.includes('独处，没人在等回复');
+  const material = personal ? messages.at(-1)?.content || '' : '';
+  console.log('REQUEST', JSON.stringify({ requestNumber, clock: Date.now(), personal,
+    ...(personal ? { subject: material.includes('"subject":'), original: material.includes('"original":'),
+      peer: material.includes('"reply":') } : {}) }));
   const response = await fetch('https://api.deepseek.com/chat/completions', {
     method: 'POST',
     signal: AbortSignal.timeout(45000),
@@ -115,6 +122,8 @@ async function request(prompt, messages, format, onUsage) {
     choices
   } = await response.json();
   ledger.settle(reservation, usage, served);
+  console.log('RECEIPT', JSON.stringify({ requestNumber, served, durationMs: Math.round(performance.now() - began),
+    input: usage.prompt_tokens, cached: usage.prompt_cache_hit_tokens || 0, output: usage.completion_tokens }));
   meter.receipts++;
   meter.input += usage.prompt_tokens;
   meter.cached += usage.prompt_cache_hit_tokens || 0;
@@ -140,6 +149,7 @@ async function request(prompt, messages, format, onUsage) {
 it.skipIf(!interestRegression && process.env.SOCIETY_LIVE !== '1')('observes synthetic characters without user messages', async () => {
   if (!interestRegression && !process.env.DEEPSEEK_API_KEY) throw Error('Set DEEPSEEK_API_KEY');
   const autonomous = interestRegression || process.env.SOCIETY_SCENARIO === 'autonomous';
+  const audit = createReviewAudit();
   const offers = autonomous && process.env.SOCIETY_OFFER === '1';
   const scheduled = process.env.SOCIETY_SCENARIO === 'scheduled';
   const start = scheduled ? Date.now() : new Date('2026-12-01T12:00:00+08:00').getTime();
@@ -218,13 +228,15 @@ it.skipIf(!interestRegression && process.env.SOCIETY_LIVE !== '1')('observes syn
         const original = source.runtimeEventsV2.find(e => e.id === pending.planId)?.evidenceMessageIds?.[0];
         const visible = currentActivityMessages(source, pending.actorId, Date.now() + 1);
         const claimed = { ...source, scenarioState: { ...source.scenarioState, quietPlanWake: { ...pending, claimed: true } } };
-        console.log('REVIEW', JSON.stringify({
+        const review = {
           present: isCharacterAvailableForScheduling(actors.find(a => a.id === pending.actorId)),
           sourceLoaded: messages().some(m => m.id === original),
           sourceVisible: visible.some(m => m.id === original), eligible: !!quietPlan(claimed, pending.actorId, Date.now(), evidence => currentActivityMessages(source, pending.actorId, Date.now() + 1, false, evidence), pending),
           ownVisible: visible.filter(m => m.senderId === pending.actorId).length,
           ownLoaded: messages().filter(m => m.senderId === pending.actorId).length,
-        }));
+        };
+        console.log('REVIEW', JSON.stringify(review));
+        const finish = audit.start(pending, review.sourceLoaded, review.eligible);
         await runQuietGroupPlan(source, ops, signal, async wake => {
           useCharacterStore.setState({ characters: actors });
           const published = await offerQuietGroupMessage(room.id, wake, signal, ops.isCurrentSource);
@@ -233,6 +245,7 @@ it.skipIf(!interestRegression && process.env.SOCIETY_LIVE !== '1')('observes syn
           console.log('OPENING', messages().filter(m => m.metadata?.proactiveOpening).length);
           return published;
         });
+        finish(room);
       },
       onError: error => fail(error), runAutoSocialEventFlow: () => {
       pendingSocial = (async () => {
@@ -324,6 +337,9 @@ it.skipIf(!interestRegression && process.env.SOCIETY_LIVE !== '1')('observes syn
     });
   }
   if (!interestRegression) ledger = openWorldAcceptanceLedger();
+  console.log('CONFIG', JSON.stringify({ synthetic: true, model: interestRegression ? 'offline' : model,
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, start, maxCalls, softLimit, inputStop: 400000,
+    quietPlans: room.scenarioState?.allowQuietPlans ?? false, ...(interestRegression ? {} : { temperature: 0.35, outputLimit }) }));
   try {
     if (process.env.SOCIETY_SCENARIO === 'mixed-control') {
       vi.useRealTimers();
@@ -447,6 +463,7 @@ it.skipIf(!interestRegression && process.env.SOCIETY_LIVE !== '1')('observes syn
           onLoopError: fail,
           onCommittedMessage: m => {
             committedCount++;
+            audit.commit(m);
             expect(messages().some(x => x.id === m.id)).toBe(true);
             expect(m.metadata?.simulationMinute).toBe(expectedMinute);
             if (simulation) console.log('SIMULATION', expectedMinute);
@@ -470,6 +487,7 @@ it.skipIf(!interestRegression && process.env.SOCIETY_LIVE !== '1')('observes syn
       if (scheduled || autonomous) {
         if (stopped) await patch(room.id, stopReason === 'all_passed' || stopReason === 'no_listener' || stopReason === 'settled'
           ? afterGroupSilence(room, Date.now()) : { isActive: false });
+        if (autonomous && stopped && ['all_passed','no_listener','settled'].includes(stopReason)) audit.freeze(room);
         console.log('NEXT_PERSONAL', room.scenarioState?.quietPlanWake?.at ?? null);
         if (autonomous && stopped) await advanceUntil(start + 7 * 86400000);
         console.log('STOP_REASON', stopReason || 'none', 'PENDING', Boolean(alarm));
@@ -501,7 +519,7 @@ it.skipIf(!interestRegression && process.env.SOCIETY_LIVE !== '1')('observes syn
         }
         expect(works.some(w => new Set(w.versions.map(v => v.author)).size >= 2)).toBe(true);
       }
-      if (autonomous) console.log('CHOICES', JSON.stringify((room.runtimeEventsV2 || []).filter(e => e.payload?.artifactType === 'life_step').map(e => ({ choice: e.payload.choice, willing: e.payload.discuss, elapsed: e.createdAt - start }))));
+      if (autonomous) console.log('CHOICES', JSON.stringify((room.runtimeEventsV2 || []).filter(e => e.payload?.artifactType === 'life_step').map(e => ({ choice: e.payload.choice, willing: e.payload.discuss, peerEvidence: e.evidenceMessageIds?.length === 2, elapsed: e.createdAt - start }))));
       console.log('WORLD', day, JSON.stringify({
         privateRooms: privateRooms.length,
         events,
@@ -538,6 +556,7 @@ it.skipIf(!interestRegression && process.env.SOCIETY_LIVE !== '1')('observes syn
     expect(messages().every(m => m.type !== 'user')).toBe(true);
   } finally {
     scheduler?.dispose();
+    if (autonomous) console.log('REVIEW_AUDIT', JSON.stringify(audit.report()));
     if (ledger) {
       console.log('BUDGET_CNY_UPPER', ledger.total() / 1e6);
       ledger.close();

@@ -304,6 +304,9 @@ it('uses a recorded solo start, never waking early or converting elapsed time in
   expect(quietPlan(current, 'a', at - 1, read, wake)).toBeUndefined();
   expect(quietPlan(current, 'a', at, read, wake)?.stage).toBe('planned');
   expect(quietPlan(current, 'a', at, () => [], wake)).toBeUndefined();
+  for (const messageBranchState of [{ activeBranchName: 'fork' }, { activeLeafNodeId: 'edited' }]) {
+    expect(quietPlan({ ...current, messageBranchState }, 'a', at, read, wake)).toBeUndefined();
+  }
 });
 
 it('only offers a willing actor a public topic after a peer expressed interest', async () => {

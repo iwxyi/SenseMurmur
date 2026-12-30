@@ -76,6 +76,38 @@ describe('daily moments from character memories', () => {
     expect(simulated.runtimeEventsV2).toEqual([]);
   });
 
+  it.each(['visible', 'late withdrawal', 'restricted', 'unrelated', 'expired'])('checks public context again before a private choice (%s)', async mode => {
+    const previous = useMessageStore.getState();
+    const room = chats[0];
+    room.memberIds = ['a', 'b'];
+    room.scenarioState = { allowQuietPlans: true };
+    actor.generationPreferences = { diaries: 'on', moments: 'off' };
+    const own: Message = { id: 'own', chatId: room.id, senderId: 'a', senderName: '甲', content: '棉纸印出来的纹路很有意思。',
+      type: 'ai', metadata: { memoryAudience: ['user', 'a', 'b'] }, timestamp: Date.now(), emotion: 0, isDeleted: false };
+    const reply: Message = { ...own, id: 'reply', senderId: 'b', senderName: '乙',
+      content: mode === 'unrelated' ? '今天好热。' : '棉纸可以试试干印。',
+      timestamp: own.timestamp + (mode === 'expired' ? 3600000 : 1000),
+      metadata: { memoryAudience: mode === 'restricted' ? ['b'] : ['user','a','b'] } };
+    room.lastMessageAt = reply.timestamp;
+    room.runtimeEventsV2 = rememberInterest(room, actor.id, [own], '棉纸')!.runtimeEventsV2.upserts;
+    Object.assign(room, afterGroupSilence(room, room.lastMessageAt));
+    vi.mocked(generateJsonWithAdapter).mockImplementation(async () => {
+      if (mode === 'late withdrawal') useMessageStore.setState({ messages: [own, { ...reply, isDeleted: true }] });
+      return JSON.stringify({ choice: 'plan', text: '我想再研究一下。' });
+    });
+    try {
+      useMessageStore.setState({ messages: [own, reply] });
+      vi.setSystemTime(Date.now() + 2 * 86400000);
+      await runQuietGroupPlan(room, ops(), new AbortController().signal);
+      const input = JSON.stringify(vi.mocked(generateJsonWithAdapter).mock.calls[0][0].messages);
+      expect(input).toContain(own.content);
+      expect(input.includes(reply.content)).toBe(mode === 'visible' || mode === 'late withdrawal');
+      const result = chats[0].runtimeEventsV2?.find(e => 'artifactType' in e.payload && e.payload.artifactType === 'life_step');
+      if (mode === 'late withdrawal') expect(result).toBeUndefined();
+      else expect(result).toMatchObject({ visibility: 'role_private', evidenceMessageIds: mode === 'visible' ? ['own','reply'] : ['own'] });
+    } finally { useMessageStore.setState(previous); }
+  });
+
   it.each(['skip', 'published', 'new-message', 'manual', 'revoked', 'single', 'invalid'])('limits independent choices to one per actor until the room changes (%s)', async mode => {
     const previous = useMessageStore.getState();
     const room = chats[0];

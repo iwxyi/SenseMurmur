@@ -1,3 +1,4 @@
+import { storedBranchHead } from './messageBranching';
 import { retainRuntimeEvents } from './runtimeEventRetention';
 import { commonInterestOpening, sharedDiary } from './sharedOuting';
 import { diaryExchanges, experienceBoundary, type ActivitySource } from './experienceEvidence';
@@ -326,6 +327,8 @@ export function allowsQuietPlans(chat: GroupChat) {
 export function currentQuietWake(chat: GroupChat) {
   const wake = chat.scenarioState?.quietPlanWake;
   if (!wake || !allowsQuietPlans(chat) || chat.isActive || !chat.memberIds.includes(wake.actorId)
+    || (wake.branchName ?? 'main') !== (chat.messageBranchState?.activeBranchName || 'main')
+    || (wake.branchHead ?? null) !== storedBranchHead(chat.messageBranchState)
     || !Number.isSafeInteger(wake.at) || chat.lastMessageAt !== wake.sourceAt) return;
   return wake;
 }
@@ -369,7 +372,8 @@ export function afterGroupSilence(chat: GroupChat, now: number): Partial<GroupCh
       if (wake && !fromInterest && interest) continue;
       if (wake && fromInterest === interest && at >= wake.at) continue;
       fromInterest = interest;
-      wake = { at, actorId, planId: plan.id, sourceAt: chat.lastMessageAt };
+      wake = { at, actorId, planId: plan.id, sourceAt: chat.lastMessageAt,
+        branchName: chat.messageBranchState?.activeBranchName || 'main', branchHead: storedBranchHead(chat.messageBranchState) };
     }
     if (wake) options.push({ review: wake, interest: fromInterest });
   }
@@ -412,6 +416,23 @@ export function quietPlan(chat: GroupChat, actor: string, now: number, read: (so
     if (attempts.at(-1) !== step || effortDays(attempts, now, visible) < 2) continue;
     return step;
   }
+}
+
+// Include the immediate public context of a remembered phrase, never a
+// transcript. A matching reply is evidence of something said, not an outcome.
+export function interestContext(chat: GroupChat, actor: string, plan: Step, rows: Message[]) {
+  if (!plan.interest || !allowsQuietPlans(chat)) return;
+  const eligible = rows.filter(row => row.chatId === chat.id && row.type === 'ai' && !row.metadata?.eventRetelling
+    && !row.isDeleted && !row.isStreaming && !row.isOptimistic && !row.metadata?.withdrawal?.withdrawn
+    && (!row.metadata?.visibility || row.metadata.visibility === 'public') && chat.memberIds.includes(row.senderId));
+  const own = eligible.find(row => row.id === plan.messageId && row.senderId === actor && row.content.includes(plan.quote));
+  if (!own) return;
+  const original = semanticText(own.content, 200);
+  const reply = eligible.filter(row => row.senderId !== actor && row.timestamp > own.timestamp
+    && row.timestamp - own.timestamp <= 30 * 60000 && row.content.includes(plan.quote) && semanticText(row.content, 200))
+    .sort((a, b) => a.timestamp - b.timestamp)[0];
+  return { original: original || plan.quote, reply: reply && semanticText(reply.content, 200),
+    replyId: reply?.id, sender: reply?.senderId };
 }
 
 export function readLifeChoice(raw: unknown) {
