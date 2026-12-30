@@ -898,7 +898,8 @@ export async function generateCharacterDailyDiaryArtifact(params: {
 }
 
 /** Automatic diaries may be declined; a failed decision must never become a template entry. */
-export async function decideCharacterDailyDiaryArtifact(params: Parameters<typeof generateCharacterDailyDiaryArtifact>[0]): Promise<string | null> {
+export async function decideCharacterDailyDiaryArtifact(params: Parameters<typeof generateCharacterDailyDiaryArtifact>[0]
+  & { isCurrent?: () => boolean }): Promise<string | null | undefined> {
   const context = buildCharacterDailyDiaryContext(params.character, params.relatedCharacters || [], params.dateKey, params.recentDiaryTexts || []);
   const prompt = params.language === 'en'
     ? 'Decide whether this date contains something this character would privately want to record: a concrete meaningful event, emotional change, unresolved concern, or new relationship insight. Ordinary chat, greetings, unchanged memories and a full calendar alone are insufficient. Silence is normal. Do not invent a reason to write. Return JSON only: {"write":false,"text":""} or {"write":true,"text":"first-person private diary"}. If writing, use specific grounded details and the character voice, avoid system fields and repetitive summaries. Optional seeds are suggestions, never evidence that something happened.'
@@ -906,6 +907,9 @@ export async function decideCharacterDailyDiaryArtifact(params: Parameters<typeo
   const raw = await generateResponse(params.config, prompt + '\n' + diaryGrounding,
     [{ role: 'user', content: JSON.stringify(context) }], undefined,
     { responseFormat: 'json', aiUsage: { type: 'character_artifact', label: '判断是否值得写日记', scope: 'character' } });
+  // An invalidated source is not a decision to skip the day. Do not
+  // send its text to the separate grounding request.
+  if (params.isCurrent && !params.isCurrent()) return;
   const decision: unknown = JSON.parse(unwrapMarkdownFence(raw));
   if (!decision || typeof decision !== 'object' || !('write' in decision) || typeof decision.write !== 'boolean') {
     throw new Error('日记生成未返回有效的写作判断。');

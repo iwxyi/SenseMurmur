@@ -355,6 +355,17 @@ export function collectCharacterDiarySnapshot(character: AICharacter, chats: Gro
     ? { ...character, layeredMemories: [...existing, ...shared, ...posts, ...activities] } : character;
 }
 
+// Snapshots can wait in the outbox across edits, withdrawals and restarts.
+// Recheck only private life events used by this job, without adding new material.
+function hasCurrentDiarySources(job: CharacterArtifactJob) {
+  const sources = job.snapshot.layeredMemories?.filter(item => item.id.startsWith('life-')
+    && ['private_draft', 'private_decision', 'life_step'].includes(item.sourceTag || ''));
+  if (!sources?.length) return true;
+  const current = diaryActivities(useChatStore.getState().chats, job.characterId, now(), currentActivityMessages);
+  return sources.every(source => current.some(item => item.id === source.id && item.ownerId === source.ownerId
+    && item.sourceTag === source.sourceTag && item.text === source.text && item.createdAt === source.createdAt));
+}
+
 function buildDiaryJobKey(characterId: string, dateKey: string) {
   return `diary:${characterId}:${dateKey}`;
 }
@@ -973,19 +984,26 @@ export const useCharacterArtifactStore = create<CharacterArtifactStore>()(
                     .map((item) => item.text)
                 : [];
               const accountId = getLocalDataUserId();
-              const generated = nextJob.kind === 'diary'
-                ? await (await import('../services/characterExperienceArtifacts')).decideCharacterDailyDiaryArtifact({
-                  config: modelProfile, character: nextJob.snapshot, relatedCharacters: nextJob.relatedCharacters,
+              let generated: string | null | undefined;
+              if (nextJob.kind === 'diary') {
+                const { decideCharacterDailyDiaryArtifact } = await import('../services/characterExperienceArtifacts');
+                const isCurrent = () => isCurrentScope() && getLocalDataUserId() === accountId
+                  && get().jobs.some(job => job.id === nextJob.id) && hasCurrentDiarySources(nextJob);
+                if (isCurrent()) generated = await decideCharacterDailyDiaryArtifact({
+                  config: modelProfile, character: nextJob.snapshot, relatedCharacters: nextJob.relatedCharacters, isCurrent,
                   dateKey: nextJob.dateKey!, recentDiaryTexts,
                   language: useSettingsStore.getState().language === 'zh' ? 'zh' : 'en',
-                })
-                : await generateArtifactText(nextJob.kind, nextJob.snapshot, nextJob.relatedCharacters, nextJob.dateKey || null, modelProfile, recentDiaryTexts);
+                });
+              } else {
+                generated = await generateArtifactText(nextJob.kind, nextJob.snapshot, nextJob.relatedCharacters, nextJob.dateKey || null, modelProfile, recentDiaryTexts);
+              }
               await ensureCharacterArtifactStoreHydrated();
               if (!isCurrentScope() || getLocalDataUserId() !== accountId || !get().jobs.some((job) => job.id === nextJob.id)) continue;
-              if (generated === null) {
+              const stale = generated === undefined || (nextJob.kind === 'diary' && !hasCurrentDiarySources(nextJob));
+              if (generated == null || stale) {
                 set((state) => ({
                   jobs: state.jobs.filter((job) => job.id !== nextJob.id),
-                  diaryDecisions: { ...state.diaryDecisions, [nextJob.key]: nextJob.inputSignature || '' },
+                  diaryDecisions: stale ? state.diaryDecisions : { ...state.diaryDecisions, [nextJob.key]: nextJob.inputSignature || '' },
                 }));
                 removeLocalOutboxWorkerOperation(nextJob.id);
                 continue;

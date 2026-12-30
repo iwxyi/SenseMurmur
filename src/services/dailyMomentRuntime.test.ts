@@ -118,6 +118,22 @@ describe('daily moments from character memories', () => {
         const result = chats[0].runtimeEventsV2?.find(e => 'artifactType' in e.payload && e.payload.artifactType === 'life_step');
         if (mode === 'edited') expect(result).toBeUndefined();
         else expect(result).toMatchObject({ visibility: 'role_private', evidenceMessageIds: mode === 'withdrawn' ? ['first'] : ['first','next'] });
+        if (mode === 'archived' || mode === 'loaded') {
+          const draft = '车铃远了，街角的灯又亮了一盏。';
+          infer.mockResolvedValueOnce(JSON.stringify({ choice: 'draft', text: draft }));
+          vi.setSystemTime(chats[0].scenarioState!.quietPlanWake!.at);
+          await runQuietGroupPlan(chats[0], ops(), new AbortController().signal);
+          expect(chats[0].runtimeEventsV2?.at(-1)?.payload).toMatchObject({ choice: 'draft', text: draft });
+          const drafts = (id: string) => diaryActivities(chats, id, Date.now(), currentActivityMessages)
+            .filter(item => item.sourceTag === 'private_draft');
+          expect(drafts('b')).toEqual([]);
+          expect(drafts('a')).toEqual([expect.objectContaining({ ownerId: 'a', visibility: 'private', text: draft })]);
+          useMessageStore.setState({ messages: [own, edit()] });
+          expect(drafts('a')).toEqual([]);
+          useMessageStore.setState({ messages: [own, { ...peer, isDeleted: true }] });
+          expect(drafts('a')).toEqual([]);
+          expect(infer).toHaveBeenCalledTimes(2);
+        }
         if (mode === 'later edit') {
           useMessageStore.setState({ messages: [own, edit()] });
           vi.setSystemTime(chats[0].scenarioState!.quietPlanWake!.at);

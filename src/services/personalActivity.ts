@@ -1,5 +1,5 @@
 import { workflowJsonDigest } from './workflowToolRequest';
-import { isSafeDraftText, type textContinuation } from './groupText';
+import { isSafeDraftText, projectGroupTexts, textContinuation } from './groupText';
 import { personalReviewAt } from './relativeSchedule';
 import { storedBranchHead } from './storedBranchHead';
 import { retainRuntimeEvents } from './runtimeEventRetention';
@@ -347,7 +347,7 @@ export function personalActivityCue(chat: GroupChat, actor: string, turn: Messag
 // Diary-only projection. Solo calendar entries retain their stage, while
 // reciprocal exchanges keep the two speakers separate.
 export function diaryActivities(chats: GroupChat[], actor: string, now: number,
-  read: (chat: GroupChat, actor: string, before: number, includePeers?: boolean) => Message[]): MemoryItem[] {
+  read: (chat: GroupChat, actor: string, before: number, includePeers?: boolean, kind?: 'text') => Message[]): MemoryItem[] {
   const result: MemoryItem[] = [];
   for (const chat of chats) {
     if (allowsQuietPlans(chat) && chat.memberIds.includes(actor) && recallScope(chat) === 'history') {
@@ -378,11 +378,20 @@ export function diaryActivities(chats: GroupChat[], actor: string, now: number,
     const social = new Set(own.filter(m => chat.type === 'group' && m.addressedTargetIds?.some(id =>
       id !== 'user' && id !== actor && chat.memberIds.includes(id))).map(m => m.id));
     const practice = practiceByTitle(history);
+    let works: ReturnType<typeof projectGroupTexts> | undefined;
     for (const steps of practice.values()) {
       // At most 24 entries survive the final merge across activities.
-      for (const step of steps.filter(s => s.time <= now && visible.get(s.messageId)?.includes(s.quote)).slice(-24)) {
+      for (const step of steps.filter(s => s.time <= now && (s.reviewKind === 'interest'
+        || visible.get(s.messageId)?.includes(s.quote))).slice(-24)) {
         if (/你|用户|他人|朋友|同事|家人/.test(step.title)) continue;
         const life = lifeAfter(chat, actor, step, now + 1, visible);
+        if (life?.continuationDigest !== undefined) {
+          // The same pair of contributions must still be readable. Never
+          // import the public work into the actor's diary as an experience.
+          works ??= projectGroupTexts(chat, read(chat, actor, now + 1, true, 'text'));
+          const version = textContinuation(works, actor, step);
+          if (!version || version.digest !== life.continuationDigest || version.replyId !== life.replyId) continue;
+        } else if (!visible.get(step.messageId)?.includes(step.quote)) continue;
         if (life) result.push({ id: 'life-' + life.id, ownerId: actor, kind: 'artifact', scope: 'character_self',
           layer: 'episodic', sourceTag: life.choice === 'draft' ? 'private_draft'
             : life.choice === 'action' ? 'life_step' : 'private_decision',
@@ -640,7 +649,8 @@ function lifeAfter(chat: GroupChat, actor: string, step: Step, before: number, v
   }
   const data = readLifeChoice(event.payload, 'followUpId' in event.payload && typeof event.payload.followUpId === 'string');
   if (!data.text) return;
-  return { ...data, id: event.id, time: event.createdAt, replyId: step.reviewKind && event.evidenceMessageIds?.[1] };
+  return { ...data, id: event.id, time: event.createdAt, replyId: step.reviewKind && event.evidenceMessageIds?.[1],
+    continuationDigest: 'continuationDigest' in event.payload ? event.payload.continuationDigest : undefined };
 }
 
 // Taking a private step consumes the planning opportunity. A willing actor

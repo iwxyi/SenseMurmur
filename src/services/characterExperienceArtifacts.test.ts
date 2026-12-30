@@ -460,3 +460,16 @@ it('removes invented diary scenes without accepting replacement prose from a rev
   await expect(decideCharacterDailyDiaryArtifact(args)).rejects.toThrow('复核结果无效');
 });
 type APIConfigForDiary = Parameters<typeof decideCharacterDailyDiaryArtifact>[0]['config'];
+
+it('stops before the grounding request if the private diary source changed', async () => {
+  generateResponseMock.mockClear();
+  let current = true;
+  generateResponseMock.mockImplementationOnce(async () => {
+    current = false;
+    return JSON.stringify({ write: true, text: '我又试了三次。' });
+  });
+  const result = await decideCharacterDailyDiaryArtifact({ config: {} as APIConfigForDiary, character: buildCharacter(),
+    dateKey: '2026-10-15', isCurrent: () => current });
+  expect(result).toBeUndefined();
+  expect(generateResponseMock).toHaveBeenCalledOnce();
+});

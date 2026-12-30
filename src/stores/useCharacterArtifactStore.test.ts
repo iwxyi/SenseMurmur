@@ -341,6 +341,35 @@ describe('useCharacterArtifactStore', () => {
     expect(artifactStore.getState().jobs[0]).toMatchObject({ status: 'failed', attempts: 4 });
   });
 
+  it.each(['unchanged', 'queued', 'in flight'])('checks a private diary source again (%s)', async mode => {
+    const { createTestChat } = await import('../test/fixtures');
+    const { collectCharacterDiarySnapshot } = await import('./useCharacterArtifactStore');
+    const character = buildCharacter();
+    const at = timestampDaysAgo(1);
+    const room = createTestChat({ id: 'home', memberIds: [character.id, 'c2'], scenarioState: { allowQuietPlans: 'follow' },
+      runtimeEventsV2: [{ id: 'draft', conversationId: 'home', kind: 'artifact', createdAt: at, actorIds: [character.id],
+        visibility: 'role_private', summary: '私人草稿', evidenceMessageIds: [], payload: {
+          artifactType: 'life_step', choice: 'draft', text: '桥下有一条细细的月光。', personalTime: true, branchName: 'main',
+        } }] });
+    chatStore.setState({ chats: [room] });
+    const snapshot = collectCharacterDiarySnapshot(character, [room]);
+    expect(snapshot.layeredMemories?.at(-1)?.sourceTag).toBe('private_draft');
+    artifactStore.setState({ jobs: [{ id: 'pending', key: 'diary:c1', characterId: character.id, kind: 'diary',
+      dateKey: dateKeyDaysAgo(1), snapshot, relatedCharacters: [], status: 'pending', error: null, attempts: 0,
+      createdAt: at, updatedAt: at }] });
+    const remove = () => chatStore.setState({ chats: [{ ...room, runtimeEventsV2: [] }] });
+    if (mode === 'queued') remove();
+    if (mode === 'in flight') generateDailyDiaryMock.mockImplementationOnce(async () => {
+      remove();
+      return '我写了一小段。';
+    });
+    await artifactStore.getState().resumeProcessing();
+    expect(generateDailyDiaryMock).toHaveBeenCalledTimes(mode === 'queued' ? 0 : 1);
+    expect(artifactStore.getState().getDiaryEntries(character.id)).toHaveLength(mode === 'unchanged' ? 1 : 0);
+    expect(artifactStore.getState().jobs).toHaveLength(0);
+    expect(artifactStore.getState().diaryDecisions).toEqual({});
+  });
+
   it('persists a declined diary decision and reconsiders only changed material', async () => {
     const character = { ...buildCharacter(), isPreset: true };
     generateDailyDiaryMock.mockResolvedValueOnce(null);
