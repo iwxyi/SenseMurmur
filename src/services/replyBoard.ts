@@ -2,7 +2,7 @@ export const WIDTH = 1200;
 export const HEIGHT = 900;
 export type Point = [number, number];
 export type Drawing = {
-  tool: 'pen' | 'marker' | 'eraser' | 'line' | 'rect' | 'ellipse' | 'arrow' | 'text';
+  tool: 'bezier' | 'pen' | 'marker' | 'eraser' | 'line' | 'rect' | 'ellipse' | 'arrow' | 'text';
   points: Point[];
   color: string;
   text?: string;
@@ -10,8 +10,11 @@ export type Drawing = {
   opacity?: number;
   filled?: boolean;
   pressure?: number[];
+  closed?: boolean;
+  // Splitting a segment shortens only its two handles, leaving adjacent curves intact.
+  incoming?: Point[];
 };
-export type Tool = Drawing['tool'] | 'move' | 'pan' | 'picker';
+export type Tool = Drawing['tool'] | 'move' | 'pan' | 'picker' | 'crop' | 'nodes';
 export type Layer = { id: number; name: string; shapes: Drawing[]; hidden?: boolean; locked?: boolean; opacity: number };
 export type Scene = { layers: Layer[]; active: number; image?: HTMLCanvasElement; paper: string };
 export const newLayer = (id: number): Layer => ({ id, name: '图层 ' + id, shapes: [], opacity: 1 });
@@ -36,16 +39,57 @@ export function updateHistory(history: BoardHistory, change: Scene | 'undo' | 'r
   return { past: next.slice(start), scene: change, future: [] };
 }
 
+// A pen path stores alternating anchors and outgoing handles. Reflecting the
+// handle gives a smooth incoming tangent. A coincident handle makes a corner.
+export function opposite(anchor: Point, handle: Point): Point {
+  return [2 * anchor[0] - handle[0], 2 * anchor[1] - handle[1]];
+}
+
+export function incomingHandle(shape: Drawing, index: number): Point {
+  return shape.incoming?.[index / 2] ?? opposite(shape.points[index], shape.points[index + 1]);
+}
+
+function eachSegment(shape: Drawing, visit: (a: Point, b: Point, c: Point, d: Point) => void) {
+  const p = shape.points;
+  for (let i = 2; i < p.length + (shape.closed ? 2 : 0); i += 2) {
+    const j = i % p.length;
+    visit(p[i - 2], p[i - 1], incomingHandle(shape, j), p[j]);
+  }
+}
+
+// Selection and transforms follow the ink, not the control polygon.
+function outline(shape: Drawing): Point[] {
+  if (shape.tool !== 'bezier') return shape.points;
+  const samples = [shape.points[0]];
+  eachSegment(shape, (a, b, c, d) => {
+    for (let i = 1; i <= 32; i++) {
+      const t = i / 32, u = 1 - t;
+      const coord = (k: number) => u ** 3 * a[k] + 3 * u * t * (u * b[k] + t * c[k]) + t ** 3 * d[k];
+      samples.push([coord(0), coord(1)]);
+    }
+  });
+  return samples;
+}
+
+function insidePolygon(points: Point[], [x, y]: Point) {
+  let inside = false;
+  for (let i = 1; i < points.length; i++) {
+    const [a, b] = points[i - 1], [c, d] = points[i];
+    if ((b > y) !== (d > y) && x < a + (y - b) * (c - a) / (d - b)) inside = !inside;
+  }
+  return inside;
+}
+
 export function bounds(shape: Drawing) {
   const [x, y] = shape.points[0];
   if (shape.tool === 'text') {
     const size = shape.size ?? 36;
     const lines = (shape.text || '').split('\n');
-    return { x, y, w: Math.min(WIDTH, Math.max(1, ...lines.map(line => Array.from(line).length)) * size),
-      h: Math.min(HEIGHT, size * 1.25 * lines.length) };
+    return { x, y, w: Math.max(1, ...lines.map(line => Array.from(line).length)) * size,
+      h: size * 1.25 * lines.length };
   }
   let minX = x, maxX = x, minY = y, maxY = y;
-  for (const [px, py] of shape.points) {
+  for (const [px, py] of outline(shape)) {
     minX = Math.min(minX, px);
     minY = Math.min(minY, py);
     maxX = Math.max(maxX, px);
@@ -74,16 +118,21 @@ export function hitShape(shapes: Drawing[], point: Point) {
     } else if (['rect', 'ellipse', 'text'].includes(shape.tool)) {
       const b = bounds(shape);
       if (x >= b.x - 8 && x <= b.x + b.w + 8 && y >= b.y - 8 && y <= b.y + b.h + 8) return i;
-    } else if (nearPath(shape.points, point, radius + 8)) return i;
+    } else {
+      const path = outline(shape);
+      if (nearPath(path, point, radius + 8) || (shape.closed && shape.filled && insidePolygon(path, point))) return i;
+    }
   }
   return -1;
 }
 
+export function mapShape(shape: Drawing, map: (p: Point) => Point): Drawing {
+  return { ...shape, points: shape.points.map(map), incoming: shape.incoming?.map(map) };
+}
+
 export function moveShape(shape: Drawing, start: Point, end: Point): Drawing {
-  const { x, y, w, h } = bounds(shape);
-  const dx = clamp(end[0] - start[0], -x, WIDTH - x - w);
-  const dy = clamp(end[1] - start[1], -y, HEIGHT - y - h);
-  return { ...shape, points: shape.points.map(([a, b]) => [a + dx, b + dy]) };
+  const dx = end[0] - start[0], dy = end[1] - start[1];
+  return mapShape(shape, ([a, b]) => [a + dx, b + dy]);
 }
 
 export function resizeShape(shape: Drawing, end: Point, proportional: boolean): Drawing {
@@ -92,7 +141,7 @@ export function resizeShape(shape: Drawing, end: Point, proportional: boolean): 
   let sy = Math.max(5, end[1] - y) / (h || 1);
   if (shape.tool === 'text') return { ...shape, size: clamp(Math.round((shape.size ?? 36) * Math.min(sx, sy)), 10, 144) };
   if (proportional) sx = sy = Math.min(sx, sy);
-  return { ...shape, points: shape.points.map(([a, b]) => [x + (a - x) * sx, y + (b - y) * sy]) };
+  return mapShape(shape, ([a, b]) => [x + (a - x) * sx, y + (b - y) * sy]);
 }
 
 export function constrain(start: Point, end: Point, square: boolean): Point {
@@ -102,7 +151,7 @@ export function constrain(start: Point, end: Point, square: boolean): Point {
     if (Math.abs(dx) > 2.414 * Math.abs(dy)) return [end[0], y];
     if (Math.abs(dy) > 2.414 * Math.abs(dx)) return [x, end[1]];
   }
-  const d = Math.min(Math.max(Math.abs(dx), Math.abs(dy)), dx < 0 ? x : WIDTH - x, dy < 0 ? y : HEIGHT - y);
+  const d = Math.max(Math.abs(dx), Math.abs(dy));
   return [x + (dx < 0 ? -d : d), y + (dy < 0 ? -d : d)];
 }
 
@@ -118,10 +167,19 @@ export function paintShape(ctx: CanvasRenderingContext2D, shape: Drawing) {
   ctx.lineCap = ctx.lineJoin = 'round';
   ctx.beginPath();
   switch (tool) {
+    case 'bezier':
+      ctx.moveTo(x, y);
+      if (points.length === 2) ctx.lineTo(x, y);
+      eachSegment(shape, (_, b, c, d) => ctx.bezierCurveTo(...b, ...c, ...d));
+      if (shape.closed) {
+        ctx.closePath();
+        if (shape.filled) ctx.fill('evenodd');
+      }
+      break;
     case 'text':
       ctx.font = (shape.size ?? 36) + 'px sans-serif';
       ctx.textBaseline = 'top';
-      shape.text?.split('\n').forEach((line, i) => ctx.fillText(line, x, y + i * size * 1.25, WIDTH - x));
+      shape.text?.split('\n').forEach((line, i) => ctx.fillText(line, x, y + i * size * 1.25));
       break;
     case 'rect': ctx.rect(x, y, a - x, b - y); break;
     case 'ellipse': ctx.ellipse((x + a) / 2, (y + b) / 2, Math.abs(a - x) / 2, Math.abs(b - y) / 2, 0, 0, Math.PI * 2); break;
@@ -172,56 +230,181 @@ export function paintShape(ctx: CanvasRenderingContext2D, shape: Drawing) {
   ctx.restore();
 }
 
-export function surface() {
+export type BoardView = { x: number; y: number; zoom: number };
+export const initialView: BoardView = { x: WIDTH / 2, y: HEIGHT / 2, zoom: 1 };
+export const minZoom = 0.000001;
+export const maxZoom = 32;
+export const fitScale = (w: number, h: number) => Math.max(0.01, Math.min((w - 36) / WIDTH, (h - 36) / HEIGHT));
+
+// x and y are the world coordinates under the viewport center. Gesture positions
+// are CSS pixels relative to that center, so resize and device scale are independent.
+export function transformView(view: BoardView, fit: number, ratio: number, from: Point, to: Point): BoardView {
+  const zoom = clamp(view.zoom * ratio, minZoom, maxZoom);
+  return {
+    zoom,
+    x: view.x + (from[0] / view.zoom - to[0] / zoom) / fit,
+    y: view.y + (from[1] / view.zoom - to[1] / zoom) / fit,
+  };
+}
+
+export type Rect = ReturnType<typeof bounds>;
+const extents = new WeakMap<Drawing, Rect>();
+function inkBounds(shape: Drawing) {
+  let rect = extents.get(shape);
+  if (!rect) {
+    const { x, y, w, h } = bounds(shape);
+    const size = shape.size ?? 5;
+    const pad = (shape.tool === 'arrow' ? 16 + size * 2 : 0) + size / 2 + 2;
+    rect = { x: x - pad, y: y - pad, w: w + pad * 2, h: h + pad * 2 };
+    extents.set(shape, rect);
+  }
+  return rect;
+}
+
+// Replay only overlapping later erasers on a bounded mask. Never use a
+// whole-world bitmap: a single distant stroke may be many screens away.
+function remainingInk(shape: Drawing, erasers: Drawing[], b: Rect): Rect | undefined {
+  const overlap = erasers.filter(e => {
+    const r = inkBounds(e);
+    return r.x <= b.x + b.w && r.x + r.w >= b.x && r.y <= b.y + b.h && r.y + r.h >= b.y;
+  });
+  if (!overlap.length) return b;
+  const scale = Math.min(1, 1024 / Math.max(b.w, b.h));
+  const ctx = surface(Math.ceil(b.w * scale), Math.ceil(b.h * scale));
+  const { width, height } = ctx.canvas;
+  ctx.setTransform(scale, 0, 0, scale, -b.x * scale, -b.y * scale);
+  paintShape(ctx, { ...shape, opacity: 1 });
+  for (const eraser of overlap) paintShape(ctx, eraser);
+  const pixels = ctx.getImageData(0, 0, width, height).data;
+  let left = width, top = height, right = -1, bottom = -1;
+  for (let i = 3; i < pixels.length; i += 4) {
+    if (!pixels[i]) continue;
+    const x = (i >> 2) % width, y = Math.floor((i >> 2) / width);
+    left = Math.min(left, x);
+    top = Math.min(top, y);
+    right = Math.max(right, x);
+    bottom = Math.max(bottom, y);
+  }
+  ctx.canvas.width = 0;
+  if (right < 0) return;
+  return { x: b.x + (left - 1) / scale, y: b.y + (top - 1) / scale,
+    w: (right - left + 3) / scale, h: (bottom - top + 3) / scale };
+}
+
+export function contentRect(scene: Scene): Rect {
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const layer of scene.layers) {
+    if (layer.hidden || !layer.opacity) continue;
+    const erasers: Drawing[] = [];
+    for (let i = layer.shapes.length - 1; i >= 0; i--) {
+      const shape = layer.shapes[i];
+      if (shape.tool === 'eraser') { erasers.push(shape); continue; }
+      if (shape.opacity === 0) continue;
+      const b = remainingInk(shape, erasers, inkBounds(shape));
+      if (!b) continue;
+      left = Math.min(left, b.x);
+      right = Math.max(right, b.x + b.w);
+      top = Math.min(top, b.y);
+      bottom = Math.max(bottom, b.y + b.h);
+    }
+  }
+  if (scene.image || left === Infinity || (left >= 0 && top >= 0 && right <= WIDTH && bottom <= HEIGHT)) {
+    left = Math.min(left, 0);
+    top = Math.min(top, 0);
+    right = Math.max(right, WIDTH);
+    bottom = Math.max(bottom, HEIGHT);
+  }
+  const w = Math.max(WIDTH, Math.ceil(right) - Math.floor(left));
+  const h = Math.max(HEIGHT, Math.ceil(bottom) - Math.floor(top));
+  return { x: clamp(0, Math.ceil(right) - w, Math.floor(left)), y: clamp(0, Math.ceil(bottom) - h, Math.floor(top)), w, h };
+}
+
+export function fitContent(scene: Scene, width: number, height: number): BoardView {
+  const { x, y, w, h } = contentRect(scene);
+  const zoom = Math.min((width - 36) / w, (height - 36) / h) / fitScale(width, height);
+  return { x: x + w / 2, y: y + h / 2, zoom: clamp(zoom, minZoom, 1) };
+}
+
+export function surface(width = WIDTH, height = HEIGHT) {
   const el = document.createElement('canvas');
-  el.width = WIDTH;
-  el.height = HEIGHT;
+  el.width = width;
+  el.height = height;
   const ctx = el.getContext('2d');
   if (!ctx) throw new Error('无法创建绘图画布');
   return ctx;
 }
 
-// Only live layers retain a bitmap. Undo/redo stores vector data.
+type Transform = { scale: number; dx: number; dy: number };
+
+// One scratch bitmap and a cached active layer, independent of world size.
 export function boardRenderer() {
-  const pixels = new Map<number, { shapes: Drawing[]; canvas: HTMLCanvasElement }>();
-  const preview = surface();
-  return (ctx: CanvasRenderingContext2D, scene: Scene, edit?: { index: number; shape: Drawing }) => {
-    ctx.clearRect(0, 0, WIDTH, HEIGHT);
+  let scratch: CanvasRenderingContext2D;
+  let cache: { ctx: CanvasRenderingContext2D; shapes: Drawing[]; transform: Transform } | undefined;
+  return (ctx: CanvasRenderingContext2D, scene: Scene, transform: Transform, edit?: { index: number; shape: Drawing }) => {
+    const { width, height } = ctx.canvas;
+    const { scale, dx, dy } = transform;
+    if (!scratch || scratch.canvas.width !== width || scratch.canvas.height !== height) {
+      scratch = surface(width, height);
+      cache = undefined;
+    }
+    ctx.clearRect(0, 0, width, height);
     if (scene.paper) {
       ctx.fillStyle = scene.paper;
-      ctx.fillRect(0, 0, WIDTH, HEIGHT);
+      ctx.fillRect(0, 0, width, height);
     }
-    if (scene.image) ctx.drawImage(scene.image, 0, 0);
-    for (const id of pixels.keys()) if (!scene.layers.some(layer => layer.id === id)) pixels.delete(id);
+    if (scene.image) ctx.drawImage(scene.image, dx, dy, WIDTH * scale, HEIGHT * scale);
+    function draw(raster: CanvasRenderingContext2D, shape: Drawing) {
+      const b = inkBounds(shape);
+      if ((b.x + b.w) * scale + dx < 0 || (b.y + b.h) * scale + dy < 0 ||
+        b.x * scale + dx > width || b.y * scale + dy > height) return;
+      paintShape(raster, shape);
+    }
     for (const layer of scene.layers) {
-      if (layer.hidden) continue;
-      let cached = pixels.get(layer.id);
-      if (cached?.shapes !== layer.shapes) {
-        const raster = cached?.canvas.getContext('2d') ?? surface();
-        const append = cached && layer.shapes.length === cached.shapes.length + 1
-          && cached.shapes.every((shape, i) => layer.shapes[i] === shape);
-        if (append) paintShape(raster, layer.shapes[layer.shapes.length - 1]);
-        else {
-          raster.clearRect(0, 0, WIDTH, HEIGHT);
-          for (const shape of layer.shapes) paintShape(raster, shape);
+      if (layer.hidden || !layer.opacity) continue;
+      const active = edit && layer.id === scene.active;
+      const append = active && edit.index === layer.shapes.length;
+      scratch.resetTransform();
+      scratch.clearRect(0, 0, width, height);
+      if (append && layer.shapes.length) {
+        if (cache?.shapes !== layer.shapes || cache.transform !== transform) {
+          const raster = cache?.ctx ?? surface(width, height);
+          raster.resetTransform();
+          raster.clearRect(0, 0, width, height);
+          raster.setTransform(scale, 0, 0, scale, dx, dy);
+          for (const shape of layer.shapes) draw(raster, shape);
+          cache = { ctx: raster, shapes: layer.shapes, transform };
         }
-        cached = { shapes: layer.shapes, canvas: raster.canvas };
-        pixels.set(layer.id, cached);
+        scratch.drawImage(cache.ctx.canvas, 0, 0);
       }
-      let canvas = cached.canvas;
-      if (edit && layer.id === scene.active) {
-        preview.clearRect(0, 0, WIDTH, HEIGHT);
-        if (edit.index === layer.shapes.length) {
-          preview.drawImage(canvas, 0, 0);
-          paintShape(preview, edit.shape);
-        } else layer.shapes.forEach((shape, i) => paintShape(preview, i === edit.index ? edit.shape : shape));
-        canvas = preview.canvas;
-      }
+      scratch.setTransform(scale, 0, 0, scale, dx, dy);
+      if (!append) layer.shapes.forEach((shape, i) => {
+        if (active && i === edit.index) paintShape(scratch, edit.shape);
+        else draw(scratch, shape);
+      });
+      if (append) paintShape(scratch, edit.shape);
       ctx.globalAlpha = layer.opacity;
-      ctx.drawImage(canvas, 0, 0);
+      ctx.drawImage(scratch.canvas, 0, 0);
     }
     ctx.globalAlpha = 1;
   };
+}
+
+export async function exportBoard(scene: Scene, region?: Rect) {
+  const { x, y, w, h } = region ?? contentRect(scene);
+  const scale = Math.min(1, 8192 / Math.max(w, h), Math.sqrt(12_000_000 / (w * h)));
+  const ctx = surface(Math.ceil(w * scale), Math.ceil(h * scale));
+  if (region) {
+    ctx.rect(0, 0, w * scale, h * scale);
+    ctx.clip();
+  }
+  boardRenderer()(ctx, scene, { scale, dx: -x * scale, dy: -y * scale });
+  return new Promise<Blob>((resolve, reject) => {
+    ctx.canvas.toBlob(blob => {
+      ctx.canvas.width = 0;
+      if (blob) resolve(blob);
+      else reject(new Error('无法生成白板图片'));
+    }, 'image/png');
+  });
 }
 
 export function toHsv(hex: string, fallbackHue = 0) {

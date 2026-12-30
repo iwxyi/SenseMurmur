@@ -881,7 +881,7 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
               <MenuItem onClick={() => { setImageMenu(null); setBoardOpen(true); }}>白板与标注</MenuItem>
             </Menu>}
             {boardEnabled && boardOpen && <Suspense fallback={<CircularProgress size={20} aria-label="加载白板" />}>
-              <ReplyBoard key={draftKey} close={() => setBoardOpen(false)} />
+              <ReplyBoard key={draftKey || chatId} scope={draftKey || chatId || mode} close={() => setBoardOpen(false)} />
             </Suspense>}
             <Tooltip disableTouchListener title={boardEnabled ? '添加图片（长按打开菜单）' : '添加图片'}>
               <span>

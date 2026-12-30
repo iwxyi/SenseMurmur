@@ -1,6 +1,10 @@
 import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, IconButton,
   Slider, Stack, SvgIcon, Switch, TextField, Tooltip, Typography, useMediaQuery } from '@mui/material';
+import Crop from '@mui/icons-material/Crop';
+import Nodes from '@mui/icons-material/Polyline';
+import { boardDraft } from '../../services/boardDraft';
+import { editNode } from '../../services/boardEditing';
 import Add from '@mui/icons-material/Add';
 import Arrow from '@mui/icons-material/ArrowOutward';
 import Close from '@mui/icons-material/Close';
@@ -32,21 +36,38 @@ import Undo from '@mui/icons-material/Undo';
 import Unlock from '@mui/icons-material/LockOpen';
 import Up from '@mui/icons-material/KeyboardArrowUp';
 import Visible from '@mui/icons-material/Visibility';
-import { clamp, emptyScene, HEIGHT, moveShape, newLayer, surface, updateHistory, WIDTH,
-  type BoardHistory, type Drawing, type Layer, type Point, type Scene, type Tool } from '../../services/replyBoard';
+import { clamp, emptyScene, exportBoard, fitContent, initialView, minZoom, maxZoom, HEIGHT, moveShape, newLayer, surface, updateHistory, WIDTH,
+  type BoardHistory, type Drawing, type Layer, type Point, type Rect, type Scene, type Tool } from '../../services/replyBoard';
 import { ReplyContext } from './replyContext';
 import BoardColor from './BoardColor';
+import BoardPalette from './BoardPalette';
 import BoardCanvas, { type Brush } from './BoardCanvas';
+import { storageKey } from '../../constants/brand';
+import { getLocalDataUserId } from '../../services/authStorageScope';
 
-const fitView = { zoom: 1, x: 0, y: 0 };
+const defaults = ['#1d293d', '#ee4256', '#f5ce31', '#20ac7d', '#2265ed', '#8051db'];
+const paletteKey = () => storageKey('board-palette-' + getLocalDataUserId());
+
+function readPalette(): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(paletteKey()) ?? 'null');
+    if (Array.isArray(saved) && saved.length === defaults.length &&
+      saved.every(c => typeof c === 'string' && /^#[a-f0-9]{6}$/i.test(c))) return saved;
+  } catch {
+    console.warn('[board] 无法读取常用颜色，已使用默认色板');
+  }
+  return defaults;
+}
+
 const tools: [Tool, string, string, ReactNode][] = [
-  ['move', '选择与变形', 'V', <Move />], ['pen', '画笔', 'B', <Edit />], ['marker', '荧光笔', 'M', <Highlight />],
+  ['move', '选择与变形', 'V', <Move />], ['pen', '画笔', 'B', <Edit />],
+  ['bezier', '钢笔', 'P', <SvgIcon><path d="M14 5 19 10 9 21 3 22 4 16Z" fill="none" stroke="currentColor" strokeWidth="1.8" /><path d="m15 4 3-3 5 5-3 3Z M3 21l7-8" stroke="currentColor" strokeWidth="1.5" /><circle cx="11" cy="13" r="2" /></SvgIcon>],
+  ['marker', '荧光笔', 'M', <Highlight />],
   ['eraser', '橡皮擦', 'E', <SvgIcon><path fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" d="M3 15 14 4Q15 3 16 4L21 9 10 20H7Z M8 10 15 17M9 20H22" /></SvgIcon>],
-  ['line', '直线', 'L', <SvgIcon><path d="M4 20 20 4" stroke="currentColor" strokeWidth="2" /></SvgIcon>],
+  ['crop', '框选导出', 'C', <Crop />], ['line', '直线', 'L', <SvgIcon><path d="M4 20 20 4" stroke="currentColor" strokeWidth="2" /></SvgIcon>],
   ['arrow', '箭头', 'A', <Arrow />], ['rect', '矩形', 'R', <Rectangle />], ['ellipse', '椭圆', 'O', <Ellipse />],
   ['text', '文字', 'T', <Text />], ['picker', '吸管取色', 'I', <Picker />], ['pan', '平移', 'H', <Hand />],
 ];
-const palette = ['#1d293d','#66758b','#ffffff','#ee4256','#ff8b38','#f5ce31','#20ac7d','#10b6c9','#2265ed','#8051db','#d744a8','#925735'];
 const row = { display: 'flex', alignItems: 'center', gap: 0.5 };
 function Action({ name, tip, children, active, disabled, click }: {
   name: string; tip?: string; children: ReactNode; active?: boolean; disabled?: boolean; click: () => void;
@@ -76,7 +97,7 @@ function Control({ label, value, unit, max, min = 1, change }: {
   </Box>;
 }
 
-export default function ReplyBoard({ close }: { close: () => void }) {
+export default function ReplyBoard({ close, scope }: { close: () => void; scope: string }) {
   const context = useContext(ReplyContext);
   const canvas = useRef<HTMLCanvasElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -85,35 +106,93 @@ export default function ReplyBoard({ close }: { close: () => void }) {
   const { scene, past, future } = history;
   const layer = scene.layers.find(l => l.id === scene.active)!;
   const [tool, setTool] = useState<Tool>('pen');
-  const [selected, select] = useState(-1);
+  const [selection, setSelection] = useState<number[]>([]);
+  const selected = selection.length === 1 ? selection[0] : -1;
+  const [node, setNode] = useState(0);
+  const [crop, setCrop] = useState<Rect>();
+  const [smoothing, setSmoothing] = useState(20);
+  const [snap, setSnap] = useState(true);
+  function select(value: number | number[]) {
+    setSelection(Array.isArray(value) ? value : value < 0 ? [] : [value]);
+  }
   const current = layer.shapes[selected];
+  const [palette, setPalette] = useState(readPalette);
+  const [editingColor, setEditingColor] = useState<number | 'custom'>();
   const [color, setColor] = useState(palette[0]);
-  const [alternate, setAlternate] = useState(palette[3]);
-  const [recent, setRecent] = useState<string[]>([]);
+  const [alternate, setAlternate] = useState(palette[1]);
   const [sizes, setSizes] = useState<Record<string, number>>({ pen: 6, marker: 32, eraser: 42, text: 38 });
   const [opacities, setOpacities] = useState<Record<string, number>>({ marker: 0.35 });
   const [filled, setFilled] = useState(false);
-  const [view, setView] = useState(fitView);
+  const [view, setView] = useState(initialView);
   const [grid, setGrid] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [working, setBusy] = useState(false);
+  const draft = useRef<ReturnType<typeof boardDraft> | null>(null);
+  const [ready, setReady] = useState(false);
+  const [saveError, setSaveError] = useState(false);
+  const savedScene = useRef<Scene | null>(null);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    const store = boardDraft(getLocalDataUserId(), scope);
+    draft.current = store;
+    store.read().then(data => {
+      if (draft.current !== store || !data) return;
+      counter.current = Math.max(...data.scene.layers.map(l => l.id));
+      savedScene.current = data.scene;
+      setHistory({ scene: data.scene, past: [], future: [] });
+      setView(data.view);
+    }).catch(() => setSaveError(true)).finally(() => {
+      if (draft.current === store) setReady(true);
+    });
+    return () => {
+      mounted.current = false;
+      draft.current = null;
+      store.close();
+    };
+  }, [scope]);
+  useEffect(() => {
+    if (!ready || savedScene.current === scene || (!savedScene.current && !past.length && !future.length)) return;
+    savedScene.current = scene;
+    const content = scene.image || scene.layers.some(l => l.shapes.length);
+    void draft.current?.write(content ? { scene, view } : undefined)
+      .then(() => setSaveError(false), () => setSaveError(true));
+  }, [ready, scene, past, future, view]);
+  async function forget() {
+    try { await draft.current?.write(); }
+    catch { setSaveError(true); return false; }
+    return true;
+  }
+  const busy = working || !ready;
   const [error, warn] = useState('');
   const [panel, setPanel] = useState<'brush' | 'layers'>();
   const [writing, setWriting] = useState<{ at: Point; value: string }>();
   const [discard, setDiscard] = useState(false);
+  const narrow = useMediaQuery('(max-width: 459px)');
   const compact = useMediaQuery('(max-width: 870px), (max-height: 530px)');
   const hasContent = !!scene.image || scene.layers.some(l => l.shapes.length && !l.hidden);
+  const canExport = hasContent && !busy && (tool !== 'crop' || !!crop);
   const kind = current?.tool ?? tool;
   const brush: Brush = {
     size: current?.size ?? sizes[kind] ?? 5, color: current?.color ?? color,
     opacity: current?.opacity ?? opacities[kind] ?? 1, filled: current?.filled ?? filled,
   };
-  function commit(next: Scene | 'undo' | 'redo', index = -1) {
+  function commit(next: Scene | 'undo' | 'redo', index: number | number[] = -1) {
     if (busy && typeof next === 'string') return;
+    if (typeof next === 'string' && tool === 'bezier') {
+      const target = next === 'undo' ? past.at(-1) : future[0];
+      // Closing deselects the path. Undoing that edit should resume the open path.
+      const slot = current ? selected : layer.shapes.length - 1;
+      const previous = layer.shapes[slot];
+      const path = target?.layers.find(l => l.id === target.active)?.shapes[slot];
+      if (target?.active === layer.id && path?.tool === 'bezier' && !path.closed &&
+        (current || previous?.closed) && path.points[0] === previous.points[0]) index = slot;
+    }
+    if (tool === 'nodes' && (typeof next === 'string' || index === -1)) setTool('move');
     setHistory(h => updateHistory(h, next));
     select(index);
     warn('');
   }
-  function setLayer(changes: Partial<Layer>, index = -1, id = layer.id) {
+  function setLayer(changes: Partial<Layer>, index: number | number[] = -1, id = layer.id) {
     commit({ ...scene, layers: scene.layers.map(l => l.id === id ? { ...l, ...changes } : l) }, index);
   }
   function replace(drawing: Drawing, index = selected) {
@@ -122,33 +201,37 @@ export default function ReplyBoard({ close }: { close: () => void }) {
     setLayer({ shapes }, index);
   }
   function changeColor(next: string) {
-    if (current) replace({ ...current, color: next });
+    if (selection.length) setLayer({ shapes: layer.shapes.map((s, i) => selection.includes(i) ? { ...s, color: next } : s) }, selection);
     setColor(next);
-    setRecent(prev => [next, ...prev.filter(c => c !== next)].slice(0, 6));
     if (['eraser', 'picker', 'pan'].includes(tool)) setTool('pen');
   }
   function choose(next: Tool) {
+    setCrop(undefined);
     select(-1);
     warn('');
     setTool(next);
   }
   function object(action: 'copy' | 'delete' | 'front' | 'back') {
+    if (!selection.length) return;
+    const ids = new Set(selection);
+    const picked = layer.shapes.filter((_, i) => ids.has(i));
+    const rest = layer.shapes.filter((_, i) => !ids.has(i));
+    if (action === 'delete') { setLayer({ shapes: rest }); return; }
+    const base = action === 'copy' ? layer.shapes : rest;
+    const group = action === 'copy' ? picked.map(s => moveShape(s, [0, 0], [24, 24])) : picked;
+    const first = action === 'back' ? 0 : base.length;
+    setLayer({ shapes: action === 'back' ? [...group, ...base] : [...base, ...group] }, group.map((_, i) => first + i));
+  }
+  function nodeAction(action: 'insert' | 'remove' | 'toggle') {
     if (!current) return;
-    const shapes = layer.shapes.slice();
-    if (action === 'copy') {
-      shapes.push(moveShape(current, [0, 0], [24, 24]));
-      setLayer({ shapes }, shapes.length - 1);
-      return;
-    }
-    shapes.splice(selected, 1);
-    if (action === 'front') shapes.push(current);
-    if (action === 'back') shapes.unshift(current);
-    setLayer({ shapes }, action === 'delete' ? -1 : action === 'front' ? shapes.length - 1 : 0);
+    const updated = editNode(current, node, action);
+    replace(updated);
+    setNode(Math.min(updated.points.length - 2, node + (action === 'insert' ? 2 : 0)));
   }
   function saveText() {
     if (!writing?.value.trim()) return;
     const next: Drawing = { ...brush, tool: 'text', points: [writing.at], text: writing.value.trim() };
-    replace(moveShape(next, [0, 0], [0, 0]), current ? selected : layer.shapes.length);
+    replace(next, current ? selected : layer.shapes.length);
     setTool('move');
     setWriting(undefined);
   }
@@ -158,7 +241,8 @@ export default function ReplyBoard({ close }: { close: () => void }) {
     commit({ ...scene, layers });
   }
   function requestClose() {
-    if (past.length && (hasContent || scene.layers.some(l => l.shapes.length))) setDiscard(true);
+    if (busy) return;
+    if (hasContent || scene.layers.some(l => l.shapes.length)) setDiscard(true);
     else close();
   }
   async function load(file: File) {
@@ -172,38 +256,66 @@ export default function ReplyBoard({ close }: { close: () => void }) {
         const w = bitmap.width * ratio, h = bitmap.height * ratio;
         ctx.drawImage(bitmap, (WIDTH - w) / 2, (HEIGHT - h) / 2, w, h);
         commit({ ...scene, image: ctx.canvas });
+        setView(initialView);
       } finally { bitmap.close(); }
     } catch { warn('无法读取底图，请选择 PNG、JPEG 或 WebP 图片。'); }
     finally { setBusy(false); }
   }
-  function output(download: boolean) {
-    if (!canvas.current) return;
-    const url = canvas.current.toDataURL('image/png');
-    if (download) {
-      const link = document.createElement('a');
-      link.download = '白板.png';
-      link.href = url;
-      link.click();
-      return;
-    }
-    const size = Math.floor(url.slice(url.indexOf(',') + 1).replace(/=+$/, '').length * 3 / 4);
-    if (context?.composer.current?.addFeedback({ kind: 'board', url, size })) close();
-    else warn('无法加入草稿，请检查图片输入权限和附件余量。');
+  function fitView() {
+    const el = canvas.current;
+    if (el) setView(fitContent(scene, el.clientWidth, el.clientHeight));
   }
-
+  async function output(download: boolean) {
+    if (!canExport) return;
+    setBusy(true);
+    try {
+      const blob = await exportBoard(scene, crop);
+      if (!mounted.current) return;
+      if (download) {
+        const link = document.createElement('a');
+        link.download = crop ? '白板选区.png' : '白板.png';
+        link.href = URL.createObjectURL(blob);
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+        return;
+      }
+      const url = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(blob);
+      });
+      if (!mounted.current) return;
+      if (!context?.composer.current?.addFeedback({ kind: 'board', url, size: blob.size })) {
+        warn('无法加入草稿，请检查图片输入权限和附件余量。');
+        return;
+      }
+      if (!crop && !await forget()) {
+        warn('图片已加入聊天草稿，但未能移除本机白板草稿。');
+        return;
+      }
+      close();
+    } catch { warn('无法生成白板图片，请缩小绘制范围后重试。'); }
+    finally { setBusy(false); }
+  }
   useEffect(() => {
     function keyboard(e: KeyboardEvent) {
-      if (busy || writing || discard || panel || e.altKey || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (busy || writing || discard || panel || editingColor !== undefined || e.altKey || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const key = e.key.toLowerCase();
       const ctrl = e.ctrlKey || e.metaKey;
       if (ctrl && key === 'z') commit(e.shiftKey ? 'redo' : 'undo');
       else if (ctrl && key === 'y') commit('redo');
-      else if (ctrl && key === 'd' && current) object('copy');
+      else if (ctrl && key === 'd' && selection.length) object('copy');
       else if (ctrl && key === 's') output(true);
       else if (ctrl) return;
-      else if (key === 'delete' || key === 'backspace') object('delete');
+      else if (tool === 'bezier' && current && (key === 'enter' || key === 'escape')) select(-1);
+      else if (key === 'escape' && (tool === 'nodes' || tool === 'crop')) choose('move');
+      else if (key === 'delete' || key === 'backspace') {
+        if (tool === 'nodes' && current) nodeAction('remove');
+        else object('delete');
+      }
       else if (key === 'x') { setAlternate(brush.color); changeColor(alternate); }
-      else if (key === '0') setView(fitView);
+      else if (key === '0') fitView();
       else if (key === '[' || key === ']') {
         const size = clamp(brush.size + (key === '[' ? -2 : 2), kind === 'text' ? 10 : 1, 144);
         if (current) replace({ ...current, size });
@@ -220,52 +332,59 @@ export default function ReplyBoard({ close }: { close: () => void }) {
     return () => window.removeEventListener('keydown', keyboard, true);
   });
 
-  const editing = current && <Box sx={{ ...row, flexWrap: 'wrap' }}>
-    {current.tool === 'text' && <Action name="编辑文字" click={() => { setPanel(undefined); setWriting({ at: current.points[0], value: current.text ?? '' }); }}><Text /></Action>}
+  const editing = selection.length > 0 && <Box sx={{ ...row, flexWrap: 'wrap' }}>
+    {current?.tool === 'bezier' && tool !== 'nodes' && <Action name="编辑锚点" click={() => { setTool('nodes'); setNode(0); setPanel(undefined); }}><Nodes /></Action>}
+    {tool === 'nodes' && current && <>
+      <Button size="small" disabled={!current.closed && node === current.points.length - 2} onClick={() => nodeAction('insert')}>插入锚点</Button>
+      <Button size="small" disabled={current.points.length <= (current.closed ? 6 : 4)} onClick={() => nodeAction('remove')}>删除锚点</Button>
+      <Button size="small" disabled={current.points.length < 4} onClick={() => nodeAction('toggle')}>尖角 / 平滑</Button>
+    </>}
+    {current?.tool === 'text' && <Action name="编辑文字" click={() => { setPanel(undefined); setWriting({ at: current.points[0], value: current.text ?? '' }); }}><Text /></Action>}
     <Action name="复制选中" tip="复制选中 (Ctrl+D)" click={() => object('copy')}><Copy /></Action>
     <Action name="置顶" click={() => object('front')}><Front /></Action>
     <Action name="置底" click={() => object('back')}><Back /></Action>
     <Action name="删除选中" click={() => object('delete')}><Delete /></Action>
   </Box>;
+  const swatches = <BoardPalette colors={palette} color={brush.color} change={changeColor} edit={setEditingColor} />;
   const brushPanel = <Stack spacing={1.25}>
+    {tool === 'move' && <Box sx={row}>
+      <Typography variant="body2">自动对齐</Typography><Switch size="small" checked={snap} onChange={(_, v) => setSnap(v)} />
+    </Box>}
+    {tool === 'crop' && <Typography variant="body2">拖动框选要下载或加入聊天草稿的区域。原画将保留在本机。</Typography>}
     <Box sx={{ ...row, justifyContent: 'space-between' }}>
       <Typography variant="subtitle2">{tools.find(t => t[0] === kind)?.[1]}</Typography>
-      <Typography variant="caption" color="text.secondary">{current ? '选中对象' : '工具属性'}</Typography>
+      <Typography variant="caption" color="text.secondary">{selection.length ? '选中 ' + selection.length + ' 项' : '工具属性'}</Typography>
     </Box>
+    {tool === 'nodes' && <Typography variant="caption" color="text.secondary">拖动锚点调整路径，拖动圆形手柄调整曲线。</Typography>}
+    {tool === 'bezier' && <Typography variant="caption" color="text.secondary">点按添加锚点，拖动绘制曲线。点末端结束，点起点闭合。</Typography>}
     {editing}
-    <Box sx={{ bgcolor: '#fff', border: '1px solid', borderColor: 'divider', borderRadius: 2, height: 58, overflow: 'hidden' }}>
-      <svg viewBox="0 0 220 58" width="100%" height="100%" aria-label="笔触预览">
-        <path d="M0 29H220" stroke="#c7d0db" strokeDasharray="2 5" />
-        {kind === 'eraser' ? <circle cx="110" cy="29" r={Math.min(26,brush.size / 2)} stroke="#546374" fill="white" />
-          : kind === 'text' ? <text x="110" y="39" textAnchor="middle" fontSize={Math.min(brush.size, 40)} fill={brush.color} opacity={brush.opacity}>文字 Aa</text>
-          : <path d="M20 38 C74 -24 108 82 200 16" stroke={brush.color} strokeWidth={Math.min(brush.size, 42)} opacity={brush.opacity} fill="none" strokeLinecap="round" />}
-      </svg>
-    </Box>
-    <Control label={kind === 'text' ? '字号' : '大小'} unit="px" max={144} min={kind === 'text' ? 10 : 1} value={brush.size}
-      change={size => current ? replace({ ...current, size }) : setSizes({ ...sizes, [kind]: size })} />
-    {kind !== 'eraser' && <Control label="不透明度" unit="%" max={100} value={Math.round(brush.opacity * 100)}
-      change={n => current ? replace({ ...current, opacity: n / 100 }) : setOpacities({ ...opacities, [kind]: n / 100 })} />}
-    {['rect','ellipse'].includes(kind) && <Box sx={{ ...row, justifyContent: 'space-between' }}>
-      <Typography variant="body2">填充形状</Typography>
-      <Switch size="small" checked={brush.filled} onChange={(_, value) => current ? replace({ ...current, filled: value }) : setFilled(value)} />
-    </Box>}
-    <Divider />
-    <BoardColor color={brush.color} change={changeColor} />
-    <Box sx={row}>
-      <Box component="label" sx={{ ...row, cursor: 'pointer', flex: 1 }}>
-        <input type="color" aria-label="自定义颜色" value={brush.color} style={{ width: 38, height: 32, cursor: 'pointer', border: 0, background: 'none' }}
-          onChange={e => changeColor(e.target.value)} />
-        <Typography variant="caption" color="text.secondary">自定义颜色</Typography>
+    {tool !== 'crop' && selection.length < 2 && <>
+      <Box sx={{ bgcolor: '#fff', border: '1px solid', borderColor: 'divider', borderRadius: 2, height: 58, overflow: 'hidden' }}>
+        <svg viewBox="0 0 220 58" width="100%" height="100%" aria-label="笔触预览">
+          <path d="M0 29H220" stroke="#c7d0db" strokeDasharray="2 5" />
+          {kind === 'eraser' ? <circle cx="110" cy="29" r={Math.min(26,brush.size / 2)} stroke="#546374" fill="white" />
+            : kind === 'text' ? <text x="110" y="39" textAnchor="middle" fontSize={Math.min(brush.size, 40)} fill={brush.color} opacity={brush.opacity}>文字 Aa</text>
+            : <path d="M20 38 C74 -24 108 82 200 16" stroke={brush.color} strokeWidth={Math.min(brush.size, 42)} opacity={brush.opacity} fill="none" strokeLinecap="round" />}
+        </svg>
       </Box>
-      <Box sx={{ width: 19, height: 19, bgcolor: alternate, borderRadius: 1, border: '1px solid', borderColor: 'divider' }} />
-      <Action name="交换颜色" tip="交换前景色与备用色 (X)" click={() => { setAlternate(brush.color); changeColor(alternate); }}><Swap /></Action>
-    </Box>
-    <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 0.75 }}>
-      {[...palette, ...recent.filter(c => !palette.includes(c))].map(c =>
-        <Box component="button" key={c} aria-label={'颜色 ' + c} aria-pressed={brush.color === c} onClick={() => changeColor(c)}
-          sx={{ height: 28, border: '1px solid #9198a644', cursor: 'pointer', bgcolor: c, borderRadius: 1.2,
-            outline: brush.color === c ? '2px solid' : undefined, outlineOffset: 1, outlineColor: 'primary.main' }} />)}
-    </Box>
+      <Control label={kind === 'text' ? '字号' : '大小'} unit="px" max={144} min={kind === 'text' ? 10 : 1} value={brush.size}
+        change={size => current ? replace({ ...current, size }) : setSizes({ ...sizes, [kind]: size })} />
+      {kind !== 'eraser' && <Control label="不透明度" unit="%" max={100} value={Math.round(brush.opacity * 100)}
+        change={n => current ? replace({ ...current, opacity: n / 100 }) : setOpacities({ ...opacities, [kind]: n / 100 })} />}
+      {['rect','ellipse','bezier'].includes(kind) && <Box sx={{ ...row, justifyContent: 'space-between' }}>
+        <Typography variant="body2">填充形状</Typography>
+        <Switch size="small" checked={brush.filled} onChange={(_, value) => current ? replace({ ...current, filled: value }) : setFilled(value)} />
+      </Box>}
+      {(tool === 'pen' || tool === 'marker') && <Control label="笔迹平滑" unit="%" min={0} max={100} value={smoothing} change={setSmoothing} />}
+      <Divider />
+      <Box sx={row}>
+        <Typography variant="caption" color="text.secondary" sx={{ flex: 1 }}>{compact ? '长按色块修改' : '前景色与备用色'}</Typography>
+        <Box sx={{ width: 22, height: 22, bgcolor: brush.color, borderRadius: 1, border: '1px solid', borderColor: 'divider' }} />
+        <Box sx={{ width: 19, height: 19, bgcolor: alternate, borderRadius: 1, border: '1px solid', borderColor: 'divider' }} />
+        <Action name="交换颜色" tip="交换前景色与备用色 (X)" click={() => { setAlternate(brush.color); changeColor(alternate); }}><Swap /></Action>
+      </Box>
+      {compact && swatches}
+    </>}
   </Stack>;
   const layerIndex = scene.layers.indexOf(layer);
   const layerPanel = <Stack spacing={1}>
@@ -282,7 +401,7 @@ export default function ReplyBoard({ close }: { close: () => void }) {
       {scene.layers.slice().reverse().map(l => <Box key={l.id} sx={{ ...row, borderRadius: 1, bgcolor: l === layer ? 'action.selected' : undefined }}>
         <Action name={(l.hidden ? '显示' : '隐藏') + l.name} click={() => setLayer({ hidden: !l.hidden }, -1, l.id)}>{l.hidden ? <Hidden /> : <Visible />}</Action>
         <Button size="small" aria-pressed={l === layer} color={l === layer ? 'primary' : 'inherit'} sx={{ flex: 1, justifyContent: 'start' }}
-          onClick={() => { select(-1); warn(''); setHistory(h => ({ ...h, scene: { ...h.scene, active: l.id } })); }}>{l.name}</Button>
+          onClick={() => { if (tool === 'nodes') setTool('move'); select(-1); warn(''); setHistory(h => ({ ...h, scene: { ...h.scene, active: l.id } })); }}>{l.name}</Button>
         <Action name={(l.locked ? '解锁' : '锁定') + l.name} click={() => setLayer({ locked: !l.locked }, -1, l.id)}>{l.locked ? <Lock /> : <Unlock />}</Action>
       </Box>)}
     </Box>
@@ -306,6 +425,9 @@ export default function ReplyBoard({ close }: { close: () => void }) {
       {scene.image && <Button size="small" color="inherit" onClick={() => commit({ ...scene, image: undefined })}>移除底图</Button>}
     </Box>
   </Stack>;
+  const gridButton = <Action name="辅助网格" active={grid} click={() => setGrid(!grid)}><Grid /></Action>;
+  const zoomOut = <Action name="缩小" disabled={view.zoom <= minZoom} click={() => setView({ ...view, zoom: Math.max(minZoom, view.zoom / 1.25) })}><Remove /></Action>;
+  const zoomIn = <Action name="放大" disabled={view.zoom >= maxZoom} click={() => setView({ ...view, zoom: Math.min(maxZoom, view.zoom * 1.25) })}><Add /></Action>;
   return <Dialog open fullScreen onClose={requestClose} aria-label="白板与标注" slotProps={{ paper: { sx: { overflow: 'hidden' } } }}>
     <input hidden type="file" ref={input} accept="image/png,image/jpeg,image/webp" onChange={e => {
       const file = e.target.files?.[0];
@@ -320,40 +442,43 @@ export default function ReplyBoard({ close }: { close: () => void }) {
       <Action name="重做" tip="重做 (Ctrl+Shift+Z)" disabled={busy || !future.length} click={() => commit('redo')}><Redo /></Action>
       <Box sx={{ flex: 1 }} />
       <Action name="添加底图" disabled={busy} click={() => input.current?.click()}><Photo /></Action>
-      <Action name="下载 PNG" disabled={!hasContent || busy} click={() => output(true)}><Download /></Action>
-      <Button variant="contained" disableElevation size={compact ? 'small' : 'medium'} disabled={!hasContent || busy}
-        sx={{ ml: 0.5, whiteSpace: 'nowrap' }} onClick={() => output(false)}>{busy ? '读取中…' : '加入草稿'}</Button>
+      <Action name="下载 PNG" disabled={!canExport} click={() => output(true)}><Download /></Action>
+      <Button variant="contained" disableElevation size={compact ? 'small' : 'medium'} disabled={!canExport}
+        sx={{ ml: 0.5, whiteSpace: 'nowrap' }} onClick={() => output(false)}>{busy ? '处理中…' : tool === 'crop' ? '选区加入草稿' : '加入草稿'}</Button>
     </Box>
+    {saveError && <Alert severity="warning">无法保存本机草稿，请在关闭前下载图片。</Alert>}
     {error && <Alert severity="warning" onClose={() => warn('')}>{error}</Alert>}
     <Box sx={{ display: 'flex', flexDirection: compact ? 'column' : 'row', flex: 1, minHeight: 0, pointerEvents: busy ? 'none' : undefined }}>
       <Box role="toolbar" aria-label="绘图工具" sx={{ ...row, flexDirection: compact ? 'row' : 'column', p: 0.75,
         overflow: 'auto', flexShrink: 0, scrollbarWidth: 'thin', borderRight: compact ? 0 : 1, borderColor: 'divider' }}>
         {tools.map(([key, name, shortcut, icon]) => <Action key={key} name={name} tip={name + ' (' + shortcut + ')'}
-          active={tool === key} click={() => choose(key)}>{icon}</Action>)}
+          active={tool === key || (tool === 'nodes' && key === 'move')} click={() => choose(key)}>{icon}</Action>)}
+        {narrow && <><Divider orientation="vertical" flexItem />{gridButton}{zoomOut}{zoomIn}</>}
       </Box>
       <Stack sx={{ minWidth: 0, minHeight: 0, flex: 1 }}>
-        <BoardCanvas scene={scene} tool={tool} canvas={canvas} brush={brush} selected={selected} select={select}
+        <BoardCanvas scene={scene} tool={tool} canvas={canvas} brush={brush} selection={selection} select={select} snap={snap} smoothing={smoothing}
+          crop={crop} setCrop={setCrop} node={node} setNode={setNode} history={commit}
           commit={(shapes, index) => setLayer({ shapes }, index)} text={at => setWriting({ at, value: '' })}
-          pick={changeColor} grid={grid} view={view} setView={setView} busy={busy || !!panel || discard || !!writing} warn={warn} />
-        <Box sx={{ ...row, px: 1, py: 0.5, gap: compact ? 0 : 0.5, borderTop: 1, borderColor: 'divider', flexWrap: 'wrap',
+          pick={changeColor} grid={grid} view={view} setView={setView} busy={busy || !!panel || discard || !!writing || editingColor !== undefined} warn={warn} />
+        <Box sx={{ ...row, px: narrow ? 0.5 : 1, py: 0.5, gap: compact ? 0 : 0.5, borderTop: 1, borderColor: 'divider', flexShrink: 0,
           pb: 'max(4px, env(safe-area-inset-bottom))' }}>
+          <Box sx={{ flex: '0 1 266px', minWidth: 0, mr: 0.5 }}>{swatches}</Box>
           {compact ? <>
-            <Button size="small" color="inherit" aria-label="笔触与颜色" onClick={() => setPanel('brush')} startIcon={<Tune />}>
-              <Box sx={{ bgcolor: brush.color, width: 18, height: 18, borderRadius: '50%', border: '1px solid #8995aa' }} />
-              <Box component="span" sx={{ ml: 0.5 }}>{brush.size}</Box>
+            <Button size="small" sx={{ minWidth: 36, px: 0.5, '& .MuiButton-startIcon': { m: 0 } }} color="inherit" aria-label="笔触与颜色" onClick={() => setPanel('brush')} startIcon={<Tune />}>
+              {!narrow && <Box component="span" sx={{ ml: 0.5 }}>{brush.size}</Box>}
             </Button>
             <Action name="图层管理" click={() => setPanel('layers')}><Layers /></Action>
-          </> : <Typography variant="caption" color="text.secondary" sx={{ pl: 1 }}>
-            1200 × 900 px · {layer.name} · {tool === 'move' ? '拖动对象，右下角缩放' : ['rect','ellipse','arrow','line'].includes(tool) ? '按住 Shift 约束比例或角度' : '滚轮缩放 · 双指平移'}
+          </> : <Typography noWrap variant="caption" color="text.secondary" sx={{ pl: 1, flex: 1 }}>
+            无限画布 · {layer.name} · {tool === 'bezier' ? '点末端结束 · 点起点闭合' : tool === 'crop' ? '拖动框选导出范围' : tool === 'move' ? '框选或 Shift 多选 · Alt 暂停吸附' : ['rect','ellipse','arrow','line'].includes(tool) ? '按住 Shift 约束比例或角度' : '双指平移 · 捏合缩放'}
           </Typography>}
-          <Box sx={{ flex: 1 }} />
-          <Action name="辅助网格" active={grid} click={() => setGrid(!grid)}><Grid /></Action>
-          <Action name="缩小" disabled={view.zoom <= 0.5} click={() => setView({ ...view, zoom: Math.max(0.5, view.zoom / 1.25) })}><Remove /></Action>
-          <Button color="inherit" size="small" sx={{ minWidth: 44, px: 0.5, fontVariantNumeric: 'tabular-nums' }} onClick={() => setView(fitView)}>
-            {Math.round(view.zoom * 100)}%
+          {compact && <Box sx={{ flex: 1 }} />}
+          {!narrow && gridButton}
+          {!narrow && zoomOut}
+          <Button color="inherit" size="small" sx={{ minWidth: 44, px: 0.5, fontVariantNumeric: 'tabular-nums' }} title="适应全部内容" onClick={fitView}>
+            {view.zoom < 0.01 ? '<1' : Math.round(view.zoom * 100)}%
           </Button>
-          <Action name="放大" disabled={view.zoom >= 8} click={() => setView({ ...view, zoom: Math.min(8, view.zoom * 1.25) })}><Add /></Action>
-          {!compact && <Action name="适应窗口" click={() => setView(fitView)}><Fit /></Action>}
+          {!narrow && zoomIn}
+          {!compact && <Action name="适应窗口" click={fitView}><Fit /></Action>}
         </Box>
       </Stack>
       {!compact && <Stack spacing={1.5} sx={{ width: 264, p: 2, overflow: 'auto', borderLeft: 1, borderColor: 'divider' }}>
@@ -363,9 +488,21 @@ export default function ReplyBoard({ close }: { close: () => void }) {
     <Drawer sx={{ zIndex: theme => theme.zIndex.modal + 1 }} anchor="bottom" open={!!panel} onClose={() => setPanel(undefined)} slotProps={{ paper: { sx: { maxHeight: '80dvh', borderRadius: '18px 18px 0 0' } } }}>
       <Box sx={{ p: 2, maxWidth: 540, width: '100%', mx: 'auto', pb: 'max(16px, env(safe-area-inset-bottom))' }}>
         {panel === 'brush' ? brushPanel : layerPanel}
-        <Button fullWidth sx={{ mt: 1 }} onClick={() => setPanel(undefined)}>完成</Button>
       </Box>
     </Drawer>
+    {editingColor !== undefined && <BoardColor slot={editingColor}
+      color={editingColor === 'custom' ? brush.color : palette[editingColor]}
+      close={() => setEditingColor(undefined)}
+      save={next => {
+        changeColor(next);
+        if (editingColor !== 'custom') {
+          const updated = palette.map((c, i) => i === editingColor ? next : c);
+          setPalette(updated);
+          try { localStorage.setItem(paletteKey(), JSON.stringify(updated)); }
+          catch { warn('无法保存常用颜色，本次绘制仍可使用'); }
+        }
+        setEditingColor(undefined);
+      }} />}
     <Dialog open={!!writing} fullWidth maxWidth="xs" onClose={() => setWriting(undefined)}>
       <DialogTitle>文字标注</DialogTitle>
       <DialogContent><TextField autoFocus fullWidth multiline minRows={2} maxRows={6} placeholder="输入文字" value={writing?.value ?? ''}
@@ -374,9 +511,21 @@ export default function ReplyBoard({ close }: { close: () => void }) {
         <Button disabled={!writing?.value.trim()} onClick={saveText}>确定</Button></DialogActions>
     </Dialog>
     <Dialog open={discard} onClose={() => setDiscard(false)}>
-      <DialogTitle>放弃本次绘制？</DialogTitle>
-      <DialogContent>关闭后未导出的内容将丢失。</DialogContent>
-      <DialogActions><Button onClick={() => setDiscard(false)}>继续绘制</Button><Button color="error" onClick={close}>放弃</Button></DialogActions>
+      <DialogTitle>关闭白板？</DialogTitle>
+      <DialogContent>{saveError ? '本机存储不可用，关闭时可能丢失新内容或保留旧草稿。' : '保留草稿后，在当前聊天重新打开白板可继续绘制。'}</DialogContent>
+      <DialogActions><Button onClick={() => setDiscard(false)}>继续绘制</Button><Button color="error" disabled={working} onClick={async () => {
+          if (saveError) { close(); return; }
+          setBusy(true);
+          if (await forget()) close();
+          else { setDiscard(false); warn('无法清除本机草稿，关闭后可能再次恢复。'); }
+          setBusy(false);
+        }}>{saveError ? '直接关闭' : '放弃'}</Button>
+        <Button disabled={saveError || working} onClick={async () => {
+          setBusy(true);
+          try { await draft.current?.write({ scene, view }); close(); }
+          catch { setSaveError(true); setDiscard(false); }
+          finally { setBusy(false); }
+        }}>保留草稿</Button></DialogActions>
     </Dialog>
   </Dialog>;
 }
