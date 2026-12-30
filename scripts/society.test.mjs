@@ -29,18 +29,24 @@ import { useMessageStore } from '../src/stores/useMessageStore';
 import { DEFAULT_PERSONALITY } from '../src/types/character';
 import { DEFAULT_AI_PROFILE } from '../src/types/settings';
 
-import { createReviewAudit } from './societyEvidence.mjs';
+import { groupTextPrompt, bindContribution } from '../src/services/groupText';
+import { parseInlineInteractionEnvelope } from '../src/services/inlineInteractionHint';
+import { createTextAudit, createReviewAudit } from './societyEvidence.mjs';
 import { model, openWorldAcceptanceLedger, outputLimit } from './societyBudget.mjs';
 let ledger;
 let readingBoundary;
 let selectedActor;
+let offeredWorks;
+let fixtureTurns = 0;
+const textAudit = createTextAudit();
+const textRegression = process.env.SOCIETY_SCENARIO === 'text-regression';
 const privateTimeRegression = process.env.SOCIETY_SCENARIO === 'private-time-regression';
 const promiseRegression = process.env.SOCIETY_SCENARIO === 'promise-regression';
 const interestRegression = privateTimeRegression || promiseRegression || process.env.SOCIETY_SCENARIO === 'interest-regression';
 const discussionControl = process.env.SOCIETY_SCENARIO === 'discussion-control';
 const discussionRegression = process.env.SOCIETY_SCENARIO === 'discussion-regression';
 const exchangeRegression = discussionRegression || process.env.SOCIETY_SCENARIO === 'exchange-regression';
-const offline = exchangeRegression || interestRegression;
+const offline = textRegression || exchangeRegression || interestRegression;
 const answerFixture = process.env.SOCIETY_SCENARIO === 'answer-fixture';
 let fixtureSent = false;
 const follow = privateTimeRegression || process.env.SOCIETY_OFFER === 'follow';
@@ -73,6 +79,27 @@ const trialName = (process.env.SOCIETY_SCENARIO || 'windows') + '-' + (process.e
 const independent = process.env.SOCIETY_DECISION_PROCESS === '1';
 
 async function request(prompt, messages, format, onUsage, decision) {
+  const works = selectedActor && prompt.includes('groupText={') ? offeredWorks?.(selectedActor) : undefined;
+  const capture = works && prompt.includes(groupTextPrompt(works))
+    ? textAudit.begin(selectedActor, (textRegression ? fixtureTurns : meter.calls) + 1, works.slice(0, 3), messages) : undefined;
+  const answer = await transport(prompt, messages, format, onUsage, decision);
+  if (capture) {
+    const proposal = parseInlineInteractionEnvelope(answer, { allowNoSend: true, allowPrivateTime: true })?.groupText;
+    capture(proposal, bindContribution(proposal, works));
+  }
+  return answer;
+}
+
+async function transport(prompt, messages, format, onUsage, decision) {
+  if (textRegression) {
+    if (messages.some(m => m.content.includes('newMessageId'))) return '{"facts":[]}';
+    if (!prompt.includes('groupText={')) throw Error('Unexpected model task in text control');
+    const baseVersion = fixtureTurns++;
+    const content = ['窗外下起小雨。','门口的伞架空了。','脚步声渐渐近了。','一只猫钻进门缝。','屋里亮起一盏灯。'][baseVersion];
+    if (!content) throw Error('Unexpected extra text request');
+    return JSON.stringify({ delivery: 'send', messages: [{ content }], conversationUpdate: null,
+      groupText: { title: '末班车', baseVersion, evidenceText: content } });
+  }
   // Directed offline control. Only the model boundary is scripted, including
   // fact extraction. Never count this run as an autonomous sample.
   if (exchangeRegression) {
@@ -325,7 +352,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
   } else if (cast !== 'baseline') throw Error('Unknown synthetic cast');
   const offer = answerFixture || exchangeRegression || process.env.SOCIETY_SCENARIO === 'offer-control';
   const readingControl = process.env.SOCIETY_SCENARIO === 'reading-control';
-  const textControl = readingControl || process.env.SOCIETY_SCENARIO === 'text-control';
+  const textControl = textRegression || readingControl || process.env.SOCIETY_SCENARIO === 'text-control';
   const night = process.env.SOCIETY_SCENARIO === 'night-control';
   if (night) actors.splice(4);
   const engine = night ? WEREWOLF_ENGINE : openChatEngine;
@@ -419,6 +446,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       return pendingSocial;
     } });
   };
+  offeredWorks = actor => currentGroupTexts(room, actor);
   const messages = () => projectCurrentChatMessages({
     chatId: room.id,
     chat: room,
@@ -754,6 +782,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       return;
     }
     let stopReason;
+    let evictedSource;
     for (const day of textControl || night || simulation || scheduled || autonomous ? [0] : [0, 1, 3, 6]) {
       if (!scheduled) vi.setSystemTime(start + day * 86400000);
       if (day) await runDailyMomentFlow(room.id, ops);
@@ -765,6 +794,15 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
           vi.setSystemTime(next);
         } else if (!scheduled) vi.setSystemTime(start + day * 86400000 + i * 60000);
         else if (i) await new Promise(resolve => setTimeout(resolve, backgroundConversationDelayMs(room)));
+        if (textRegression && i >= 3) {
+          vi.setSystemTime(start + 86400000 + i * 60000);
+          if (i === 3) {
+            await flushFactRecording();
+            evictedSource = messages()[0];
+            useMessageStore.setState({ messages: [], messageWindowsByChatId: {} });
+            expect(messages()).toHaveLength(0);
+          }
+        }
         if (failure) throw failure;
         const expectedMinute = nextSimulationMinute(room, messages());
         const loopId = 'trial-' + day + '-' + i;
@@ -792,7 +830,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
             stopReason = cause;
             stopped = true;
           },
-          onSpeakerSelected: id => { selectedActor = id; console.log('SELECT', day, i, id); },
+          onSpeakerSelected: id => { textAudit.select(); selectedActor = id; console.log('SELECT', day, i, id); },
           onMessageChunk: vi.fn(),
           onDiscardStreamingMessage: vi.fn(),
           onClearStreamingState: vi.fn(),
@@ -813,6 +851,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
           onCommittedMessage: m => {
             committedCount++;
             audit.commit(m);
+            textAudit.commit(m);
             expect(messages().some(x => x.id === m.id)).toBe(true);
             expect(m.metadata?.simulationMinute).toBe(expectedMinute);
             if (simulation) console.log('SIMULATION', expectedMinute);
@@ -848,21 +887,29 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       if (!simulation && !scheduled && !autonomous && !night && !textControl) await socialTick();
       if (failure) throw failure;
       const works = currentGroupTexts(room, actors[0].id);
-      console.log('TEXTS', works.map(w => [w.title, w.versions.length, new Set(w.versions.map(v => v.author)).size]));
+      console.log('TEXTS', works.map(w => [w.versions.length, new Set(w.versions.map(v => v.author)).size]));
+      if (textRegression) {
+        const frames = textAudit.report(works);
+        expect(frames).toHaveLength(5);
+        expect(frames.every(f => f.outcome === 'visible_version')).toBe(true);
+        expect(frames[3]).toMatchObject({ parent: 3, message: 4, parentAlsoInMessages: false, differentAuthor: true });
+        expect(frames[3].elapsed).toBeGreaterThanOrEqual(86400000);
+      }
       if (textControl) {
         expect(works.length).toBeGreaterThan(0);
         expect(currentGroupTexts(room, actors[1].id)).toEqual(works);
         const first = works.find(w => w.versions.length >= 2) || works[0];
-        const source = messages().find(m => m.id === first.versions[0].sourceMessageId);
+        const source = evictedSource ?? messages().find(m => m.id === first.versions[0].sourceMessageId);
         expect(source).toBeDefined();
         const state = useMessageStore.getState();
         try {
-          vi.setSystemTime(start + 86400000);
+          vi.setSystemTime(Date.now() + 86400000);
           useMessageStore.setState({ messages: [], messageWindowsByChatId: {} });
           expect(currentGroupTexts(room, actors[1].id)).toEqual(works);
           if (readingControl) await checkReading(first);
           useMessageStore.setState({ messages: [{ ...source, isDeleted: true }] });
           expect(currentGroupTexts(room, actors[1].id).some(w => w.title === first.title)).toBe(false);
+          if (textRegression) expect(textAudit.report(currentGroupTexts(room, actors[1].id)).every(f => f.outcome === 'not_visible')).toBe(true);
           console.log('ARCHIVE_READ_AND_REVOKE', first.versions.length);
         } finally {
           useMessageStore.setState(state, true);
@@ -921,11 +968,13 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       return;
     }
     if (simulation) expect(new Set(messages().map(m => m.metadata?.simulationMinute).filter(Number.isFinite)).size).toBeGreaterThan(1);
-    expect(meter.calls).toBeGreaterThan(0);
+    if (textRegression) expect(meter.calls).toBe(0);
+    else expect(meter.calls).toBeGreaterThan(0);
     expect(meter.receipts).toBe(meter.calls);
     expect(messages().every(m => m.type !== 'user')).toBe(true);
   } finally {
     scheduler?.dispose();
+    if (autonomous || textControl) console.log('TEXT_AUDIT', JSON.stringify(textAudit.report(currentGroupTexts(room, actors[0].id))));
     if (autonomous) console.log('REVIEW_AUDIT', JSON.stringify(audit.report()));
     if (ledger) {
       console.log('BUDGET_CNY_UPPER', ledger.total() / 1e6);

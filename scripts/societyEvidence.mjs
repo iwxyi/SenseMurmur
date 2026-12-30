@@ -55,3 +55,59 @@ export function createReviewAudit() {
     },
   };
 }
+
+// A proposal is not a contribution. Match the exact request, reply, committed
+// bubble and still-readable revision. Only public ordinals leave this audit.
+export function createTextAudit() {
+  const frames = [];
+  const ordinals = new Map();
+  let active;
+  return {
+    select() { active = undefined; },
+    begin(actor, request, offered, messages) {
+      const frame = { request, shown: offered.length, outcome: 'no_response' };
+      const attempt = { frame, actor };
+      frames.push(attempt);
+      active = attempt;
+      return (proposed, bound) => {
+        frame.outcome = !proposed ? 'no_proposal' : !bound ? 'invalid_version_or_text' : 'not_committed';
+        if (!bound) return;
+        attempt.bound = bound;
+        frame.base = bound.baseVersion;
+        if (!bound.parent) return;
+        const work = offered.find(w => w.title === bound.title);
+        const parent = work?.versions.at(-1);
+        if (!parent || parent.id !== bound.parent) {
+          frame.outcome = 'unverified_parent';
+          attempt.bound = undefined;
+          return;
+        }
+        const previous = work.versions.at(-2);
+        const added = parent.content.slice(previous ? previous.content.length + 1 : 0);
+        frame.parent = ordinals.get(parent.sourceMessageId) ?? null;
+        frame.differentAuthor = actor !== parent.author;
+        frame.parentAlsoInMessages = messages.some(m => typeof m.content === 'string' && m.content.includes(added));
+        attempt.parentAt = parent.createdAt;
+      };
+    },
+    commit(message) {
+      if (!ordinals.has(message.id)) ordinals.set(message.id, ordinals.size + 1);
+      const part = message.metadata?.groupText;
+      if (!active?.bound || !part || active.actor !== message.senderId || active.source
+        || !['title','baseVersion','parent','parentDigest','evidenceText'].every(k => active.bound[k] === part[k])
+        || !message.content.includes(part.evidenceText)) return;
+      active.source = message.id;
+      active.frame.message = ordinals.get(message.id);
+      if (active.parentAt !== undefined) active.frame.elapsed = message.timestamp - active.parentAt;
+    },
+    report(works) {
+      return frames.map(({ frame, bound, source, actor }) => {
+        if (!source) return { ...frame };
+        const version = works.find(w => w.title === bound.title)?.versions[bound.baseVersion];
+        const visible = version?.sourceMessageId === source && version.author === actor
+          && version.baseVersionId === bound.parent && version.content.endsWith(bound.evidenceText);
+        return { ...frame, outcome: visible ? 'visible_version' : 'not_visible' };
+      });
+    },
+  };
+}

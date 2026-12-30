@@ -35,6 +35,34 @@ describe('group text', () => {
     expect(projectGroupTexts(chat, [send('different','a',first), b])[0].versions).toHaveLength(1);
   });
 
+  it('does not attach a contribution to a rewritten or reattributed parent with the same message key', () => {
+    const third = send('three', 'a', '窗外的风也停了。', [a, b]);
+    for (const replacement of [send('one', 'a', '窗台上有一粒灰。'), send('one', 'b', first)]) {
+      expect(projectGroupTexts(chat, [replacement, b, third])[0].versions).toHaveLength(1);
+    }
+    const works = projectGroupTexts(chat, [a, b, third]);
+    expect(works[0].versions).toHaveLength(3);
+    expect(groupTextPrompt(works)).not.toContain(b.metadata!.groupText!.parentDigest!);
+    const legacy = { ...b, metadata: { ...b.metadata, groupText: { ...b.metadata!.groupText!, parentDigest: undefined } } };
+    expect(projectGroupTexts(chat, [a, legacy])[0].versions).toHaveLength(2);
+  });
+
+  it('only binds new continuations to the versions actually offered in the prompt', () => {
+    const rows = ['春', '夏', '秋', '冬'].map((name, index) => ({
+      ...a, id: 'work-' + index, timestamp: index + 1,
+      metadata: { ...a.metadata, groupText: { ...a.metadata!.groupText!, title: name } },
+    }));
+    const works = projectGroupTexts(chat, rows);
+    const proposal = { title: '春', baseVersion: 1, evidenceText: second };
+    expect(groupTextPrompt(works)).not.toContain('春');
+    expect(bindContribution(proposal, works)).toBeUndefined();
+    expect(bindContribution({ ...proposal, baseVersion: 0 }, works)).toBeUndefined();
+    expect(bindContribution({ ...proposal, title: '秋' }, works)).toMatchObject({ parent: 'work-2' });
+    const old = { ...b, timestamp: 6, metadata: { ...b.metadata,
+      groupText: { ...proposal, parent: 'work-0' } } };
+    expect(projectGroupTexts(chat, [...rows, old])[0].versions).toHaveLength(2);
+  });
+
   it('drops dependent revisions when originals become unreadable', () => {
     for (const lost of [{ ...a, isDeleted: true }, { ...a, content: '明天再写。' },
       { ...a, metadata: { ...a.metadata, memoryAudience: ['a'] } },

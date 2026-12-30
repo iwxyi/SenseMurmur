@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { createReviewAudit } from './societyEvidence.mjs';
+import { createTextAudit, createReviewAudit } from './societyEvidence.mjs';
 
 it('distinguishes no source, no wake, interruption and a private decision with public references', () => {
   const audit = createReviewAudit();
@@ -60,4 +60,32 @@ it('identifies both public reports underpinning a private practice review', () =
   ] });
   expect(audit.report().sources).toEqual([{ kind: 'practice', earlierMessage: 1, message: 2, slot: 1 }]);
   expect(JSON.stringify(audit.report())).not.toContain('hidden');
+});
+
+it('links an exact public revision to its exposure and drops withdrawn or uncommitted results', () => {
+  const audit = createTextAudit();
+  const part = { title: 'secret-title', evidenceText: 'secret-addition', baseVersion: 1,
+    parent: 'secret-node', parentDigest: 'secret-digest' };
+  const original = { id: part.parent, sourceMessageId: 'secret-first', author: 'secret-a',
+    createdAt: 1, content: 'secret-source' };
+  const work = { title: part.title, versions: [original] };
+  audit.commit({ id: original.sourceMessageId });
+  audit.begin('secret-b', 1, [work], []);
+  audit.begin('secret-b', 2, [work], [])(undefined);
+  audit.begin('secret-b', 3, [work], [])(part, undefined);
+  audit.begin('secret-b', 4, [work], [])(part, part);
+  audit.select();
+  audit.begin('secret-b', 5, [work], [{ content: original.content }])(part, part);
+  const bubble = { senderId: 'secret-b', id: 'secret-second', metadata: { groupText: part },
+    content: part.evidenceText, timestamp: 1000 };
+  audit.commit(bubble);
+  audit.commit(bubble);
+  const second = { sourceMessageId: bubble.id, author: bubble.senderId, baseVersionId: original.id,
+    content: original.content + '\n' + bubble.content };
+  const report = audit.report([{ ...work, versions: [original, second] }]);
+  expect(report.map(r => r.outcome)).toEqual(['no_response', 'no_proposal', 'invalid_version_or_text', 'not_committed', 'visible_version']);
+  expect(report[4]).toMatchObject({ request: 5, parent: 1, message: 2, differentAuthor: true, parentAlsoInMessages: true, elapsed: 999 });
+  expect(report[3].parentAlsoInMessages).toBe(false);
+  expect(audit.report([work])[4].outcome).toBe('not_visible');
+  expect(JSON.stringify(report)).not.toContain('secret');
 });
