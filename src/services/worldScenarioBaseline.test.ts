@@ -12,6 +12,7 @@ import { applyAnalysisRunPolicy } from './analysisRunPolicy';
 import { recallScope } from './recallScope';
 import { loadSessionEngine } from './sessionEngineLoader';
 import { resolveSessionEngine } from './sessionEngineRegistry';
+import { privateNightResult } from './sessionScenarios/werewolfScenario';
 import { getCurrentSessionPhase } from './sessionStateMachine';
 
 const scenarios = [
@@ -102,6 +103,35 @@ describe('world migration baseline across existing rooms', () => {
     expect(await loadSessionEngine(legacy)).toBe(resolveSessionEngine(legacy));
   });
 
+  it('limits inspection to the seer at night and keeps the result at that seat', () => {
+    const chat = room('werewolf-classic', 'werewolf', 'night');
+    const inspect = { type: 'inspect_player', actorId: 'a', targetIds: ['d'] };
+    expect(runSessionActionExecutor(chat, { ...inspect, actorId: 'b' })).toBeNull();
+    const result = runSessionActionExecutor(chat, inspect);
+    expect(result?.runtimeEvents).toEqual([]);
+    const after = { ...chat, ...result?.chatPatch };
+    expect(privateNightResult(after, 'a')).toContain('狼人');
+    for (const viewer of ['b', 'c', 'd', 'user']) expect(privateNightResult(after, viewer)).toBeUndefined();
+    expect(runSessionActionExecutor(after, inspect)).toBeNull();
+    chat.scenarioState = { phase: 'day_discussion' };
+    expect(runSessionActionExecutor(chat, inspect)).toBeNull();
+  });
+
+  it.each(['roundtable-review', 'courtroom-deliberation'])('rechecks a question at execution in %s', scenario => {
+    const chat = room(scenario, 'group_discussion', 'deliberation');
+    const ask = { type: 'question_member', actorId: 'a', targetIds: ['b'], payload: { targetId: 'b', prompt: '依据是什么？' } };
+    const result = runSessionActionExecutor(chat, ask);
+    expect(result?.runtimeEvents?.[0]?.visibilityScope).toBe('public');
+    expect(result?.chatPatch?.runtimeEventsV2?.at(-1)?.targetIds).toEqual(['b']);
+    expect(runSessionActionExecutor(chat, { ...ask, actorId: 'outsider' })).toBeNull();
+    expect(runSessionActionExecutor(chat, { ...ask, visibility: 'moderator_only' })).toBeNull();
+    expect(runSessionActionExecutor(chat, { ...ask, targetIds: ['c'] })).toBeNull();
+    expect(runSessionActionExecutor(chat, { ...ask, targetIds: ['b','c'] })).toBeNull();
+    expect(runSessionActionExecutor(room('open-chat', 'open_chat', 'idle'), ask)).toBeNull();
+    chat.scenarioState = { phase: 'synthesis' };
+    expect(runSessionActionExecutor(chat, ask)).toBeNull();
+  });
+
   it('does not treat ordinary messages as searches or bypass a missing action input', async () => {
     const chat = room('murder-mystery', 'murder_mystery', 'investigation');
     chat.scenarioState = { phase: 'investigation', mysteryScript: '未公开的答案', branches: [
@@ -121,6 +151,13 @@ describe('world migration baseline across existing rooms', () => {
     expect(attempt('second')).toBeNull();
     expect(attempt('unknown')).toBeNull();
     expect(runSessionActionExecutor(chat, { type: 'reconstruct_case', payload: { hypothesis: '提前提交' } })).toBeNull();
+    const searchAction = { type: 'search_clue', actorId: 'a', payload: { clueId: 'first' } };
+    expect(runSessionActionExecutor(chat, { ...searchAction, actorId: 'outsider' })).toBeNull();
+    expect(runSessionActionExecutor(chat, { ...searchAction, payload: { clueId: 'first', actorId: 'b' } })).toBeNull();
+    expect(runSessionActionExecutor(chat, { ...searchAction, visibility: 'moderator_only' })).toBeNull();
+    const found = runSessionActionExecutor(chat, searchAction);
+    expect(found?.runtimeEvents?.[0]?.visibilityScope).toBe('public');
+    expect(JSON.stringify(found?.runtimeEvents)).not.toContain('未公开的答案');
     const first = attempt('first');
     Object.assign(chat, first?.chatPatch);
     expect(chat.scenarioState.progress?.[0].value).toBe(1);

@@ -1,3 +1,4 @@
+import { resolveSessionFamilyKey } from '../sessionEngineKeys';
 import { getWerewolfScenarioRole, werewolfPhase } from '../sessionScenarios/werewolfScenario';
 import type { GroupChat } from '../../types/chat';
 import type { DirectorInterventionPayload, RuntimeEventV2 } from '../../types/runtimeEvent';
@@ -98,6 +99,17 @@ function validateAction(action: SessionActionDefinition) {
 
 function canActorExecuteAction(chat: GroupChat, action: SessionActionDefinition) {
   const actorId = typeof action.payload?.actorId === 'string' ? action.payload.actorId : action.actorId;
+  if (action.type === 'question_member' || action.type === 'search_clue' || action.type === 'reconstruct_case') {
+    // The room form omits the actor. A named participant must still occupy a seat.
+    if (actorId !== undefined && !chat.memberIds.includes(actorId)) return false;
+    if (action.actorId !== undefined && action.actorId !== actorId) return false;
+    if (action.visibility && action.visibility !== 'public') return false;
+  }
+  if (action.type === 'question_member') {
+    if (resolveSessionFamilyKey(chat) !== 'analysis' || chat.scenarioState?.phase === 'synthesis'
+      || action.targetIds?.length !== 1 || action.targetIds[0] === 'user'
+      || (action.payload?.targetId !== undefined && action.payload.targetId !== action.targetIds[0])) return false;
+  }
   if (action.type === 'wolf_vote' || action.type === 'inspect_player' || action.type === 'vote_player') {
     if (chat.sessionKind?.scenarioId !== 'werewolf-classic' || !actorId || !chat.memberIds.includes(actorId)
       || (action.actorId && actorId !== action.actorId) || action.targetIds?.length !== 1
