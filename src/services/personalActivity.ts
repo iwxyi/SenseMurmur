@@ -1,6 +1,6 @@
 import { isSafeDraftText } from './groupText';
 import { personalReviewAt } from './relativeSchedule';
-import { storedBranchHead } from './messageBranching';
+import { storedBranchHead } from './storedBranchHead';
 import { retainRuntimeEvents } from './runtimeEventRetention';
 import { commonInterestOpening, sharedDiary } from './sharedOuting';
 import { diaryExchanges, experienceBoundary, type ActivitySource } from './experienceEvidence';

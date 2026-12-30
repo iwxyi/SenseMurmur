@@ -69,9 +69,11 @@ export function canResumeQuietQueue(wake: QuietPlanWake) {
   return wake.claimed && wake.claimStage === 'private' && !!wake.remaining?.length;
 }
 
-export function nextQuietReview(room: GroupChat, wake: QuietPlanWake): Partial<GroupChat> | null {
+export function nextQuietReview(room: GroupChat, wake: QuietPlanWake,
+  expectedStage: 'private' | 'opening' = 'private'): Partial<GroupChat> | null {
   const done = currentQuietWake(room);
-  if (!allowsIndividualReviews(room) || !done?.claimed || !sameQuietReview(done, wake) || (wake.claimed && !canResumeQuietQueue(done))) return null;
+  if (!allowsIndividualReviews(room) || !done?.claimed || done.claimStage !== expectedStage
+    || !sameQuietReview(done, wake) || (wake.claimed && !canResumeQuietQueue(done))) return null;
   const [next, ...remaining] = (done.remaining || []).filter(item => room.memberIds.includes(item.actorId)
     && item.sourceAt === done.sourceAt && (item.actorId !== wake.actorId
       || (item.followUpId && !wake.followUpId && item.planId === wake.planId)));

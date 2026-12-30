@@ -1,0 +1,118 @@
+import { expect, it, vi } from 'vitest';
+import { createTestCharacter, createTestChat } from '../src/test/fixtures';
+import { afterGroupSilence, rememberInterest, requestPersonalTime } from '../src/services/personalActivity';
+import { compareQuietDecision, decisionSnapshot, computeInProcess } from './quietDecisionProcess.mjs';
+
+function setup() {
+  const start = new Date(2026, 10, 13, 12).getTime();
+  const actor = createTestCharacter({ id: 'actor-a', name: '甲', background: '喜欢试印' });
+  actor.coreProfile = { valuePriority: ['耐心', '细致'], values: ['未选中的价值'] };
+  actor.personality.extroversion = 21;
+  actor.emotionalState = { excitement: 72 };
+  actor.personalityDrift = { creativity: 8 };
+  actor.relationships = [{ characterId: 'actor-b', warmth: 46, competence: 30, trust: 52, threat: 2, note: '私密关系原因' }];
+  const peer = createTestCharacter({ id: 'actor-b', name: '乙', background: '私密人物经历' });
+  const room = createTestChat({ id: 'trial', isActive: true, lastMessageAt: start + 9, memberIds: [actor.id, peer.id],
+    scenarioState: { allowQuietPlans: 'follow' } });
+  const rows = ['棉纸在印泥上很容易皱。','棉纸先压平再试。','其他谈话','棉纸的隐藏回复'].map((content, i) => ({
+    id: 'message-' + i, chatId: room.id, type: 'ai', senderId: i ? peer.id : actor.id, timestamp: start + i,
+    content, metadata: i === 3 ? { visibility: 'role_private' } : { trace: '私密运行记录' },
+  }));
+  room.runtimeEventsV2 = [...rememberInterest(room, actor.id, rows, '棉纸').runtimeEventsV2.upserts,
+    { id: 'peer-draft', conversationId: room.id, actorIds: [peer.id], visibility: 'role_private', kind: 'artifact',
+      createdAt: start, payload: { artifactType: 'life_step', choice: 'draft', text: '私密同伴草稿' } }];
+  Object.assign(room, requestPersonalTime(room, peer.id, 5, start, 'peer-booking'));
+  Object.assign(room, afterGroupSilence(room, start + 10));
+  const now = room.scenarioState.quietPlanWake.at;
+  let latest = room;
+  const ops = {
+    now: () => now, isCurrentSource: () => true,
+    getChats: () => [latest], getCharacters: () => [actor, peer],
+    loadCharacter: async id => id === actor.id ? actor : null, diariesEnabled: c => c.id === actor.id,
+    createEventId: () => 'result-id', read: (_, id, before, peers) => rows.filter(r => r.timestamp < before && (peers || r.senderId === id)),
+    applyChatRuntimePatch: async (id, build) => {
+      expect(id).toBe(room.id);
+      const patch = build(latest);
+      if (!patch) return false;
+      latest = { ...latest, ...patch };
+      return true;
+    },
+  };
+  return { room, actor, rows, ops, latest: () => latest };
+}
+
+it('excludes other queue members, unrelated messages and relationship notes before crossing the process boundary', () => {
+  const { room, actor, ops } = setup();
+  const wake = room.scenarioState.quietPlanWake;
+  expect(wake.remaining[0].planId).toBe('peer-booking');
+  Object.assign(wake, { claimed: true, claimStage: 'private' });
+  actor.emotionalState.note = actor.personalityDrift.reason = '私密变化原因';
+  const input = decisionSnapshot(room, actor, ops, ops.now());
+  expect(JSON.stringify(input)).not.toMatch(/私密|隐藏回复|其他谈话|peer-booking|未选中的价值/);
+  const { prompt } = computeInProcess(input);
+  const data = JSON.parse(prompt.messages[0].content);
+  expect(data).toMatchObject({ reply: '棉纸先压平再试。', values: ['耐心','细致'] });
+  expect(data.mood).toBeTruthy();
+  expect(data.traits).toContain('外向性 21');
+  expect(data.drift).toContain('+8');
+  expect(data.myViewOfReplyAuthor.join('')).toContain('信任 52');
+  expect(JSON.stringify(prompt)).not.toMatch(/actor-|message-|私密|peer-booking/);
+  ops.getChats = () => [room, { id: 'other', memberIds: [actor.id],
+    runtimeEventsV2: [{ kind: 'artifact', actorIds: [actor.id], createdAt: ops.now(), payload: { artifactType: 'life_step' } }] }];
+  expect(decisionSnapshot(room, actor, ops, ops.now())).toBeUndefined();
+}, 15000);
+
+it.each(['plan', 'withdraw', 'different mood', 'different personality', 'revoke', 'narrow', 'different phase'])('compares both executions before committing a decision (%s)', async mode => {
+  const { room, actor, rows, ops, latest } = setup();
+  const infer = vi.fn(async () => {
+    if (mode === 'withdraw') rows[1].isDeleted = true;
+    if (mode === 'different mood') actor.emotionalState = { irritation: 90 };
+    if (mode === 'different personality') actor.personality.extroversion = 92;
+    if (mode === 'narrow') latest().scenarioState.allowQuietPlans = 'each';
+    if (mode === 'revoke') latest().scenarioState.allowQuietPlans = false;
+    if (mode === 'different phase') latest().scenarioState.quietPlanWake.claimStage = 'opening';
+    return JSON.stringify({ choice: 'plan', text: '我想先压平纸角。', returnInDays: 2 });
+  });
+  await compareQuietDecision(room, { ...ops, infer }, new AbortController().signal);
+  expect(infer).toHaveBeenCalledOnce();
+  const result = latest().runtimeEventsV2.find(e => e.id === 'result-id');
+  if (mode !== 'plan') {
+    expect(result).toBeUndefined();
+    if (mode === 'narrow') expect(latest().scenarioState.quietPlanWake.actorId).toBe(actor.id);
+    if (mode === 'different phase') expect(latest().scenarioState.quietPlanWake.claimStage).toBe('opening');
+    return;
+  }
+  expect(result).toMatchObject({ actorIds: [actor.id], visibility: 'role_private',
+    evidenceMessageIds: ['message-0','message-1'], payload: { choice: 'plan' } });
+  expect(latest().scenarioState.quietPlanWake.followUpId).toBe('result-id');
+  expect(latest().scenarioState.quietPlanWake.remaining[0].planId).toBe('peer-booking');
+}, 20000);
+
+it('checks the permission again after loading the actor and before claiming', async () => {
+  const { room, actor, ops, latest } = setup();
+  const infer = vi.fn();
+  const loadCharacter = async () => {
+    latest().scenarioState.allowQuietPlans = 'each';
+    return actor;
+  };
+  expect(await compareQuietDecision(room, { ...ops, infer, loadCharacter }, new AbortController().signal)).toBe(0);
+  expect(infer).not.toHaveBeenCalled();
+  expect(latest().scenarioState.quietPlanWake.claimed).toBeFalsy();
+});
+
+it('refuses inference if the visible reply changed before the worker read it', async () => {
+  const { room, ops, latest } = setup();
+  const infer = vi.fn();
+  let seen = false;
+  const read = (source, id, before, peers) => {
+    const rows = ops.read(source, id, before, peers);
+    if (!peers) return rows;
+    if (seen) return rows.map(row => row.id === 'message-1' ? { ...row, content: '棉纸要先晾干。' } : row);
+    seen = true;
+    return rows;
+  };
+  await expect(compareQuietDecision(room, { ...ops, infer, read }, new AbortController().signal))
+    .rejects.toThrow('独处决策输入不一致');
+  expect(infer).not.toHaveBeenCalled();
+  expect(latest().scenarioState.quietPlanWake).toMatchObject({ actorId: 'actor-a', claimed: true, claimStage: 'private' });
+}, 15000);

@@ -21,10 +21,10 @@ export function getCalendarStateEventIds(events: RuntimeEventV2[]) {
 }
 
 // Calendar patches are incremental state, so retaining only the latest loses fields.
-export function retainRuntimeEvents(events: RuntimeEventV2[], historyLimit: number) {
+export function retainRuntimeEvents(events: RuntimeEventV2[], historyLimit: number, now = Date.now()) {
   const stateIds = getCalendarStateEventIds(events);
   getSocialIntentStateEventIds(events, stateIds).forEach((id) => stateIds.add(id));
-  const today = new Date();
+  const today = new Date(now);
   today.setHours(0, 0, 0, 0);
   // Keep one cursor and one appointment per actor across ordinary history trimming.
   const latestMomentCursor = new Map<string, RuntimeEventV2>();

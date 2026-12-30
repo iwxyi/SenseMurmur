@@ -19,7 +19,8 @@ import { openChatEngine } from '../src/services/engines/openChatEngine';
 import { afterGroupSilence, quietPlan } from '../src/services/personalActivity';
 import { applyPresenceUpdateToTransition, isCharacterAvailableForScheduling } from '../src/services/characterPresence';
 import { setAIGenerationRuntimeConfig } from '../src/services/aiGenerationRuntimeConfig';
-import { runQuietGroupPlan, runDailyMomentFlow } from '../src/services/dailyMomentRuntime';
+import { compareQuietDecision } from './quietDecisionProcess.mjs';
+import { quietDecisionOps, runQuietGroupPlan, runDailyMomentFlow } from '../src/services/dailyMomentRuntime';
 import { useCharacterStore } from '../src/stores/useCharacterStore';
 import { offerQuietGroupMessage } from '../src/services/proactiveOpeningRuntime';
 import { useSettingsStore } from '../src/stores/useSettingsStore';
@@ -237,6 +238,7 @@ async function request(prompt, messages, format, onUsage) {
 }
 
 it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic characters without user messages', async () => {
+  if (!offline && process.env.SOCIETY_DECISION_PROCESS === '1') throw Error('独立进程对照当前仅用于离线定向回归');
   if (!offline && !process.env.DEEPSEEK_API_KEY) throw Error('Set DEEPSEEK_API_KEY');
   const elapsedCheck = process.env.SOCIETY_SCENARIO === 'elapsed-check';
   const autonomous = interestRegression || process.env.SOCIETY_SCENARIO === 'autonomous';
@@ -344,7 +346,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         };
         console.log('REVIEW', JSON.stringify(review));
         const finish = audit.start(pending, review.sourceLoaded, review.eligible);
-        await runQuietGroupPlan(source, ops, signal, async wake => {
+        const open = async wake => {
           useCharacterStore.setState({ characters: actors });
           const published = await offerQuietGroupMessage(room.id, wake, signal, ops.isCurrentSource,
             (turn, stage) => audit.opening(wake, turn, stage));
@@ -352,7 +354,11 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
           room = useChatStore.getState().getChat(room.id);
           console.log('OPENING', messages().filter(m => m.metadata?.proactiveOpening).length);
           return published;
-        });
+        };
+        if (process.env.SOCIETY_DECISION_PROCESS === '1') {
+          const calls = await compareQuietDecision(source, { ...quietDecisionOps(ops), loadCharacter: ops.loadCharacter }, signal, open);
+          console.log('DECISION_PROCESS', calls);
+        } else await runQuietGroupPlan(source, ops, signal, open);
         finish(room);
       },
       onError: error => fail(error), runAutoSocialEventFlow: () => {
