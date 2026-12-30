@@ -13,7 +13,7 @@ it.runIf(process.env.WORLD_RETURN_TEST === '1')('recovers the private plan and i
   });
   const { api } = await import('../src/services/api');
   const { useChatStore } = await import('../src/stores/useChatStore');
-  const { diaryActivities, quietPlan } = await import('../src/services/personalActivity');
+  const { diaryActivities, quietPlan, interestContext } = await import('../src/services/personalActivity');
   const { currentQuietWake } = await import('../src/services/quietReviewSchedule');
   await useChatStore.persist.rehydrate();
   const window = await api.getWorldRuntimeChats();
@@ -31,10 +31,74 @@ it.runIf(process.env.WORLD_RETURN_TEST === '1')('recovers the private plan and i
   expect(room?.runtimeDetailLoaded).toBe(true);
   expect(room.isActive).toBe(false);
   const event = room.runtimeEventsV2.find(e => e.payload.artifactType === 'life_step');
-  expect(event?.visibility).toBe('role_private');
-  expect(currentQuietWake(room)?.followUpId).toBe(event.id);
   const { useMessageStore } = await import('../src/stores/useMessageStore');
   const { currentActivityMessages, warmQuietSources } = await import('../src/services/factualMemory');
+  async function decideOnCopy(expected, choice, evidenceMessageIds) {
+    // Run the decision on a detached copy. The HTTP server
+    // remains read-only and the inference boundary is deterministic.
+    const { compareQuietDecision } = await import('./quietDecisionProcess.mjs');
+    const { createTestCharacter } = await import('../src/test/fixtures');
+    const { quietReviewTime } = await import('../src/services/quietReviewSchedule');
+    const now = quietReviewTime(currentQuietWake(room).at);
+    const author = createTestCharacter({ id: 'person', name: '甲' });
+    const peer = createTestCharacter({ id: 'peer', name: '乙' });
+    let latest = structuredClone(room);
+    const calls = await compareQuietDecision(latest, {
+      now: () => now, getChats: () => [latest], getCharacters: () => [author, peer],
+      loadCharacter: async who => who === author.id ? author : null,
+      diariesEnabled: () => true, isCurrentSource: () => true, read: currentActivityMessages,
+      createEventId: () => 'return-choice',
+      async infer(who, prompt) {
+        expect(who).toBe(author.id);
+        const input = JSON.parse(prompt.messages[0].content);
+        expect(input).toMatchObject(expected);
+        expect(input.reply).toBeUndefined();
+        expect(JSON.stringify(prompt.messages)).not.toMatch(/secret|后来的消息|另一个建议/);
+        if (!expected.inspiration) expect(JSON.stringify(prompt.messages)).not.toMatch(/那我把|声音会炸/);
+        return JSON.stringify(choice);
+      },
+      async applyChatRuntimePatch(chatId, build) {
+        expect(chatId).toBe(id);
+        const patch = build(latest);
+        if (!patch) return false;
+        latest = { ...latest, ...patch };
+        return true;
+      },
+    }, new AbortController().signal);
+    expect(calls).toBe(1);
+    expect(latest.runtimeEventsV2.at(-1)).toMatchObject({ visibility: 'role_private', evidenceMessageIds,
+      payload: { ...choice, ...(event ? { followUpId: event.id } : {}) } });
+    expect(diaryActivities([latest], 'person', now + 1, currentActivityMessages).map(m => m.text)).toEqual([choice.text]);
+    expect(diaryActivities([latest], 'peer', now + 1, currentActivityMessages)).toEqual([]);
+    return latest;
+  }
+  if (interest && !event) {
+    const wake = currentQuietWake(room);
+    const read = (peers, kind) => currentActivityMessages(room, 'person', wake.at + 1, peers, kind);
+    await warmQuietSources(room, new AbortController().signal);
+    const claimed = { ...room, scenarioState: { ...room.scenarioState, quietPlanWake: { ...wake, claimed: true, claimStage: 'private' } } };
+    const loaded = useMessageStore.getState().messageWindowsByChatId[id].messages;
+    expect(loaded.map(m => m.id)).toEqual(expect.arrayContaining(['advice', 'answer']));
+    expect(read(true, { messageId: 'answer', quote: '手机架远一点' }).map(m => m.id).sort()).toEqual(['advice', 'answer']);
+    const step = quietPlan(claimed, 'person', wake.at, source => read(false, source), wake);
+    expect(step?.messageId).toBe('answer');
+    const context = () => interestContext(room, 'person', step, read(true, step));
+    expect(context()).toMatchObject({ preceding: true, replyId: 'advice', reply: '录音时别离得太近，声音会炸。' });
+    expect(read(true).map(m => m.id)).not.toContain('advice');
+    expect(read(true, { ...step, quote: '手机架' })).toEqual([]);
+    expect(currentActivityMessages(room, 'peer', wake.at + 1, true, step)).toEqual([]);
+    const advice = useMessageStore.getState().messageWindowsByChatId[id].messages.find(m => m.id === 'advice');
+    expect(advice.metadata?.memoryAudience).toBeUndefined();
+    expect(read(true, 'discussion')).toEqual([]);
+    const latest = await decideOnCopy({ original: '那我把手机架远一点。', inspiration: advice.content },
+      { choice: 'plan', text: '我想换个距离试录。' }, ['answer', 'advice']);
+    useMessageStore.getState().upsertMessage({ ...advice, isDeleted: true });
+    expect(diaryActivities([latest], 'person', wake.at + 86400000, currentActivityMessages)).toEqual([]);
+    expect(context()).toBeUndefined();
+    return;
+  }
+  expect(event?.visibility).toBe('role_private');
+  expect(currentQuietWake(room)?.followUpId).toBe(event.id);
   const diary = actor => diaryActivities([room], actor, Date.now(), currentActivityMessages);
   const plan = interest ? '我想换个距离试录。' : '我想整理一份夜间观察笔记。';
   if (interest) {
@@ -61,40 +125,8 @@ it.runIf(process.env.WORLD_RETURN_TEST === '1')('recovers the private plan and i
     expect(quietPlan(claimed, 'person', wake.at, source =>
       currentActivityMessages(room, 'person', wake.at + 1, false, source), wake)?.previousPlan).toBe(plan);
     if (evicted) {
-      // Run the actual follow-up on a detached copy. The HTTP server
-      // remains read-only and the inference boundary is deterministic.
-      const { compareQuietDecision } = await import('./quietDecisionProcess.mjs');
-      const { createTestCharacter } = await import('../src/test/fixtures');
-      const { quietReviewTime } = await import('../src/services/quietReviewSchedule');
-      const now = quietReviewTime(wake.at);
-      const author = createTestCharacter({ id: 'person', name: '甲' });
-      const peer = createTestCharacter({ id: 'peer', name: '乙' });
-      const draft = '窗边的雨声慢慢退到远处。';
-      let latest = structuredClone(room);
-      const calls = await compareQuietDecision(latest, {
-        now: () => now, getChats: () => [latest], getCharacters: () => [author, peer],
-        loadCharacter: async who => who === author.id ? author : null,
-        diariesEnabled: () => true, isCurrentSource: () => true, read: currentActivityMessages,
-        createEventId: () => 'return-draft',
-        async infer(who, prompt) {
-          expect(who).toBe(author.id);
-          expect(JSON.parse(prompt.messages[0].content)).toMatchObject({ original: '手机架远一点', previousPlan: plan });
-          expect(JSON.stringify(prompt.messages)).not.toMatch(/那我把|后来的消息|声音会炸/);
-          return JSON.stringify({ choice: 'draft', text: draft });
-        },
-        async applyChatRuntimePatch(chatId, build) {
-          expect(chatId).toBe(id);
-          const patch = build(latest);
-          if (!patch) return false;
-          latest = { ...latest, ...patch };
-          return true;
-        },
-      }, new AbortController().signal);
-      expect(calls).toBe(1);
-      expect(latest.runtimeEventsV2.at(-1)).toMatchObject({ visibility: 'role_private', evidenceMessageIds: ['answer'],
-        payload: { choice: 'draft', followUpId: event.id, text: draft } });
-      expect(diaryActivities([latest], 'person', now + 1, currentActivityMessages).map(m => m.text)).toEqual([draft]);
-      expect(diaryActivities([latest], 'peer', now + 1, currentActivityMessages)).toEqual([]);
+      await decideOnCopy({ original: '手机架远一点', previousPlan: plan },
+        { choice: 'draft', text: '窗边的雨声慢慢退到远处。' }, ['answer']);
     }
   }
   expect(diary('person').map(m => m.text)).toEqual([plan]);

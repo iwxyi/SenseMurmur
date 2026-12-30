@@ -97,7 +97,7 @@ export function selectedInspiration(chat: GroupChat, actor: string, rows: Messag
   return { id: matches[0].id, digest: sourceDigest(matches[0]) };
 }
 
-function verifiedInspiration(chat: GroupChat, own: Message, rows: Message[], source: Inspiration) {
+export function verifiedInspiration(chat: GroupChat, own: Message, rows: Message[], source: Inspiration) {
   return rows.find(row => row.id === source.id && row.timestamp < own.timestamp && own.timestamp - row.timestamp <= 30 * 60000
     && publicPeer(chat, own.senderId, row) && sourceDigest(row) === source.digest);
 }
@@ -351,7 +351,7 @@ export function personalActivityCue(chat: GroupChat, actor: string, turn: Messag
 // Diary-only projection. Solo calendar entries retain their stage, while
 // reciprocal exchanges keep the two speakers separate.
 export function diaryActivities(chats: GroupChat[], actor: string, now: number,
-  read: (chat: GroupChat, actor: string, before: number, includePeers?: boolean, kind?: 'text' | 'discussion' | Pick<Step, 'messageId' | 'quote'>) => Message[]): MemoryItem[] {
+  read: (chat: GroupChat, actor: string, before: number, includePeers?: boolean, kind?: 'text' | 'discussion' | (Pick<Step, 'messageId' | 'quote'> & { liveOnly?: true })) => Message[]): MemoryItem[] {
   const result: MemoryItem[] = [];
   for (const chat of chats) {
     if (allowsQuietPlans(chat) && chat.memberIds.includes(actor) && recallScope(chat) === 'history') {
@@ -397,8 +397,10 @@ export function diaryActivities(chats: GroupChat[], actor: string, now: number,
           const version = textContinuation(works, actor, step);
           if (!version || version.digest !== life.continuationDigest || version.replyId !== life.replyId) continue;
         } else if (life?.replyId) {
-          discussion ??= read(chat, actor, now + 1, true, 'discussion');
-          if (interestContext(chat, actor, step, discussion)?.replyId !== life.replyId) continue;
+          const sources = currentQuietWake(chat)?.planId === step.id
+            ? read(chat, actor, now + 1, true, { messageId: step.messageId, quote: step.quote, liveOnly: true })
+            : discussion ??= read(chat, actor, now + 1, true, 'discussion');
+          if (interestContext(chat, actor, step, sources)?.replyId !== life.replyId) continue;
         } else if (!visible.get(step.messageId)?.includes(step.quote)) {
           if (!life || step.reviewKind !== 'interest' || !read(chat, actor, now + 1, false, step).some(row =>
             row.id === step.messageId && row.senderId === actor && row.type === 'ai' && row.content === step.quote)) continue;
