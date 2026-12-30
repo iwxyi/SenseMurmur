@@ -611,7 +611,7 @@ function buildQwenMessages(messages: ChatMessage[], systemPrompt: string) {
   ];
 }
 
-function buildOpenAICompatibleMessages(messages: ChatMessage[], systemPrompt: string, includeJsonInputInstruction = false) {
+export function buildOpenAICompatibleMessages(messages: ChatMessage[], systemPrompt: string, includeJsonInputInstruction = false) {
   const payload = [
     { role: 'system' as const, content: systemPrompt },
     ...messages.map((message) => ({

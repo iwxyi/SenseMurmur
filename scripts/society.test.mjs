@@ -1,4 +1,5 @@
 // Explicit opt-in. Synthetic room only, in-memory database, text transport only.
+import { buildOpenAICompatibleMessages } from '../src/services/aiClient';
 import { projectCurrentChatMessages } from '../src/services/currentChatMessages';
 import { buildChatRuntimeDeltaPatch } from '../src/services/chatRuntimeDelta';
 import 'fake-indexeddb/auto';
@@ -95,6 +96,8 @@ async function request(prompt, messages, format, onUsage, decision) {
 }
 
 async function transport(prompt, messages, format, onUsage, decision) {
+  // Keep the text-only trial on the same JSON input contract as the client.
+  const payload = buildOpenAICompatibleMessages(messages.map(({ role, content }) => ({ role, content })), prompt, format === 'json');
   if (textRegression) {
     if (messages.some(m => m.content.includes('newMessageId'))) return '{"facts":[]}';
     if (!prompt.includes('groupText={')) throw Error('Unexpected model task in text control');
@@ -127,6 +130,7 @@ async function transport(prompt, messages, format, onUsage, decision) {
       expect(input).toContain('交流看法');
       expect(input).not.toMatch(/无关的雨伞票根|activityUpdate|socialEventHints/);
       expect(prompt).not.toContain('有人在陪着');
+      expect(payload.findLast(row => row.role === 'user')?.content).toContain('json');
       expect(messages).toHaveLength(1);
       expect(messages[0].role).toBe('user');
       discussionEvidence = messages[0].content;
@@ -283,16 +287,7 @@ async function transport(prompt, messages, format, onUsage, decision) {
       response_format: format === 'json' ? {
         type: 'json_object'
       } : undefined,
-      messages: [{
-        role: 'system',
-        content: prompt
-      }, ...messages.map(({
-        role,
-        content
-      }) => ({
-        role,
-        content
-      }))]
+      messages: payload
     })
   });
   if (!response.ok) throw Error('Model HTTP ' + response.status);
