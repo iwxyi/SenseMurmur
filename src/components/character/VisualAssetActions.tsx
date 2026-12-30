@@ -4,21 +4,19 @@ import {
   Menu, MenuItem, Stack, Switch, TextField, Tooltip, Typography, useTheme,
 } from '@mui/material';
 import {
-  ChevronUpIcon as ExpandLessIcon,
-  ChevronDownIcon as ExpandMoreIcon,
   ImageIcon,
   UploadIcon,
   EllipsisIcon as MoreHorizIcon,
 } from '../../icons';
 import { useTranslation } from 'react-i18next';
 
-export type VisualDialogMode = 'portrait' | 'variation' | 'avatar' | null;
+export type VisualDialogMode = 'variation' | 'avatar' | null;
 
 interface Props {
   mode: VisualDialogMode;
   onModeChange: (mode: VisualDialogMode) => void;
-  advancedOpen: boolean;
-  onToggleAdvanced: () => void;
+  seed?: number | string | null;
+  onSeedChange: (seed: string | null) => void;
   primaryUrl?: string;
   useReferences: boolean;
   onToggle: () => void;
@@ -27,10 +25,11 @@ interface Props {
   canCancel: boolean;
   onCancel: () => void;
   onUpload: () => void;
+  onGeneratePortrait: () => void;
   onGenerate: (direction: string, variation: boolean, callPortrait: boolean) => void;
 }
 
-export default function VisualAssetActions({ mode, onModeChange, advancedOpen, onToggleAdvanced, primaryUrl, useReferences, onToggle, disabledReason, busy, canCancel, onCancel, onGenerate, onUpload }: Props) {
+export default function VisualAssetActions({ mode, onModeChange, seed, onSeedChange, primaryUrl, useReferences, onToggle, disabledReason, busy, canCancel, onCancel, onGeneratePortrait, onGenerate, onUpload }: Props) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith('zh');
   const noteColor = useTheme().palette.mode === 'dark' ? 'grey.400' : 'grey.600';
@@ -69,25 +68,19 @@ export default function VisualAssetActions({ mode, onModeChange, advancedOpen, o
         '& .MuiButton-startIcon': { display: { xs: 'none', sm: 'inline-flex' } },
       }}>
         <Button size="small" variant="outlined" startIcon={<ImageIcon />} disabled={busy && !canCancel}
-          onClick={() => canCancel ? onCancel() : onModeChange('portrait')}>
+          onClick={canCancel ? onCancel : onGeneratePortrait}>
           {canCancel ? (zh ? '取消生成' : 'Cancel') : portraitTitle}
         </Button>
         <Button size="small" variant="outlined" startIcon={<UploadIcon />} onClick={onUpload}>
           {zh ? '上传' : 'Upload'}
         </Button>
       </Stack>
-      <Stack direction="row" sx={{ ml: 'auto', alignItems: 'center' }}>
-        <Button size="small" aria-expanded={advancedOpen} onClick={onToggleAdvanced}
-          endIcon={advancedOpen ? <ExpandLessIcon /> : <ExpandMoreIcon />} sx={{ '& .MuiButton-endIcon': { ml: 0 } }}>
-          {zh ? '高级设置' : 'Advanced settings'}
-        </Button>
-        <Tooltip title={more}>
-          <IconButton size="small" aria-label={more} aria-haspopup="menu" aria-expanded={Boolean(anchor)}
-            onClick={(event) => setAnchor(event.currentTarget)}>
-            <MoreHorizIcon />
-          </IconButton>
-        </Tooltip>
-      </Stack>
+      <Tooltip title={more}>
+        <IconButton size="small" aria-label={more} aria-haspopup="menu" aria-expanded={Boolean(anchor)}
+          onClick={(event) => setAnchor(event.currentTarget)}>
+          <MoreHorizIcon />
+        </IconButton>
+      </Tooltip>
       <Menu anchorEl={anchor} open={Boolean(anchor)} onClose={() => setAnchor(null)}>
         <MenuItem role="menuitemcheckbox" aria-checked={useReferences} onClick={onToggle} sx={{ justifyContent: 'space-between', gap: 2 }}>
           <Box>
@@ -103,6 +96,22 @@ export default function VisualAssetActions({ mode, onModeChange, advancedOpen, o
           onModeChange('variation');
         }}>{title}</MenuItem>
         {disabledReason && <Typography variant="caption" component="li" sx={{ color: noteColor, px: 2, pb: 1 }}>{disabledReason}</Typography>}
+        {seed !== undefined && (
+          <Box component="li" role="none" sx={{ px: 2, pt: 1.5, pb: 0.5 }}>
+            <TextField size="small" fullWidth label={zh ? '随机种子 (Seed)' : 'Seed'}
+              placeholder={zh ? '留空随机生成' : 'Leave blank for random'}
+              value={seed ?? ''}
+              slotProps={{ htmlInput: { inputMode: 'numeric' } }}
+              onKeyDown={event => {
+                if (event.key === 'Enter') setAnchor(null);
+                if (event.key !== 'Escape' && event.key !== 'Tab') event.stopPropagation();
+              }}
+              onChange={event => {
+                const value = event.target.value;
+                if (/^\d*$/.test(value)) onSeedChange(value || null);
+              }} />
+          </Box>
+        )}
       </Menu>
       <Dialog open={Boolean(mode)} onClose={closeDialog} fullWidth maxWidth="xs">
         <DialogTitle>{variation ? title : portraitTitle}</DialogTitle>

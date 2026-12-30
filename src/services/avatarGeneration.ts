@@ -1,4 +1,4 @@
-import type { AICharacter } from '../types/character';
+import { getVisualRequirements, type AICharacter } from '../types/character';
 import type { AIModelProfile, APIConfig, AvatarGenerationSettings } from '../types/settings';
 import { getPreferredAIProfile, isAIProfileUsable } from '../types/settings';
 import { avatarGenerationQueue } from './avatarGenerationQueue';
@@ -140,6 +140,7 @@ export function buildAvatarPrompt(character: AvatarPromptCharacterInput, languag
       ? `为角色“${character.name.trim() || '未命名角色'}”生成一张聊天头像。`
       : `Generate a chat avatar for the character "${character.name.trim() || 'Unnamed character'}".`,
     character.background?.trim() ? (language === 'zh' ? `角色设定：${character.background.trim()}` : `Character definition: ${character.background.trim()}`) : '',
+    getVisualRequirements(character.visualIdentity, language).trim(),
     buildAvatarStyleDirectives(character, language, settings),
     language === 'zh'
       ? '构图要求：单主体、正方形头像。脸部或最具识别性的主体占画面中心 45% 以上，眼神和轮廓清晰，前景明亮、背景简洁且与主体有明度区分；缩小到 40px 仍可辨认。不要远景、多人、复杂场景、大片黑色阴影、文字或水印。'
@@ -155,10 +156,11 @@ function avatarNegativePrompt(language: 'zh' | 'en') {
 
 function avatarDirectorSource(character: AvatarPromptCharacterInput, language: 'zh' | 'en', settings: AvatarGenerationSettings) {
   const visual = character.visualIdentity || {};
+  const requirements = getVisualRequirements(visual, language).trim();
   return [
     language === 'zh' ? `角色：${character.name.trim() || '未命名角色'}` : `Character: ${character.name.trim() || 'Unnamed character'}`,
     visual.description?.trim() ? (language === 'zh' ? `稳定外观：${visual.description.trim()}` : `Stable appearance: ${visual.description.trim()}`) : '',
-    visual.styleHint?.trim() ? (language === 'zh' ? `长期视觉风格：${visual.styleHint.trim()}` : `Long-term visual direction: ${visual.styleHint.trim()}`) : '',
+    requirements ? (language === 'zh' ? `画面要求：${requirements}` : `Image requirements: ${requirements}`) : '',
     character.background?.trim() ? (language === 'zh' ? `角色设定：${character.background.trim()}` : `Character definition: ${character.background.trim()}`) : '',
     buildAvatarStyleDirectives(character, language, settings),
   ].filter(Boolean).join('\n');

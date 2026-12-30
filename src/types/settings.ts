@@ -522,6 +522,9 @@ export function normalizeAIProfiles(aiProfiles?: AIModelProfile[], api?: APIConf
     if (isDefault) seenDefaultTypes.add(type);
     const isQuickImage = type === 'image' && profile.isQuickImage === true && !hasQuickImage;
     if (isQuickImage) hasQuickImage = true;
+    const speechPreset = type === 'tts' ? DEFAULT_TTS_AI_PROFILE : type === 'stt' ? DEFAULT_STT_AI_PROFILE : undefined;
+    const renameSpeechPreset = speechPreset && profile.id === speechPreset.id && profile.provider === speechPreset.provider
+      && profile.name === `官方语音（${type.toUpperCase()}）`;
     const migrateDefaultImage = profile.id === 'default-image' && type === 'image' && profile.isDefault === true
       && profile.provider === 'official-nanobanana' && profile.baseUrl === '/api/ai'
       && profile.model === 'gemini-3-pro-image-preview';
@@ -536,7 +539,7 @@ export function normalizeAIProfiles(aiProfiles?: AIModelProfile[], api?: APIConf
       model,
       maxOutputTokens: normalizeMaxOutputTokens(profile.maxOutputTokens),
       id: profile.id || (index === 0 ? 'default' : `profile-${index + 1}`),
-      name: profile.name || (index === 0 ? 'Default' : `Model ${index + 1}`),
+      name: renameSpeechPreset ? speechPreset.name : profile.name || (index === 0 ? 'Default' : `Model ${index + 1}`),
       type,
       isDefault,
       isQuickImage: isQuickImage || undefined,
@@ -1160,7 +1163,7 @@ export const DEFAULT_IMAGE_AI_PROFILE: AIModelProfile = {
 
 export const DEFAULT_TTS_AI_PROFILE: AIModelProfile = {
   id: 'default-tts',
-  name: '官方语音（TTS）',
+  name: '官方语音合成',
   type: 'tts',
   isDefault: true,
   provider: 'official',
@@ -1171,7 +1174,7 @@ export const DEFAULT_TTS_AI_PROFILE: AIModelProfile = {
 
 export const DEFAULT_STT_AI_PROFILE: AIModelProfile = {
   id: 'default-stt',
-  name: '官方语音（STT）',
+  name: '官方语音识别',
   type: 'stt',
   isDefault: true,
   provider: 'official',

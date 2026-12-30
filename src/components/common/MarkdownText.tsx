@@ -1,6 +1,6 @@
-import { Box, Typography } from '@mui/material';
+import { Box } from '@mui/material';
 import { memo } from 'react';
-import RichMarkdownText from './RichMarkdownText';
+import RichMarkdownText, { MarkdownParagraph } from './RichMarkdownText';
 import type { AICharacter } from '../../types/character';
 import type { CharacterMention } from '../../types/message';
 import type { MentionCharacter } from '../../services/markdownCharacterMentions';
@@ -22,6 +22,7 @@ function MarkdownText({
   text,
   softLineBreaks = true,
   forceRich = false,
+  paragraphBreaks = false,
   deferDiagrams = false,
   onOpenDiagram,
   mentionCharacters,
@@ -31,6 +32,7 @@ function MarkdownText({
   text: string;
   softLineBreaks?: boolean;
   forceRich?: boolean;
+  paragraphBreaks?: boolean;
   deferDiagrams?: boolean;
   onOpenDiagram?: (payload: { source: string; svg: string; dataUrl: string }) => void;
   mentionCharacters?: AICharacter[];
@@ -38,11 +40,12 @@ function MarkdownText({
   onCharacterMentionClick?: (character: MentionCharacter, anchorEl: HTMLElement) => void;
 }) {
   if (!forceRich && softLineBreaks && !shouldUseRichMarkdown(text)) {
+    // AI previews may not have their final Markdown metadata yet. Match paragraph
+    // spacing without parsing the entire reply on every animation tick.
+    const paragraphs = paragraphBreaks ? text.split(/\r?\n(?:[ \t]*\r?\n)+/).filter(part => part.trim()) : [text];
     return (
       <Box sx={{ fontSize: 'inherit', lineHeight: 1.95, minWidth: 0, maxWidth: '100%' }}>
-        <Typography component="p" variant="body2" sx={{ m: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-          {text}
-        </Typography>
+        {paragraphs.map((part, index) => <MarkdownParagraph key={index}>{part}</MarkdownParagraph>)}
       </Box>
     );
   }

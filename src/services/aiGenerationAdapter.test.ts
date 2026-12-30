@@ -5,6 +5,13 @@ import { generateImageWithAdapter, generateVideoWithAdapter, resolveImageGenerat
 import { clearChatExecutionFence, setChatExecutionFence } from './chatExecutionFence';
 import { generateResponse } from './aiClient';
 
+it('sends a saved seed only to profiles that support it, including seed zero', () => {
+  const params = { intent: 'character-reference' as const, prompt: 'portrait', profile: DEFAULT_IMAGE_AI_PROFILE, seed: 0 };
+  expect(resolveImageGenerationRequest(params).seed).toBeUndefined();
+  const profile = { ...DEFAULT_IMAGE_AI_PROFILE, imageCapabilities: { ...DEFAULT_IMAGE_AI_PROFILE.imageCapabilities!, seed: true } };
+  expect(resolveImageGenerationRequest({ ...params, profile }).seed).toBe(0);
+});
+
 describe('video generation defaults', () => {
   const profile = { ...DEFAULT_IMAGE_AI_PROFILE, type: 'video' as const };
   afterEach(() => vi.restoreAllMocks());

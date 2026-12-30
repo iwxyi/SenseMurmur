@@ -106,6 +106,16 @@ function MarkdownCodeBlock({ children }: { children?: ReactNode }) {
   return <pre>{children}</pre>;
 }
 
+export function MarkdownParagraph({ children }: { children?: ReactNode }) {
+  return (
+    <Typography component="p" variant="body2" sx={{
+      m: 0, '&:not(:last-child)': { mb: 0.95 }, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
+    }}>
+      {children}
+    </Typography>
+  );
+}
+
 function RichMarkdownText({
   text,
   softLineBreaks = true,
@@ -134,7 +144,6 @@ function RichMarkdownText({
           maxWidth: '100%',
           '& > :first-of-type': { mt: 0 },
           '& > :last-child': { mb: 0 },
-          '& p': { mt: 0, mb: 0.95, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
           '& h1, & h2, & h3, & h4': { mt: 1.15, mb: 0.55, fontWeight: 850, lineHeight: 1.35 },
           '& h1': { fontSize: '1.28em' },
           '& h2': { fontSize: '1.16em' },
@@ -221,6 +230,10 @@ function RichMarkdownText({
         }}
       >
         <ReactMarkdown
+          // The default break handler adds a newline after <br>, visible twice under pre-wrap.
+          remarkRehypeOptions={{ handlers: {
+            break: () => ({ type: 'element', tagName: 'br', properties: {}, children: [] }),
+          } }}
           remarkPlugins={[
             remarkGfm,
             ...(softLineBreaks ? [remarkSingleLineBreaks] : []),
@@ -255,7 +268,7 @@ function RichMarkdownText({
                 </Box>
               );
             },
-            p: ({ children }) => <Typography component="p" variant="body2">{children}</Typography>,
+            p: MarkdownParagraph,
             table: MarkdownTable,
             ul: MarkdownList,
             ol: MarkdownList,

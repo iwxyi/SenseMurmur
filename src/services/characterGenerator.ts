@@ -2,7 +2,7 @@ import { generateResponse } from './aiClient';
 import { sanitizeUserFacingText } from './displayTextSanitizer';
 import type { APIConfig } from '../types/settings';
 import type { PersonalityParams, CharacterBehaviorParams, CharacterSpeechProfile, CharacterCoreProfile, CharacterVoiceConfig } from '../types/character';
-import { characterPortraitTitle, DEFAULT_PERSONALITY, DEFAULT_CHARACTER_BEHAVIOR, DEFAULT_SPEECH_PROFILE, DEFAULT_CORE_PROFILE } from '../types/character';
+import { getVisualRequirements, characterPortraitTitle, DEFAULT_PERSONALITY, DEFAULT_CHARACTER_BEHAVIOR, DEFAULT_SPEECH_PROFILE, DEFAULT_CORE_PROFILE } from '../types/character';
 import type { BubbleStyleDefinition, BubbleBorderStyle, BubbleGradientDirection, BubbleShadowLevel } from '../types/bubbleStyle';
 import { DEFAULT_BUBBLE_STYLE_FORM } from '../types/bubbleStyle';
 import { AVATAR_OPTIONS } from '../constants/presets';
@@ -85,14 +85,16 @@ function visualShotInstructions(input: CharacterVisualShotInput, language: 'zh' 
 
 export function buildFallbackCharacterVisualImagePrompt(input: CharacterVisualShotInput, language: 'zh' | 'en') {
   const visual = input.visualIdentity || {};
+  const requirements = getVisualRequirements(visual, language).trim();
   const portrait = portraitShot(input, language);
   return [
+    portrait && requirements ? (language === 'zh' ? '未指定构图时采用以下默认肖像。' : 'Use this portrait only as the default framing.') : '',
     portrait?.framing,
     language === 'zh' ? `为聊天角色“${input.name.trim() || '未命名角色'}”生成一张标志性形象图。` : `Generate an iconic character image for the chat character "${input.name.trim() || 'Unnamed character'}".`,
     visual.description?.trim() ? (language === 'zh' ? `视觉形象：${visual.description.trim()}` : `Visual identity: ${visual.description.trim()}`) : '',
     input.background?.trim() ? (language === 'zh' ? `角色设定：${input.background.trim()}` : `Character definition: ${input.background.trim()}`) : '',
     input.speakingStyle?.trim() ? (language === 'zh' ? `表达气质：${input.speakingStyle.trim()}` : `Speaking vibe: ${input.speakingStyle.trim()}`) : '',
-    visual.styleHint?.trim() ? (language === 'zh' ? `风格：${visual.styleHint.trim()}` : `Style: ${visual.styleHint.trim()}`) : '',
+    requirements ? (language === 'zh' ? `画面要求：${requirements}` : `Image requirements: ${requirements}`) : '',
     portrait?.direction ?? (language === 'zh'
       ? '按要求设计单人画面，保留可见的标志性特征，环境与光影服务于人物。'
       : 'Honor the requested shot of a single subject. Preserve visible distinguishing features and let the setting and lighting support them.'),
@@ -105,12 +107,13 @@ export const buildCharacterVisualImagePrompt = buildFallbackCharacterVisualImage
 
 function visualDirectorSource(input: CharacterVisualIdentityDraftInput, language: 'zh' | 'en') {
   const visual = input.visualIdentity || {};
+  const requirements = getVisualRequirements(visual, language).trim();
   const expertise = (input.expertise || []).filter(Boolean).join(language === 'zh' ? '、' : ', ');
   const values = (input.coreProfile?.values || input.coreProfile?.valuePriority || []).filter(Boolean).join(language === 'zh' ? '、' : ', ');
   return [
     language === 'zh' ? `角色：${input.name.trim() || '未命名角色'}` : `Character: ${input.name.trim() || 'Unnamed character'}`,
     visual.description?.trim() ? (language === 'zh' ? `稳定视觉档案：${visual.description.trim()}` : `Stable visual identity: ${visual.description.trim()}`) : '',
-    visual.styleHint?.trim() ? (language === 'zh' ? `长期艺术方向：${visual.styleHint.trim()}` : `Long-term art direction: ${visual.styleHint.trim()}`) : '',
+    requirements ? (language === 'zh' ? `画面要求：${requirements}` : `Image requirements: ${requirements}`) : '',
     input.group?.trim() ? (language === 'zh' ? `世界/主题：${input.group.trim()}` : `World/theme: ${input.group.trim()}`) : '',
     input.background?.trim() ? (language === 'zh' ? `角色设定：${input.background.trim()}` : `Character definition: ${input.background.trim()}`) : '',
     input.speakingStyle?.trim() ? (language === 'zh' ? `表达气质：${input.speakingStyle.trim()}` : `Speaking vibe: ${input.speakingStyle.trim()}`) : '',
@@ -147,13 +150,13 @@ export async function generateCharacterVisualGenerationPlan(config: APIConfig, i
     visualShotInstructions(input, language),
   ].filter(Boolean).join('\n\n');
   const system = language === 'zh'
-    ? `你是角色形象图的视觉导演。只输出严格 JSON：{"prompt":"...","negativePrompt":"...","caption":"..."}。prompt 是独立完整、直接交给图片模型的中文提示词，约 300–500 字。图片模型不会另收到人物档案或用户的文字要求。
+    ? `你是角色形象图的视觉导演。只输出严格 JSON：{"prompt":"...","negativePrompt":"...","caption":"..."}。prompt 是独立完整、直接交给图片模型的中文提示词，约 300–500 字。图片模型不会另收到人物档案或画面要求。把画面要求中的画风、服装、动作和场景落实到 prompt，把排除项改写为正向画面描述并同时列入 negativePrompt。
 caption 是相册里的照片名，用 4–10 个汉字写出这张画面独有的衣着、神态、动作或环境细节。自然简短，不用功能名、镜头术语、生成指令和引号。
-${portrait ? `构图已固定，直接描写镜头里的这个人，省略角色名、性格分数与拍摄指令。\n${portrait.framing}\n${portrait.direction}` : '优先落实本次画面要求，用户只指定一部分时，自行设计其余部分。结合角色经历和气质，描绘一个具体地点、正在进行的动作、眼神和嘴角的细微变化、身体重心、景别、角度、背景层次和有明确来源的光影。只选一个可信瞬间。'}
+${portrait ? `画面要求未指定构图时采用以下构图，直接描写镜头里的这个人，省略角色名、性格分数与拍摄指令。\n${portrait.framing}\n${portrait.direction}` : '优先落实本次画面要求，用户只指定一部分时，自行设计其余部分。结合角色经历和气质，描绘一个具体地点、正在进行的动作、眼神和嘴角的细微变化、身体重心、景别、角度、背景层次和有明确来源的光影。只选一个可信瞬间。'}
 保留既有外貌特征，沿用长期艺术方向。根据实际景别细化可见部位：脸型与下颌转折、眉眼间距和眼尾走向、鼻唇轮廓、肤色和纹理、发际线与发丝从分缝到发梢的走向、肩颈体态、衣料剪裁与磨损、配饰的位置和材质。非人角色按自身形态处理。衍生图优先遵循主图，避免编造会改变身份的新特征。不要套用固定审美、堆砌画质词或罗列备选方案。`
-    : `Direct one character image. Return strict JSON only: {"prompt":"...","negativePrompt":"...","caption":"..."}. Write a standalone English image prompt of about 180–300 words. The image model receives no separate profile or written request.
+    : `Direct one character image. Return strict JSON only: {"prompt":"...","negativePrompt":"...","caption":"..."}. Write a standalone English image prompt of about 180–300 words. The image model receives no separate profile or written request. Honor the requested style, outfit, action and scene in prompt. Express exclusions as positive visual constraints in prompt and also list them in negativePrompt.
 Write a natural 2–6 word album title in caption. Pick a distinctive visible detail of this outfit, expression, action or setting. Omit feature names, camera terms, instructions and quotation marks.
-${portrait ? `The framing is fixed. Describe this person in the frame. Omit names, trait scores and instructions.\n${portrait.framing}\n${portrait.direction}` : 'Honor all specified shot choices and invent only what is missing. Use personal history and temperament to choose one moment, setting, physical action, gaze, subtle expression, weight distribution, framing, viewpoint, depth and motivated lighting.'}
+${portrait ? `Use the following framing unless the request specifies another. Describe this person in the frame. Omit names, trait scores and instructions.\n${portrait.framing}\n${portrait.direction}` : 'Honor all specified shot choices and invent only what is missing. Use personal history and temperament to choose one moment, setting, physical action, gaze, subtle expression, weight distribution, framing, viewpoint, depth and motivated lighting.'}
 Preserve recognizable features and art direction. Detail what the framing reveals: jaw and cheek contours, brow spacing, eye tilt, nose and lips, skin tone and texture, hairline, part and curl, neck and shoulders, garment cut, fabric wear and accessory placement. Adapt to nonhuman anatomy. For variations defer to the reference and avoid inventing identity changes. Avoid beauty defaults, quality tags and alternatives.`;
   const request = async (repair = false) => {
     const content = await generateResponse(config, system, [{ role: 'user', content: repair
@@ -164,7 +167,7 @@ Preserve recognizable features and art direction. Detail what the framing reveal
   const plan = await request() || await request(true);
   if (!plan) throw new Error(language === 'zh' ? '视觉导演未返回有效的形象图方案，请稍后重试。' : 'The visual director did not return a valid image plan. Please try again.');
   return {
-    prompt: portrait ? `${portrait.framing}\n${plan.prompt}` : plan.prompt,
+    prompt: portrait && !input.visualIdentity?.styleHint?.trim() ? `${portrait.framing}\n${plan.prompt}` : plan.prompt,
     portrait: Boolean(portrait),
     caption: visualCaption(input.name, language, plan.caption),
     negativePrompt: [characterVisualGlobalNegativePrompt(language), input.visualIdentity?.negativePrompt?.trim(), plan.negativePrompt].filter(Boolean).join(language === 'zh' ? '；' : '; '),
@@ -183,6 +186,7 @@ export function buildFallbackCharacterVisualGenerationPlan(input: CharacterVisua
 }
 
 export interface CharacterVoiceProfileDraftInput {
+  traits?: string[];
   name: string;
   appearance?: string;
   background?: string;
@@ -196,7 +200,8 @@ export interface CharacterVoiceProfileDraftInput {
 const VOICE_PROFILE_RULES = `Always complete voiceProfile for each character, independently of speech synthesis or provider availability. Choose a consistent vocal gender, apparent vocal age (child, young, adult or senior), spoken language (BCP-47), energy (low, medium or high) and 2–6 timbre traits. Use the character’s established background, appearance and speech, including the details you create for a new fictional character. Use female or male only when established by the character, neutral for an intentionally neutral voice, unknown only when genuinely indeterminate. Do not infer gender from occupation or stereotypes. When no age is stated, choose a plausible vocal age for the role. Keep acoustic traits distinct from these fields. Never return provider voice IDs.`;
 
 const VISUAL_IDENTITY_RULES = `For visualIdentity.description, write a concise, recognizable appearance in the requested language (roughly 70–120 Chinese characters or 45–75 English words). Convey apparent age, build, face, hair, typical clothes and two or three distinctive traits. Preserve established attributes. Adapt to nonhuman anatomy. Avoid generic beauty ideals and exhaustive inventories.
-- Include only lasting traits. Omit temporary actions, expressions, location, props specific to one scene, lighting, framing and rendering instructions. Put enduring art direction in styleHint and character-specific exclusions in negativePrompt.`;
+- Keep temporary actions, expressions, locations, props, lighting and framing out of description.
+- Write visualIdentity.styleHint as one concise natural-language image request in the requested language. Combine art style, lighting, desired clothing, action or setting and any explicit exclusions in this single field. Preserve user requirements. Do not invent restrictions or a random seed.`;
 
 export const CHARACTER_GENERATOR_SYSTEM_PROMPT = `You generate structured AI role profiles for a group chat app.
 Keep profile fields semantically distinct:
@@ -277,9 +282,7 @@ Return strict JSON only, with this shape:
   },
   "visualIdentity": {
     "description": "concise, recognizable physical appearance and signature wardrobe",
-    "styleHint": "optional style guidance",
-    "negativePrompt": "optional negative prompt",
-    "seed": "optional seed"
+    "styleHint": "one natural-language image request including any exclusions"
   }
 }
 Rules:
@@ -438,9 +441,7 @@ export function normalizeGeneratedProfile(raw: GeneratedCharacterProfile, langua
     bubbleStyle: normalizeBubbleStyle(raw.bubbleStyle),
     visualIdentity: {
       description: typeof raw.visualIdentity?.description === 'string' ? raw.visualIdentity.description.trim() : '',
-      styleHint: typeof raw.visualIdentity?.styleHint === 'string' ? raw.visualIdentity.styleHint.trim() : '',
-      negativePrompt: typeof raw.visualIdentity?.negativePrompt === 'string' ? raw.visualIdentity.negativePrompt.trim() : '',
-      seed: raw.visualIdentity?.seed ?? null,
+      styleHint: getVisualRequirements(raw.visualIdentity, language).trim(),
     },
   };
 }
@@ -696,15 +697,12 @@ export async function generateCharacterBasicProfileDraft(config: APIConfig, name
 
 export async function generateCharacterVisualIdentityDraft(config: APIConfig, input: CharacterVisualIdentityDraftInput, language: 'zh' | 'en') {
   const visual = input.visualIdentity;
-  const prompt = [
-    visualDirectorSource(input, language),
-    visual?.negativePrompt?.trim() ? `Exclusions: ${visual.negativePrompt.trim()}` : '',
-  ].filter(Boolean).join('\n');
+  const prompt = visualDirectorSource(input, language);
   const response = await generateResponse(
     config,
     `Describe the character’s stable visual identity concisely in ${language === 'zh' ? 'Chinese' : 'English'}. Preserve supplied physical traits and art direction. Separate any old scene details from the portrait.
 ${VISUAL_IDENTITY_RULES}
-Return only the visualIdentity object as strict JSON: {"description":"...","styleHint":"...","negativePrompt":"..."}.`,
+Return only the visualIdentity object as strict JSON: {"description":"...","styleHint":"..."}.`,
     [{ role: 'user', content: prompt }],
     undefined,
     { maxTokens: 1100, aiUsage: { type: 'character_visual_identity', label: '生成角色视觉锚点', scope: 'character' } },
@@ -715,13 +713,14 @@ Return only the visualIdentity object as strict JSON: {"description":"...","styl
   }
   return {
     description: parsed.description.trim(),
-    styleHint: typeof parsed?.styleHint === 'string' ? parsed.styleHint.trim() : '',
-    negativePrompt: typeof parsed?.negativePrompt === 'string' ? parsed.negativePrompt.trim() : '',
+    styleHint: getVisualRequirements(parsed, language).trim(),
+    negativePrompt: '',
     seed: visual?.seed ?? null,
   };
 }
 
 export async function generateCharacterVoiceProfileDraft(config: APIConfig, input: CharacterVoiceProfileDraftInput, language: 'zh' | 'en') {
+  const traits = input.traits?.map(item => item.trim()).filter(Boolean);
   const expertise = (input.expertise || []).filter(Boolean).join(language === 'zh' ? '、' : ', ');
   const values = (input.coreProfile?.values || input.coreProfile?.valuePriority || []).filter(Boolean).join(language === 'zh' ? '、' : ', ');
   const habits = (input.coreProfile?.interactionHabits || []).filter(Boolean).join(language === 'zh' ? '、' : ', ');
@@ -729,6 +728,7 @@ export async function generateCharacterVoiceProfileDraft(config: APIConfig, inpu
   const prompt = language === 'zh'
     ? [
         `请为聊天角色“${input.name.trim() || '未命名角色'}”生成语音形象。根据角色设定填写声音性别、年龄感、语言、能量及音色特征。`,
+        traits?.length ? `优先按指定音色匹配声音，保留原文：${traits.join('、')}` : '',
         input.appearance?.trim() ? `外貌与年龄感：${input.appearance.trim()}` : '',
         input.group?.trim() ? `分组/主题：${input.group.trim()}` : '',
         input.background?.trim() ? `角色设定：${input.background.trim()}` : '',
@@ -742,6 +742,7 @@ export async function generateCharacterVoiceProfileDraft(config: APIConfig, inpu
       ].filter(Boolean).join('\n')
     : [
         `Generate a voice identity for the chat character "${input.name.trim() || 'Unnamed character'}".`,
+        traits?.length ? `Match the requested voice traits first and keep them verbatim: ${traits.join(', ')}` : '',
         input.appearance?.trim() ? `Appearance and apparent age: ${input.appearance.trim()}` : '',
         input.group?.trim() ? `Group/theme: ${input.group.trim()}` : '',
         input.background?.trim() ? `Character definition: ${input.background.trim()}` : '',
@@ -765,5 +766,6 @@ export async function generateCharacterVoiceProfileDraft(config: APIConfig, inpu
   if (!voiceProfile?.traits?.length) {
     throw new Error(language === 'zh' ? '未生成音色特征，请重试。' : 'Missing voice traits. Please try again.');
   }
-  return normalizeGeneratedProfile({ voiceProfile }, language).voiceProfile;
+  const draft = normalizeGeneratedProfile({ voiceProfile }, language).voiceProfile;
+  return traits?.length ? { ...draft, traits } : draft;
 }

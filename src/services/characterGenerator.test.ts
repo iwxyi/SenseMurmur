@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { generateResponse } from './aiClient';
 import { generateCharacterVoiceProfileDraft, buildFallbackCharacterVisualGenerationPlan, generateCharacterVisualGenerationPlan, generateCharacterVisualIdentityDraft, generateCharacterFromDescription, generateCharacterBasicProfileDraft, generateCharacterProfileDraft, parseGeneratedProfile, parseGeneratedProfileMap } from './characterGenerator';
-import { DEFAULT_CHARACTER_BEHAVIOR, DEFAULT_PERSONALITY, visualImageDescription } from '../types/character';
+import { getVisualRequirements, DEFAULT_CHARACTER_BEHAVIOR, DEFAULT_PERSONALITY, visualImageDescription } from '../types/character';
 
 vi.mock('./aiClient', () => ({ generateResponse: vi.fn() }));
 
@@ -16,6 +16,7 @@ describe('characterGenerator', () => {
     expect(request).toHaveBeenCalledTimes(1);
     expect(request.mock.calls[0][2]).toEqual([{ role: 'user', content: '深夜开书店的女生' }]);
     expect(request.mock.calls[0][1]).toContain('70–120');
+    expect(request.mock.calls[0][1]).not.toMatch(/"negativePrompt"|"seed"/);
     expect(request.mock.calls[0][1]).not.toContain('Include a distinctive visual scene');
     expect(draft.name).toBe('林晚');
     expect(draft.profile.coreProfile.coreFear).toBe('离别');
@@ -33,6 +34,19 @@ describe('characterGenerator', () => {
     expect(draft).toMatchObject(voiceProfile);
   });
 
+  it('infers matching criteria from appearance and user traits without rewriting the traits', async () => {
+    const request = vi.mocked(generateResponse).mockReset();
+    const traits = ['柔和', '略带沙哑'];
+    request.mockResolvedValueOnce(JSON.stringify({ gender: 'female', age: 'senior', energy: 'low', traits: ['轻柔'] }));
+    const draft = await generateCharacterVoiceProfileDraft(
+      { provider: 'openai', apiKey: '', baseUrl: '', model: 'test' }, { name: '林姨', appearance: '七十岁，银发', traits }, 'zh',
+    );
+    const prompt = request.mock.calls[0][2][0].content;
+    expect(prompt).toContain('七十岁，银发');
+    expect(prompt).toContain('柔和、略带沙哑');
+    expect(draft).toMatchObject({ age: 'senior', energy: 'low', traits });
+  });
+
   it('keeps each generated voice profile in a batch and defaults missing language to the requested locale', () => {
     const first = { age: 'young', gender: 'male', energy: 'high', traits: ['clear'] };
     const second = { age: 'adult', gender: 'female', energy: 'low', traits: ['soft'], language: 'fr-FR' };
@@ -43,6 +57,17 @@ describe('characterGenerator', () => {
     expect(results[1].profile.voiceProfile).toMatchObject({ ...first, language: 'en-US' });
   });
 
+  it('uses one natural-language request for older and newly generated profiles', () => {
+    expect(getVisualRequirements({ styleHint: '水彩', negativePrompt: '水印' }, 'zh')).toBe('水彩\n避免：水印');
+    expect(getVisualRequirements({ negativePrompt: '不要红色' }, 'zh')).toBe('不要红色');
+    const visualIdentity = { description: '短发', styleHint: '水彩', negativePrompt: '水印', seed: 7 };
+    expect(parseGeneratedProfile(JSON.stringify({ visualIdentity })).visualIdentity).toEqual({
+      description: '短发', styleHint: '水彩\n避免：水印',
+    });
+    const batch = parseGeneratedProfileMap(JSON.stringify([{ name: '林晚', visualIdentity }]), ['林晚']);
+    expect(batch[0].profile.visualIdentity).toEqual({ description: '短发', styleHint: '水彩\n避免：水印' });
+  });
+
   it('uses the existing appearance without sending image assets or resetting the seed', async () => {
     const request = vi.mocked(generateResponse).mockReset();
     const visualIdentity = { description: '左眉尾有缺口', seed: 42, referenceImages: ['private-asset'] };
@@ -51,6 +76,7 @@ describe('characterGenerator', () => {
       { provider: 'openai', apiKey: '', baseUrl: '', model: 'test' }, { name: '林晚', visualIdentity }, 'zh',
     );
     expect(request.mock.calls[0][1]).toContain('70–120');
+    expect(request.mock.calls[0][1]).not.toMatch(/"negativePrompt"|"seed"/);
     expect(request.mock.calls[0][2][0].content).toContain(visualIdentity.description);
     expect(JSON.stringify(request.mock.calls[0])).not.toContain('private-asset');
     expect(draft.seed).toBe(42);
@@ -67,6 +93,7 @@ describe('characterGenerator', () => {
       { name: 'Lin', visualIdentity: { description, negativePrompt: 'hat' } }, 'en',
     );
     expect(request.mock.calls[0][2][0].content).toContain(description);
+    expect(request.mock.calls[0][2][0].content).toContain('Avoid: hat');
     expect(request.mock.calls[0][2][0].content).toContain('Choose a moment');
     expect(request.mock.calls[0][1]).toContain('gaze near the lens');
     expect(plan.prompt).toContain('clear eyes and lips');
@@ -138,6 +165,7 @@ describe('characterGenerator', () => {
     expect(plan.prompt).toContain('转头 45°');
     expect(plan.portrait).toBe(false);
     expect(plan.negativePrompt).toContain('眼镜');
+    expect(plan.prompt).toContain('避免：眼镜');
   });
 
   it.each([

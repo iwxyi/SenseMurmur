@@ -1,3 +1,4 @@
+import { getVisualRequirements } from '../../types/character';
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Avatar, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControl, InputLabel, MenuItem, Paper, Select, Stack, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import { adminApi } from '../../services/adminApi';
@@ -201,7 +202,7 @@ function EntryStructuredPreview({ entry }: { entry: PreviewEntry }) {
         ) : null}
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, gap: 1.25 }}>
           {renderTextBlock('视觉形象', visualIdentity.description, 360)}
-          {renderTextBlock('风格提示', visualIdentity.styleHint, 240)}
+          {renderTextBlock('画面要求', getVisualRequirements(visualIdentity, 'zh'), 240)}
           {renderTextBlock('核心欲望', coreProfile.coreDesire, 220)}
           {renderTextBlock('核心恐惧', coreProfile.coreFear, 220)}
           {renderTextBlock('社交面具', coreProfile.socialMask, 220)}

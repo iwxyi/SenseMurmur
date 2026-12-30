@@ -248,7 +248,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
             modelId: ttsModel.model,
             text: speechText,
             voice: modelVoiceName(character?.voiceConfig, ttsModel),
-            style: characterVoiceStyle(character?.voiceConfig),
+            ...characterVoiceStyle(character?.voiceConfig),
             emotion: character?.voiceConfig?.emotion,
             speed: !ttsModel.model.endsWith(':seed3') && character?.voiceConfig?.rate ? Number.parseFloat(character.voiceConfig.rate) || undefined : undefined,
             pitch: !ttsModel.model.endsWith(':seed3') && character?.voiceConfig?.pitch ? Number.parseFloat(character.voiceConfig.pitch) || undefined : undefined,
@@ -260,7 +260,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
           const url = cacheSpeechPlayback(voiceCacheKey, URL.createObjectURL(audioBlob), audioBlob.size, audioBlob);
           setVoiceUrl(url);
         } else if (ttsModel) {
-          const result = await synthesizeSpeechWithAdapter({ profile: ttsModel, input: speechText, voice: modelVoiceName(character?.voiceConfig, ttsModel), style: characterVoiceStyle(character?.voiceConfig), format: 'mp3', intent: 'chat-audio' });
+          const result = await synthesizeSpeechWithAdapter({ profile: ttsModel, input: speechText, voice: modelVoiceName(character?.voiceConfig, ttsModel), ...characterVoiceStyle(character?.voiceConfig), format: 'mp3', intent: 'chat-audio' });
           setVoiceGenerationStage('preparing');
           const url = cacheSpeechPlayback(voiceCacheKey, result.objectUrl, result.blob.size, result.blob);
           setVoiceUrl(url);

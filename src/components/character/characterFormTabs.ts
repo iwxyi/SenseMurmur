@@ -1,3 +1,11 @@
+import type { CharacterMemoryConfig } from '../../types/character';
+
+export function hasManualMemory(memory: CharacterMemoryConfig): boolean {
+  return Boolean(memory.shortTermSummary?.trim())
+    || [memory.longTerm, memory.secrets, memory.obsessions, memory.tabooTopics, memory.userMemories]
+      .some(entries => entries?.some(entry => entry.trim()));
+}
+
 export const AUTO_TAB = 7;
 
 export interface CharacterFormTabItem {

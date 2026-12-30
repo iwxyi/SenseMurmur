@@ -142,6 +142,7 @@ export interface SpeechSynthesisOptions {
   format?: 'mp3' | 'wav' | 'opus' | 'aac' | 'flac' | 'pcm';
   language?: string;
   style?: string;
+  voiceTraits?: string;
   speed?: number;
   pitch?: number;
   signal?: AbortSignal;
@@ -1623,6 +1624,7 @@ export async function generateImage(config: APIConfig, options: ImageGenerationO
 }
 
 async function synthesizeOpenAICompatibleSpeech(config: APIConfig, options: SpeechSynthesisOptions): Promise<SpeechSynthesisResult> {
+  const instructions = [options.style, options.voiceTraits].filter(Boolean).join('；');
   const response = await fetch(buildOpenAICompatibleSpeechUrl(config.baseUrl), {
     method: 'POST',
     signal: options.signal,
@@ -1633,7 +1635,7 @@ async function synthesizeOpenAICompatibleSpeech(config: APIConfig, options: Spee
     body: JSON.stringify({
       model: config.model,
       input: options.input,
-      ...(options.style && config.model.startsWith('gpt-4o-mini-tts') ? { instructions: options.style } : {}),
+      ...(instructions && config.model.startsWith('gpt-4o-mini-tts') ? { instructions } : {}),
       voice: options.voice || 'alloy',
       response_format: options.format || 'mp3',
       ...(typeof options.speed === 'number' ? { speed: options.speed } : {}),

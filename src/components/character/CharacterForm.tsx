@@ -46,7 +46,7 @@ import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import type { Theme } from '@mui/material/styles';
 import type { AICharacter, PersonalityParams, CharacterBehaviorParams, CharacterMemoryConfig, CharacterInterventionConfig, CharacterSpeechProfile, CharacterVoiceConfig, CharacterCoreProfile, CharacterGenerationPreferences, CharacterGenerationOverride } from '../../types/character';
-import { getCharacterAvatar, getPrimaryVisualReferenceImage, getCharacterGroupList, normalizeCharacterGroup, normalizeCharacterModelProfileIds, getDuplicateCharacterNameKeys, getDuplicateCharacterWarningText, hasDuplicateCharacterName, normalizeLive2DModelUrl } from '../../types/character';
+import { getVisualRequirements, getCharacterAvatar, getPrimaryVisualReferenceImage, getCharacterGroupList, normalizeCharacterGroup, normalizeCharacterModelProfileIds, getDuplicateCharacterNameKeys, getDuplicateCharacterWarningText, hasDuplicateCharacterName, normalizeLive2DModelUrl } from '../../types/character';
 import type { BubbleStyleDefinition } from '../../types/bubbleStyle';
 import { DEFAULT_PERSONALITY, DEFAULT_CHARACTER_BEHAVIOR, DEFAULT_CHARACTER_MEMORY, DEFAULT_CHARACTER_INTERVENTION, DEFAULT_CORE_PROFILE } from '../../types/character';
 import VisualAssetGallery from './VisualAssetGallery';
@@ -65,6 +65,7 @@ import { canAutoGenerateAvatarDraft, enqueueAvatarGenerationForCharacter } from 
 import CharacterAvatar from './CharacterAvatar';
 import { prepareAvatarUploadDataUrl } from '../../utils/avatarUpload';
 import { api } from '../../services/api';
+import { characterVoiceTraits } from '../../services/characterVoiceStyle';
 import { modelVoiceName, selectVoiceModel, voiceKey } from '../../services/modelVoice';
 import { assignGeneratedVoiceProfile } from '../../services/speechVoiceAssignment';
 import PersonalitySliders from './PersonalitySliders';
@@ -82,7 +83,8 @@ import BubbleStylePickerDialog from '../bubble/BubbleStylePickerDialog';
 import ConfirmDialog from '../common/ConfirmDialog';
 import ExpandableFab from '../common/ExpandableFab';
 import WorldCalendarPanel from '../calendar/WorldCalendarPanel';
-import { AUTO_TAB, buildCharacterFormTabs } from './characterFormTabs';
+import { modelLabels } from '../../services/modelLabels';
+import { AUTO_TAB, buildCharacterFormTabs, hasManualMemory } from './characterFormTabs';
 
 function useVoiceGenerationPreference() {
   const key = scopedStorageKey(`character-generation-voice-${getLocalDataUserId()}`);
@@ -171,10 +173,6 @@ function getGenerateAriaLabel(language: string) {
 function getHelperText(_language: string, error: string | null) {
   return error || '';
 }
-function pickRandomExample(options: string[]) {
-  return options[Math.floor(Math.random() * options.length)] || '';
-}
-
 function getVisualAssetIdentity(asset: CharacterVisualReferenceImage) {
   // 资产 ID 可能因重复上传而不同，优先用内容指纹/URL 去重。
   return asset.checksum || asset.url || asset.assetId || asset.id;
@@ -453,9 +451,9 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const [socialExpanded, setSocialExpanded] = useState(false);
   const [discussionExpanded, setDiscussionExpanded] = useState(false);
   const [permissionsExpanded, setPermissionsExpanded] = useState(false);
+  const [manualMemoryExpanded, setManualMemoryExpanded] = useState(() => hasManualMemory(memory));
   const [modelConfigExpanded, setModelConfigExpanded] = useState(false);
   const [coreProfileExpanded, setCoreProfileExpanded] = useState(false);
-  const [visualAdvanced, setVisualAdvanced] = useState(false);
   const [editingTraits, setEditingTraits] = useState<string | null>(null);
   const [voiceAdvanced, setVoiceAdvanced] = useState(false);
   const [visualIdentityExpanded, setVisualIdentityExpanded] = useState(false);
@@ -488,59 +486,15 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const avatarTaskTargetKey = initial?.id ? `character:${initial.id}` : `character-form:draft:${modelLabelPrefix}`;
   const visualImageTargetKey = initial?.id ? `character-visual:${initial.id}` : `character-form:visual-draft:${modelLabelPrefix}`;
 
-  const modelTypeLabels: Record<AIModelType, string> = {
-    embedding: i18n.language.startsWith('zh') ? '向量' : 'Embedding',
-    text: i18n.language.startsWith('zh') ? '文本' : 'Text',
-    image: i18n.language.startsWith('zh') ? '图片' : 'Image',
-    video: i18n.language.startsWith('zh') ? '视频' : 'Video',
-    call: i18n.language.startsWith('zh') ? '通话' : 'Call',
-    tts: i18n.language.startsWith('zh') ? '语音（TTS）' : 'Speech (TTS)',
-    stt: i18n.language.startsWith('zh') ? '语音（STT）' : 'Speech (STT)',
-    audio: i18n.language.startsWith('zh') ? '语音' : 'Audio',
-    document: i18n.language.startsWith('zh') ? '文档' : 'Document',
-  };
+  const modelTypeLabels = modelLabels(isZh);
   const customBubbleStyles = settings.customBubbleStyles || [];
   const selectedBubbleStyle = resolveCharacterBubbleStyle({ bubbleStyle, bubbleStyleId, customStyles: customBubbleStyles });
   const selectedBubblePreview = buildBubblePreview(selectedBubbleStyle);
   const bubblePreviewText = useMemo(() => (i18n.language.startsWith('zh') ? '这是角色气泡预览' : 'Bubble style preview'), [i18n.language]);
-  const visualIdentityExamples = useMemo(() => ({
-    description: i18n.language.startsWith('zh')
-      ? '写下容易认出这个人的细节，例如窄长脸、眉尾微垂，笑时左脸颊有浅窝。深棕短卷发在耳后向外翘，常穿肘部磨亮的深蓝灯芯绒外套。'
-      : 'Describe recognizable features, such as a long narrow face, downturned brows, a left cheek dimple, short brown curls flicking out behind the ears and a navy corduroy jacket with worn elbows.',
-    styleHint: i18n.language.startsWith('zh')
-      ? [
-          '电影感叙事构图，动作和光影服务于人物身份，主体清晰，不要普通摆拍。',
-          '具有代表性的场景与道具，画面有故事正在发生的感觉，人物仍然清楚可辨。',
-          '可写实或风格化，但要让姿态、环境和色彩共同强化人物气质。',
-        ]
-      : [
-          'Cinematic narrative composition: action and lighting serve the role, with a clear subject and no generic posed portrait.',
-          'Use representative setting and props so the image feels like a story in progress while the character remains recognizable.',
-          'May be realistic or stylized, but pose, environment, and color must reinforce the character’s temperament.',
-        ],
-    negativePrompt: i18n.language.startsWith('zh')
-      ? [
-          '避免水印、文字、过度磨皮、塑料感皮肤、夸张滤镜、额外肢体、多人误入。',
-          '不要文字叠加、不要海报感、不要棚拍感、不要脸部失真。',
-          '避免卡通化过强、AI 味太重、肢体重复、背景杂乱到看不清主体。',
-        ]
-      : [
-          'Avoid watermarks, text, heavy skin smoothing, plastic skin, extreme filters, extra limbs, accidental crowding.',
-          'No captions, no poster look, no studio-photo feel, no facial distortion.',
-          'Avoid overly cartoonish output, obvious AI look, duplicated limbs, or cluttered backgrounds that hide the subject.',
-        ],
-    seed: i18n.language.startsWith('zh')
-      ? [
-          '如果想稳定同一角色外观，可以填一个固定整数，例如 123456。',
-          '相同 seed 往往会让构图和气质更接近，但不同模型不一定完全一致。',
-          '不想固定风格时可以留空，让每次结果稍有变化。',
-        ]
-      : [
-          'Use a fixed integer like 123456 if you want a more stable look.',
-          'The same seed often keeps composition and vibe closer, but models can still vary.',
-          'Leave it empty if you want the result to vary a bit each time.',
-        ],
-  }), [i18n.language]);
+  const visualRequirements = getVisualRequirements(visualIdentity, isZh ? 'zh' : 'en');
+  const visualDescriptionExample = i18n.language.startsWith('zh')
+    ? '写下容易认出这个人的细节，例如窄长脸、眉尾微垂，笑时左脸颊有浅窝。深棕短卷发在耳后向外翘，常穿肘部磨亮的深蓝灯芯绒外套。'
+    : 'Describe recognizable features, such as a long narrow face, downturned brows, a left cheek dimple, short brown curls flicking out behind the ears and a navy corduroy jacket with worn elbows.';
   const existingGroups = useMemo(() => getCharacterGroupList(characters.filter((character) => !character.isPreset)), [characters]);
   const duplicateNameKeys = useMemo(() => getDuplicateCharacterNameKeys(characters.filter((character) => !character.isPreset)), [characters]);
   const hasLegacyDuplicateName = Boolean(initial?.id && initial?.name && hasDuplicateCharacterName({ name: initial.name }, duplicateNameKeys));
@@ -761,7 +715,6 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         enabled: false,
         voiceProfile: generated.voiceConfig.voiceProfile,
         pitch: buildGeneratedVoicePitch(profile.voiceProfile),
-        useVoiceTraitsAsInstructions: true,
       };
       if (configureVoice && canConfigureVoice) {
         const used = characters.flatMap((item) => item.voiceConfig?.voiceName ? [item.voiceConfig.voiceName] : []);
@@ -773,7 +726,12 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         setVoiceConfig(voiceDraft);
       }
       setCoreProfile(generated.coreProfile);
-      setVisualDraft((prev) => ({ ...prev, ...profile.visualIdentity }));
+      const generatedVisual = {
+        ...profile.visualIdentity,
+        styleHint: visualRequirements.trim() || profile.visualIdentity.styleHint,
+        negativePrompt: '',
+      };
+      setVisualDraft((prev) => ({ ...prev, ...generatedVisual }));
       setBubbleStyleId(generated.bubbleStyle.id);
       setBubbleStyle(generated.bubbleStyle);
       setGeneratedByAI(true);
@@ -781,7 +739,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       setConfigTab(0);
       if (generateImage && canGenerateImage) {
         setVisualIdentityExpanded(true);
-        void handleGenerateVisualImage({ name: generatedName, ...profile });
+        void handleGenerateVisualImage({ name: generatedName, ...profile, visualIdentity: generatedVisual });
       }
     } catch (error) {
       console.warn('[character-generation]', error instanceof Error ? error.name : 'Generation failed');
@@ -804,7 +762,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       const result = await assignGeneratedVoiceProfile(profile, initial?.id || name || 'character', usedVoiceIds, selectedTtsProfile.provider, selectedTtsProfile.model);
       if (request !== matchRequest.current) return false;
       if (result.voiceConfig.assignmentStatus === 'pending') {
-        setVoiceAssignmentError(isZh ? '发音人匹配请求失败，请检查登录状态和语音模型设置后重试。' : 'Voice matching failed. Check your sign-in and TTS settings, then retry.');
+        setVoiceAssignmentError(isZh ? '发音人匹配请求失败，请检查登录状态和语音模型设置后重试。' : 'Voice matching failed. Check your sign-in and speech synthesis settings, then retry.');
         return false;
       }
       if (!result.voiceConfig.voiceName) {
@@ -818,14 +776,18 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     }
   }, [characters, initial?.id, isZh, name, selectedTtsProfile]);
 
+  const voiceTraits = characterVoiceTraits(voiceConfig);
   const matchProfile = voiceConfig.voiceProfile;
   const hasVoiceCriteria = Boolean(
-    matchProfile?.traits?.some((trait) => trait.trim())
+    voiceTraits.length
     || (matchProfile?.gender && matchProfile.gender !== 'unknown')
     || (matchProfile?.age && matchProfile.age !== 'unknown')
     || matchProfile?.energy || matchProfile?.language?.trim(),
   );
-  const canMatchVoice = canConfigureVoice && hasVoiceCriteria && !assigningVoice && !generatingVoiceProfile;
+  const canInferVoice = isAIProfileUsable(selectedTextProfile) && Boolean(
+    voiceTraits.length || name.trim() || visualIdentity.description?.trim() || background.trim() || speakingStyle.trim(),
+  );
+  const canMatchVoice = canConfigureVoice && (canInferVoice || hasVoiceCriteria) && !assigningVoice && !generatingVoiceProfile;
 
   const modelKey = voiceKey(selectedTtsProfile);
   const matchOnSwitch = useRef(false);
@@ -855,22 +817,24 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     setVoiceConfig(prev => ({ ...prev, voiceModelKey: modelKey, voiceName, role, providerCode: selectedTtsProfile?.provider,
       voiceSource: 'manual', enabled: Boolean(voiceName), assignmentStatus: voiceName ? 'assigned' : undefined }));
   };
-  const handleAutoAssignVoice = async () => {
-    if (!canMatchVoice || !matchProfile) return;
-    await matchVoiceForProfile({ ...matchProfile, language: matchProfile.language?.trim() || undefined });
-  };
-
-  const handleGenerateVoiceProfile = async () => {
+  const handleGenerateVoiceProfile = async (matching = false) => {
+    if (matching && !canMatchVoice) return;
+    if (matching && !canInferVoice) {
+      await matchVoiceForProfile({ ...matchProfile, traits: voiceTraits });
+      return;
+    }
     if (generatingVoiceProfile || assigningVoice) return;
     const selectedProfile = selectedTextProfile;
     if (!isAIProfileUsable(selectedProfile)) {
       setVoiceAssignmentError(getGenerateNoKeyError(i18n.language));
       return;
     }
+    const request = ++matchRequest.current;
     setGeneratingVoiceProfile(true);
     setVoiceAssignmentError(null);
     try {
       const draft = await generateCharacterVoiceProfileDraft(selectedProfile, {
+        traits: matching ? voiceTraits : undefined,
         name,
         appearance: visualIdentity.description,
         background,
@@ -880,18 +844,19 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         coreProfile,
         speechProfile,
       }, i18n.language.startsWith('zh') ? 'zh' : 'en');
+      if (request !== matchRequest.current) return;
       const generatedPitch = buildGeneratedVoicePitch(draft);
       setVoiceConfig((prev) => ({
         ...prev,
         voiceProfile: draft,
         pitch: prev.pitch || generatedPitch,
-        useVoiceTraitsAsInstructions: prev.useVoiceTraitsAsInstructions ?? false,
+        style: matching ? prev.style : undefined,
       }));
       if (canConfigureVoice) {
         await matchVoiceForProfile(draft);
       }
     } catch (error) {
-      setVoiceAssignmentError(error instanceof Error ? error.message : String(error));
+      if (request === matchRequest.current) setVoiceAssignmentError(error instanceof Error ? error.message : String(error));
     } finally {
       setGeneratingVoiceProfile(false);
     }
@@ -917,8 +882,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       }, i18n.language.startsWith('zh') ? 'zh' : 'en');
       const fields = {
         description: draft.description,
-        styleHint: visualIdentity.styleHint || draft.styleHint,
-        negativePrompt: visualIdentity.negativePrompt || draft.negativePrompt,
+        ...(visualRequirements.trim() ? {} : { styleHint: draft.styleHint, negativePrompt: '' }),
       };
       setVisualDraft(prev => ({ ...prev, ...fields }));
       return fields;
@@ -1679,12 +1643,23 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
               <TextField
                 size="small"
                 label={i18n.language.startsWith('zh') ? '形象描述' : 'Visual description'}
-                placeholder={visualIdentityExamples.description}
+                placeholder={visualDescriptionExample}
                 value={visualIdentity.description || ''}
                 onChange={(e) => setVisualDraft((prev) => ({ ...prev, description: e.target.value }))}
                 multiline
                 minRows={3}
                 maxRows={8}
+                fullWidth
+              />
+              <TextField
+                size="small"
+                label={isZh ? '画面要求' : 'Image requirements'}
+                placeholder={isZh ? '例如水彩画风，穿白衬衫站在窗边，柔和自然光，不要文字和水印。' : 'Watercolor, white shirt by a window, soft daylight, no lettering or watermark.'}
+                value={visualRequirements}
+                onChange={(event) => setVisualDraft(prev => ({ ...prev, styleHint: event.target.value, negativePrompt: '' }))}
+                multiline
+                minRows={2}
+                maxRows={6}
                 fullWidth
               />
               {visualImageTaskStatus === 'queued' || visualImageTaskStatus === 'running' ? (
@@ -1704,8 +1679,8 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                 <VisualAssetActions
                   mode={visualDialog}
                   onModeChange={setVisualDialog}
-                  advancedOpen={visualAdvanced}
-                  onToggleAdvanced={() => setVisualAdvanced((prev) => !prev)}
+                  seed={selectedImageProfile?.imageCapabilities?.seed ? visualIdentity.seed ?? null : undefined}
+                  onSeedChange={(seed) => setVisualDraft(prev => ({ ...prev, seed }))}
                   busy={generating || imageBusy || generatingVisualDescription || isSaving}
                   canCancel={Boolean(visualImageTaskId)}
                   onCancel={() => visualImageTaskId && avatarGenerationQueue.cancel(visualImageTaskId)}
@@ -1717,35 +1692,10 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                     defaults: { ...prev.defaults, useReferenceImages: !prev.defaults?.useReferenceImages },
                   }))}
                   disabledReason={variationDisabledReason}
+                  onGeneratePortrait={() => void handleGenerateVisualImage()}
                   onGenerate={(direction, variation, portrait) => void handleGenerateVisualImage(undefined, direction, variation, portrait)}
                 />
               </Box>
-
-              <Collapse in={visualAdvanced} unmountOnExit>
-                <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(3, minmax(0, 1fr))' }, gap: 1, pt: 1 }}>
-                  <TextField
-                    size="small"
-                    label={i18n.language.startsWith('zh') ? '风格提示' : 'Style hint'}
-                    placeholder={pickRandomExample(visualIdentityExamples.styleHint)}
-                    value={visualIdentity.styleHint || ''}
-                    onChange={(e) => setVisualDraft((prev) => ({ ...prev, styleHint: e.target.value }))}
-                  />
-                  <TextField
-                    size="small"
-                    label={i18n.language.startsWith('zh') ? '避免内容' : 'Negative prompt'}
-                    placeholder={pickRandomExample(visualIdentityExamples.negativePrompt)}
-                    value={visualIdentity.negativePrompt || ''}
-                    onChange={(e) => setVisualDraft((prev) => ({ ...prev, negativePrompt: e.target.value }))}
-                  />
-                  <TextField
-                    size="small"
-                    label="Seed"
-                    placeholder={pickRandomExample(visualIdentityExamples.seed)}
-                    value={visualIdentity.seed ?? ''}
-                    onChange={(e) => setVisualDraft((prev) => ({ ...prev, seed: e.target.value || null }))}
-                  />
-                </Box>
-              </Collapse>
             </Box>
           </Collapse>
           {visualAssets.length ? (
@@ -1764,13 +1714,16 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
             <Box sx={{ display: 'grid', gap: 1.25, pt: 1.75 }}>
               <TextField size="small" label={isZh ? '音色特征' : 'Voice traits'}
                 placeholder={isZh ? '如：清亮、微哑、带气声' : 'e.g. clear, husky, breathy'}
-                value={editingTraits ?? (voiceConfig.voiceProfile?.traits || []).join(isZh ? '、' : ', ')}
+                value={editingTraits ?? voiceTraits.join(isZh ? '、' : ', ')}
                 onBlur={() => setEditingTraits(null)}
                 onChange={(event) => {
                   const value = event.target.value;
+                  matchRequest.current += 1;
+                  setAssigningVoice(false);
+                  setVoiceAssignmentError(null);
                   setEditingTraits(value);
-                  const traits = value.split(/[,，、]/).map((item) => item.trim()).filter(Boolean).slice(0, 6);
-                  setVoiceConfig((prev) => ({ ...prev, voiceProfile: { ...prev.voiceProfile, traits } }));
+                  const traits = value.split(/[,，、]/).map((item) => item.trim()).filter(Boolean);
+                  setVoiceConfig((prev) => ({ ...prev, style: undefined, voiceProfile: { ...prev.voiceProfile, traits } }));
                 }}
               />
               <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', gap: 0.75, alignItems: 'start' }}>
@@ -1823,51 +1776,29 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                   }}
                   loading={speechVoicesLoading}
                   disabled={!selectedTtsProfile}
-                  renderInput={(params) => <TextField {...params} size="small" label={isZh ? '发音人' : 'Voice'} placeholder={isZh ? '搜索或手动输入' : 'Search or enter ID'} helperText={!selectedTtsProfile ? (i18n.language.startsWith('zh') ? '请先在 AI模型 中选择语音（TTS）模型' : 'Select a TTS model in AI Models first') : undefined} />}
+                  renderInput={(params) => <TextField {...params} size="small" label={isZh ? '发音人' : 'Voice'} placeholder={isZh ? '搜索或手动输入' : 'Search or enter ID'} helperText={!selectedTtsProfile ? (i18n.language.startsWith('zh') ? '请先在 AI模型 中选择语音合成模型' : 'Select a speech synthesis model in AI Models first') : undefined} />}
                 />
-                <Button size="small" aria-expanded={voiceAdvanced} onClick={() => setVoiceAdvanced((prev) => !prev)}
-                  endIcon={voiceAdvanced ? <ExpandLessIcon /> : <ExpandMoreIcon />} sx={{ minHeight: 40 }}>
-                  {isZh ? '高级' : 'Advanced'}
+                <Button size="small" variant="outlined" sx={{ minHeight: 40 }}
+                  startIcon={assigningVoice || generatingVoiceProfile ? <CircularProgress size={14} /> : <AutoAwesomeIcon fontSize="small" />}
+                  onClick={() => void handleGenerateVoiceProfile(true)} disabled={!canMatchVoice || generating}>
+                  {isZh ? '自动匹配' : 'Match voice'}
                 </Button>
               </Box>
               {catalogFailed && <Typography variant="caption" color="warning.main">{isZh ? '音色目录加载失败，可手动输入发音人或重新展开重试。' : 'Voice list unavailable. Enter a voice or reopen to retry.'}</Typography>}
-              <Collapse in={voiceAdvanced}>
-                <Box sx={{ display: 'grid', gap: 1.25, pt: 1 }}>
-                  <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', sm: 'repeat(4, minmax(0, 1fr))' }, gap: 0.75 }}>
-                    <TextField select size="small" label={i18n.language.startsWith('zh') ? '性别' : 'Gender'} value={voiceConfig.voiceProfile?.gender || 'unknown'} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, voiceProfile: { ...(prev.voiceProfile || {}), gender: e.target.value as 'female' | 'male' | 'neutral' | 'unknown' } }))} sx={{ minWidth: 0 }}>
-                      <MenuItem value="unknown">{i18n.language.startsWith('zh') ? '未指定' : 'Unspecified'}</MenuItem>
-                      <MenuItem value="female">{i18n.language.startsWith('zh') ? '女声' : 'Female'}</MenuItem>
-                      <MenuItem value="male">{i18n.language.startsWith('zh') ? '男声' : 'Male'}</MenuItem>
-                      <MenuItem value="neutral">{i18n.language.startsWith('zh') ? '中性' : 'Neutral'}</MenuItem>
-                    </TextField>
-                    <TextField select size="small" label={i18n.language.startsWith('zh') ? '年龄' : 'Age'} value={voiceConfig.voiceProfile?.age || 'unknown'} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, voiceProfile: { ...(prev.voiceProfile || {}), age: e.target.value } }))} sx={{ minWidth: 0 }}>
-                      {['unknown', 'child', 'young', 'adult', 'senior'].map((value) => <MenuItem key={value} value={value}>{i18n.language.startsWith('zh') ? ({ unknown: '未指定', child: '儿童', young: '年轻', adult: '成年', senior: '年长' } as Record<string, string>)[value] : value}</MenuItem>)}
-                    </TextField>
-                    <TextField select size="small" label={i18n.language.startsWith('zh') ? '能量' : 'Energy'} value={voiceConfig.voiceProfile?.energy || ''} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, voiceProfile: { ...(prev.voiceProfile || {}), energy: e.target.value } }))} sx={{ minWidth: 0 }}>
-                      <MenuItem value="">{isZh ? '未指定' : 'Unspecified'}</MenuItem>
-                      <MenuItem value="low">{i18n.language.startsWith('zh') ? '低沉克制' : 'Low / calm'}</MenuItem>
-                      <MenuItem value="medium">{i18n.language.startsWith('zh') ? '自然适中' : 'Medium / natural'}</MenuItem>
-                      <MenuItem value="high">{i18n.language.startsWith('zh') ? '明亮有活力' : 'High / lively'}</MenuItem>
-                    </TextField>
-                    <TextField size="small" label={i18n.language.startsWith('zh') ? '语言' : 'Language'} value={voiceConfig.voiceProfile?.language || ''} placeholder="zh-CN" onChange={(e) => setVoiceConfig((prev) => ({ ...prev, voiceProfile: { ...(prev.voiceProfile || {}), language: e.target.value } }))} sx={{ minWidth: 0 }} />
-                  </Box>
-                  <Button size="small" variant="outlined" sx={{ justifySelf: 'start' }}
-                    startIcon={assigningVoice ? <CircularProgress size={14} /> : <AutoAwesomeIcon fontSize="small" />}
-                    onClick={() => void handleAutoAssignVoice()} disabled={!canMatchVoice}>
-                    {isZh ? '自动匹配发音人' : 'Match voice'}
+              {selectedTtsProfile && !modelKey.endsWith(':seed3') && (
+                <Box>
+                  <Button size="small" color="inherit" aria-expanded={voiceAdvanced} onClick={() => setVoiceAdvanced(prev => !prev)}
+                    endIcon={voiceAdvanced ? <ExpandLessIcon /> : <ExpandMoreIcon />} sx={{ color: 'text.secondary' }}>
+                    {isZh ? '语速和音调' : 'Rate and pitch'}
                   </Button>
-                  <FormControlLabel sx={{ m: 0 }} label={isZh ? '将音色特征用作语音指令' : 'Use voice traits as speech instructions'}
-                    control={<Switch size="small" checked={Boolean(voiceConfig.useVoiceTraitsAsInstructions)}
-                      onChange={(_, checked) => setVoiceConfig((prev) => ({ ...prev, useVoiceTraitsAsInstructions: checked }))} />} />
-                  <TextField size="small" label={i18n.language.startsWith('zh') ? '风格' : 'Style'} placeholder={i18n.language.startsWith('zh') ? '如 cheerful / sad' : 'e.g. cheerful / sad'} value={voiceConfig.style || ''} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, style: e.target.value }))} />
-                  {!selectedTtsProfile?.model.endsWith(':seed3') && (
-                    <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 0.75 }}>
+                  <Collapse in={voiceAdvanced}>
+                    <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 0.75, pt: 1 }}>
                       <TextField size="small" label={i18n.language.startsWith('zh') ? '语速' : 'Rate'} placeholder="+0%" value={voiceConfig.rate || ''} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, rate: e.target.value }))} />
                       <TextField size="small" label={i18n.language.startsWith('zh') ? '音调' : 'Pitch'} placeholder="0" helperText={i18n.language.startsWith('zh') ? '默认 0，常用 -2～+2' : 'Default 0, usually -2 to +2'} value={voiceConfig.pitch || ''} onChange={(e) => setVoiceConfig((prev) => ({ ...prev, pitch: e.target.value }))} />
                     </Box>
-                  )}
+                  </Collapse>
                 </Box>
-              </Collapse>
+              )}
               {voiceAssignmentError ? <Typography variant="caption" color="warning.main">{voiceAssignmentError}</Typography> : null}
             </Box>
           </Collapse>
@@ -2175,7 +2106,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                 </Stack>
                 {(!canConfigureVoice || !canGenerateImage) && (
                   <Typography variant="caption" color="text.secondary">
-                    {isZh ? '在 AI 模型设置中配置对应的语音合成或文生图模型，即可启用灰色选项。' : 'Configure the corresponding TTS or text-to-image model in AI settings to enable unavailable options.'}
+                    {isZh ? '在 AI 模型设置中配置对应的语音合成或文生图模型，即可启用灰色选项。' : 'Configure the corresponding speech synthesis or text-to-image model in AI settings to enable unavailable options.'}
                   </Typography>
                 )}
               </Box>
@@ -2203,34 +2134,35 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
           <Box sx={{ display: 'grid', gap: 2 }}>
             <Suspense fallback={<progress />}><CharacterMemoryInspector character={runtimeCharacter} /></Suspense>
             <Card variant="outlined">
-              <CardContent sx={{ display: 'grid', gap: 1.5 }}>
-                <Box>
-                  <Typography variant="body2" sx={{ fontWeight: 700 }}>{i18n.language.startsWith('zh') ? '手工记忆设定' : 'Manual memory seeds'}</Typography>
-                </Box>
-                <TextField
-                  label={i18n.language.startsWith('zh') ? '短期记忆摘要' : 'Short-term summary'}
-                  value={memory.shortTermSummary}
-                  onChange={(e) => setMemory((prev) => ({ ...prev, shortTermSummary: e.target.value }))}
-                  multiline
-                  rows={3}
-                  fullWidth
-                />
-                <Box>
-                  <Typography variant="body2" sx={{ fontWeight: 500, mb: 1 }}>{i18n.language.startsWith('zh') ? '长期记忆' : 'Long-term memory'}</Typography>
-                  {renderTagEditor(memory.longTerm, (next) => setMemory((prev) => ({ ...prev, longTerm: next })), i18n.language.startsWith('zh') ? '输入后回车' : 'Type and press Enter')}
-                </Box>
-                <Box>
-                  <Typography variant="body2" sx={{ fontWeight: 500, mb: 1 }}>{i18n.language.startsWith('zh') ? '秘密' : 'Secrets'}</Typography>
-                  {renderTagEditor(memory.secrets, (next) => setMemory((prev) => ({ ...prev, secrets: next })), i18n.language.startsWith('zh') ? '输入后回车' : 'Type and press Enter')}
-                </Box>
-                <Box>
-                  <Typography variant="body2" sx={{ fontWeight: 500, mb: 1 }}>{i18n.language.startsWith('zh') ? '执念 / 禁区 / 用户记忆' : 'Obsessions / taboo / user memory'}</Typography>
-                  <Stack spacing={1.25}>
-                    {renderTagEditor(memory.obsessions, (next) => setMemory((prev) => ({ ...prev, obsessions: next })), i18n.language.startsWith('zh') ? '执念，输入后回车' : 'Obsessions, press Enter')}
-                    {renderTagEditor(memory.tabooTopics, (next) => setMemory((prev) => ({ ...prev, tabooTopics: next })), i18n.language.startsWith('zh') ? '禁区话题，输入后回车' : 'Taboo topics, press Enter')}
-                    {renderTagEditor(memory.userMemories, (next) => setMemory((prev) => ({ ...prev, userMemories: next })), i18n.language.startsWith('zh') ? '用户相关记忆，输入后回车' : 'User memories, press Enter')}
-                  </Stack>
-                </Box>
+              <CardContent>
+                <CollapsibleParamGroup title={isZh ? '手动记忆设定' : 'Manual memory seeds'}
+                  open={manualMemoryExpanded} onToggle={() => setManualMemoryExpanded(prev => !prev)}
+                  contentSx={{ display: 'grid', gap: 1.5, mt: 1.5 }}>
+                  <TextField
+                    label={i18n.language.startsWith('zh') ? '短期记忆摘要' : 'Short-term summary'}
+                    value={memory.shortTermSummary}
+                    onChange={(e) => setMemory((prev) => ({ ...prev, shortTermSummary: e.target.value }))}
+                    multiline
+                    rows={3}
+                    fullWidth
+                  />
+                  <Box>
+                    <Typography variant="body2" sx={{ fontWeight: 500, mb: 1 }}>{i18n.language.startsWith('zh') ? '长期记忆' : 'Long-term memory'}</Typography>
+                    {renderTagEditor(memory.longTerm, (next) => setMemory((prev) => ({ ...prev, longTerm: next })), i18n.language.startsWith('zh') ? '输入后回车' : 'Type and press Enter')}
+                  </Box>
+                  <Box>
+                    <Typography variant="body2" sx={{ fontWeight: 500, mb: 1 }}>{i18n.language.startsWith('zh') ? '秘密' : 'Secrets'}</Typography>
+                    {renderTagEditor(memory.secrets, (next) => setMemory((prev) => ({ ...prev, secrets: next })), i18n.language.startsWith('zh') ? '输入后回车' : 'Type and press Enter')}
+                  </Box>
+                  <Box>
+                    <Typography variant="body2" sx={{ fontWeight: 500, mb: 1 }}>{i18n.language.startsWith('zh') ? '执念 / 禁区 / 用户记忆' : 'Obsessions / taboo / user memory'}</Typography>
+                    <Stack spacing={1.25}>
+                      {renderTagEditor(memory.obsessions, (next) => setMemory((prev) => ({ ...prev, obsessions: next })), i18n.language.startsWith('zh') ? '执念，输入后回车' : 'Obsessions, press Enter')}
+                      {renderTagEditor(memory.tabooTopics, (next) => setMemory((prev) => ({ ...prev, tabooTopics: next })), i18n.language.startsWith('zh') ? '禁区话题，输入后回车' : 'Taboo topics, press Enter')}
+                      {renderTagEditor(memory.userMemories, (next) => setMemory((prev) => ({ ...prev, userMemories: next })), i18n.language.startsWith('zh') ? '用户相关记忆，输入后回车' : 'User memories, press Enter')}
+                    </Stack>
+                  </Box>
+                </CollapsibleParamGroup>
               </CardContent>
             </Card>
           </Box>

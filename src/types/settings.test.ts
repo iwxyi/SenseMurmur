@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_IMAGE_AI_PROFILE, buildTextInputCapabilityPatch, getInputCapabilityLockState, getUsablePreferredAIProfile, inferTextInputCapabilities, normalizeAIProfiles, resolveAIModelInputCapabilities } from './settings';
+import { DEFAULT_TTS_AI_PROFILE, DEFAULT_STT_AI_PROFILE, DEFAULT_IMAGE_AI_PROFILE, buildTextInputCapabilityPatch, getInputCapabilityLockState, getUsablePreferredAIProfile, inferTextInputCapabilities, normalizeAIProfiles, resolveAIModelInputCapabilities } from './settings';
 
 it.each(['minimax', 'volcengine'])('selects the managed %s STT profile without a client key', (provider) => {
   const profile = {
@@ -154,4 +154,14 @@ describe('normalizeAIProfiles', () => {
       isDefault: true,
     }));
   });
+});
+
+it('renames only legacy official speech presets and preserves custom titles', () => {
+  const profiles = normalizeAIProfiles([
+    { ...DEFAULT_TTS_AI_PROFILE, name: '官方语音（TTS）' },
+    { ...DEFAULT_STT_AI_PROFILE, name: '官方语音（STT）' },
+  ]);
+  expect(profiles.find(p => p.type === 'tts')?.name).toBe('官方语音合成');
+  expect(profiles.find(p => p.type === 'stt')?.name).toBe('官方语音识别');
+  expect(normalizeAIProfiles([{ ...DEFAULT_TTS_AI_PROFILE, name: '我的声音' }])[0].name).toBe('我的声音');
 });

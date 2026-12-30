@@ -1544,6 +1544,7 @@ class ApiClient {
     language?: string;
     emotion?: string;
     style?: string;
+    voiceTraits?: string;
     speed?: number;
     pitch?: number;
     chatId?: string;

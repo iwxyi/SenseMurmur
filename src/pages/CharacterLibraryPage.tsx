@@ -24,12 +24,13 @@ import AppSnackbar from '../components/common/AppSnackbar';
 import ExpandableFab from '../components/common/ExpandableFab';
 import VipLimitDialog from '../components/common/VipLimitDialog';
 import { usePaneLayout } from '../components/layout/PaneLayoutContext';
-import { canDeleteCharacterGroup, getCharacterGroupList, getCharactersInGroup, normalizeCharacter, normalizeCharacterGroup, normalizeCharacterName, getDuplicateCharacterBannerText, getDuplicateCharacterCount, getDuplicateCharacters } from '../types/character';
+import { getVisualRequirements, canDeleteCharacterGroup, getCharacterGroupList, getCharactersInGroup, normalizeCharacter, normalizeCharacterGroup, normalizeCharacterName, getDuplicateCharacterBannerText, getDuplicateCharacterCount, getDuplicateCharacters } from '../types/character';
 import { enqueueAvatarGenerationForCharacter } from '../services/avatarGeneration';
 import { avatarGenerationQueue } from '../services/avatarGenerationQueue';
 import { prepareGeneratedPortraitUpload } from '../utils/avatarUpload';
 import { buildFallbackCharacterVisualGenerationPlan, generateCharacterBasicProfileDraft, generateCharacterProfileDraft, generateCharacterVisualGenerationPlan, generateCharacterVisualIdentityDraft, generateCharacterVoiceProfileDraft } from '../services/characterGenerator';
 import { buildCharacterProfileCompletionPatch, isCharacterProfileCompletionMissing } from '../services/characterProfileCompletion';
+import { characterVoiceTraits } from '../services/characterVoiceStyle';
 import { assignGeneratedVoiceProfile } from '../services/speechVoiceAssignment';
 import { enqueueCharacterCompletionTask, type CharacterCompletionKind } from '../services/characterCompletionQueue';
 import { isImageAvatar } from '../utils/avatar';
@@ -734,9 +735,10 @@ export default function CharacterLibraryPage() {
           if (field === 'voice') {
             const profile = getPreferredAIProfile(aiProfiles, 'text');
             if (!isAIProfileUsable(profile)) throw new Error('请先配置文本 AI 模型');
-            const generated = await generateCharacterVoiceProfileDraft(profile, { name: character.name, appearance: character.visualIdentity?.description, background: character.background, speakingStyle: character.speakingStyle, expertise: character.expertise, group: character.group, coreProfile: character.coreProfile, speechProfile: character.speechProfile }, i18n.language.startsWith('zh') ? 'zh' : 'en');
-            const assigned = await assignGeneratedVoiceProfile(generated, character.id, [], getPreferredAIProfile(aiProfiles, 'tts')?.provider);
-            await useCharacterStore.getState().updateCharacter(character.id, { voiceConfig: { ...(character.voiceConfig || {}), ...assigned.voiceConfig, voiceProfile: generated } });
+            const generated = await generateCharacterVoiceProfileDraft(profile, { traits: completionMode === 'empty' ? characterVoiceTraits(character.voiceConfig) : undefined, name: character.name, appearance: character.visualIdentity?.description, background: character.background, speakingStyle: character.speakingStyle, expertise: character.expertise, group: character.group, coreProfile: character.coreProfile, speechProfile: character.speechProfile }, i18n.language.startsWith('zh') ? 'zh' : 'en');
+            const tts = getPreferredAIProfile(aiProfiles, 'tts');
+            const assigned = await assignGeneratedVoiceProfile(generated, character.id, [], tts?.provider, tts?.model);
+            await useCharacterStore.getState().updateCharacter(character.id, { voiceConfig: { ...(character.voiceConfig || {}), ...assigned.voiceConfig, style: completionMode === 'empty' ? character.voiceConfig?.style : undefined, voiceProfile: generated } });
             return;
           }
           if (field === 'visual') {
@@ -753,7 +755,11 @@ export default function CharacterLibraryPage() {
                   const draft = await generateCharacterVisualIdentityDraft(textProfile, { name: current.name, background: current.background, speakingStyle: current.speakingStyle, expertise: current.expertise, group: current.group, visualIdentity }, language);
                   visualIdentity = completionMode === 'regenerate'
                     ? { ...visualIdentity, ...draft }
-                    : { ...visualIdentity, description: visualIdentity.description?.trim() || draft.description, styleHint: visualIdentity.styleHint?.trim() || draft.styleHint, negativePrompt: visualIdentity.negativePrompt?.trim() || draft.negativePrompt, seed: visualIdentity.seed ?? draft.seed };
+                    : {
+                        ...visualIdentity,
+                        description: visualIdentity.description?.trim() || draft.description,
+                        ...(getVisualRequirements(visualIdentity, language).trim() ? {} : { styleHint: draft.styleHint }),
+                      };
                   await useCharacterStore.getState().updateCharacter(current.id, { visualIdentity });
                 } catch (error) {
                   fallbackReason = error instanceof Error ? error.message : String(error);

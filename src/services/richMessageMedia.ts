@@ -914,7 +914,7 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
           language: attachment.ttsLanguage,
           speed: attachment.ttsSpeed,
           pitch: attachment.ttsPitch,
-          style: voiceStyle,
+          ...voiceStyle,
           emotion: voiceEmotion,
           chatId: workingMessage.chatId,
           messageId: workingMessage.serverId || workingMessage.id,
@@ -933,7 +933,7 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
       language: attachment.ttsLanguage,
       speed: attachment.ttsSpeed,
       pitch: attachment.ttsPitch,
-      style: voiceStyle,
+      ...voiceStyle,
       signal,
     })).blob);
     const durationMs = await getAudioDurationMs(dataUrl);

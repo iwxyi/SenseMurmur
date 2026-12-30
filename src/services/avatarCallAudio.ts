@@ -89,10 +89,12 @@ export async function synthesizeAvatarAudio(
   expression: Pick<AvatarCallPerformance, 'voiceStyle' | 'voiceDelivery'>,
 ) {
   const voice = character.voiceConfig;
+  const { style, voiceTraits } = characterVoiceStyle(voice);
   const options = {
     language,
     voice: modelVoiceName(voice, profile) || undefined,
-    style: [characterVoiceStyle(voice), expression.voiceStyle].filter(Boolean).join('；') || undefined,
+    voiceTraits,
+    style: [style, expression.voiceStyle].filter(Boolean).join('；') || undefined,
     speed: avatarCallSpeechSpeed(profile.model.endsWith(':seed3') ? undefined : voice?.rate, expression.voiceDelivery?.pace),
   };
   let source: ArrayBuffer;

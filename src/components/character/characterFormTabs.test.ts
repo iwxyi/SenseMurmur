@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { buildCharacterFormTabs } from './characterFormTabs';
+import { DEFAULT_CHARACTER_MEMORY } from '../../types/character';
+import { buildCharacterFormTabs, hasManualMemory } from './characterFormTabs';
 
 describe('buildCharacterFormTabs', () => {
   it('starts with auto and keeps manual settings and persona while creating a character', () => {
@@ -20,5 +21,19 @@ describe('buildCharacterFormTabs', () => {
     const tabs = buildCharacterFormTabs({ isEditingExistingCharacter: true, isZh: false });
 
     expect(tabs.map((item) => item.label)).toEqual(['Config', 'Persona', 'Relations', 'Memory', 'Status', 'Activities', 'Diary']);
+  });
+});
+
+describe('manual memory initial expansion', () => {
+  it('collapses blank memory including whitespace', () => {
+    expect(hasManualMemory(DEFAULT_CHARACTER_MEMORY)).toBe(false);
+    expect(hasManualMemory({ ...DEFAULT_CHARACTER_MEMORY, shortTermSummary: ' ', secrets: ['  '] })).toBe(false);
+  });
+
+  it('expands a summary or any populated list', () => {
+    expect(hasManualMemory({ ...DEFAULT_CHARACTER_MEMORY, shortTermSummary: '摘要' })).toBe(true);
+    for (const field of ['longTerm', 'secrets', 'obsessions', 'tabooTopics', 'userMemories']) {
+      expect(hasManualMemory({ ...DEFAULT_CHARACTER_MEMORY, [field]: [' ', '内容'] })).toBe(true);
+    }
   });
 });

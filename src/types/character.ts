@@ -145,6 +145,16 @@ export interface CharacterVisualIdentityDefaults {
   usePrimaryAsAvatar?: boolean;
 }
 
+/** Older profiles keep exclusions separately. Preserve the user's spacing while editing. */
+export function getVisualRequirements(visual: { styleHint?: unknown; negativePrompt?: unknown } | null | undefined, language: 'zh' | 'en') {
+  const style = typeof visual?.styleHint === 'string' ? visual.styleHint : '';
+  const excluded = typeof visual?.negativePrompt === 'string' ? visual.negativePrompt.trim() : '';
+  if (!excluded) return style;
+  const instruction = /^(?:不要|避免|不含|排除|avoid\b|no\b|without\b)/i.test(excluded)
+    ? excluded : language === 'zh' ? `避免：${excluded}` : `Avoid: ${excluded}`;
+  return [style.trim(), instruction].filter(Boolean).join('\n');
+}
+
 export interface CharacterVisualIdentity {
   description?: string;
   styleHint?: string;

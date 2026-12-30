@@ -575,6 +575,7 @@ export function MessageContent({ message, onRetryMedia, onOpenImage, onOpenPromp
                     return { ...mention, start: mention.start - offset, end: mention.end - offset };
                   })}
                   onCharacterMentionClick={onCharacterMentionClick}
+                  paragraphBreaks={message.type === 'ai'}
                   forceRich={message.metadata?.format === 'markdown'}
                   deferDiagrams={Boolean(message.isStreaming)}
                   onOpenDiagram={onOpenDiagram ? (diagram) => onOpenDiagram(message, diagram) : undefined}

@@ -1,10 +1,27 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { generateImage, generateResponse } from './aiClient';
+import { generateImage, generateResponse, synthesizeSpeech } from './aiClient';
 import { api } from './api';
 
 const fetchMock = globalThis.fetch;
 
 describe('aiClient multimodal requests', () => {
+  it('keeps voice instructions separate from spoken text and skips them on older models', async () => {
+    const bodies: Array<{ input: string; instructions?: string }> = [];
+    globalThis.fetch = async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return new Response('audio');
+    };
+    for (const model of ['gpt-4o-mini-tts', 'tts-1']) {
+      const audio = await synthesizeSpeech({ provider: 'openai', model, apiKey: '', baseUrl: '/api' }, {
+        input: '你好', style: '放慢', voiceTraits: '温和、微哑',
+      });
+      URL.revokeObjectURL(audio.objectUrl);
+    }
+    expect(bodies[0]).toMatchObject({ input: '你好', instructions: '放慢；温和、微哑' });
+    expect(bodies[1].input).toBe('你好');
+    expect(bodies[1]).not.toHaveProperty('instructions');
+  });
+
   it('routes a custom Ace-NanoBanana model ID through the Gemini image proxy', async () => {
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {

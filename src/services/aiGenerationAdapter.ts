@@ -1,4 +1,4 @@
-import type { AICharacter, CharacterVisualReferenceImage } from '../types/character';
+import { getVisualRequirements, type AICharacter, type CharacterVisualReferenceImage } from '../types/character';
 import type { APIConfig, AIModelProfile } from '../types/settings';
 import { normalizeImageCapabilities, normalizeImageGenerationSize, normalizeVideoGenerationDefaults } from '../types/settings';
 import { assertMultimediaGenerationPermission, reportMultimediaPermissionError } from './multimediaPermission';
@@ -147,9 +147,10 @@ function appendVisualIdentityText(prompt: string, params: ImageGenerationAdapter
   const hints = uniqueCharacters
     .map((character) => {
       const visual = character.visualIdentity;
+      const requirements = getVisualRequirements(visual, 'en').trim();
       const parts = [
         visual?.description?.trim() ? `${character.name} visual identity: ${visual.description.trim()}` : '',
-        visual?.styleHint?.trim() ? `${character.name} visual style: ${visual.styleHint.trim()}` : '',
+        requirements ? `${character.name} image requirements: ${requirements}` : '',
       ].filter(Boolean);
       return parts.join('\n');
     })

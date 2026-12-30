@@ -12,7 +12,7 @@ import { marketApi, type MarketItem, type MarketItemKind } from '../services/mar
 import { useAuthStore } from '../stores/useAuthStore';
 import { useCharacterStore } from '../stores/useCharacterStore';
 import { useChatStore } from '../stores/useChatStore';
-import type { AICharacter } from '../types/character';
+import { getVisualRequirements, type AICharacter } from '../types/character';
 import { normalizeConversation, type ChatStyle, type ConversationMode, type ConversationType, type GroupChat, type RuntimeEvolutionIntensity } from '../types/chat';
 
 const kindLabels: Record<MarketItemKind, string> = {
@@ -221,6 +221,7 @@ function MarketItemDetail({ item }: { item: MarketItem }) {
   if (item.kind === 'character_template') {
     const character = getCharacterFromItem(item);
     const visualIdentity = asRecord(character.visualIdentity);
+    const requirements = getVisualRequirements(visualIdentity, 'zh').trim();
     const coreProfile = asRecord(character.coreProfile);
     const personality = asRecord(character.personality);
     const images = getCharacterReferenceImages(character);
@@ -277,10 +278,10 @@ function MarketItemDetail({ item }: { item: MarketItem }) {
           </Stack>
         ) : null}
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1.25 }}>
-          {(compactText(visualIdentity.description) || compactText(visualIdentity.styleHint)) ? (
+          {(compactText(visualIdentity.description) || requirements) ? (
             <DetailPanel title="形象">
               {renderTextBlock('视觉形象', visualIdentity.description, 420)}
-              {renderTextBlock('风格提示', visualIdentity.styleHint, 260)}
+              {renderTextBlock('画面要求', requirements, 260)}
             </DetailPanel>
           ) : null}
           {(compactText(coreProfile.coreDesire) || compactText(coreProfile.coreFear) || compactText(coreProfile.socialMask)) ? (
