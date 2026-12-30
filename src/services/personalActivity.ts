@@ -682,7 +682,8 @@ function lifeAfter(chat: GroupChat, actor: string, step: Step, before: number, v
       if (!earlier || !visible.get(earlier.messageId)?.includes(earlier.quote)) return;
     }
   }
-  const data = readLifeChoice(event.payload, 'followUpId' in event.payload && typeof event.payload.followUpId === 'string');
+  const data = readLifeChoice(event.payload, ('followUpId' in event.payload && typeof event.payload.followUpId === 'string')
+    || (purpose === 'diary' && 'continuationDigest' in event.payload && typeof event.payload.continuationDigest === 'string'));
   if (!data.text) return;
   // The later invitation and answer follow the original evidence. Neither
   // can stand in for the optional comment that prompted the first decision.

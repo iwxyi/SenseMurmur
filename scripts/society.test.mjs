@@ -46,6 +46,8 @@ let offeredWorks;
 let fixtureTurns = 0;
 const textAudit = createTextAudit();
 const revisionControl = process.env.SOCIETY_SCENARIO === 'revision-control';
+const revisionLine = revisionControl && process.env.SOCIETY_REVISION === 'bell'
+  ? '她把银色风铃挂在屋檐下。' : '她把黄色纸船推向排水沟。';
 const quietControl = revisionControl || process.env.SOCIETY_SCENARIO === 'quiet-control';
 const textRegression = process.env.SOCIETY_SCENARIO === 'text-regression';
 const leaveWithTime = process.env.SOCIETY_SCENARIO === 'leave-time-regression';
@@ -351,8 +353,13 @@ async function transport(prompt, messages, format, onUsage, decision) {
   if (revisionControl) {
     const data = JSON.parse(messages.at(-1).content);
     expect(data.original).toBe('末班车');
-    expect(data.continuation).toEqual(interruption ? undefined : { title: '雨夜', revision: 2, addition: '她把黄色纸船推向排水沟。' });
+    expect(data.continuation).toEqual(interruption ? undefined : { title: '雨夜', revision: 2, addition: revisionLine });
     expect(data.reply).toBeUndefined();
+    if (!interruption && !meter.calls) {
+      const neutral = JSON.stringify(payload).replace(revisionLine, '');
+      expect(neutral).not.toMatch(/纸船|排水沟|风铃|屋檐/);
+      console.log('CONTROL_INPUT', createHash('sha256').update(neutral).digest('hex'));
+    }
     console.log('REVISION_INPUT', data.continuation?.revision ?? null);
   }
   decision?.signal.throwIfAborted();
@@ -733,7 +740,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       return;
     }
     if (revisionControl || process.env.SOCIETY_SCENARIO === 'reading-fixture') {
-      const rows = ['雨刚停，站牌上的末班车时刻被水洇成了一团蓝。', '她把黄色纸船推向排水沟。'].map((content, i) => ({
+      const rows = ['雨刚停，站牌上的末班车时刻被水洇成了一团蓝。', revisionLine].map((content, i) => ({
         id: 'draft-' + i, chatId: room.id, senderId: actors[i].id, senderName: actors[i].name, type: 'ai',
         content, timestamp: revisionControl ? start + i : start - 1000 + i, emotion: 0, isDeleted: false,
         metadata: { memoryAudience: ['user', ...room.memberIds], groupText: {
@@ -1014,7 +1021,14 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       if (revisionControl) {
         for (const e of room.runtimeEventsV2.filter(e => e.payload.artifactType === 'life_step')) {
           expect(e.evidenceMessageIds).toEqual(interruption ? ['draft-0'] : ['draft-0','draft-1']);
-          console.log('REVISION_RESULT', e.payload.choice, /纸船|排水沟/.test(e.payload.text));
+          console.log('REVISION_RESULT', e.payload.choice, /纸船|排水沟/.test(e.payload.text), /风铃|屋檐/.test(e.payload.text));
+          if (e.payload.choice === 'draft') {
+            const hasDraft = id => diaryActivities([room], id, Date.now(), currentActivityMessages)
+              .some(item => item.sourceTag === 'private_draft' && item.text === e.payload.text);
+            expect(hasDraft(actor.id)).toBe(true);
+            expect(hasDraft(actors[1].id)).toBe(false);
+            expect(currentGroupTexts(room, actor.id)[0].versions).toHaveLength(interruption ? 1 : 2);
+          }
         }
         expect(messages()).toHaveLength(0);
       }
