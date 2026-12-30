@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 export async function authorizeQuietPreparation({ port, token, chatId, action, revision, planId, followUpId, timeZone }) {
   if (!Number.isInteger(port) || port < 1 || port > 65535 || typeof token !== 'string' || !token
     || typeof chatId !== 'string' || !/^[a-zA-Z0-9_-]{1,160}$/.test(chatId)
-    || !['prepare','decide-once','revoke'].includes(action)) throw Error('input');
+    || !['prepare','decide-once','decide-follow','revoke'].includes(action)) throw Error('input');
   const response = await fetch('http://127.0.0.1:' + port + '/api/chats/' + chatId + '/quiet-preparation', {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
     headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
@@ -13,10 +13,10 @@ export async function authorizeQuietPreparation({ port, token, chatId, action, r
   });
   const result = await response.json();
   if (!response.ok || (action === 'revoke' ? result.revoked !== true : result.scope !== action)) throw Error('grant');
-  if (action === 'decide-once') {
+  if (action === 'decide-once' || action === 'decide-follow') {
     if (typeof result.grantId !== 'string' || !result.grantId) throw Error('ticket');
     // Pass the ticket only to the supervisor, never stdout or the worker.
-    writeFileSync(3, JSON.stringify({ chatId, grantId: result.grantId }));
+    writeFileSync(3, JSON.stringify({ chatId, grantId: result.grantId, ...(action === 'decide-follow' && { allowFollow: true }) }));
   }
   return action === 'revoke' ? 'revoked' : 'scheduled';
 }
