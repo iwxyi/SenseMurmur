@@ -31,6 +31,7 @@ const apiMocks = vi.hoisted(() => ({
   getSettings: vi.fn(),
   getChat: vi.fn(),
   getChats: vi.fn(),
+  getWorldRuntimeChats: vi.fn(),
   getMessages: vi.fn(),
   getDeletedChats: vi.fn(),
   syncChatPatch: vi.fn(),
@@ -55,6 +56,7 @@ vi.mock('../services/api', async () => {
       getSettings: apiMocks.getSettings,
       getChat: apiMocks.getChat,
       getChats: apiMocks.getChats,
+      getWorldRuntimeChats: apiMocks.getWorldRuntimeChats,
       getMessages: apiMocks.getMessages,
       getDeletedChats: apiMocks.getDeletedChats,
       syncChatPatch: apiMocks.syncChatPatch,
@@ -1172,6 +1174,51 @@ describe('cloud no-op sync', () => {
     expect(merged.name).toBe('摘要群聊名');
     expect(merged.topic).toBe('摘要主题');
     expect(merged.runtimeSeed?.notes).toEqual(['云端详情前情']);
+  });
+
+  it.each(['cold', 'invalidation', 'revoked', 'switched', 'list', 'list-invalidation'] as const)('reloads private decisions on return (%s)', async mode => {
+    const list = mode.startsWith('list');
+    const cold = mode === 'cold' || mode === 'list';
+    const { useChatStore } = await import('./useChatStore');
+    const { diaryActivities } = await import('../services/personalActivity');
+    const { stopWorkspace } = await import('../services/workspaceLifecycle');
+    await useChatStore.persist.rehydrate();
+    const original = chat({ isActive: false, memberIds: ['person','peer'], runtimeDetailLoaded: true, runtimeDetailHydratedAt: 1,
+      updatedAt: 90, fieldVersions: { scenarioState: mode === 'revoked' ? 80 : 10 },
+      scenarioState: { allowQuietPlans: mode === 'revoked' ? false : 'follow',
+        quietPlanWake: { at: 10, actorId: 'person', planId: 'personal', sourceAt: 1 } } });
+    useChatStore.setState({ chats: cold ? [] : [original], pendingOperations: [] });
+    const summary = { ...chat({ updatedAt: 40, isActive: false, memberIds: ['person','peer'],
+      fieldVersions: { scenarioState: 40, runtimeEventsV2: 40 } }), quietDetailRequired: true };
+    apiMocks.getSyncChanges.mockResolvedValueOnce({ status: 'modified', cursor: 'log:42', changes: [
+      cold ? { op: 'upsert', entity: list ? 'chat_summary' : 'world_runtime_chat', id: summary.id, patch: summary }
+        : { op: 'upsert', entity: list ? 'quiet_chat_invalidation' : 'world_runtime_invalidation', id: summary.id, revision: 40 },
+    ] });
+    apiMocks.getChats.mockResolvedValue([summary, chat({ id: 'unrelated' })]);
+    apiMocks.getWorldRuntimeChats.mockResolvedValue([summary, chat({ id: 'unrelated' })]);
+    apiMocks.getChat.mockImplementation(async () => {
+      if (mode === 'switched') stopWorkspace();
+      return { ...summary, scenarioState: { allowQuietPlans: 'follow' }, runtimeEventsV2: [{
+        id: 'private', conversationId: summary.id, kind: 'artifact', actorIds: ['person'], createdAt: 35,
+        visibility: 'role_private', payload: { artifactType: 'life_step', choice: 'draft', personalTime: true,
+          branchName: 'main', text: '纸上的影子比树先动。' } }] };
+    });
+    if (list) await useChatStore.getState().loadChats({ waitForCloud: true });
+    else await useChatStore.getState().loadWorldRuntime();
+    expect(apiMocks.getChat).toHaveBeenCalledTimes(1);
+    expect(apiMocks.getChat).toHaveBeenCalledWith(summary.id);
+    const returned = useChatStore.getState().getChat(summary.id)!;
+    if (mode === 'switched') {
+      expect(returned.runtimeEventsV2).toHaveLength(0);
+      return;
+    }
+    expect(returned.runtimeEventsV2).toHaveLength(1);
+    expect(returned.isActive).toBe(false);
+    if (mode === 'revoked') expect(returned.scenarioState?.allowQuietPlans).toBe(false);
+    else expect(returned.scenarioState?.quietPlanWake).toBeFalsy();
+    const diary = (id: string) => diaryActivities([returned], id, 100, () => []);
+    expect(diary('peer')).toEqual([]);
+    expect(diary('person').map(item => item.text)).toEqual(mode === 'revoked' ? [] : ['纸上的影子比树先动。']);
   });
 
   it('does not refetch an already hydrated empty chat detail within the refresh ttl', async () => {

@@ -141,6 +141,8 @@ describe('daily moments from character memories', () => {
       return;
     }
     expect(room.scenarioState!.quietPlanWake!.at).toBe(start + 3 * day);
+    // A main-branch appointment can omit the redundant outer branch name.
+    if (mode === 'draft') delete room.scenarioState!.quietPlanWake!.branchName;
     const before = structuredClone(room);
     vi.setSystemTime(start + (mode === 'expired' ? 15 : 3) * day);
     if (mode === 'removed') room.memberIds = ['b'];

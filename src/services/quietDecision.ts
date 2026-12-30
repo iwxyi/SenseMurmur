@@ -191,7 +191,7 @@ export async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops:
     const event: RuntimeEventV2 = { id: ops.createEventId(), kind: 'artifact', conversationId: chat.id,
       actorIds: [actor.id], visibility: 'role_private', evidenceMessageIds: personal ? [] : secondSource ? [plan.messageId, secondSource] : [plan.messageId], createdAt,
       summary: choice.choice === 'draft' ? '本人留下私人草稿' : choice.choice === 'rejected' ? '未采纳无效的生活决定' : goal ? '角色考虑新的个人目标' : '角色对个人计划作出选择', payload: { artifactType: 'life_step', planId: plan.id,
-        ...choice, ...(personal ? { personalTime: true, branchName: wake?.branchName, requestedAt: plan.time } : {}),
+        ...choice, ...(personal ? { personalTime: true, branchName: wake?.branchName ?? wake?.personalTime?.branchName, requestedAt: plan.time } : {}),
         ...(wake?.followUpId ? { followUpId: wake.followUpId } : {}), text: sanitizeUserFacingText(choice.text, members) } };
     const claim = wake && currentQuietWake(latest);
     const opening = claim?.claimed && choice.discuss && allowsQuietOpening(latest);

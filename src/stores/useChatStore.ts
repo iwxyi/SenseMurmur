@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { getWorkspaceSignal } from '../services/workspaceLifecycle';
 import { isOrdinarySocialGroup } from '../services/recallScope';
 import { latestEntityChanges } from '../services/syncChanges';
 import { persist } from 'zustand/middleware';
@@ -952,8 +953,10 @@ async function fetchChatSnapshot() {
   return normalizeChats(result.map((item) => ({ ...item, runtimeDetailLoaded: false })));
 }
 
-async function fetchChatDetail(id: string) {
+async function fetchChatDetail(id: string, signal?: AbortSignal) {
   const result = await api.getChat(id);
+  signal?.throwIfAborted();
+  if (result.id !== id) throw Error('会话详情不匹配');
   const detail = markChatRuntimeDetailLoaded(normalizeConversation({
     ...(result as unknown as GroupChat),
     runtimeDetailLoaded: true,
@@ -962,6 +965,28 @@ async function fetchChatDetail(id: string) {
     useCharacterStore.getState().hydrateCharacterSummaries(detail.memberCharacterSummaries);
   }
   return detail;
+}
+
+// World summaries deliberately omit private choices. Resolve changed
+// appointments before advancing the cursor or scheduling a stale wake.
+async function resolveQuietDetails(summaries: GroupChat[], local: GroupChat[], invalidated: Set<string>, signal: AbortSignal) {
+  const cached = new Map(local.map(chat => [chat.id, chat]));
+  const result: GroupChat[] = [];
+  for (const item of summaries) {
+    signal.throwIfAborted();
+    const { quietDetailRequired, ...summary } = item as GroupChat & { quietDetailRequired?: boolean };
+    const previous = cached.get(summary.id);
+    const hinted = quietDetailRequired === true || previous?.scenarioState?.allowQuietPlans;
+    const changed = !isChatRuntimeDetailLoaded(previous)
+      || (summary.fieldVersions?.scenarioState ?? 0) > (previous?.fieldVersions?.scenarioState ?? 0);
+    if (invalidated.has(summary.id) || (hinted && changed)) {
+      const detail = await fetchChatDetail(summary.id, signal);
+      result.push({ ...detail, latestMessage: summary.latestMessage ?? detail.latestMessage, worldRuntimeLoaded: true });
+    } else {
+      result.push(summary);
+    }
+  }
+  return result;
 }
 
 async function fetchWorldRuntimeSnapshot() {
@@ -1362,9 +1387,11 @@ export const useChatStore = create<ChatStore>()(
             return;
           }
           const refresh = chatSyncScopes.run(CHAT_SUMMARY_SCOPE, async () => {
+            const signal = getWorkspaceSignal();
             try {
               await maybeUploadGuestChats(get);
               const changeProbe = await probeChatScopeChanges(CHAT_SUMMARY_SCOPE, { forceFull: get().chats.length === 0 || get().chatSummaryLoadedAt === 0 });
+              if (signal.aborted) return;
               logDeveloperDiagnostic('chat-store:loadChats:probe', {
                 status: changeProbe?.status,
                 changes: changeProbe?.changes?.length || 0,
@@ -1387,6 +1414,8 @@ export const useChatStore = create<ChatStore>()(
               }
               const summaryChanges = changeProbe?.changes?.length ? chatSummariesFromChanges(changeProbe.changes) : null;
               if (summaryChanges) {
+                summaryChanges.upserts = await resolveQuietDetails(summaryChanges.upserts, get().chats, new Set(), signal);
+                if (signal.aborted) return;
                 set((state) => {
                   const deleteConflicts = summaryChanges.deletes.filter((chat) => hasNonDeletePendingChatOperation(state.pendingOperations, chat.id));
                   const applicableDeletes = summaryChanges.deletes.filter((chat) => !hasNonDeletePendingChatOperation(state.pendingOperations, chat.id));
@@ -1438,7 +1467,10 @@ export const useChatStore = create<ChatStore>()(
                 });
                 return;
               }
-              const visible = await reloadVisibleChatState(get().pendingOperations);
+              const invalidated = new Set((changeProbe?.changes || []).flatMap(change =>
+                change.entity === 'quiet_chat_invalidation' && typeof change.id === 'string' ? [change.id] : []));
+              const visible = await resolveQuietDetails(await fetchChatSnapshot(), get().chats, invalidated, signal);
+              if (signal.aborted) return;
               logDeveloperDiagnostic('chat-store:loadChats:reload-visible', {
                 visibleChats: visible.length,
                 pendingOperations: get().pendingOperations.length,
@@ -1464,6 +1496,7 @@ export const useChatStore = create<ChatStore>()(
                 pendingEditSyncError: latestChatError(get().pendingOperations),
               }));
             } catch (error) {
+              if (signal.aborted) return;
               chatSyncScopes.markError(CHAT_SUMMARY_SCOPE, error);
               reportRecoverableError({
                 location: 'cloud-sync:chats-load',
@@ -1647,8 +1680,10 @@ export const useChatStore = create<ChatStore>()(
           if (shouldSkipCloudSync()) return;
           if (chatSyncScopes.isFresh(WORLD_RUNTIME_SCOPE)) return;
           return chatSyncScopes.run(WORLD_RUNTIME_SCOPE, async () => {
+            const signal = getWorkspaceSignal();
             try {
               const changeProbe = await probeChatScopeChanges(WORLD_RUNTIME_SCOPE);
+              if (signal.aborted) return;
               if (changeProbe?.status === 'not_modified') {
                 chatSyncScopes.markChecked(WORLD_RUNTIME_SCOPE, {
                   cursor: changeProbe.cursor,
@@ -1660,10 +1695,15 @@ export const useChatStore = create<ChatStore>()(
               }
               const snapshot = worldRuntimeChatsFromChanges(changeProbe?.changes);
               const remoteSnapshot = snapshot || { upserts: await fetchWorldRuntimeSnapshot(), deletes: [] };
+              const invalidated = new Set((changeProbe?.changes || []).flatMap(change =>
+                change.entity === 'world_runtime_invalidation' && typeof change.id === 'string' ? [change.id] : []));
+              const upserts = await resolveQuietDetails(remoteSnapshot.upserts, get().chats, invalidated, signal);
+              if (signal.aborted) return;
               set((state) => {
                 const byId = new Map(state.chats.map((chat) => [chat.id, chat] as const));
                 const deletedIds = new Set(remoteSnapshot.deletes.map((chat) => chat.id));
-                const mergedRuntime = remoteSnapshot.upserts.map((remote) => normalizeConversation(mergeWorldRuntimeRecord(byId.get(remote.id), remote)));
+                const mergedRuntime = upserts.map(remote => remote.runtimeDetailLoaded ? remote
+                  : normalizeConversation(mergeWorldRuntimeRecord(byId.get(remote.id), remote)));
                 const nextChats = mergeVisibleChats(
                   state.chats.filter((chat) => !deletedIds.has(chat.id)),
                   mergedRuntime,
@@ -1683,6 +1723,7 @@ export const useChatStore = create<ChatStore>()(
                 };
               });
             } catch (error) {
+              if (signal.aborted) return;
               chatSyncScopes.markError(WORLD_RUNTIME_SCOPE, error);
               reportRecoverableError({
                 location: 'cloud-sync:world-runtime-load',
