@@ -52,8 +52,9 @@ function normalizeModelExtraMessages(extraMessages: unknown) {
 }
 
 function withoutTransientExtras(message: GeneratedRoundMessage): GeneratedRoundMessage {
-  if (message.extraMessages == null && message.messageParts == null) return message;
+  if (message.leaveAfterSend === undefined && message.extraMessages == null && message.messageParts == null) return message;
   const rest = { ...message };
+  delete rest.leaveAfterSend;
   delete rest.extraMessages;
   delete rest.messageParts;
   return rest;

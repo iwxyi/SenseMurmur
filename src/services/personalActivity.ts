@@ -1,4 +1,4 @@
-import { sharedDiary } from './sharedOuting';
+import { commonInterestOpening, sharedDiary } from './sharedOuting';
 import { diaryExchanges, experienceBoundary, type ActivitySource } from './experienceEvidence';
 import type { GroupChat } from '../types/chat';
 import type { Message } from '../types/message';
@@ -273,10 +273,10 @@ export function diaryActivities(chats: GroupChat[], actor: string, now: number,
 // never becomes a calendar patch and therefore cannot schedule itself.
 export type QuietPlanWake = NonNullable<NonNullable<GroupChat['scenarioState']>['quietPlanWake']>;
 
-function allowsQuietPlans(chat: GroupChat) {
+export function allowsQuietPlans(chat: GroupChat) {
   return chat.type === 'group' && chat.mode === 'open_chat' && chat.deletedAt == null
     && chat.sessionKind?.scenarioId === 'open-chat' && chat.sessionKind.family === 'conversation'
-    && chat.scenarioState?.allowQuietPlans === true;
+    && (chat.scenarioState?.allowQuietPlans === true || chat.scenarioState?.allowQuietPlans === 'offer');
 }
 
 export function currentQuietWake(chat: GroupChat) {
@@ -423,4 +423,35 @@ export function directLifeShare(chat: GroupChat, actor: string, now: number, row
       && now - m.timestamp < 30 * day && (titleSpans.some(span => m.content.includes(span)) || terms.filter(t => m.content.toLowerCase().includes(t)).join('').length >= 4));
     if (related) return { life, related };
   }
+}
+
+
+// A willing reflection can open one conversation on the old public topic.
+// Its private wording is never part of the generation materials.
+export function quietOpening(chat: GroupChat, wake: QuietPlanWake, rows: Message[], available: Set<string>, now: number) {
+  const current = currentQuietWake(chat);
+  if (chat.scenarioState?.allowQuietPlans !== 'offer' || !current?.claimed || current.actorId !== wake.actorId
+    || current.at !== wake.at || current.planId !== wake.planId || current.sourceAt !== wake.sourceAt
+    || now < wake.at || now - chat.lastMessageAt < 6 * 3600000 || !available.has(wake.actorId)) return;
+  const actor = wake.actorId;
+  const history = activities(chat, actor);
+  const step = history && [...history.values()].map(steps => steps.at(-1)).find(item => item?.id === wake.planId);
+  if (!step || step.stage !== 'planned') return;
+  const recent = rows.filter(m => m.type === 'ai' && m.chatId === chat.id && !m.isDeleted && !m.isStreaming && !m.isOptimistic
+    && !m.metadata?.withdrawal?.withdrawn && (!m.metadata?.visibility || m.metadata.visibility === 'public')
+    && m.timestamp <= now && now - m.timestamp <= 14 * day && chat.memberIds.includes(m.senderId))
+    .sort((a,b) => b.timestamp - a.timestamp);
+  if (recent.some(m => now - m.timestamp < 6 * 3600000)) return;
+  const visible = new Map(recent.filter(m => m.senderId === actor).map(m => [m.id, m.content]));
+  if (!visible.get(step.messageId)?.includes(step.quote)) return;
+  const life = lifeAfter(chat, actor, step, now + 1, visible);
+  if (!life?.discuss || life.time < wake.at || now - life.time > 60000) return;
+  const suggestion = commonInterestOpening(actor, step.title, recent, id => available.has(id) && !recent.some(m =>
+    m.senderId === id && (m.metadata?.outingReport?.state === 'declined' || m.metadata?.outingReport?.state === 'withdrawn'
+      || /别再|不想|不喜欢|没兴趣|别约|想静静|不愿意|不同意/.test(m.content))));
+  if (!suggestion) return;
+  const comment = semanticText(suggestion.peer.content, 300);
+  if (!comment) return;
+  return { key: life.id, instruction: suggestion.instruction,
+    evidence: JSON.stringify({ ownPlan: step.quote, peer: suggestion.peer.senderName, comment }) };
 }

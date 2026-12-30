@@ -93,7 +93,10 @@ async function runScheduledQuietPlan(chat: GroupChat) {
       getProfiles: () => useSettingsStore.getState().aiProfiles,
       loadCharacter: useCharacterStore.getState().loadCharacter,
       applyChatRuntimePatch: useChatStore.getState().applyChatRuntimePatch,
-    }, signal);
+    }, signal, async claimed => {
+      const { offerQuietGroupMessage } = await import('../services/proactiveOpeningRuntime');
+      await offerQuietGroupMessage(chat.id, claimed, signal, isCurrentSource);
+    });
   }, workspace), workspace, 'quiet-plan-' + chat.id + '-' + wake.planId);
 }
 

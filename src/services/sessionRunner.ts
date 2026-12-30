@@ -1,3 +1,4 @@
+import { allowsQuietPlans } from './personalActivity';
 import type { AICharacter } from '../types/character';
 import type { GroupChat, DriverMessageCommitResult } from '../types/chat';
 import type { SessionEngineDefinition, SessionGenerationContext, SessionTurnPolicy } from '../types/sessionEngine';
@@ -40,6 +41,7 @@ export function buildNoSendContextKey(chat: GroupChat, messages: Message[], prev
     input: input ? [input.id, input.type, input.senderId, input.content,
       input.addressedTargetIds, input.replyDebtTargetIds, input.metadata?.withdrawal] : null,
     room: [chat.topic, chat.runtimeSeed],
+    personal: allowsQuietPlans(chat) || undefined,
   });
 }
 
@@ -332,7 +334,7 @@ export async function runSessionLoop(params: {
   onIdle?: (reason: string) => void;
   onQuiet?: () => void;
   onNoSendDecision?: () => void;
-  onWaitingForInput?: (reason: 'all_passed' | 'input_hold') => void;
+  onWaitingForInput?: (reason: 'all_passed' | 'no_listener' | 'input_hold') => void;
   onMessageChunk: (content: string) => void;
   onStreamingComplete?: () => void;
   onMessageDisplayAnomaly?: (message: string) => void;
@@ -430,12 +432,20 @@ export async function runSessionLoop(params: {
           const waitingMembers = waitingCharacters.filter((character) => waitingChat.memberIds.includes(character.id));
           const pendingReply = resolvePendingReplyContext(waitingMembers, waitingMessages, waitingChat);
           const hasPendingReply = Boolean(pendingReply?.targetIds.some((id) => !consumedReplyDebtSpeakerIds.has(id)));
+          const available = waitingMembers.filter(character =>
+            getEffectiveCharacterPresence(character).status !== 'away' && !consumedSpeakerIds.has(character.id));
+          const lastTurn = waitingMessages.findLast(m => !m.isDeleted && !m.metadata?.withdrawal?.withdrawn
+            && (m.type === 'ai' || m.type === 'user'));
+          const alone = allowsQuietPlans(waitingChat) && available.length === 1
+            && lastTurn?.type === 'ai' && lastTurn.senderId === available[0].id;
           if (getAutonomousContextKey(waitingChat, waitingMessages) === noSendContextKey
-            && !hasPendingReply
-            && waitingMembers.every((character) => getEffectiveCharacterPresence(character).status === 'away' || consumedSpeakerIds.has(character.id))) {
-            console.info('[chat-run:waiting-input] 当前可发言角色均选择不发言，停止运行，等待用户输入。');
-            params.onWaitingForInput?.('all_passed');
+            && !hasPendingReply && (!available.length || alone)) {
+            console.info('[chat-run:waiting-input]', alone ? '暂无其他成员参与，群聊已安静。' : '当前可发言角色均已离开或跳过。');
+            // The next explicit start opens a fresh conversation. Within the
+            // current run, each single-turn handoff still preserves departures.
+            if (allowsQuietPlans(waitingChat)) consumedSpeakerIds.clear();
             await saveContinuation();
+            params.onWaitingForInput?.(alone ? 'no_listener' : 'all_passed');
             return;
           }
         }
@@ -816,9 +826,14 @@ export async function runSessionLoop(params: {
               const latestKey = getAutonomousContextKey(latestChat, params.getCurrentMessages());
               if (latestKey === roundContextKey && isAutonomousConversation(latestChat)
                 && committedTurn.results.length > 0) {
-                // A published turn gives everyone new dialogue to consider.
-                // Only no_send consumes an opportunity in unchanged dialogue.
-                consumedSpeakerIds.clear();
+                // In an opted-in room, another person's send does not cancel
+                // a choice to leave. Explicit questions still reach the addressee.
+                if (allowsQuietPlans(latestChat)) {
+                  if (message.leaveAfterSend && committedTurn.results.some(({ persistedMessage: m }) =>
+                    !m.isDeleted && !m.metadata?.withdrawal?.withdrawn && m.senderId === message.senderId)) {
+                    consumedSpeakerIds.add(message.senderId);
+                  } else consumedSpeakerIds.delete(message.senderId);
+                } else consumedSpeakerIds.clear();
                 consumedReplyDebtSpeakerIds.clear();
               }
             } catch (error) {

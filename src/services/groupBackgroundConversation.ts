@@ -98,7 +98,7 @@ async function executeTurn(task: WorkflowTask, signal: AbortSignal) {
   const engine = await loadSessionEngine(chat);
   let running = true;
   let stopped = false;
-  let reason: 'settled' | 'all_passed' | 'input_hold' | 'phase_idle' | 'loop_paused' | undefined;
+  let reason: 'settled' | 'all_passed' | 'no_listener' | 'input_hold' | 'phase_idle' | 'loop_paused' | undefined;
   let declined = false;
   let acted = false;
   let committed: Message | null = null;
@@ -270,7 +270,7 @@ async function resumeBackgroundConversation(chatId: string, type: 'group' | 'ai_
         const output = latest.tasks.at(-1)?.output as { reason?: string } | undefined;
         const source = useChatStore.getState().getChat(chatId);
         if (source?.isActive) {
-          await useChatStore.getState().updateChat(chatId, output?.reason === 'all_passed' || output?.reason === 'settled'
+          await useChatStore.getState().updateChat(chatId, output?.reason === 'all_passed' || output?.reason === 'no_listener' || output?.reason === 'settled'
             ? afterGroupSilence(source, Date.now()) : { isActive: false });
         }
         break;

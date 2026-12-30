@@ -369,7 +369,7 @@ export function useChatRunLoop(params: {
           current.loopTokenRef.current = null;
           current.stop();
           const source = useChatStore.getState().getChat(current.chatId!);
-          void current.updateChat(current.chatId!, source && reason === 'all_passed'
+          void current.updateChat(current.chatId!, source && (reason === 'all_passed' || reason === 'no_listener')
             ? afterGroupSilence(source, Date.now()) : { isActive: false });
         },
         onClearStreamingState: () => {

@@ -213,7 +213,8 @@ export async function runDirectLife(chat: GroupChat, actor: AICharacter, ops: Li
   } finally { runningActors.delete(actor.id); }
 }
 
-export async function runQuietGroupPlan(chat: GroupChat, ops: LifeOps & Pick<DailyMomentOps, 'loadCharacter'>, signal: AbortSignal) {
+export async function runQuietGroupPlan(chat: GroupChat, ops: LifeOps & Pick<DailyMomentOps, 'loadCharacter'>, signal: AbortSignal,
+  onWilling?: (wake: QuietPlanWake) => Promise<void>) {
   const wake = currentQuietWake(chat);
   if (!wake || wake.claimed || Date.now() < wake.at || signal.aborted || !ops.isCurrentSource()
     || runningActors.has(wake.actorId)) return;
@@ -230,7 +231,9 @@ export async function runQuietGroupPlan(chat: GroupChat, ops: LifeOps & Pick<Dai
     });
     const latest = ops.getChats().find(item => item.id === chat.id);
     if (claimed && latest && ops.isCurrentSource() && !signal.aborted) {
-      await advanceQuietPlan(latest, actor, ops, Date.now(), signal, wake);
+      const willing = await advanceQuietPlan(latest, actor, ops, Date.now(), signal, wake);
+      if (willing && chat.scenarioState?.allowQuietPlans === 'offer' && latest.scenarioState?.allowQuietPlans === 'offer'
+        && ops.isCurrentSource() && !signal.aborted) await onWilling?.(wake);
     }
   } finally { runningActors.delete(wake.actorId); }
 }
@@ -263,7 +266,7 @@ async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops: LifeOp
   const choice = (goal || missingMaterial) && (decision.choice === 'action' || decision.text === plan.quote)
     ? readLifeChoice({ choice: 'skip' }) : decision;
   if (!ops.isCurrentSource()) return;
-  await ops.applyChatRuntimePatch(chat.id, latest => {
+  const committed = await ops.applyChatRuntimePatch(chat.id, latest => {
     const current = ops.getCharacters().find(c => c.id === actor.id);
     if (signal?.aborted || !ops.isCurrentSource() || !current || current.deletedAt || !isCharacterFeatureEnabled(current, 'diaries')
       || !isCharacterAvailableForScheduling(current, Date.now()) || current.background !== actor.background
@@ -274,6 +277,7 @@ async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops: LifeOp
         ...choice, text: sanitizeUserFacingText(choice.text, members) } };
     return { runtimeEventsV2: retainRuntimeEvents([...(latest.runtimeEventsV2 || []), event], 160) };
   });
+  return committed && choice.discuss;
 }
 
 // One owner room per character prevents parallel room timers from publishing twice.

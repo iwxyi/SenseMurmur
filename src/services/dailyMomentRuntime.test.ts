@@ -76,7 +76,7 @@ describe('daily moments from character memories', () => {
     expect(simulated.runtimeEventsV2).toEqual([]);
   });
 
-  it.each(['natural', 'disabled', 'manual', 'revoked', 'withdrawn', 'restarted', 'late', 'changed'])
+  it.each(['natural', 'willing', 'private-only', 'not-willing', 'disabled', 'manual', 'revoked', 'withdrawn', 'restarted', 'late', 'changed'])
     ('only reconsiders an authorized plan after natural silence (%s)', async mode => {
       const previous = useMessageStore.getState();
       const chat = chats[0];
@@ -88,7 +88,9 @@ describe('daily moments from character memories', () => {
         } };
       actor.generationPreferences = { diaries: 'on', moments: 'off' };
       chat.lastMessageAt = message.timestamp;
-      chat.scenarioState = { allowQuietPlans: mode !== 'disabled' };
+      const offering = mode === 'willing' || mode === 'not-willing';
+      const completes = offering || mode === 'natural' || mode === 'private-only';
+      chat.scenarioState = { allowQuietPlans: offering ? 'offer' : mode !== 'disabled' };
       const change = applyPresenceUpdateToTransition({ chat, message, characters: [actor],
         transition: { chatPatch: {}, characterPatches: [], runtimeEvents: [] } });
       Object.assign(chat, change.chatPatch);
@@ -100,11 +102,12 @@ describe('daily moments from character memories', () => {
       const publicFlow = vi.fn();
       const errors = vi.fn();
       const source = ops();
-      const run = (room: GroupChat) => runQuietGroupPlan(room, source, new AbortController().signal);
+      const onWilling = vi.fn();
+      const run = (room: GroupChat) => runQuietGroupPlan(room, source, new AbortController().signal, onWilling);
       const initial = structuredClone(chat);
       vi.mocked(generateJsonWithAdapter).mockImplementation(async () => {
         if (mode === 'late') Object.assign(chats[0], clearQuietWake(chats[0]));
-        return JSON.stringify({ choice: 'plan', text: '我想先试一小块棉纸。', discuss: false });
+        return JSON.stringify({ choice: 'plan', text: '我想先试一小块棉纸。', discuss: mode === 'willing' || mode === 'private-only' });
       });
       try {
         useMessageStore.setState({ messages: [message] });
@@ -117,13 +120,14 @@ describe('daily moments from character memories', () => {
         if (mode === 'changed') chat.lastMessageAt++;
         scheduler.update(chats, publicFlow, errors, run);
         await vi.advanceTimersByTimeAsync(1);
-        if (mode === 'natural') expect(generateJsonWithAdapter).toHaveBeenCalledTimes(1);
+        if (completes) expect(generateJsonWithAdapter).toHaveBeenCalledTimes(1);
         await run(initial);
         expect(errors).not.toHaveBeenCalled();
-        expect(generateJsonWithAdapter).toHaveBeenCalledTimes(mode === 'natural' || mode === 'late' ? 1 : 0);
+        expect(generateJsonWithAdapter).toHaveBeenCalledTimes(completes || mode === 'late' ? 1 : 0);
+        expect(onWilling).toHaveBeenCalledTimes(mode === 'willing' ? 1 : 0);
         expect(publicFlow).not.toHaveBeenCalled();
         const choices = chats[0].runtimeEventsV2?.filter(e => 'artifactType' in e.payload && e.payload.artifactType === 'life_step');
-        expect(choices).toHaveLength(mode === 'natural' ? 1 : 0);
+        expect(choices).toHaveLength(completes ? 1 : 0);
         if (mode === 'natural') {
           expect(choices?.[0]).toMatchObject({ visibility: 'role_private', actorIds: ['a'], evidenceMessageIds: ['source'] });
           expect(chats[0].isActive).toBe(false);

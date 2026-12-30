@@ -1,3 +1,4 @@
+import { allowsQuietPlans } from './personalActivity';
 import { nextSimulationMinute, simulationTimePrompt } from './simulationClock';
 import { chatImageOptions } from './visualChat';
 import type { ChoicePerspective } from './choicePerspective';
@@ -88,6 +89,7 @@ import { readAvatarCallPerformance, type AvatarCallReplyReviewer } from './avata
 type GeneratedPartRouting = Pick<Message, 'addressedTargetIds' | 'primaryAddressedTargetId' | 'replyDebtTargetIds' | 'primaryReplyDebtTargetId'>;
 
 export interface GeneratedRoundMessage extends Omit<Message, 'id' | 'timestamp' | 'isDeleted'> {
+  leaveAfterSend?: boolean;
   extraMessages?: string[] | null;
   messageParts?: Array<{ content: string; metadata?: MessageMetadata } & GeneratedPartRouting> | null;
   interactionHint?: InteractionEventPayload | null;
@@ -108,6 +110,7 @@ export interface GeneratedNoSend {
 }
 
 type SpeakerSelectionState = {
+  retryAfterMs?: number;
   speakerId?: string | null;
   reason?: string | null;
   bypassNotice?: string | null;
@@ -4736,10 +4739,12 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     }) + buildChatReplyPreferencesPrompt(params.chat, useSettingsStore.getState().chatReplyPreferences)
     : composePromptBlocks(promptBlocks, promptPlayMode,
       CHAT_INPUT_UNITS - Math.min(window.units, 3000) - textUnits(recallInstruction) - textUnits(skillPrompt) - 160);
+  const canLeave = !params.opening && !call && allowsQuietPlans(params.chat);
   const groupWorks = !params.opening && !call && acceptsGroupText(params.chat)
     ? currentGroupTexts(params.chat, params.speaker.id) : undefined;
   const systemPrompt = [baseSystemPrompt, recallInstruction, skillPrompt, simulationTimePrompt(simulationMinute),
-    groupWorks && groupTextPrompt(groupWorks)].filter(Boolean).join('\n\n');
+    groupWorks && groupTextPrompt(groupWorks),
+    canLeave && '发完后你还会留在群里看后续吗？在 JSON 顶层用 attention 记录自己的选择。还有话想聊或在等答复用 stay，准备去做自己的事或说完就走用 leave。不用向群里告别。离开只影响你本人，之后有人明确找你时仍能回来。若选择 no_send 则不填此项。'].filter(Boolean).join('\n\n');
   const promptPrepElapsedMs = Number((nowMs() - promptPrepStartedAt).toFixed(2));
   if (diagnostics) diagnostics.preparation = Math.max(0, Math.round(promptPrepElapsedMs) - diagnostics.recall);
   logDeveloperDiagnostic('chat-run:prompt-prep-ready', {
@@ -5130,6 +5135,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     };
   }
   finishReplyTrace(diagnostics, visibleMessage);
+  if (canLeave && generated.parsedEnvelope?.attention === 'leave') return { ...visibleMessage, leaveAfterSend: true };
   return visibleMessage;
 }
 
@@ -5328,6 +5334,12 @@ export const runOneRound = async (
       reason: currentSpeakerSelection?.reason || null,
       elapsedMs: selectionElapsedMs,
     }, 'info', 'chat-run');
+    // Cooldown expires without user input. Yield this turn to the existing
+    // conversation timer instead of ending the background workflow.
+    if (allowNoSend && Number.isFinite(currentSpeakerSelection?.retryAfterMs) && callbacks.onQuiet) {
+      callbacks.onQuiet();
+      return;
+    }
     if (currentSpeakerSelection?.reason) callbacks.onIdle?.(currentSpeakerSelection.reason);
     return;
   }

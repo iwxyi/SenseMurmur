@@ -639,6 +639,42 @@ describe('runSessionLoop', () => {
     expect(runOneRoundMock).toHaveBeenCalledTimes(2);
   });
 
+  it.each([true, false])('ends the conversation without a monologue or publishing departures (last speaker leaves: %s)', async (leaves) => {
+    const chat = buildChat({ mode: 'open_chat', sessionKind: { topology: 'group', family: 'conversation',
+      scenarioId: 'open-chat', surfaceProfile: 'text' }, scenarioState: { allowQuietPlans: true } });
+    const params = buildLoopParams(chat);
+    const messages: Message[] = [];
+    params.getCurrentMessages = () => messages;
+    const waiting = vi.fn();
+    let continuation: SessionLoopContinuation | undefined;
+    runSessionCommitPipelineMock.mockImplementation(async (args: Parameters<typeof buildCommitPipelineResult>[0]) => {
+      const result = buildCommitPipelineResult(args);
+      messages.push(result.persistedMessage);
+      return result;
+    });
+    runOneRoundMock.mockImplementation(async (_room, _actors, _rows, _api, hooks, _profiles, context) => {
+      const index = messages.length;
+      expect([...context.consumedSpeakerIds]).toEqual(index ? ['a'] : []);
+      await hooks.onMessageComplete({ chatId: chat.id, type: 'ai', senderId: index ? 'b' : 'a',
+        senderName: index ? '乙' : '甲', content: '我先去做饭。', emotion: 0, leaveAfterSend: index === 0 || leaves });
+    });
+    for (let i = 0; i < 3; i++) await runSessionLoop({ ...params, executionMode: 'single_turn', continuation,
+      onContinuation: (next: SessionLoopContinuation) => { continuation = next; }, onWaitingForInput: waiting } as never);
+    expect(params.onLoopError).not.toHaveBeenCalled();
+    expect(waiting).toHaveBeenCalledWith(leaves ? 'all_passed' : 'no_listener');
+    expect(messages).toHaveLength(2);
+    expect(messages.every(m => !('leaveAfterSend' in m))).toBe(true);
+    expect(continuation?.consumedSpeakerIds).toEqual([]);
+    runOneRoundMock.mockImplementationOnce(async (_room, _actors, _rows, _api, hooks, _profiles, context) => {
+      expect([...context.consumedSpeakerIds]).toEqual([]);
+      await hooks.onMessageComplete({ chatId: chat.id, type: 'ai', senderId: 'a',
+        senderName: '甲', content: '我回来了。', emotion: 0 });
+    });
+    await runSessionLoop({ ...params, executionMode: 'single_turn', continuation, onWaitingForInput: waiting } as never);
+    expect(messages).toHaveLength(3);
+    expect(waiting).toHaveBeenCalledTimes(1);
+  });
+
   it('continues autonomous dialogue beyond one successful turn per member without user input', async () => {
     const chat = buildChat({ mode: 'open_chat', sessionKind: { topology: 'group', family: 'conversation', scenarioId: 'open-chat', surfaceProfile: 'text' } });
     const params = buildLoopParams(chat);

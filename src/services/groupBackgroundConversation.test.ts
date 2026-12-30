@@ -105,7 +105,7 @@ describe('background group conversation', () => {
     expect(useChatStore.getState().getChat(chatId)?.isActive).toBe(false);
   });
 
-  it.each(['all_passed', 'input_hold'] as const)('persists %s without starting another turn', async (reason) => {
+  it.each(['all_passed', 'no_listener', 'input_hold'] as const)('persists %s without starting another turn', async (reason) => {
     const chatId = setup();
     runLoop.mockImplementation(async (params: { onWaitingForInput: (cause: typeof reason) => void }) =>
       params.onWaitingForInput(reason));

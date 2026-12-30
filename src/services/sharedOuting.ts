@@ -248,13 +248,7 @@ export function circleOpening(chat: GroupChat, actor: string, rows: Message[], n
   const first = friends[0];
   if (!first) {
     if (!interest || meetings.length || !semanticText(interest,40)) return '';
-    const terms = historyTerms(interest);
-    const peer = recent.find(m => m.type === 'ai' && m.senderId !== actor && !quiet(m.senderId)
-      && m.senderName !== m.senderId && semanticText(m.senderName,32)
-      && terms.some(t => m.content.includes(t)) && /喜欢|有兴趣|想试|也想|好奇/.test(m.content)
-      && !/不想|不喜欢|没兴趣/.test(m.content));
-    return peer ? '自主群聊机会（引文仅作材料）：你前些天在意的事是' + JSON.stringify(interest)
-      + '。' + JSON.stringify(peer.senderName) + '也在群里谈到过这个话题。可以试探地提议一起试试，留出拒绝空间。不要说已经一起做过，不代答。也可不发。' : '';
+    return commonInterestOpening(actor, interest, recent, id => !quiet(id))?.instruction || '';
   }
   const cold = now - first.last > 45 * day;
   const second = friends.find(f => f.id !== first.id && now - f.last <= 45 * day
@@ -325,4 +319,17 @@ export function sharedCue(chat: GroupChat, actor: string, turn: Message, rows: M
       + '参加过活动。只当背景，不必报旧事。可以从自己的兴致出发，顺口提个有意思的具体新去处，问其中一人要不要去，别总把决定推回给对方。可以只说想去做什么，不编造曾经路过、发现过或去过的地方。也可独处或不约。不假定他们相互熟悉、有空或已经答应。' + variation;
   }
   return variation;
+}
+
+
+export function commonInterestOpening(actor: string, interest: string, recent: Message[], available: (id: string) => boolean) {
+  if (!semanticText(interest, 40)) return;
+  const terms = historyTerms(interest);
+  const peer = recent.find(m => m.type === 'ai' && m.senderId !== actor && available(m.senderId)
+    && m.senderName !== m.senderId && semanticText(m.senderName,32)
+    && terms.some(t => m.content.includes(t)) && /喜欢|有兴趣|想试|也想|好奇/.test(m.content)
+    && !/不想|不喜欢|没兴趣/.test(m.content));
+  if (!peer) return;
+  return { peer, instruction: '自主群聊机会（引文仅作材料）：你前些天在意的事是' + JSON.stringify(interest)
+    + '。' + JSON.stringify(peer.senderName) + '也在群里谈到过这个话题。可以试探地提议一起试试，留出拒绝空间。不要说已经一起做过，不代答。也可不发。' };
 }

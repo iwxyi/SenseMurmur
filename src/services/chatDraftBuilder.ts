@@ -29,7 +29,7 @@ export interface ChatDraftInput {
   teacherExpertise?: string;
   assessmentPolicy?: 'evidence_only' | 'guided_estimate' | 'strict';
   agentGoalLabel?: string;
-  allowQuietPlans?: boolean;
+  allowQuietPlans?: boolean | 'offer';
   simulationStepMinutes?: number;
   boardColumns?: number;
   werewolfRoleConfig?: string;
@@ -365,7 +365,7 @@ export function buildGroupChatDraft(input: ChatDraftInput): Omit<GroupChat, 'id'
     },
     scenarioState: {
       ...(sessionKind.scenarioId === 'open-chat' && sessionKind.family === 'conversation' && input.allowQuietPlans
-        ? { allowQuietPlans: true } : {}),
+        ? { allowQuietPlans: input.allowQuietPlans } : {}),
       ...(sessionKind.scenarioId === 'world-simulation' ? { simulationStepMinutes: simulationStep(input.simulationStepMinutes) } : {}),
       turnOrder: input.memberIds,
       currentTurnActorId: isOrderedDiscussionMode(discussionMode)
@@ -625,7 +625,7 @@ export function scenarioStateAfterEdit(current: GroupChat, draft: Pick<GroupChat
   }
   const wake = current.scenarioState?.quietPlanWake;
   if (wake && current.sessionKind?.scenarioId === 'open-chat' && draft.sessionKind?.scenarioId === 'open-chat'
-    && current.scenarioState?.allowQuietPlans && state?.allowQuietPlans && !current.isActive
+    && state?.allowQuietPlans && (current.scenarioState?.allowQuietPlans === state.allowQuietPlans || state.allowQuietPlans === true) && !current.isActive
     && wake.sourceAt === current.lastMessageAt && draft.memberIds.length === current.memberIds.length
     && current.memberIds.every(id => draft.memberIds.includes(id))) {
     return { ...state, quietPlanWake: wake };

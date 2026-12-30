@@ -1,3 +1,6 @@
+import { isChatMemberMuted } from './scheduler';
+import { quietOpening, type QuietPlanWake } from './personalActivity';
+import { isCharacterAvailableForScheduling } from './characterPresence';
 import { useChatStore } from '../stores/useChatStore';
 import { useCharacterStore } from '../stores/useCharacterStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
@@ -142,4 +145,58 @@ export async function runDirectLifeTick(signal: AbortSignal) {
     }, stopped), stopped);
     return;
   }
+}
+
+// Called once by the worker that claimed a private plan, inside its existing
+// lease. A public opening never turns the continuous conversation loop back on.
+export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake, signal: AbortSignal, isCurrent: () => boolean) {
+  const profiles = useSettingsStore.getState().aiProfiles;
+  const source = () => {
+    const state = useChatStore.getState();
+    const chat = state.getChat(chatId);
+    if (signal.aborted || !isCurrent() || !chat || state.currentChatId === chatId || chat.isActive
+      || chat.scenarioState?.allowQuietPlans !== 'offer' || chat.runtimeDetailLoaded === false
+      || useMessageStore.getState().messageWindowsByChatId[chatId]?.remoteNewerExhausted === false) return;
+    const characters = useCharacterStore.getState().characters.filter(c => chat.memberIds.includes(c.id) && !c.deletedAt);
+    const actor = characters.find(c => c.id === wake.actorId);
+    if (!actor || !isCharacterFeatureEnabled(actor, 'diaries') || actor.characterDetailLoaded === false) return;
+    const available = new Set(characters.filter(c => isCharacterAvailableForScheduling(c)
+      && !isChatMemberMuted(chat, c.id)).map(c => c.id));
+    const rows = currentActivityMessages(chat, wake.actorId, Date.now() + 1, true);
+    const opening = quietOpening(chat, wake, rows, available, Date.now());
+    if (opening) return { chat, actor, characters, rows: rows.filter(row => row.type === 'ai' || row.type === 'user')
+      .sort((a,b) => a.timestamp - b.timestamp), opening };
+  };
+  const ready = source();
+  if (!ready) return;
+  const { chat, actor, characters, rows, opening } = ready;
+  const api = resolveTextProfileForCharacter(actor, profiles);
+  if (!isAIProfileUsable(api)) return;
+  const timeout = AbortSignal.any([signal, AbortSignal.timeout(60000)]);
+  const engine = resolveSessionEngine(chat);
+  const reply = await generateSpeakerMessage({
+    chat: { ...chat, runtimeEventsV2: chat.runtimeEventsV2?.filter(e => e.visibility === 'public') },
+    characters, speaker: actor, messages: rows, apiConfig: profiles, profiles, allowNoSend: true, signal: timeout,
+    opening: { instruction: opening.instruction + '只发一条简短文字或保持沉默。只谈未来的想法和邀请，不谈现在的物品或准备情况。不要续接旧对话，不向用户索取回应。' },
+  });
+  if ('delivery' in reply || timeout.aborted) return;
+  const parts = splitGeneratedRoundMessage(reply);
+  if (parts.length !== 1 || parts[0].metadata?.attachments?.length || parts[0].metadata?.withdrawal?.withdrawn) return;
+  if (!source() || !await supportedShare(api, chatId, opening.evidence, parts[0].content, timeout, 'group')) return;
+  const fresh = source();
+  if (!fresh || fresh.actor !== actor || fresh.chat !== chat || fresh.opening.key !== opening.key
+    || fresh.opening.instruction !== opening.instruction || fresh.opening.evidence !== opening.evidence) return;
+  const first = reply.messageParts?.[0] ?? reply;
+  first.metadata = { ...first.metadata, proactiveOpening: true };
+  const ops = directCommitOps();
+  await commitGeneratedMessageTurn({
+    ...ops, chatId, chat, api, aiProfiles: profiles, characters, message: reply, currentMessages: rows,
+    onCommit: args => engine.onMessageCommitted(args),
+    updateCharacters: patches => ops.updateCharacters(patches.map(p => ({ id: p.id, updates: p.patch }))),
+    getCurrentChat: id => useChatStore.getState().getChat(id),
+    getCurrentCharacters: () => useCharacterStore.getState().characters,
+    shouldContinue: () => !timeout.aborted && isCurrent() && useChatStore.getState().currentChatId !== chatId
+      && useChatStore.getState().getChat(chatId)?.scenarioState?.allowQuietPlans === 'offer'
+      && useChatStore.getState().getChat(chatId)?.scenarioState?.quietPlanWake?.planId === wake.planId,
+  });
 }

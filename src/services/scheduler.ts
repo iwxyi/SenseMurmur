@@ -775,5 +775,5 @@ export function getSpeakerSelectionResult(
 
   if (!blocked.length) return { speakerId: null, reason: '当前没有可发言角色', bypassNotice: null };
   const detail = blocked.slice(0, 3).map((item) => `${item.name}：${Math.max(1, Math.ceil(item.remainingMs / 1000))}秒`).join(' / ');
-  return { speakerId: null, reason: `当前所有角色都在冷却：${detail}`, bypassNotice: null };
+  return { speakerId: null, reason: `当前所有角色都在冷却：${detail}`, bypassNotice: null, retryAfterMs: blocked[0].remainingMs };
 }

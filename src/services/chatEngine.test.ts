@@ -252,6 +252,23 @@ describe('autonomous no-send delivery', () => {
     expect(generateResponseMock.mock.calls[0][1]).toContain('This is an autonomous opportunity to speak');
   });
 
+  it('waits through the remaining speaker cooldown without claiming a refusal or stopping the group', async () => {
+    generateResponseMock.mockReset();
+    const characters = [buildCharacter('mei', '美羊羊'), buildCharacter('hui', '灰太狼')];
+    const callbacks = { onSpeakerSelected: vi.fn(), onMessageChunk: vi.fn(), onMessageComplete: vi.fn(),
+      onNoSend: vi.fn(), onError: vi.fn(), onQuiet: vi.fn(), onIdle: vi.fn() };
+    const context = { allowNoSend: true, consumedSpeakerIds: new Set(['hui']) };
+    await runOneRound(buildChat(), characters, [], buildProfiles(), callbacks, undefined, context, { mei: Date.now() });
+    expect(callbacks.onQuiet).toHaveBeenCalledOnce();
+    expect(callbacks.onIdle).not.toHaveBeenCalled();
+    expect(callbacks.onNoSend).not.toHaveBeenCalled();
+    expect(generateResponseMock).not.toHaveBeenCalled();
+    generateResponseMock.mockResolvedValue('{"delivery":"no_send","messages":[]}');
+    await runOneRound(buildChat(), characters, [], buildProfiles(), callbacks, undefined, context, { mei: Date.now() - 60000 });
+    expect(callbacks.onSpeakerSelected).toHaveBeenCalledWith('mei', expect.anything());
+    expect(callbacks.onNoSend).toHaveBeenCalledOnce();
+  });
+
   it('reopens a consumed member only while an explicit reply debt targets them', async () => {
     generateResponseMock.mockReset();
     generateResponseMock.mockResolvedValue(JSON.stringify({ delivery: 'send', messages: [{ content: '我下午过去。', addressedTargets: null, replyDebtTargets: null }] }));

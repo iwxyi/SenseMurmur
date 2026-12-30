@@ -305,3 +305,31 @@ it('uses a recorded solo start, never waking early or converting elapsed time in
   expect(quietPlan(current, 'a', at, read, wake)?.stage).toBe('planned');
   expect(quietPlan(current, 'a', at, () => [], wake)).toBeUndefined();
 });
+
+it('only offers a willing actor a public topic after a peer expressed interest', async () => {
+  const { quietOpening } = await import('./personalActivity');
+  const plan = example().chat.runtimeEventsV2![0];
+  const now = start + 3 * day;
+  const wake = { claimed: true, at: now, sourceAt: start + day, actorId: 'a', planId: plan.id };
+  const room = createTestChat({ memberIds: ['a','b'], isActive: false, lastMessageAt: wake.sourceAt,
+    scenarioState: { allowQuietPlans: 'offer', quietPlanWake: wake }, runtimeEventsV2: [plan, {
+      ...plan, conversationId: 'chat', id: 'life', kind: 'artifact', visibility: 'role_private', createdAt: now,
+      payload: { artifactType: 'life_step', planId: plan.id, choice: 'action', text: '我刚买了一只秘密花盆。', discuss: true },
+    }] });
+  const rows: Message[] = [
+    { id: 'one', chatId: room.id, type: 'ai', senderId: 'a', senderName: '甲', content: '明天想在阳台种花。', timestamp: start, emotion: 0, isDeleted: false },
+    { id: 'peer', chatId: room.id, type: 'ai', senderId: 'b', senderName: '小乙', content: '我也想试试阳台种花。', timestamp: start + day, emotion: 0, isDeleted: false },
+  ];
+  const offer = (messages = rows, peers = ['a','b']) => quietOpening(room, wake, messages, new Set(peers), now);
+  expect(offer()?.instruction).toContain('小乙');
+  expect(offer()?.instruction).not.toContain('秘密花盆');
+  expect(offer(rows.slice(1))).toBeUndefined();
+  expect(offer(rows.slice(0,1))).toBeUndefined();
+  expect(offer(rows,['a'])).toBeUndefined();
+  expect(offer([...rows, { ...rows[1], id: 'refusal', content: '我不想去了。' }])).toBeUndefined();
+  room.scenarioState!.allowQuietPlans = true;
+  expect(offer()).toBeUndefined();
+  room.scenarioState!.allowQuietPlans = 'offer';
+  room.isActive = true;
+  expect(offer()).toBeUndefined();
+});

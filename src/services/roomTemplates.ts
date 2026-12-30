@@ -197,8 +197,8 @@ const ROOM_TEMPLATE_KERNELS: RoomTemplateDefinition[] = [
         label: '互动规则',
         fields: [
           { key: 'allowQuietPlans', label: '群聊安静后的个人计划', kind: 'single_select', advanced: true,
-            helperText: '所有人自然停聊后，允许一位角色稍后私下重新考虑自己的计划。每次最多一次文字模型请求，可能产生费用。需应用运行且已开启后台会话。手动停止不触发。',
-            options: [{ label: '关闭', value: 'false' }, { label: '允许', value: 'true' }] },
+            helperText: '开启后，角色可以聊完先离开，直到有人找他或开始新一轮。自然停聊后，一位角色可私下重看自己的计划。选择允许发言后，若同伴也感兴趣，角色还可主动发一条群消息，可能产生额外模型费用。需应用运行并开启后台会话和角色日记。手动停止不触发。',
+            options: [{ label: '关闭', value: 'false' }, { label: '仅私下考虑', value: 'true' }, { label: '允许发言一次', value: 'offer' }] },
           { key: 'allowPrivateThreads', label: '允许角色私聊', kind: 'single_select', advanced: true, options: [{ label: '允许', value: 'true' }, { label: '关闭', value: 'false' }] },
           { key: 'allowCliques', label: '允许小圈子', kind: 'single_select', advanced: true, options: [{ label: '允许', value: 'true' }, { label: '关闭', value: 'false' }] },
           { key: 'allowMockery', label: '允许冲突和嘲讽', kind: 'single_select', advanced: true, options: [{ label: '允许', value: 'true' }, { label: '关闭', value: 'false' }] },

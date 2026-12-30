@@ -220,7 +220,7 @@ export interface ScenarioState {
   lastInspectionTargetId?: string;
   lastInspection?: { actorId: string; wolf: boolean };
   lastNightWolfIds?: string[];
-  allowQuietPlans?: boolean;
+  allowQuietPlans?: boolean | 'offer';
   quietPlanWake?: { at: number; actorId: string; planId: string; sourceAt: number; claimed?: boolean } | null;
   simulationStepMinutes?: number;
   lastSimulationMinute?: number;

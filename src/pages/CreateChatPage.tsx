@@ -294,7 +294,7 @@ export default function CreateChatPage() {
   const [teacherExpertise, setTeacherExpertise] = useState('');
   const [assessmentPolicy, setAssessmentPolicy] = useState('evidence_only');
   const [agentGoalLabel, setAgentGoalLabel] = useState('');
-  const [allowQuietPlans, setAllowQuietPlans] = useState(false);
+  const [allowQuietPlans, setAllowQuietPlans] = useState<boolean | 'offer'>(false);
   const [simulationStepMinutes, setSimulationStepMinutes] = useState(() => simulationStep(undefined));
   const [boardColumns, setBoardColumns] = useState(8);
   const [boardRows, setBoardRows] = useState(8);
@@ -494,7 +494,7 @@ export default function CreateChatPage() {
         setTeacherExpertise(editingChat.scenarioState?.learning?.teacherExpertise || '');
         setAssessmentPolicy(editingChat.scenarioState?.learning?.assessmentPolicy || 'evidence_only');
         setAgentGoalLabel(editingChat.scenarioState?.goals?.find((item) => item.goalId === 'agent-goal')?.label || '');
-        setAllowQuietPlans(editingChat.scenarioState?.allowQuietPlans === true);
+        setAllowQuietPlans(editingChat.scenarioState?.allowQuietPlans === 'offer' ? 'offer' : editingChat.scenarioState?.allowQuietPlans === true);
         setSimulationStepMinutes(simulationStep(editingChat.scenarioState?.simulationStepMinutes));
         setBoardColumns(editingChat.scenarioState?.board?.schema?.columns || 8);
         setBoardRows(editingChat.scenarioState?.board?.schema?.rows || 8);
@@ -706,7 +706,7 @@ export default function CreateChatPage() {
       setTeacherExpertise(String(draft.teacherExpertise || ''));
       setAssessmentPolicy(String(draft.assessmentPolicy || 'evidence_only'));
       setAgentGoalLabel(String(draft.agentGoalLabel || ''));
-      setAllowQuietPlans(draft.allowQuietPlans === true);
+      setAllowQuietPlans(draft.allowQuietPlans === 'offer' ? 'offer' : draft.allowQuietPlans === true);
       setSimulationStepMinutes(simulationStep(draft.simulationStepMinutes));
       setBoardColumns(Number(draft.boardColumns || 8));
       setBoardRows(Number(draft.boardRows || 8));

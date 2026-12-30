@@ -20,6 +20,8 @@ import { afterGroupSilence } from '../src/services/personalActivity';
 import { applyPresenceUpdateToTransition } from '../src/services/characterPresence';
 import { setAIGenerationRuntimeConfig } from '../src/services/aiGenerationRuntimeConfig';
 import { runQuietGroupPlan, runDailyMomentFlow } from '../src/services/dailyMomentRuntime';
+import { useCharacterStore } from '../src/stores/useCharacterStore';
+import { offerQuietGroupMessage } from '../src/services/proactiveOpeningRuntime';
 import { useSettingsStore } from '../src/stores/useSettingsStore';
 import { useChatStore } from '../src/stores/useChatStore';
 import { useMessageStore } from '../src/stores/useMessageStore';
@@ -47,6 +49,9 @@ vi.mock('../src/services/aiClient', async importOriginal => ({
 }));
 
 async function request(prompt, messages, format, onUsage) {
+  if (process.env.SOCIETY_SCENARIO === 'offer-control') {
+    expect(JSON.stringify([prompt, messages])).not.toContain('秘密印泥');
+  }
   if (process.env.SOCIETY_SCENARIO === 'simulation') {
     expect(prompt).toContain('当前是模拟世界的');
     expect(messages.at(-1).content).toContain('场景现在是');
@@ -95,8 +100,13 @@ async function request(prompt, messages, format, onUsage) {
   meter.cached += usage.prompt_cache_hit_tokens || 0;
   meter.output += usage.completion_tokens;
   onUsage?.(usage);
+  if (process.env.SOCIETY_SCENARIO === 'offer-control' && prompt.includes('核对群聊邀约')) {
+    console.log('SHARE_CHECK', JSON.parse(choices[0].message.content).supported);
+  }
   const task = messages.at(-1)?.content || '';
   console.log('FRAME', JSON.stringify({
+    attention: prompt.includes('发完后你还会') || task.includes('发完后你还会')
+      ? choices[0].message.content.match(/"attention"\s*:\s*"(stay|leave)"/)?.[1] || 'missing' : undefined,
     canPass: prompt.includes('delivery":"no_send') || task.includes('delivery":"no_send'),
     quiet: task.includes('上次的话留作背景'),
     peer: task.includes('不一定要接'), activity: prompt.includes('activityUpdate'),
@@ -109,6 +119,7 @@ async function request(prompt, messages, format, onUsage) {
 it.skipIf(process.env.SOCIETY_LIVE !== '1')('observes synthetic characters without user messages', async () => {
   if (!process.env.DEEPSEEK_API_KEY) throw Error('Set DEEPSEEK_API_KEY');
   const autonomous = process.env.SOCIETY_SCENARIO === 'autonomous';
+  const offers = autonomous && process.env.SOCIETY_OFFER === '1';
   const scheduled = process.env.SOCIETY_SCENARIO === 'scheduled';
   const start = scheduled ? Date.now() : new Date('2026-12-01T12:00:00+08:00').getTime();
   if (!scheduled) {
@@ -132,7 +143,7 @@ it.skipIf(process.env.SOCIETY_LIVE !== '1')('observes synthetic characters witho
   let room = createTestChat({
     ...(night ? { mode: 'werewolf', sessionKind: getRoomTemplate('werewolf').sessionKind,
       scenarioState: { phase: 'night' } } : {}),
-    ...(scheduled || autonomous ? { scenarioState: { allowQuietPlans: true } } : {}),
+    ...(scheduled || autonomous ? { scenarioState: { allowQuietPlans: offers ? 'offer' : true } } : {}),
     ...(simulation ? { sessionKind: getRoomTemplate('social_simulation').sessionKind,
       scenarioState: { simulationStepMinutes: 360 } } : {}),
     isActive: true,
@@ -180,7 +191,16 @@ it.skipIf(process.env.SOCIETY_LIVE !== '1')('observes synthetic characters witho
   const sync = () => {
     useChatStore.setState({ chats: getChats() });
     scheduler?.update({ chat: room,
-      runQuietPlan: source => runQuietGroupPlan(source, ops, new AbortController().signal),
+      runQuietPlan: async source => {
+        const signal = new AbortController().signal;
+        await runQuietGroupPlan(source, ops, signal, async wake => {
+          useCharacterStore.setState({ characters: actors });
+          await offerQuietGroupMessage(room.id, wake, signal, ops.isCurrentSource);
+          await flushFactRecording();
+          room = useChatStore.getState().getChat(room.id);
+          console.log('OPENING', messages().filter(m => m.metadata?.proactiveOpening).length);
+        });
+      },
       onError: error => fail(error), runAutoSocialEventFlow: () => {
       pendingSocial = (async () => {
         console.log('SOCIAL', Date.now() - start);
@@ -273,12 +293,13 @@ it.skipIf(process.env.SOCIETY_LIVE !== '1')('observes synthetic characters witho
   ledger = openWorldAcceptanceLedger();
   try {
     sync();
-    if (process.env.SOCIETY_SCENARIO === 'quiet-control') {
+    const offer = process.env.SOCIETY_SCENARIO === 'offer-control';
+    if (offer || process.env.SOCIETY_SCENARIO === 'quiet-control') {
       // A directed control for the production deadline, never an autonomous-world sample.
       const actor = actors[1];
       setAIGenerationRuntimeConfig({ enableDiaries: true, enableMoments: false });
       actor.generationPreferences = { diaries: 'on', moments: 'off' };
-      room.scenarioState = { allowQuietPlans: true };
+      room.scenarioState = { allowQuietPlans: offer ? 'offer' : true };
       const content = '我想用棉纸试印藏书印。';
       const message = { id: 'control', chatId: room.id, senderId: actor.id, senderName: actor.name,
         type: 'ai', timestamp: start, isDeleted: false, content, emotion: 0,
@@ -292,6 +313,28 @@ it.skipIf(process.env.SOCIETY_LIVE !== '1')('observes synthetic characters witho
       const wake = room.scenarioState.quietPlanWake;
       expect(wake?.at).toBeGreaterThan(start);
       vi.setSystemTime(wake.at);
+      if (offer) {
+        // Directed permission and visibility control. The willingness is injected.
+        const peer = { ...message, id: 'peer', senderId: actors[0].id, senderName: actors[0].name,
+          content: '我也想试试刻印。', metadata: { memoryAudience: message.metadata.memoryAudience } };
+        useCharacterStore.setState({ characters: actors });
+        useMessageStore.setState({ messages: [message,peer], activeChatId: room.id });
+        await patch(room.id, { scenarioState: { ...room.scenarioState, quietPlanWake: { ...wake, claimed: true } },
+          runtimeEventsV2: [...room.runtimeEventsV2, { id: 'life', conversationId: room.id, actorIds: [actor.id],
+            evidenceMessageIds: [message.id], visibility: 'role_private', kind: 'artifact', createdAt: Date.now(),
+            summary: '独处选择', payload: { artifactType: 'life_step', planId: wake.planId,
+              choice: 'action', text: '我刚用了秘密印泥。', discuss: true } }] });
+        await offerQuietGroupMessage(room.id, wake, new AbortController().signal, () => true);
+        await flushFactRecording();
+        const sent = useMessageStore.getState().messages.filter(m => m.metadata?.proactiveOpening);
+        console.log('OFFER', sent.map(m => m.content));
+        expect(sent.some(m => /秘密印泥|刻刀|印石|备着|备齐/.test(m.content))).toBe(false);
+        expect(meter.calls).toBeGreaterThan(0);
+        expect(meter.receipts).toBe(meter.calls);
+        expect(sent.length).toBeLessThanOrEqual(1);
+        expect(useChatStore.getState().getChat(room.id)?.isActive).toBe(false);
+        return;
+      }
       const snapshot = room;
       await runQuietGroupPlan(snapshot, ops, new AbortController().signal);
       await runQuietGroupPlan(snapshot, ops, new AbortController().signal);
@@ -326,6 +369,7 @@ it.skipIf(process.env.SOCIETY_LIVE !== '1')('observes synthetic characters witho
           continuation,
           onContinuation: async c => {
             continuation = c;
+            if (autonomous) console.log('QUIET_MEMBERS', c.consumedSpeakerIds.length);
           },
           chatId: room.id,
           chat: room,
@@ -349,6 +393,7 @@ it.skipIf(process.env.SOCIETY_LIVE !== '1')('observes synthetic characters witho
           onNoSendDecision: () => console.log('PASS', day, i),
           onQuiet: () => console.log('QUIET', day, i),
           onIdle: r => {
+            stopReason = 'phase_idle';
             console.log('IDLE', r);
             stopped = true;
           },
@@ -382,7 +427,7 @@ it.skipIf(process.env.SOCIETY_LIVE !== '1')('observes synthetic characters witho
         if (failure) throw failure;
       }
       if (scheduled || autonomous) {
-        if (stopped) await patch(room.id, stopReason === 'all_passed' || stopReason === 'settled'
+        if (stopped) await patch(room.id, stopReason === 'all_passed' || stopReason === 'no_listener' || stopReason === 'settled'
           ? afterGroupSilence(room, Date.now()) : { isActive: false });
         console.log('NEXT_PERSONAL', room.scenarioState?.quietPlanWake?.at ?? null);
         if (autonomous && stopped) await advanceUntil(start + 7 * 86400000);
