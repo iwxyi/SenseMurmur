@@ -1,3 +1,4 @@
+import { tryBeginCharacterWork, waitForCharacterWork } from './characterAvailability';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GroupChat } from '../types/chat';
 import type { Message } from '../types/message';
@@ -235,6 +236,51 @@ function buildLoopParams(chat: GroupChat) {
 }
 
 describe('runSessionLoop', () => {
+  it.each(['resume', 'abort', 'branch', 'removed', 'new input', 'away', 'rotation'])(
+    'waits for the selected person across rooms and rechecks the turn before generation (%s)', async mode => {
+      const chat = buildChat({ mode: 'open_chat', sessionKind: { topology: 'group', family: 'conversation', scenarioId: 'open-chat', surfaceProfile: 'text' } });
+      const params = buildLoopParams(chat);
+      const controller = new AbortController();
+      const release = tryBeginCharacterWork('a')!;
+      const hydrate = vi.fn(async () => undefined);
+      let selected!: () => void;
+      const selecting = new Promise<void>(resolve => { selected = resolve; });
+      let latest = chat;
+      let messages: Message[] = [];
+      let characters = [{ id: 'a', name: '甲' }, { id: 'b', name: '乙' }];
+      runOneRoundMock.mockImplementation(async (_room, _actors, _rows, _api, callbacks) => {
+        selected();
+        await callbacks.ensureSpeakerDetail('a');
+        expect(waitForCharacterWork('a')).toBeDefined();
+        if (mode === 'rotation') {
+          await callbacks.ensureSpeakerDetail('b');
+          expect(waitForCharacterWork('a')).toBeUndefined();
+          expect(waitForCharacterWork('b')).toBeDefined();
+        }
+      });
+      const turn = runSessionLoop({ ...params, executionMode: 'single_turn', signal: controller.signal,
+        getCurrentChat: () => latest, getCurrentMessages: () => messages, getCurrentCharacters: () => characters,
+        ensureCharacterDetail: hydrate } as never);
+      try {
+        await selecting;
+        expect(hydrate).not.toHaveBeenCalled();
+        if (mode === 'abort') {
+          controller.abort();
+          await turn;
+          expect(waitForCharacterWork('a')).toBeDefined();
+        }
+        if (mode === 'branch') latest = { ...chat, messageBranchState: { ...chat.messageBranchState!, activeBranchName: 'fork' } };
+        if (mode === 'removed') latest = { ...chat, memberIds: ['b'] };
+        if (mode === 'new input') messages = [{ id: 'later', type: 'user', content: '等一下', timestamp: 2 } as Message];
+        if (mode === 'away') characters = characters.map(person => ({ ...person, presence: { status: 'away', updatedAt: Date.now() } }));
+      } finally { release(); }
+      await turn;
+      expect(params.onLoopError).not.toHaveBeenCalled();
+      expect(hydrate).toHaveBeenCalledTimes(mode === 'rotation' ? 2 : mode === 'resume' ? 1 : 0);
+      expect(waitForCharacterWork('a')).toBeUndefined();
+      expect(waitForCharacterWork('b')).toBeUndefined();
+    });
+
   it('releases a single-turn execution slot after its committed reply', async () => {
     const params = buildLoopParams(buildChat({ mode: 'open_chat', sessionKind: { topology: 'group', family: 'conversation', scenarioId: 'open-chat', surfaceProfile: 'text' } }));
     runSessionCommitPipelineMock.mockImplementation(async (args) => buildCommitPipelineResult(args));

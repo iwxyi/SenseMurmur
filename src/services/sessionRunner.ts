@@ -1,3 +1,4 @@
+import { tryBeginCharacterWork, waitForCharacterWork, isCharacterAvailableForScheduling } from './characterAvailability';
 import { v4 as uuid } from 'uuid';
 import { allowsQuietPlans, rememberInterest, requestPersonalTime } from './personalActivity';
 import type { AICharacter } from '../types/character';
@@ -704,6 +705,31 @@ export async function runSessionLoop(params: {
       const { runOneRound } = await import('./chatEngine');
       const reading = currentChat.sessionKind?.scenarioId === 'roundtable-review'
         ? (await import('./roundtableReading')).currentReading(currentChat) : undefined;
+      const signal = reading ? params.signal ? AbortSignal.any([params.signal, reading.signal]) : reading.signal : params.signal;
+      let releaseSpeaker: (() => void) | undefined;
+      // Selection may rotate after an empty reply. Never hold two people or
+      // reserve someone merely because the room is waiting for input.
+      const prepareSpeaker = async (id: string) => {
+        releaseSpeaker?.();
+        releaseSpeaker = undefined;
+        if (currentChat.memberIds.includes(id)) {
+          releaseSpeaker = tryBeginCharacterWork(id);
+          while (!releaseSpeaker) {
+            await waitForCharacterWork(id, signal);
+            const room = params.getCurrentChat ? params.getCurrentChat() : currentChat;
+            const actor = (params.getCurrentCharacters?.() ?? currentCharacters).find(person => person.id === id);
+            if (signal?.aborted || !isActiveLoop(params) || !params.isRunning() || params.isPaused()
+              || !room || room.deletedAt != null || room.id !== currentChat.id || !room.memberIds.includes(id)
+              || room.updatedAt !== currentChat.updatedAt || room.isActive !== currentChat.isActive
+              || getAutonomousContextKey(room, params.getCurrentMessages()) !== roundContextKey
+              || !actor || actor.deletedAt != null || !isCharacterAvailableForScheduling(actor)) {
+              throw new GenerationCancelledError();
+            }
+            releaseSpeaker = tryBeginCharacterWork(id);
+          }
+        }
+        return params.ensureCharacterDetail?.(id);
+      };
       await runOneRound(
         currentChat,
         effectiveCharacters,
@@ -723,7 +749,7 @@ export async function runSessionLoop(params: {
             params.onSpeakerSelected(charId, speaker);
             roundStreamingMessage = params.getStreamingMessage?.() || null;
           },
-          ensureSpeakerDetail: (charId) => params.ensureCharacterDetail?.(charId) || Promise.resolve(undefined),
+          ensureSpeakerDetail: prepareSpeaker,
           onMessageChunk: (content) => {
             if (!isActiveLoop(params)) return;
             if (!content) reportDiscardedPreview('output_retry');
@@ -903,7 +929,7 @@ export async function runSessionLoop(params: {
             params.onEngineError(error);
           },
           reading,
-          signal: reading ? params.signal ? AbortSignal.any([params.signal, reading.signal]) : reading.signal : params.signal,
+          signal,
         },
         undefined,
         engine.buildGenerationPromptContext
@@ -920,7 +946,7 @@ export async function runSessionLoop(params: {
             }
           : { sessionEngine: engine, knownConversations: params.getKnownConversations?.(), allowNoSend: true, consumedSpeakerIds, consumedReplyDebtSpeakerIds },
         params.getCooldownMap?.()
-      );
+      ).finally(() => releaseSpeaker?.());
 
       turnWorkActive = false;
       params.onTurnWorkFinished?.();

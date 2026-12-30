@@ -1,3 +1,4 @@
+import { waitForCharacterWork } from './characterAvailability';
 import { isOrdinarySocialGroup } from './recallScope';
 import { currentQuietWake, canResumeQuietQueue, quietReviewTime, quietDueAt } from './quietReviewSchedule';
 import type { GroupChat } from '../types/chat';
@@ -125,7 +126,23 @@ export function createChatAutoSocialScheduler(schedule = scheduleTimer) {
     const plan = currentPlan(current?.chat);
     if (disposed || running || !current?.chat || !plan || plan.key === lastAttemptKey) return;
     // A suspended device may deliver a daytime timer in the middle of the night.
-    if (plan.mode === 'personal' && plan.delayMs > 0) return reconcile();
+    if (plan.mode === 'personal') {
+      if (plan.delayMs > 0) return reconcile();
+      // Wait outside the execution queue and leases. Removal or a different
+      // appointment replaces this slot before the other room finishes.
+      const wake = currentQuietWake(current.chat);
+      const work = wake && !wake.claimed && waitForCharacterWork(wake.actorId);
+      if (work) {
+        const waiting = { chatId: current.chat.id, mode: plan.mode, key: plan.key };
+        scheduled = waiting;
+        void work.then(() => {
+          if (scheduled !== waiting) return;
+          clearTimer();
+          reconcile();
+        });
+        return;
+      }
+    }
     running = true;
     try {
       if (plan.mode === 'personal') {

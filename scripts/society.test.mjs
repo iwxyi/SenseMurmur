@@ -1,5 +1,6 @@
 // Explicit opt-in. Synthetic room only, in-memory database, text transport only.
 import { createHash } from 'node:crypto';
+import { waitForCharacterWork } from '../src/services/characterAvailability';
 import { buildOpenAICompatibleMessages } from '../src/services/aiClient';
 import { projectCurrentChatMessages } from '../src/services/currentChatMessages';
 import { buildChatRuntimeDeltaPatch } from '../src/services/chatRuntimeDelta';
@@ -292,6 +293,7 @@ async function transport(prompt, messages, format, onUsage, decision) {
           attention: 'leave', revisit: '手机架远一点', inspiredBy: '别离得太近' });
       }
       if (privateTimeRegression) {
+        if (leaveWithTime) expect(waitForCharacterWork(selectedActor)).toBeDefined();
         expect(prompt).toContain('private_time');
         expect(prompt).not.toContain('If you have nothing you want to express now, return exactly');
         if (leaveWithTime) return JSON.stringify({ delivery: 'send', messages: [{ content: '我也喜欢这条街。' }],
@@ -1057,6 +1059,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
           onEngineError: fail,
           onLoopError: fail,
           onCommittedMessage: m => {
+            if (leaveWithTime) expect(waitForCharacterWork(m.senderId)).toBeDefined();
             committedCount++;
             audit.commit(m);
             textAudit.commit(m);
@@ -1179,6 +1182,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       if (privateTimeRegression) {
         expect(messages()).toHaveLength(leaveWithTime ? 1 : 0);
         if (leaveWithTime) {
+          expect(waitForCharacterWork(messages()[0].senderId)).toBeUndefined();
           expect(messages()[0].content).toBe('我也喜欢这条街。');
           expect(JSON.stringify(messages())).not.toMatch(/privateTimeDays|personalTimeRequests|leaveAfterSend|雨水/);
           expect(room.runtimeEventsV2.filter(e => e.payload.artifactType === 'life_step')
