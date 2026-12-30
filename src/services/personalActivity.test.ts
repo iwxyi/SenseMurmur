@@ -388,7 +388,7 @@ it('recalls a related public paraphrase without borrowing another topic or a wit
   const room = createTestChat({ memberIds: ['a', 'b'], scenarioState: { allowQuietPlans: true } });
   const own = { id: 'own', chatId: room.id, senderId: 'a', type: 'ai', timestamp: start,
     content: '气吹可以清理木屑。龟背竹根须缠得有点密，过两天理一下。' } as Message;
-  const plan = { id: 'p', messageId: own.id, interest: true, time: start, title: '理根', stage: 'planned',
+  const plan = { id: 'p', messageId: own.id, reviewKind: 'interest', time: start, title: '理根', stage: 'planned',
     quote: '根须缠得有点密' } as const;
   const unrelated = { ...own, id: 'wrong', senderId: 'b', timestamp: start + 1, content: '气吹确实能清理木屑。' };
   const peer = { ...unrelated, id: 'peer', timestamp: start + 2, content: '龟背竹根须缠密了，换水时可以修剪老根。' };
@@ -404,10 +404,56 @@ it('ignores a repeated lead-in when the remembered idea is later in the same sen
   const room = createTestChat({ memberIds: ['a', 'b'], scenarioState: { allowQuietPlans: true } });
   const own = { id: 'ride', chatId: room.id, senderId: 'a', type: 'ai', timestamp: start,
     content: '拍照的骑最后面，那正好，我骑车就爱听轮子压过落叶的声音，停下来还能录一段。' } as Message;
-  const plan = { id: 'p', messageId: own.id, interest: true, time: start, title: '落叶', stage: 'planned',
+  const plan = { id: 'p', messageId: own.id, reviewKind: 'interest', time: start, title: '落叶', stage: 'planned',
     quote: '轮子压过落叶的声音' } as const;
   const echo = { ...own, id: 'echo', senderId: 'b', timestamp: start + 1, content: '拍照的骑最后面，那前面的人得有人负责喊停。' };
   const related = { ...echo, id: 'sound', timestamp: start + 2, content: '轮子压过落叶时听得见风声吗？' };
   expect(interestContext(room, 'a', plan, [own, echo])?.reply).toBeUndefined();
   expect(interestContext(room, 'a', plan, [own, echo, related])?.reply).toBe(related.content);
+});
+
+it('only schedules a still-current promise accepted in its author’s own public turn', async () => {
+  const { rememberInterest, afterGroupSilence, quietPlan } = await import('./personalActivity');
+  const { applyConversationUpdate } = await import('./conversationContinuity');
+  const room = createTestChat({ memberIds: ['a','b'], isActive: true, lastMessageAt: start, scenarioState: { allowQuietPlans: true } });
+  const item = { key: 'edit', kind: 'commitment' as const, status: 'established' as const, participantIds: ['a'],
+    summary: '整理录音', evidenceText: '我明早整理录音。' };
+  const source: Message = { id: 'source', chatId: room.id, senderId: 'a', senderName: '甲', timestamp: start, type: 'ai',
+    isDeleted: false, emotion: 0, content: item.evidenceText, metadata: { conversationUpdate: { items: [item] } } };
+  const apply = (change: Partial<typeof item> | { kind: 'decision' } | { status: 'open' | 'retracted' | 'resolved' }, id = source.id) => {
+    room.worldState.conversationContinuity = applyConversationUpdate(room, {
+      ...source, id, metadata: { conversationUpdate: { items: [{ ...item, ...change }] } },
+    }, null).continuity;
+  };
+  const remember = (message = source) => rememberInterest(room, 'a', [message]);
+  apply({ kind: 'decision' });
+  expect(remember()).toBeUndefined();
+  apply({ status: 'open' });
+  expect(remember()).toBeUndefined();
+  apply({ participantIds: ['a','b'] });
+  expect(remember()).toBeUndefined();
+  apply({ participantIds: ['b'] });
+  expect(remember()).toBeUndefined();
+  apply({});
+  expect(remember({ ...source, id: 'different' })).toBeUndefined();
+  expect(remember({ ...source, senderId: 'b' })).toBeUndefined();
+  expect(remember({ ...source, content: '改主意了。' })).toBeUndefined();
+  expect(remember({ ...source, metadata: { withdrawal: { withdrawn: true } } })).toBeUndefined();
+  const reminder = rememberInterest(room, 'a', [source], '录音');
+  expect(reminder?.runtimeEventsV2.upserts).toHaveLength(1);
+  room.runtimeEventsV2 = reminder!.runtimeEventsV2.upserts;
+  const stop = afterGroupSilence(room, start);
+  const wake = stop.scenarioState!.quietPlanWake!;
+  expect(wake.at).toBe(start + 22 * 3600000);
+  wake.claimed = true;
+  const pending = () => quietPlan({ ...room, ...stop }, 'a', wake.at, () => [source], wake);
+  expect(pending()?.reviewKind).toBe('commitment');
+  expect(quietPlan(room, 'a', start + 3 * day, () => [source])).toBeUndefined();
+  for (const status of ['retracted', 'resolved'] as const) {
+    apply({ status }, status);
+    expect(pending()).toBeUndefined();
+    expect(afterGroupSilence(room, start).scenarioState?.quietPlanWake).toBeFalsy();
+  }
+  apply({}, 'replaced');
+  expect(pending()).toBeUndefined();
 });

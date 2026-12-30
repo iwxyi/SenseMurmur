@@ -834,7 +834,8 @@ export async function runSessionLoop(params: {
                 // In an opted-in room, another person's send does not cancel
                 // a choice to leave. Explicit questions still reach the addressee.
                 if (allowsQuietPlans(latestChat)) {
-                  if (message.revisit && params.applyChatRuntimeDelta && isActiveLoop(params)) {
+                  if ((message.revisit || committedTurn.results.some(r => r.persistedMessage.metadata?.conversationUpdate?.items?.length))
+                    && params.applyChatRuntimeDelta && isActiveLoop(params)) {
                     const delta = rememberInterest(latestChat, message.senderId,
                       committedTurn.results.map(result => result.persistedMessage), message.revisit);
                     if (delta) await params.applyChatRuntimeDelta(latestChat.id, delta);

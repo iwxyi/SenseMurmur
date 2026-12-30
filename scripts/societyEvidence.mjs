@@ -15,7 +15,7 @@ export function createReviewAudit() {
       const wake = room.scenarioState?.quietPlanWake;
       queue = wake ? [wake, ...wake.remaining || []].map(item => item.planId) : [];
       sources = (room.runtimeEventsV2 || []).flatMap(event => {
-        const kind = event.payload?.artifactType === 'personal_interest' ? 'interest'
+        const kind = event.payload?.artifactType === 'personal_interest' ? (event.payload.commitmentKey ? 'commitment' : 'interest')
           : event.kind === 'calendar_item_patch' && event.payload?.source === 'actor_activity'
             && event.payload.status === 'planned' ? 'plan' : null;
         if (!kind) return [];

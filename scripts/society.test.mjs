@@ -32,7 +32,9 @@ import { createReviewAudit } from './societyEvidence.mjs';
 import { model, openWorldAcceptanceLedger, outputLimit } from './societyBudget.mjs';
 let ledger;
 let readingBoundary;
-const interestRegression = process.env.SOCIETY_SCENARIO === 'interest-regression';
+let selectedActor;
+const promiseRegression = process.env.SOCIETY_SCENARIO === 'promise-regression';
+const interestRegression = promiseRegression || process.env.SOCIETY_SCENARIO === 'interest-regression';
 const exchangeRegression = process.env.SOCIETY_SCENARIO === 'exchange-regression';
 const offline = exchangeRegression || interestRegression;
 const answerFixture = process.env.SOCIETY_SCENARIO === 'answer-fixture';
@@ -85,10 +87,24 @@ async function request(prompt, messages, format, onUsage) {
     return JSON.stringify({ delivery: 'send', messages: [{ content: answer ? '这次我先不参加了。' : '晴禾，想一起试试刻印吗？' }] });
   }
   if (interestRegression) {
-    if (prompt.includes('独处，没人在等回复')) return JSON.stringify({ choice: 'plan', text: '我想再试试软铅笔。', discuss: false });
+    if (prompt.includes('独处，没人在等回复')) {
+      if (promiseRegression) {
+        expect(prompt).toContain('亲自接下');
+        expect(messages.at(-1).content).toContain('我明早整理录音。');
+        return JSON.stringify({ choice: 'plan', text: '我想先整理风声。', discuss: false });
+      }
+      return JSON.stringify({ choice: 'plan', text: '我想再试试软铅笔。', discuss: false });
+    }
     if (prompt.includes('顶层回答 revisit')) {
       if (offeredInterest) return JSON.stringify({ delivery: 'no_send', messages: [] });
       offeredInterest = true;
+      if (promiseRegression) {
+        expect(selectedActor).toBeTruthy();
+        const content = '我明早整理录音。';
+        return JSON.stringify({ delivery: 'send', messages: [{ content }], attention: 'leave',
+          conversationUpdate: { items: [{ key: 'sound', summary: '整理录音', kind: 'commitment', status: 'established',
+            evidenceText: content, participantIds: [selectedActor] }] } });
+      }
       return JSON.stringify({ delivery: 'send', messages: [{ content: '软铅笔的线条很特别。' }], attention: 'leave', revisit: '软铅笔' });
     }
     if (messages.some(m => m.content.includes('newMessageId'))) return JSON.stringify({ facts: [] });
@@ -595,7 +611,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
             stopReason = cause;
             stopped = true;
           },
-          onSpeakerSelected: id => console.log('SELECT', day, i, id),
+          onSpeakerSelected: id => { selectedActor = id; console.log('SELECT', day, i, id); },
           onMessageChunk: vi.fn(),
           onDiscardStreamingMessage: vi.fn(),
           onClearStreamingState: vi.fn(),
@@ -701,6 +717,11 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         { visibility: 'role_private', payload: { choice: 'plan', discuss: false } },
       ]);
       expect(messages()).toHaveLength(1);
+      if (promiseRegression) {
+        expect(audit.report().sources).toEqual([{ kind: 'commitment', message: 1, slot: 1 }]);
+        expect(room.scenarioState.quietPlanWake.at).toBe(start + 20 * 3600000);
+        expect(room.worldState.conversationContinuity.items[0].status).toBe('established');
+      }
       return;
     }
     if (simulation) expect(new Set(messages().map(m => m.metadata?.simulationMinute).filter(Number.isFinite)).size).toBeGreaterThan(1);

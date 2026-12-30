@@ -1,3 +1,4 @@
+import { personalReviewAt } from './relativeSchedule';
 import { storedBranchHead } from './messageBranching';
 import { retainRuntimeEvents } from './runtimeEventRetention';
 import { commonInterestOpening, sharedDiary } from './sharedOuting';
@@ -10,7 +11,7 @@ import { historyTerms, semanticText } from './memoryHistory';
 import { recallScope } from './recallScope';
 
 const stages = { planned: '打算做', in_progress: '当时在做', completed: '明确做完了', cancelled: '已取消' };
-type Step = { messageId: string; id: string; title: string; stage: keyof typeof stages; time: number; quote: string; reviewAt?: number; interest?: true };
+type Step = { messageId: string; id: string; title: string; stage: keyof typeof stages; time: number; quote: string; reviewAt?: number; reviewKind?: 'interest' | 'commitment' };
 const cache = new WeakMap<RuntimeEventV2[], Map<string, Map<string, Step[]>>>();
 
 // Use committed first-person calendar updates, never a calendar's estimated
@@ -56,21 +57,38 @@ function activities(chat: GroupChat, actor: string) {
   return actors.get(actor);
 }
 
-// A private request to think about a subject is never a calendar entry.
-// Only an exact excerpt of the author's committed public turn can be saved.
-export function rememberInterest(chat: GroupChat, actor: string, rows: Message[], excerpt: string) {
+// A single accepted promise can be reviewed by its author. An assignment,
+// a room decision or a later edit cannot stand in for that person's own words.
+function ownPromise(chat: GroupChat, actor: string, messageId: string) {
+  return chat.worldState?.conversationContinuity?.items.find(item => item.kind === 'commitment'
+    && item.status === 'established' && item.participantIds.length === 1 && item.participantIds[0] === actor
+    && item.sourceMessageIds.at(-1) === messageId && soloEvidence(item.evidenceText)
+    && item.evidenceText.length >= 2 && semanticText(item.evidenceText, 120) === item.evidenceText);
+}
+
+// Bind at most one reminder to an actual committed send. Calendar updates
+// already have their own review source and take precedence.
+export function rememberInterest(chat: GroupChat, actor: string, rows: Message[], excerpt?: string) {
   if (!allowsQuietPlans(chat) || !chat.isActive || !chat.memberIds.includes(actor) || actor === 'user'
-    || recallScope(chat) !== 'history' || excerpt.length < 2 || excerpt.length > 32
-    || semanticText(excerpt, 32) !== excerpt || !soloEvidence(excerpt)) return;
-  const row = rows.find(m => m.chatId === chat.id && m.type === 'ai' && m.senderId === actor
+    || recallScope(chat) !== 'history') return;
+  const eligible = rows.filter(m => m.chatId === chat.id && m.type === 'ai' && m.senderId === actor
     && !m.isDeleted && !m.isStreaming && !m.isOptimistic && !m.metadata?.withdrawal?.withdrawn
     && (!m.metadata?.visibility || m.metadata.visibility === 'public') && !m.metadata?.activityUpdate
-    && m.content.includes(excerpt));
+    && !m.metadata?.eventRetelling);
+  const accepted = eligible.find(m => {
+    const promise = ownPromise(chat, actor, m.id);
+    return promise && m.content.includes(promise.evidenceText);
+  });
+  const promise = accepted && ownPromise(chat, actor, accepted.id);
+  const row = accepted || (excerpt && excerpt.length >= 2 && excerpt.length <= 32 && soloEvidence(excerpt)
+    && semanticText(excerpt, 32) === excerpt && eligible.find(m => m.content.includes(excerpt)));
   if (!row) return;
   const prior = chat.runtimeEventsV2 ?? [];
   const event: RuntimeEventV2 = { id: 'interest-' + row.id, conversationId: chat.id, kind: 'artifact',
     visibility: 'role_private', actorIds: [actor], evidenceMessageIds: [row.id], createdAt: row.timestamp,
-    summary: '角色希望以后再想想', payload: { artifactType: 'personal_interest', excerpt } };
+    summary: promise ? '本人接下的事项' : '角色希望以后再想想', payload: { artifactType: 'personal_interest',
+      ...(promise ? { commitmentKey: promise.key, excerpt: promise.evidenceText,
+        reviewAt: personalReviewAt(promise.evidenceText, row.timestamp) } : { excerpt }) } };
   if (prior.some(e => e.id === event.id)) return;
   return { runtimeEventsV2: { baseIds: prior.map(e => e.id), upserts: [event],
     orderedIds: retainRuntimeEvents([...prior, event], 160).map(e => e.id) } };
@@ -84,11 +102,17 @@ function quietActivities(chat: GroupChat, actor: string) {
     if (e.kind !== 'artifact' || e.conversationId !== chat.id || e.visibility !== 'role_private'
       || e.actorIds?.length !== 1 || e.actorIds[0] !== actor || !e.evidenceMessageIds?.[0]
       || !('artifactType' in e.payload) || e.payload.artifactType !== 'personal_interest') continue;
-    const quote = (e.payload as Record<string, unknown>).excerpt;
-    if (typeof quote !== 'string' || quote.length < 2 || quote.length > 32 || semanticText(quote, 32) !== quote) continue;
+    const { excerpt: quote, commitmentKey, reviewAt } = e.payload as Record<string, unknown>;
+    const pledge = commitmentKey !== undefined;
+    if (typeof quote !== 'string' || quote.length < 2 || semanticText(quote, pledge ? 120 : 32) !== quote) continue;
+    if (pledge) {
+      const current = ownPromise(chat, actor, e.evidenceMessageIds[0]);
+      if (!current || current.key !== commitmentKey || current.evidenceText !== quote) continue;
+    }
     merged ??= new Map(history);
     merged.set(e.id, [{ id: e.id, messageId: e.evidenceMessageIds[0], time: e.createdAt,
-      stage: 'planned', interest: true, title: quote, quote }]);
+      stage: 'planned', title: quote, quote, reviewKind: pledge ? 'commitment' : 'interest',
+      reviewAt: pledge && typeof reviewAt === 'number' ? reviewAt : undefined }]);
   }
   return merged ?? history;
 }
@@ -295,7 +319,7 @@ export function diaryActivities(chats: GroupChat[], actor: string, now: number,
           layer: 'episodic', sourceTag: life.choice === 'action' ? 'life_step' : 'private_decision',
           sourceEventIds: [step.id, life.id], text: life.text, visibility: 'private', salience: 0.6,
           confidence: 1, recency: 1, reinforcementCount: 1, createdAt: life.time, updatedAt: life.time });
-        if (step.interest) continue;
+        if (step.reviewKind) continue;
         const days = didWork(step) ? effortDays(steps, step.time, visible) : 0;
         result.push({ id: 'activity-' + step.id, ownerId: actor, kind: 'artifact', scope: 'character_self',
           layer: 'episodic', sourceTag: 'personal_activity', sourceEventIds: [step.id],
@@ -372,7 +396,7 @@ export function afterGroupSilence(chat: GroupChat, now: number): Partial<GroupCh
       const at = due.getTime();
       if (!Number.isSafeInteger(at) || at > plan.time + 14 * day) continue;
       // A prior commitment takes priority over revisiting a topic.
-      const interest = Boolean(plan.interest);
+      const interest = plan.reviewKind === 'interest';
       if (wake && !fromInterest && interest) continue;
       if (wake && fromInterest === interest && at >= wake.at) continue;
       fromInterest = interest;
@@ -405,7 +429,7 @@ export function quietPlan(chat: GroupChat, actor: string, now: number, read: (so
     used.add((e.payload as Record<string, unknown>).planId);
   }
   const candidates = [...history.values()].map(steps => steps.at(-1)!)
-    .filter(s => (!s.interest || wake) && (!wake || wake.planId === s.id) && s.stage !== 'cancelled' && now - s.time <= 14 * day
+    .filter(s => (!s.reviewKind || wake) && (!wake || wake.planId === s.id) && s.stage !== 'cancelled' && now - s.time <= 14 * day
       && (s.stage === 'planned' ? now >= Math.max(wake ? s.time : s.time + 2 * day, planReviewTime(s)) : now - s.time >= 2 * day)
       && !used.has(s.id) && soloEvidence(s.quote + s.title))
     .sort((a,b) => Number(b.stage === 'planned') - Number(a.stage === 'planned') || b.time - a.time);
@@ -425,7 +449,7 @@ export function quietPlan(chat: GroupChat, actor: string, now: number, read: (so
 // Include the immediate public context of a remembered phrase, never a
 // transcript. A matching reply is evidence of something said, not an outcome.
 export function interestContext(chat: GroupChat, actor: string, plan: Step, rows: Message[]) {
-  if (!plan.interest || !allowsQuietPlans(chat)) return;
+  if (!plan.reviewKind || !allowsQuietPlans(chat)) return;
   const eligible = rows.filter(row => row.chatId === chat.id && row.type === 'ai' && !row.metadata?.eventRetelling
     && !row.isDeleted && !row.isStreaming && !row.isOptimistic && !row.metadata?.withdrawal?.withdrawn
     && (!row.metadata?.visibility || row.metadata.visibility === 'public') && chat.memberIds.includes(row.senderId));
@@ -545,5 +569,5 @@ export function quietOpening(chat: GroupChat, wake: QuietPlanWake, rows: Message
   const comment = semanticText(suggestion.peer.content, 300);
   if (!comment) return;
   return { key: life.id, peerId: suggestion.peer.senderId, peerMessageId: suggestion.peer.id, instruction: suggestion.instruction,
-    evidence: JSON.stringify({ [step.interest ? 'ownTopic' : 'ownPlan']: step.quote, peer: suggestion.peer.senderName, comment }) };
+    evidence: JSON.stringify({ [step.reviewKind === 'interest' ? 'ownTopic' : 'ownPlan']: step.quote, peer: suggestion.peer.senderName, comment }) };
 }

@@ -268,10 +268,10 @@ async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops: LifeOp
   const plan = pending(chat);
   if (!plan) return;
   const members = ops.getCharacters().map(c => ({ id: c.id, name: c.name }));
-  const contextFor = (room: GroupChat) => plan.interest ? interestContext(room, actor.id, plan,
+  const contextFor = (room: GroupChat) => plan.reviewKind ? interestContext(room, actor.id, plan,
     currentActivityMessages(room, actor.id, Date.now() + 1, true, plan)) : undefined;
   const context = contextFor(chat);
-  if (plan.interest && !context) return;
+  if (plan.reviewKind && !context) return;
   // Only the decision maker's outlook and their own stance toward a
   // witnessed speaker. Never include relationship notes or the peer's mind.
   const perspective = (person: AICharacter, room: GroupChat) => {
@@ -290,7 +290,8 @@ async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops: LifeOp
   const outlookKey = JSON.stringify(outlook);
   const goal = plan.stage !== 'planned';
   const missingMaterial = /想找|还没找到|还没买|缺少|等.{0,8}到货/.test(plan.quote);
-  const task = plan.interest ? '你先前想留到以后再考虑的只是一个话题。original 是你在群里的原话或摘录，reply 如有，是另一位群成员后来提到这个话题时说的话。可以受它启发，也可以不同意，不推断对方做过或答应过任何事。现在可以自己决定是否想做点什么。只允许 plan 或 skip，不假设之前做过或答应过任何事。'
+  const task = plan.reviewKind === 'commitment' ? '你在群里亲自接下了这件事。根据自己的原话和可见反馈考虑下一步，也可以暂时搁置。只允许 plan 或 skip。独处时的决定不能代表已经完成、取消或修改公开承诺，不推断别人已经行动。'
+    : plan.reviewKind === 'interest' ? '你先前想留到以后再考虑的只是一个话题。original 是你在群里的原话或摘录，reply 如有，是另一位群成员后来提到这个话题时说的话。可以受它启发，也可以不同意，不推断对方做过或答应过任何事。现在可以自己决定是否想做点什么。只允许 plan 或 skip，不假设之前做过或答应过任何事。'
     : goal ? '你曾在不同日子投入过同一兴趣。可以从中长出一个相邻但不同的小目标，只写此刻想尝试的下一件事，choice 只能是 plan 或 skip。不要重复原目标。'
     : missingMaterial ? '材料能否拿到仍不确定，只能改变打算或放下，choice 只能是 plan 或 skip。'
     : '根据自己的性格，选择现在动手做一件小事、改变打算或暂时放下。';
@@ -302,10 +303,10 @@ async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops: LifeOp
       ...outlook,
       ...(context ? { original: sanitizeUserFacingText(context.original, members),
         reply: context.reply ? sanitizeUserFacingText(context.reply, members) : undefined } : {}),
-      [plan.interest ? 'subject' : goal ? 'practice' : 'plan']: sanitizeUserFacingText(plan.quote, members), date: new Date(plan.time).toLocaleDateString('zh-CN'), time: new Date(now).toLocaleString() }) }],
+      [plan.reviewKind === 'interest' ? 'subject' : goal ? 'practice' : 'plan']: sanitizeUserFacingText(plan.quote, members), date: new Date(plan.time).toLocaleDateString('zh-CN'), time: new Date(now).toLocaleString() }) }],
     aiUsage: { type: 'character_artifact', label: '角色独处时的选择', scope: 'character', resourceId: actor.id } });
   const decision = readLifeChoice(JSON.parse(raw));
-  const choice = (plan.interest || goal || missingMaterial) && (decision.choice === 'action' || decision.text === plan.quote)
+  const choice = (plan.reviewKind || goal || missingMaterial) && (decision.choice === 'action' || decision.text === plan.quote)
     ? readLifeChoice({ choice: 'rejected' }) : decision;
   if (!ops.isCurrentSource()) return;
   const committed = await ops.applyChatRuntimePatch(chat.id, latest => {
