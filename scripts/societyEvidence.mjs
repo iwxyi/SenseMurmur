@@ -25,6 +25,9 @@ export function createReviewAudit() {
         const earlier = pair && room.runtimeEventsV2.find(e => e.id === pair);
         return [{ kind, ...(pair ? { earlierMessage: messages.get(earlier?.evidenceMessageIds?.[0]) ?? null } : {}), message: messages.get(event.evidenceMessageIds?.[0]) ?? null, slot: index < 0 ? null : index + 1 }];
       });
+      for (const [index, review] of reviews.entries()) {
+        if (review.personalTime) sources.push({ kind: 'personal_time', message: null, slot: index + 1 });
+      }
     },
     start(wake, sourceLoaded, eligible) {
       const attempt = { slot: queue.indexOf(wake.planId) + 1, sourceLoaded, eligible, ...(wake.followUpId ? { followUp: true } : {}), outcome: 'interrupted' };

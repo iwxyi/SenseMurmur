@@ -106,6 +106,7 @@ export interface GeneratedRoundMessage extends Omit<Message, 'id' | 'timestamp' 
 }
 
 export interface GeneratedNoSend {
+  privateTimeDays?: number;
   delivery: 'no_send';
   speakerId: string;
 }
@@ -523,7 +524,7 @@ export interface ChatEngineCallbacks {
   ensureSpeakerDetail?: (characterId: string, speaker?: AICharacter) => Promise<AICharacter | null | undefined>;
   onMessageChunk: (content: string) => void;
   onMessageComplete: (message: GeneratedRoundMessage) => void | Promise<void>;
-  onNoSend?: (result: GeneratedNoSend) => void;
+  onNoSend?: (result: GeneratedNoSend) => void | Promise<void>;
   onLocalInterception?: (event: LocalInterceptionEvent) => void | Promise<void>;
   onIdle?: (reason: string) => void;
   onQuiet?: () => void;
@@ -3165,6 +3166,7 @@ async function generateWithPrompt(params: {
   onChunk?: (content: string) => void;
   signal?: AbortSignal;
   allowNoSend?: boolean;
+  allowPrivateTime?: boolean;
   avatarCall?: boolean;
 }) {
   const streamBridge = createStreamingDisplayBridge(params.speaker, params.showRoleActions, params.onChunk);
@@ -3267,6 +3269,7 @@ async function generateWithPrompt(params: {
     requireConversationUpdate: requiresConversationUpdate,
     validateActivityUpdate: requiresGroupEnvelope,
     allowNoSend: params.allowNoSend,
+    allowPrivateTime: params.allowPrivateTime,
     onFailure: (failure) => { parseFailure = failure; },
   });
   const protocolFailure = <T extends string>(protocolError: T) => ({
@@ -3434,6 +3437,7 @@ async function generateNonDuplicateResponse(params: {
   onLocalInterception?: (event: LocalInterceptionEvent) => void | Promise<void>;
   signal?: AbortSignal;
   allowNoSend?: boolean;
+  allowPrivateTime?: boolean;
   avatarCall?: boolean;
 }): Promise<GenerationWithGuidanceTrace> {
   const isStoryReader = params.chat.sessionKind?.scenarioId === 'story-reader';
@@ -4677,7 +4681,9 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     }
     if (diagnostics) diagnostics.recall += Math.round(nowMs() - factStart);
   }
-  const interaction = isStoryReader ? { prefix: '', contract: '' } : buildInlineInteractionSections({ chat: params.chat, speaker: params.speaker, characters: effectiveMembers, recentMessages: activeMessages, turnPlan: finalTurnPlan, mediaCapabilities, richDelivery, mediaRequested: Boolean(userGuidance?.mediaRequest), webSearchEnabled, allowNoSend,
+  const allowPrivateTime = allowNoSend && !params.opening && !call && allowsQuietPlans(params.chat)
+    && params.chat.scenarioState?.allowQuietPlans === 'follow' && params.chat.isActive;
+  const interaction = isStoryReader ? { prefix: '', contract: '' } : buildInlineInteractionSections({ chat: params.chat, speaker: params.speaker, characters: effectiveMembers, recentMessages: activeMessages, turnPlan: finalTurnPlan, mediaCapabilities, richDelivery, mediaRequested: Boolean(userGuidance?.mediaRequest), webSearchEnabled, allowNoSend, allowPrivateTime,
     avatarCall: params.audioOnlyCall ? 'voice' : Boolean(params.onAvatarPerformance),
     shareRecentActivity: !call && params.chat.type === 'direct' && scope === 'history' && visibleRecall && opportunity?.mode === 'open',
   });
@@ -4807,14 +4813,15 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     avatarCall: Boolean(params.onAvatarPerformance),
     onLocalInterception: params.onLocalInterception,
     signal: params.signal,
-    allowNoSend,
+    allowNoSend, allowPrivateTime,
   });
   let generated = await generateDuringTyping(speakAt - nowMs(), params.signal,
     params.reviewAvatarSpeech ? undefined : params.onChunk, generate);
   if (params.reading && !params.reading.current()) throw new GenerationCancelledError();
   if (generated.parsedEnvelope?.delivery === 'no_send') {
     if (params.signal?.aborted) throw new GenerationCancelledError();
-    return { delivery: 'no_send', speakerId: params.speaker.id };
+    const days = allowPrivateTime && generated.parsedEnvelope.privateTimeDays;
+    return { delivery: 'no_send', speakerId: params.speaker.id, ...(days ? { privateTimeDays: days } : {}) };
   }
   let actionAllowed: boolean | undefined;
   let takeReviewedAction: (() => boolean) | undefined;
@@ -5474,7 +5481,7 @@ export const runOneRound = async (
     }
     if (callbacks.signal?.aborted) throw new GenerationCancelledError();
     if ('delivery' in completedMessage) {
-      callbacks.onNoSend?.(completedMessage);
+      await callbacks.onNoSend?.(completedMessage);
       return;
     }
     await callbacks.onMessageComplete(completedMessage);

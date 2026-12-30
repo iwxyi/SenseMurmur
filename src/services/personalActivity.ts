@@ -4,7 +4,7 @@ import { storedBranchHead } from './messageBranching';
 import { retainRuntimeEvents } from './runtimeEventRetention';
 import { commonInterestOpening, sharedDiary } from './sharedOuting';
 import { diaryExchanges, experienceBoundary, type ActivitySource } from './experienceEvidence';
-import type { GroupChat } from '../types/chat';
+import type { GroupChat, PersonalTimeRequest } from '../types/chat';
 import type { Message } from '../types/message';
 import type { RuntimeEventV2 } from '../types/runtimeEvent';
 import type { MemoryItem } from './memoryTypes';
@@ -13,6 +13,9 @@ import { recallScope } from './recallScope';
 
 const stages = { planned: '打算做', in_progress: '当时在做', completed: '明确做完了', cancelled: '已取消' };
 type Step = { messageId: string; id: string; title: string; stage: keyof typeof stages; time: number; quote: string; reviewAt?: number; reviewKind?: 'interest' | 'commitment'; previousPlan?: string; earlierPractice?: Pick<Step, 'messageId' | 'quote' | 'time'> };
+type PersonalTimeStep = Pick<Step, 'id' | 'time' | 'previousPlan'> & {
+  stage: 'personal'; title?: never; messageId?: never; quote?: never; reviewKind?: never; earlierPractice?: never;
+};
 const cache = new WeakMap<RuntimeEventV2[], Map<string, Map<string, Step[]>>>();
 
 // Use committed first-person calendar updates, never a calendar's estimated
@@ -312,6 +315,22 @@ export function diaryActivities(chats: GroupChat[], actor: string, now: number,
   read: (chat: GroupChat, actor: string, before: number, includePeers?: boolean) => Message[]): MemoryItem[] {
   const result: MemoryItem[] = [];
   for (const chat of chats) {
+    if (allowsQuietPlans(chat) && chat.memberIds.includes(actor) && recallScope(chat) === 'history') {
+      for (const event of chat.runtimeEventsV2 || []) {
+        if (event.kind !== 'artifact' || event.conversationId !== chat.id || event.visibility !== 'role_private'
+          || event.actorIds?.length !== 1 || event.actorIds[0] !== actor || event.createdAt > now
+          || event.evidenceMessageIds?.length || !('artifactType' in event.payload) || event.payload.artifactType !== 'life_step') continue;
+        const data = event.payload as Record<string, unknown>;
+        if (data.personalTime !== true || data.branchName !== (chat.messageBranchState?.activeBranchName || 'main')
+          || (data.choice !== 'plan' && data.choice !== 'draft') || typeof data.text !== 'string') continue;
+        const choice = readLifeChoice(data, true);
+        if (!choice.text) continue;
+        result.push({ id: 'life-' + event.id, ownerId: actor, kind: 'artifact', scope: 'character_self', layer: 'episodic',
+          sourceTag: choice.choice === 'draft' ? 'private_draft' : 'private_decision', sourceEventIds: [event.id],
+          text: choice.text, visibility: 'private', salience: 0.6, confidence: 1, recency: 1, reinforcementCount: 1,
+          createdAt: event.createdAt, updatedAt: event.createdAt });
+      }
+    }
     const history = quietActivities(chat, actor);
     const peers = chat.type === 'group' && !chat.deletedAt && recallScope(chat) === 'history'
       && chat.memberIds.includes(actor) && chat.memberIds.some(id => id !== actor && id !== 'user');
@@ -371,9 +390,35 @@ export function allowsQuietPlans(chat: GroupChat) {
     && (chat.scenarioState?.allowQuietPlans === true || allowsQuietOpening(chat));
 }
 
+function validPersonalTime(chat: GroupChat, request: PersonalTimeRequest, now: number) {
+  return allowsQuietPlans(chat) && chat.scenarioState?.allowQuietPlans === 'follow'
+    && chat.memberIds.includes(request.actorId) && request.actorId !== 'user' && !!request.id
+    && request.branchName === (chat.messageBranchState?.activeBranchName || 'main')
+    && Number.isSafeInteger(request.requestedAt) && request.requestedAt <= now && now - request.requestedAt <= 14 * day
+    && Number.isInteger(request.days) && request.days >= 2 && request.days <= 12;
+}
+
+// A private time request contains no generated prose and no inferred assignment.
+export function requestPersonalTime(chat: GroupChat, actorId: string, days: number, now: number, id: string) {
+  const request = { id, actorId, days, requestedAt: now, branchName: chat.messageBranchState?.activeBranchName || 'main' };
+  if (!chat.isActive || !validPersonalTime(chat, request, now)) return;
+  const pending = chat.scenarioState?.personalTimeRequests || [];
+  if (pending.some(item => item.actorId === actorId)) return;
+  return { scenarioState: { ...chat.scenarioState, personalTimeRequests: [...pending, request] } };
+}
+
+export function sameQuietReview(a: QuietPlanWake, b: QuietPlanWake) {
+  return a.planId === b.planId && a.actorId === b.actorId && a.sourceAt === b.sourceAt && a.at === b.at
+    && a.followUpId === b.followUpId && a.practiceSourceId === b.practiceSourceId
+    && a.personalTime?.id === b.personalTime?.id && a.personalTime?.days === b.personalTime?.days
+    && a.personalTime?.requestedAt === b.personalTime?.requestedAt && a.personalTime?.actorId === b.personalTime?.actorId
+    && a.personalTime?.branchName === b.personalTime?.branchName
+    && (a.branchName ?? 'main') === (b.branchName ?? 'main') && (a.branchHead ?? null) === (b.branchHead ?? null);
+}
+
 export function currentQuietWake(chat: GroupChat) {
   const wake = chat.scenarioState?.quietPlanWake;
-  if (!wake || !allowsQuietPlans(chat) || ((wake.followUpId || wake.practiceSourceId) && chat.scenarioState?.allowQuietPlans !== 'follow') || chat.isActive || !chat.memberIds.includes(wake.actorId)
+  if (!wake || !allowsQuietPlans(chat) || ((wake.personalTime || wake.followUpId || wake.practiceSourceId) && chat.scenarioState?.allowQuietPlans !== 'follow') || chat.isActive || !chat.memberIds.includes(wake.actorId)
     || (wake.branchName ?? 'main') !== (chat.messageBranchState?.activeBranchName || 'main')
     || (wake.branchHead ?? null) !== storedBranchHead(chat.messageBranchState)
     || !Number.isSafeInteger(wake.at) || chat.lastMessageAt !== wake.sourceAt) return;
@@ -388,9 +433,7 @@ export function canResumeQuietQueue(wake: QuietPlanWake) {
 
 export function nextQuietReview(room: GroupChat, wake: QuietPlanWake): Partial<GroupChat> | null {
   const done = currentQuietWake(room);
-  if (!allowsIndividualReviews(room) || !done?.claimed || done.planId !== wake.planId
-    || done.actorId !== wake.actorId || done.at !== wake.at || done.sourceAt !== wake.sourceAt
-    || done.practiceSourceId !== wake.practiceSourceId || done.followUpId !== wake.followUpId || (wake.claimed && !canResumeQuietQueue(done))) return null;
+  if (!allowsIndividualReviews(room) || !done?.claimed || !sameQuietReview(done, wake) || (wake.claimed && !canResumeQuietQueue(done))) return null;
   const [next, ...remaining] = (done.remaining || []).filter(item => room.memberIds.includes(item.actorId)
     && item.sourceAt === done.sourceAt && (item.actorId !== wake.actorId
       || (item.followUpId && !wake.followUpId && item.planId === wake.planId)));
@@ -399,7 +442,8 @@ export function nextQuietReview(room: GroupChat, wake: QuietPlanWake): Partial<G
 }
 
 export function clearQuietWake(chat: GroupChat | undefined): Partial<GroupChat> {
-  return chat?.scenarioState?.quietPlanWake ? { scenarioState: { ...chat.scenarioState, quietPlanWake: null } } : {};
+  return chat?.scenarioState?.quietPlanWake || chat?.scenarioState?.personalTimeRequests?.length
+    ? { scenarioState: { ...chat.scenarioState, quietPlanWake: null, personalTimeRequests: undefined } } : {};
 }
 
 function soloEvidence(text: string) {
@@ -428,10 +472,19 @@ export function afterGroupSilence(chat: GroupChat, now: number): Partial<GroupCh
     let wake: QuietPlanWake | undefined;
     let priority = Infinity;
     const history = quietActivities(chat, actorId);
-    if (!history) continue;
     const prior = (chat.runtimeEventsV2 || []).filter(e => e.kind === 'artifact' && e.actorIds?.[0] === actorId
       && 'artifactType' in e.payload && e.payload.artifactType === 'life_step');
-    for (const steps of history.values()) {
+    const request = chat.scenarioState?.personalTimeRequests?.find(item => item.actorId === actorId);
+    if (request && validPersonalTime(chat, request, now)) {
+      const at = quietReviewTime(Math.max(now, chat.lastMessageAt + 18 * 60000, request.requestedAt + request.days * day,
+        ...prior.map(e => e.createdAt + 2 * day)));
+      if (at <= request.requestedAt + 14 * day) {
+        wake = { at, actorId, planId: request.id, personalTime: request, sourceAt: chat.lastMessageAt,
+          branchName: request.branchName, branchHead: storedBranchHead(chat.messageBranchState) };
+        priority = 1;
+      }
+    }
+    if (history) for (const steps of history.values()) {
       const plan = steps.at(-1);
       if (!plan || !soloEvidence(plan.quote + plan.title) || prior.some(e => 'planId' in e.payload && e.payload.planId === plan.id)) continue;
       if (plan.stage !== 'planned' && (chat.scenarioState?.allowQuietPlans !== 'follow' || !didWork(plan))) continue;
@@ -441,32 +494,34 @@ export function afterGroupSilence(chat: GroupChat, now: number): Partial<GroupCh
       const earlier = didWork(plan) ? earlierPractice(history, plan, at) : undefined;
       if (didWork(plan) && !earlier) continue;
       // Explicit choices outrank an opportunity inferred from repeated work.
-      const rank = earlier ? 2 : plan.reviewKind === 'interest' ? 1 : 0;
+      const rank = earlier ? 3 : plan.reviewKind === 'interest' ? 2 : 0;
       if (wake && (rank > priority || (rank === priority && at >= wake.at))) continue;
       priority = rank;
       wake = { at, actorId, planId: plan.id, sourceAt: chat.lastMessageAt,
         ...(earlier ? { practiceSourceId: earlier.id } : {}),
         branchName: chat.messageBranchState?.activeBranchName || 'main', branchHead: storedBranchHead(chat.messageBranchState) };
     }
-    if (wake) options.push({ review: wake, interest: priority === 1 });
+    if (wake) options.push({ review: wake, interest: priority === 2 });
   }
   const each = allowsIndividualReviews(chat);
   options.sort((a, b) => (each ? 0 : Number(a.interest) - Number(b.interest)) || a.review.at - b.review.at);
   const [wake, ...remaining] = options.map(item => item.review);
   if (each && remaining.length) wake.remaining = remaining;
-  return wake ? { isActive: false, scenarioState: { ...chat.scenarioState, quietPlanWake: wake } } : stopped;
+  return wake ? { isActive: false, scenarioState: { ...chat.scenarioState, personalTimeRequests: undefined, quietPlanWake: wake } } : stopped;
 }
 
-export function quietPlan(chat: GroupChat, actor: string, now: number, read: (source?: Pick<Step, 'messageId' | 'quote'>) => Message[], wake?: QuietPlanWake) {
+export function quietPlan(chat: GroupChat, actor: string, now: number, read: (source?: Pick<Step, 'messageId' | 'quote'>) => Message[], wake?: QuietPlanWake): Step | PersonalTimeStep | undefined {
   if (wake) {
     const current = currentQuietWake(chat);
-    if (!current?.claimed || current.at !== wake.at || current.planId !== wake.planId || current.actorId !== actor
-      || current.followUpId !== wake.followUpId || current.practiceSourceId !== wake.practiceSourceId || current.sourceAt !== wake.sourceAt || now < current.at) return;
+    if (!current?.claimed || current.actorId !== actor || !sameQuietReview(current, wake) || now < current.at) return;
   } else if (chat.type === 'group' ? !chat.isActive : chat.type !== 'direct' || chat.memberIds.length !== 1 || chat.isActive) return;
   if (now - chat.lastMessageAt < 18 * 60000) return;
-  const history = quietActivities(chat, actor);
-  if (!history?.size) return;
-  let previous: { text: string; messageId: string } | undefined;
+  const request = wake?.personalTime;
+  if (request && (!validPersonalTime(chat, request, now) || request.actorId !== actor || request.id !== wake.planId
+    || wake.at < request.requestedAt + request.days * day || wake.practiceSourceId
+    || chat.scenarioState?.quietPlanWake?.personalTime?.id !== request.id)) return;
+  const history = request ? undefined : quietActivities(chat, actor);
+  let previous: { text: string; messageId?: string } | undefined;
   const used = new Set<unknown>();
   for (const e of chat.runtimeEventsV2 ?? []) {
     if (e.kind !== 'artifact' || e.actorIds?.[0] !== actor || !('artifactType' in e.payload)
@@ -475,13 +530,18 @@ export function quietPlan(chat: GroupChat, actor: string, now: number, read: (so
     const payload = e.payload as Record<string, unknown>;
     if (wake?.followUpId && wake.followUpId === e.id && payload.planId === wake.planId
       && e.conversationId === chat.id && e.visibility === 'role_private' && e.actorIds.length === 1
-      && payload.reviewAt === wake.at && payload.choice === 'plan' && e.evidenceMessageIds?.[0]) {
+      && payload.reviewAt === wake.at && payload.choice === 'plan' && (request ? payload.personalTime === true && !e.evidenceMessageIds?.length : e.evidenceMessageIds?.[0])) {
       const choice = readLifeChoice(payload);
       if (choice.choice !== 'plan') return;
-      previous = { text: choice.text, messageId: e.evidenceMessageIds[0] };
+      previous = { text: choice.text, messageId: e.evidenceMessageIds?.[0] };
     } else used.add(payload.planId);
   }
   if (wake?.followUpId && !previous) return;
+  if (request) {
+    if (used.has(request.id)) return;
+    return { id: request.id, time: request.requestedAt, stage: 'personal' as const, previousPlan: previous?.text };
+  }
+  if (!history?.size) return;
   const candidates = [...history.values()].map(steps => steps.at(-1)!)
     .filter(s => (!s.reviewKind || wake) && (!wake || wake.planId === s.id) && s.stage !== 'cancelled' && now - s.time <= 14 * day
       && (s.stage === 'planned' ? now >= Math.max(wake ? s.time : s.time + 2 * day, planReviewTime(s)) : now - s.time >= 2 * day)
@@ -618,8 +678,7 @@ export function directLifeShare(chat: GroupChat, actor: string, now: number, row
 // Its private wording is never part of the generation materials.
 export function quietOpening(chat: GroupChat, wake: QuietPlanWake, rows: Message[], available: Set<string>, now: number) {
   const current = currentQuietWake(chat);
-  if (!allowsQuietOpening(chat) || !current?.claimed || current.actorId !== wake.actorId
-    || current.at !== wake.at || current.planId !== wake.planId || current.sourceAt !== wake.sourceAt
+  if (!allowsQuietOpening(chat) || !current?.claimed || wake.personalTime || !sameQuietReview(current, wake)
     || now < wake.at || now - chat.lastMessageAt < 6 * 3600000 || !available.has(wake.actorId)) return;
   const actor = wake.actorId;
   const history = quietActivities(chat, actor);

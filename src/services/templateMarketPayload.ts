@@ -49,6 +49,32 @@ export function buildCharacterMarketPayload(character: AICharacter) {
   };
 }
 
+// A copy starts without the source owner's permissions or pending work.
+export function marketScenario(state: GroupChat['scenarioState']) {
+  if (!state) return;
+  const copy = { ...state };
+  delete copy.allowQuietPlans;
+  delete copy.personalTimeRequests;
+  delete copy.quietPlanWake;
+  delete copy.lastSimulationMinute;
+  return copy;
+}
+
+export function marketEvents(events: RuntimeEventV2[] | undefined) {
+  if (!Array.isArray(events)) return [];
+  return events.filter(event => {
+    if (!event || !event.payload || (event.visibility && !['public', 'derived_public'].includes(event.visibility))
+      || event.visibleToIds?.length || event.visibleToRoles?.length) return false;
+    const kind = (event.payload as { artifactType?: string }).artifactType;
+    return kind !== 'life_step' && kind !== 'personal_interest';
+  });
+}
+
+export function marketMemories(items: GroupChat['layeredMemories']) {
+  return Array.isArray(items) ? items.filter(item => item && (!item.visibility || item.visibility === 'public_safe')
+    && !['private_draft', 'private_decision', 'life_step'].includes(item.sourceTag || '')) : [];
+}
+
 function pickChatConfig(chat: GroupChat, options: { includeMembers: boolean }) {
   return {
     type: chat.type,
@@ -56,7 +82,7 @@ function pickChatConfig(chat: GroupChat, options: { includeMembers: boolean }) {
     sessionKind: chat.sessionKind,
     modeConfig: chat.modeConfig,
     modeState: chat.modeState,
-    scenarioState: chat.scenarioState,
+    scenarioState: marketScenario(chat.scenarioState),
     channels: chat.channels,
     layoutState: chat.layoutState,
     scenarioPackage: chat.scenarioPackage,
@@ -104,7 +130,7 @@ function filterRelationshipPresets(relationships: CharacterRelationshipPreset[] 
 }
 
 function filterRuntimeEvents(events: RuntimeEventV2[] | undefined, allowedIds: Set<string>) {
-  return (events || []).filter((event) => (
+  return marketEvents(events).filter((event) => (
     isOnlyKnownIds(event.actorIds, allowedIds)
     && isOnlyKnownIds(event.targetIds, allowedIds)
     && isOnlyKnownIds((event.payload as { participantIds?: unknown }).participantIds, allowedIds)
@@ -122,7 +148,7 @@ export function buildBundleMarketPayload(chat: GroupChat, characters: AICharacte
     chat: {
       ...pickChatConfig(chat, { includeMembers: true }),
       runtimeSeed: chat.runtimeSeed || { notes: [], artifacts: [] },
-      layeredMemories: chat.layeredMemories || [],
+      layeredMemories: marketMemories(chat.layeredMemories),
       runtimeTimeline: chat.runtimeTimeline || [],
       runtimeEventsV2: filterRuntimeEvents(chat.runtimeEventsV2, allowedIds),
       relationshipLedger: (chat.relationshipLedger || []).filter((entry) => allowedIds.has(entry.actorId) && allowedIds.has(entry.targetId)),
@@ -137,7 +163,7 @@ export function buildBundleMarketPayload(chat: GroupChat, characters: AICharacte
         ...pickCharacterTemplate(character),
         relationships: filterRelationshipPresets(character.relationships, allowedIds),
         memory: character.memory || {},
-        layeredMemories: character.layeredMemories || [],
+        layeredMemories: marketMemories(character.layeredMemories),
         runtimeTimeline: character.runtimeTimeline || [],
       },
     })),

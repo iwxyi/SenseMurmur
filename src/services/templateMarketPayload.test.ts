@@ -121,3 +121,29 @@ it('shares the current portrait without exposing the hidden custom avatar', () =
   expect(JSON.stringify(result)).not.toContain('private.webp');
   expect(character.avatar).toBe('/uploads/avatars/private.webp');
 });
+
+it('keeps execution consent, private schedules and private work out of both new and legacy templates', async () => {
+  const { buildImportedChatDraft, getBundledCharacterEntries } = await import('./marketImportDraft');
+  const chat = chatFixture();
+  chat.scenarioState = { allowQuietPlans: 'follow', phase: 'public-phase', lastSimulationMinute: 500, simulationStepMinutes: 30,
+    quietPlanWake: { actorId: 'member-a', planId: 'hidden-plan', sourceAt: 2, at: 5 },
+    personalTimeRequests: [{ actorId: 'member-a', id: 'hidden-time', requestedAt: 2, branchName: 'main', days: 3 }] };
+  const base = chat.runtimeEventsV2![0];
+  chat.runtimeEventsV2!.push({ ...base, visibility: 'role_private', summary: 'hidden-draft' },
+    { ...base, visibility: 'public', visibleToRoles: ['hidden-role'] },
+    { ...base, payload: { artifactType: 'life_step', text: 'hidden-text' } });
+  const actor = characterFixture('member-a', '甲');
+  actor.layeredMemories![0].visibility = 'private';
+  actor.layeredMemories![0].text = 'hidden-note';
+  const legacy = { id: 'test', kind: 'bundle_template', payload: { chat, characters: [{ localId: actor.id, template: actor }] } } as import('./marketApi').MarketItem;
+  const imported = buildImportedChatDraft(legacy);
+  expect(imported.isActive).toBe(false);
+  for (const copy of [buildChatMarketPayload(chat).chat, buildBundleMarketPayload(chat, [actor]).chat, imported]) {
+    expect(copy.scenarioState).toEqual({ phase: 'public-phase', simulationStepMinutes: 30 });
+    expect(JSON.stringify(copy)).not.toContain('hidden');
+  }
+  expect(getBundledCharacterEntries(legacy)[0].template.layeredMemories).toEqual([]);
+  expect(buildBundleMarketPayload(chat, [actor]).characters[0].template.layeredMemories).toEqual([]);
+  expect(chat.scenarioState.allowQuietPlans).toBe('follow');
+  expect(chat.runtimeEventsV2).toHaveLength(5);
+});

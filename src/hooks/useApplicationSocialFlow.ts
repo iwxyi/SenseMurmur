@@ -1,5 +1,5 @@
 import { isOrdinarySocialGroup } from '../services/recallScope';
-import { currentQuietWake } from '../services/personalActivity';
+import { currentQuietWake, sameQuietReview } from '../services/personalActivity';
 import { canContinueConversationsInBackground } from '../services/backgroundExecutionPreferences';
 import { scheduleBackgroundExecution } from '../services/backgroundExecutionScheduler';
 import { commitChatExecutionCheckpoint } from '../services/chatExecutionLease';
@@ -60,9 +60,7 @@ async function runScheduledQuietPlan(chat: GroupChat) {
     const { runQuietGroupPlan } = await import('../services/dailyMomentRuntime');
     const loaded = await useChatStore.getState().loadChat(chat.id);
     const current = loaded && currentQuietWake(loaded);
-    if (!loaded || !current || current.planId !== wake.planId || current.at !== wake.at
-      || current.actorId !== wake.actorId || current.practiceSourceId !== wake.practiceSourceId
-      || current.followUpId !== wake.followUpId || current.sourceAt !== wake.sourceAt || !isCurrentSource()) return;
+    if (!loaded || !current || !sameQuietReview(current, wake) || !isCurrentSource()) return;
     await runQuietGroupPlan(loaded, {
       isCurrentSource,
       getChats: () => useChatStore.getState().chats,

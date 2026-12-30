@@ -33,13 +33,14 @@ import { model, openWorldAcceptanceLedger, outputLimit } from './societyBudget.m
 let ledger;
 let readingBoundary;
 let selectedActor;
+const privateTimeRegression = process.env.SOCIETY_SCENARIO === 'private-time-regression';
 const promiseRegression = process.env.SOCIETY_SCENARIO === 'promise-regression';
-const interestRegression = promiseRegression || process.env.SOCIETY_SCENARIO === 'interest-regression';
+const interestRegression = privateTimeRegression || promiseRegression || process.env.SOCIETY_SCENARIO === 'interest-regression';
 const exchangeRegression = process.env.SOCIETY_SCENARIO === 'exchange-regression';
 const offline = exchangeRegression || interestRegression;
 const answerFixture = process.env.SOCIETY_SCENARIO === 'answer-fixture';
 let fixtureSent = false;
-const follow = process.env.SOCIETY_OFFER === 'follow';
+const follow = privateTimeRegression || process.env.SOCIETY_OFFER === 'follow';
 const exchange = follow || answerFixture || process.env.SOCIETY_OFFER === 'exchange';
 const interruption = process.env.SOCIETY_INTERRUPT;
 let responseAttempts = 0;
@@ -89,6 +90,17 @@ async function request(prompt, messages, format, onUsage) {
   }
   if (interestRegression) {
     if (prompt.includes('独处，没人在等回复')) {
+      if (privateTimeRegression) {
+        const evidence = JSON.parse(messages.at(-1).content);
+        expect(evidence).not.toHaveProperty('original');
+        expect(evidence).not.toHaveProperty('plan');
+        if (evidence.previousPlan) {
+          expect(evidence.previousPlan).toBe('我想写一段关于雨的短文。');
+          return JSON.stringify({ choice: 'draft', text: '雨水沿着窗框慢慢汇作一颗。', discuss: true });
+        }
+        expect(prompt).toContain('自己留出的时间');
+        return JSON.stringify({ choice: 'plan', text: '我想写一段关于雨的短文。', discuss: true, returnInDays: 2 });
+      }
       if (promiseRegression) {
         if (follow && prompt.includes('自己预约')) {
           expect(messages.at(-1).content).toContain('我想先整理风声。');
@@ -105,6 +117,10 @@ async function request(prompt, messages, format, onUsage) {
     if (prompt.includes('顶层回答 revisit')) {
       if (offeredInterest) return JSON.stringify({ delivery: 'no_send', messages: [] });
       offeredInterest = true;
+      if (privateTimeRegression) {
+        expect(prompt).toContain('private_time');
+        return JSON.stringify({ delivery: 'private_time', messages: [], privateTimeDays: 3 });
+      }
       if (promiseRegression) {
         expect(selectedActor).toBeTruthy();
         const content = '我明早整理录音。';
@@ -205,6 +221,8 @@ async function request(prompt, messages, format, onUsage) {
   }
   const task = messages.at(-1)?.content || '';
   console.log('FRAME', JSON.stringify({
+    privateOption: prompt.includes('private_time') || undefined,
+    requestedTime: prompt.includes('private_time') ? /"delivery"\s*:\s*"private_time"/.test(choices[0].message.content) : undefined,
     revisit: prompt.includes('顶层回答 revisit') ? /"revisit"\s*:\s*"[^"]+"/.test(choices[0].message.content) : undefined,
     attention: prompt.includes('发完后你还会') || task.includes('发完后你还会')
       ? choices[0].message.content.match(/"attention"\s*:\s*"(stay|leave)"/)?.[1] || 'missing' : undefined,
@@ -711,7 +729,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         }
         expect(works.some(w => new Set(w.versions.map(v => v.author)).size >= 2)).toBe(true);
       }
-      if (autonomous) console.log('CHOICES', JSON.stringify((room.runtimeEventsV2 || []).filter(e => e.payload?.artifactType === 'life_step').map(e => ({ choice: e.payload.choice, willing: e.payload.discuss, peerEvidence: e.evidenceMessageIds?.length === 2, elapsed: e.createdAt - start }))));
+      if (autonomous) console.log('CHOICES', JSON.stringify((room.runtimeEventsV2 || []).filter(e => e.payload?.artifactType === 'life_step').map(e => ({ choice: e.payload.choice, willing: e.payload.discuss, peerEvidence: e.evidenceMessageIds?.length === 2 && room.runtimeEventsV2.some(r => r.id === e.payload.planId && r.payload?.artifactType === 'personal_interest'), elapsed: e.createdAt - start }))));
       console.log('WORLD', day, JSON.stringify({
         privateRooms: privateRooms.length,
         events,
@@ -736,6 +754,19 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
     if (interestRegression) {
       expect(meter.calls).toBe(0);
       expect(stopReason).toBe('all_passed');
+      if (privateTimeRegression) {
+        expect(messages()).toHaveLength(0);
+        expect(room.scenarioState.personalTimeRequests).toBeUndefined();
+        expect(room.scenarioState.quietPlanWake.at).toBe(start + 5 * 86400000);
+        expect(room.runtimeEventsV2.filter(e => e.payload.artifactType === 'life_step')).toMatchObject([
+          { visibility: 'role_private', evidenceMessageIds: [], payload: { personalTime: true, choice: 'plan', discuss: false } },
+          { visibility: 'role_private', evidenceMessageIds: [], payload: { personalTime: true, choice: 'draft', discuss: false } },
+        ]);
+        expect(audit.report().sources).toEqual([{ kind: 'personal_time', message: null, slot: 1 }]);
+        expect(audit.report().attempts).toMatchObject([{ outcome: 'plan' }, { followUp: true, outcome: 'draft' }]);
+        expect(JSON.stringify(audit.report())).not.toContain('雨');
+        return;
+      }
       expect(room.runtimeEventsV2.filter(e => e.payload.artifactType === 'life_step')).toMatchObject([
         { visibility: 'role_private', payload: { choice: 'plan', discuss: false } },
         ...(promiseRegression && follow ? [{ visibility: 'role_private', payload: { choice: 'skip', discuss: false } }] : []),

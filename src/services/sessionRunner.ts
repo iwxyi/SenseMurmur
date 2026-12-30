@@ -1,4 +1,5 @@
-import { allowsQuietPlans, rememberInterest } from './personalActivity';
+import { v4 as uuid } from 'uuid';
+import { allowsQuietPlans, rememberInterest, requestPersonalTime } from './personalActivity';
 import type { AICharacter } from '../types/character';
 import type { GroupChat, DriverMessageCommitResult } from '../types/chat';
 import type { SessionEngineDefinition, SessionGenerationContext, SessionTurnPolicy } from '../types/sessionEngine';
@@ -741,7 +742,7 @@ export async function runSessionLoop(params: {
             reportDiscardedPreview('quiet_after_preview');
             params.onQuiet?.();
           },
-          onNoSend: ({ speakerId }) => {
+          onNoSend: async ({ speakerId, privateTimeDays }) => {
             if (!isActiveLoop(params) || params.signal?.aborted) return;
             params.onNoSendDecision?.();
             const speakerName = effectiveCharacters.find((character) => character.id === speakerId)?.name || '未命名角色';
@@ -758,6 +759,11 @@ export async function runSessionLoop(params: {
               consumedSpeakerCount: consumedSpeakerIds.size,
             }, 'info', 'chat-run');
             params.onDiscardStreamingMessage();
+            if (privateTimeDays && latestKey === roundContextKey && currentChat.scenarioState?.allowQuietPlans === 'follow'
+              && latestChat.lastMessageAt === currentChat.lastMessageAt && isActiveLoop(params) && !params.signal?.aborted) {
+              const patch = requestPersonalTime(latestChat, speakerId, privateTimeDays, Date.now(), uuid());
+              if (patch) await params.updateChat(latestChat.id, patch);
+            }
           },
           onMessageComplete: async (message) => {
             if (reading && !reading.current()) throw new GenerationCancelledError();

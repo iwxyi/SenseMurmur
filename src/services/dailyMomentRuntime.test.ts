@@ -3,7 +3,7 @@ import { createApplicationSocialScheduler } from '../hooks/useApplicationSocialF
 import { useMessageStore } from '../stores/useMessageStore';
 import { applyPresenceUpdateToTransition } from './characterPresence';
 import { currentActivityMessages, peerActivityCue } from './factualMemory';
-import { afterGroupSilence, clearQuietWake, diaryActivities, rememberInterest } from './personalActivity';
+import { afterGroupSilence, clearQuietWake, diaryActivities, rememberInterest, requestPersonalTime } from './personalActivity';
 import type { Message } from '../types/message';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GroupChat } from '../types/chat';
@@ -117,6 +117,59 @@ describe('daily moments from character memories', () => {
       if (mode === 'late withdrawal' || mode === 'new values') expect(result).toBeUndefined();
       else expect(result).toMatchObject({ visibility: 'role_private', evidenceMessageIds: mode === 'visible' ? ['own','reply'] : ['own'] });
     } finally { useMessageStore.setState(previous); }
+  });
+
+  it.each(['draft', 'skip', 'action', 'manual', 'removed', 'revoked', 'late revoke', 'changed date',
+    'message', 'different branch', 'expired'])('protects time requested without posting (%s)', async mode => {
+    const room = chats[0];
+    const start = Date.now();
+    const day = 86400000;
+    room.lastMessageAt = start;
+    room.memberIds = ['a','b'];
+    room.scenarioState = { allowQuietPlans: 'follow' };
+    actor = createTestCharacter({ id: 'a', generationPreferences: { diaries: 'on', moments: 'off' } });
+    expect(requestPersonalTime(room, 'a', 1, start, 'request')).toBeUndefined();
+    expect(requestPersonalTime(room, 'user', 2, start, 'request')).toBeUndefined();
+    expect(requestPersonalTime({ ...room, scenarioState: { allowQuietPlans: 'exchange' } }, 'a', 3, start, 'request')).toBeUndefined();
+    Object.assign(room, requestPersonalTime(room, 'a', 3, start, 'request'));
+    expect(requestPersonalTime(room, 'a', 2, start, 'second')).toBeUndefined();
+    if (mode === 'manual') Object.assign(room, clearQuietWake(room));
+    Object.assign(room, afterGroupSilence(room, start));
+    expect(room.scenarioState?.personalTimeRequests).toBeUndefined();
+    if (mode === 'manual') {
+      expect(room.scenarioState?.quietPlanWake).toBeFalsy();
+      return;
+    }
+    expect(room.scenarioState!.quietPlanWake!.at).toBe(start + 3 * day);
+    const before = structuredClone(room);
+    vi.setSystemTime(start + (mode === 'expired' ? 15 : 3) * day);
+    if (mode === 'removed') room.memberIds = ['b'];
+    if (mode === 'revoked') room.scenarioState!.allowQuietPlans = true;
+    if (mode === 'message') room.lastMessageAt++;
+    if (mode === 'changed date') room.scenarioState!.quietPlanWake!.personalTime!.days = 5;
+    if (mode === 'different branch') room.messageBranchState = { ...room.messageBranchState!, activeBranchName: 'fork' };
+    const draft = '纸上的影子比树先动。';
+    vi.mocked(generateJsonWithAdapter).mockImplementation(async () => {
+      if (mode === 'late revoke') chats[0].scenarioState!.allowQuietPlans = false;
+      return JSON.stringify({ choice: mode === 'skip' ? 'skip' : mode === 'action' ? 'action' : 'draft',
+        text: mode === 'action' ? '我刚去爬山了。' : draft, discuss: true, returnInDays: 2 });
+    });
+    const publish = vi.fn();
+    const run = () => runQuietGroupPlan(before, ops(), new AbortController().signal, publish);
+    await run();
+    await run();
+    expect(publish).not.toHaveBeenCalled();
+    const ran = ['draft','skip','action','late revoke'].includes(mode);
+    expect(generateJsonWithAdapter).toHaveBeenCalledTimes(ran ? 1 : 0);
+    if (!ran || mode === 'late revoke') {
+      expect(chats[0].runtimeEventsV2).toHaveLength(0);
+      return;
+    }
+    expect(chats[0].runtimeEventsV2).toMatchObject([{ visibility: 'role_private', actorIds: ['a'], evidenceMessageIds: [],
+      payload: { personalTime: true, choice: mode === 'action' ? 'rejected' : mode, discuss: false } }]);
+    const diary = (id: string) => diaryActivities(chats, id, Date.now(), () => []);
+    expect(diary('a').some(m => m.text === draft)).toBe(mode === 'draft');
+    expect(diary('b')).toEqual([]);
   });
 
   it.each(['return', 'same day', 'cancelled', 'old permission', 'revoked', 'removed', 'late removal',

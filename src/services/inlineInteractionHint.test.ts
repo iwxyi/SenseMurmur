@@ -1030,3 +1030,17 @@ it('offers optional media without a full empty media form in every ordinary grou
   expect(prompt).toContain('"audio"');
   expect(prompt).toContain('"mediaDecision":{"images"');
 });
+
+it('only accepts an isolated, explicitly enabled private time request', () => {
+  const valid = { delivery: 'private_time', messages: [], privateTimeDays: 3 };
+  const read = (overrides: Record<string, unknown>, allowNoSend = true, allowPrivateTime = true) =>
+    parseInlineInteractionEnvelope(JSON.stringify({ ...valid, ...overrides }), { allowNoSend, allowPrivateTime });
+  expect(read({})).toEqual({ delivery: 'no_send', content: '', messages: [], privateTimeDays: 3 });
+  expect(read({}, false)).toBeNull();
+  expect(read({}, true, false)).toBeNull();
+  for (const invalid of [0, 1, 2.5, 13, '3', null]) expect(read({ privateTimeDays: invalid })).toBeNull();
+  expect(read({ delivery: 'no_send' })).toBeNull();
+  expect(read({ messages: [{ content: '秘密' }] })).toBeNull();
+  expect(read({ toolRequest: { type: 'web_search' } })).toBeNull();
+  expect(read({ activityUpdate: {} })).toBeNull();
+});

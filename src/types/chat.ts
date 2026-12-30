@@ -220,7 +220,16 @@ export function quietPlanPermission(value: unknown): QuietPlanPermission {
   return value === 'offer' || value === 'each' || value === 'exchange' || value === 'follow' ? value : value === true;
 }
 
+export interface PersonalTimeRequest {
+  id: string;
+  actorId: string;
+  requestedAt: number;
+  days: number;
+  branchName: string;
+}
+
 interface PlanReview {
+  personalTime?: PersonalTimeRequest;
   practiceSourceId?: string;
   followUpId?: string;
   at: number;
@@ -238,6 +247,7 @@ export interface ScenarioState {
   lastInspection?: { actorId: string; wolf: boolean };
   lastNightWolfIds?: string[];
   allowQuietPlans?: QuietPlanPermission;
+  personalTimeRequests?: PersonalTimeRequest[];
   quietPlanWake?: (PlanReview & { claimed?: boolean; claimStage?: 'private' | 'opening'; remaining?: PlanReview[] }) | null;
   simulationStepMinutes?: number;
   lastSimulationMinute?: number;

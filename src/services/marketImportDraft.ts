@@ -1,5 +1,6 @@
 import { DEFAULT_CHARACTER_MEMORY, type AICharacter } from '../types/character';
 import type { GroupChat } from '../types/chat';
+import { marketScenario, marketEvents, marketMemories } from './templateMarketPayload';
 import type { MarketItem } from './marketApi';
 
 export interface MarketImportDraftState {
@@ -43,8 +44,12 @@ export function buildImportedCharacterDraft(item: MarketItem): Partial<AICharact
 }
 
 export function buildImportedChatDraft(item: MarketItem): Partial<GroupChat> {
+  const chat = asRecord(item.payload?.chat) as Partial<GroupChat>;
   return {
-    ...(asRecord(item.payload?.chat) as Partial<GroupChat>),
+    ...chat, isActive: false,
+    scenarioState: marketScenario(chat.scenarioState),
+    runtimeEventsV2: marketEvents(chat.runtimeEventsV2),
+    layeredMemories: marketMemories(chat.layeredMemories),
     sourceMarketItemId: item.id,
     sourceMarketItemVersion: item.payloadVersion,
     sourceMarketKind: item.kind,
@@ -55,7 +60,8 @@ export function getBundledCharacterEntries(item: MarketItem) {
   const entries = Array.isArray(item.payload?.characters) ? item.payload.characters.map(asRecord) : [];
   return entries.map((entry) => ({
     localId: typeof entry.localId === 'string' ? entry.localId : '',
-    template: asRecord(entry.template) as Partial<AICharacter>,
+    template: { ...asRecord(entry.template),
+      layeredMemories: marketMemories((asRecord(entry.template) as Partial<AICharacter>).layeredMemories) } as Partial<AICharacter>,
   })).filter((entry) => entry.localId);
 }
 

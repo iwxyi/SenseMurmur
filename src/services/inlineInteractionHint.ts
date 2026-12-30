@@ -103,6 +103,7 @@ export interface InlineInteractionEnvelope {
   groupText?: unknown;
   attention?: 'stay' | 'leave';
   revisit?: string;
+  privateTimeDays?: number;
   careFollowUpQuote?: string | null;
   avatarPerformance?: unknown;
   reactionOnly?: boolean;
@@ -530,6 +531,7 @@ type InteractionContractParams = {
   webSearchEnabled?: boolean;
   webSearchResultInjected?: boolean;
   allowNoSend?: boolean;
+  allowPrivateTime?: boolean;
   avatarCall?: boolean | 'voice';
   shareRecentActivity?: boolean;
 };
@@ -832,6 +834,7 @@ Return exactly one JSON object. It must be parseable. messages is the ordered li
 
 ${params.allowNoSend ? 'This is an autonomous opportunity to speak, not an obligation. If you have nothing you want to express now, return exactly {"delivery":"no_send","messages":[]}. This sends nothing and changes no state; it does not mean leaving or ending the room. Otherwise use delivery="send" and the contract below.' : 'This turn requires a delivered reply. Use delivery="send"; delivery="no_send" is not available.'}
 
+${params.allowNoSend && params.allowPrivateTime ? '还有一种不发消息的选择。如果你本来就想给自己留些时间，过几天独自做点事情，可以只返回 {"delivery":"private_time","messages":[],"privateTimeDays":N}，N 为你选择的 2 到 12 之间的整数。不要写理由或内容。不需要安排就照常 no_send。' : ''}
 One speaker. Each send needs non-empty content. No duplicate top-level content or extraMessages is needed. Audio must be the only media in its item. Unless a formal deliverable is requested, this is chat even when the topic is serious: punctuation follows the voice and moment.${sendBoundaryRule}${deliveryPolicyRules}
 
 ${split ? '' : presenceRule}
@@ -897,6 +900,7 @@ export function parseInlineInteractionEnvelope(raw: string, options: {
   requireConversationUpdate?: boolean;
   validateActivityUpdate?: boolean;
   allowNoSend?: boolean;
+  allowPrivateTime?: boolean;
   onFailure?: (failure: InlineEnvelopeParseFailure) => void;
 } = {}): InlineInteractionEnvelope | null {
   let stage: InlineEnvelopeParseFailure['stage'] = 'json_extraction';
@@ -926,6 +930,16 @@ export function parseInlineInteractionEnvelope(raw: string, options: {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return reject({ stage, message: 'Expected a JSON object.' });
     receivedKeys = Object.keys(parsed);
     stage = 'delivery';
+    if ((parsed.delivery as unknown) === 'private_time') {
+      const days = parsed.privateTimeDays;
+      if (!options.allowNoSend || !options.allowPrivateTime
+        || !Array.isArray(parsed.messages) || parsed.messages.length || typeof days !== 'number' || !Number.isInteger(days)
+        || days < 2 || days > 12 || receivedKeys.some(key => !['delivery', 'messages', 'privateTimeDays'].includes(key))) {
+        return reject({ stage, field: 'delivery', message: 'Invalid private time request.' });
+      }
+      return { delivery: 'no_send', messages: [], content: '', privateTimeDays: days };
+    }
+    if (parsed.privateTimeDays != null) return reject({ stage, field: 'privateTimeDays', message: 'Private time is a separate choice.' });
     if (Object.hasOwn(parsed, 'delivery') && parsed.delivery !== 'send' && parsed.delivery !== 'no_send') {
       return reject({ stage, field: 'delivery', message: 'Expected delivery=send|no_send, or a legacy reply with delivery omitted.' });
     }
