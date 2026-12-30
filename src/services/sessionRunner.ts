@@ -561,26 +561,10 @@ export async function runSessionLoop(params: {
         analysisRunPolicy: analysisRunPolicy.trace,
         elapsedMs: Number((nowMs() - turnStartedAt).toFixed(2)),
       }, 'debug', 'chat-run');
-      if (!loopDecision.canRun || !loopDecision.runChat) {
-        console.warn('[chat-run:turn-blocked-reason]', JSON.stringify({
-          chatId: params.chatId,
-          canRun: loopDecision.canRun,
-          runChat: loopDecision.runChat,
-          actionFirst: loopDecision.actionFirst,
-          rawRunChat: rawLoopDecision.runChat,
-          rawRunAction: rawLoopDecision.runAction,
-          latestType: currentMessages.at(-1)?.type || null,
-          latestSenderId: currentMessages.at(-1)?.senderId || null,
-          phase: currentChat.scenarioState?.phase || null,
-        }));
+      if (!loopDecision.canRun) {
         logDeveloperDiagnostic('chat-run:turn-blocked', {
-          chatId: params.chatId,
-          loopId: params.loopId,
           messageCount: currentMessages.length,
-          latestMessage: currentMessages.at(-1) ? {
-            type: currentMessages.at(-1)?.type,
-            senderId: currentMessages.at(-1)?.senderId,
-          } : null,
+          latestType: currentMessages.at(-1)?.type || null,
           canRun: loopDecision.canRun,
           runChat: loopDecision.runChat,
           actionFirst: loopDecision.actionFirst,
@@ -598,10 +582,12 @@ export async function runSessionLoop(params: {
         const current = () => isActiveLoop(params) && params.isRunning() && !params.isPaused()
           ? (params.getCurrentChat ? params.getCurrentChat() : currentChat) : undefined;
         if (!current()) return;
-        const action = await chooseNightAction(currentChat, effectiveCharacters, resolveCommitApiConfig(params.api), current, params.signal);
-        if (action?.chatPatch && current()) {
-          await params.updateChat(currentChat.id, action.chatPatch);
-          for (const event of action.runtimeEvents || []) await params.appendEventMessage(currentChat.id, event);
+        const action = await chooseNightAction(currentChat, effectiveCharacters, resolveCommitApiConfig(params.api), current,
+          params.signal, async (patch, events) => {
+            await params.updateChat(currentChat.id, patch);
+            for (const event of events) await params.appendEventMessage(currentChat.id, event);
+          });
+        if (action?.chatPatch) {
           params.onActionCommitted?.();
           turnWorkActive = false;
           params.onTurnWorkFinished?.();

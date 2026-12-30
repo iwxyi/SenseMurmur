@@ -133,3 +133,14 @@ it('projects only the human seat’s actions and inspection in the sidebar', asy
   chat.memberIds = actors.map(actor => actor.id);
   expect(sidebar().privatePayloads).toEqual([]);
 });
+
+it('releases the seat after a failed save so the unchanged night can be retried', async () => {
+  const chat = room();
+  vi.mocked(generateJsonResponse).mockResolvedValue('{"seat":4}');
+  const save = vi.fn().mockRejectedValueOnce(Error('write failed')).mockResolvedValueOnce(undefined);
+  const inspect = () => chooseNightAction(chat, actors, DEFAULT_AI_PROFILE, () => chat, undefined, save);
+  await expect(inspect()).rejects.toThrow('write failed');
+  expect(chat.scenarioState?.lastInspection).toBeUndefined();
+  expect((await inspect())?.chatPatch?.scenarioState?.lastInspection?.actorId).toBe('alpha');
+  expect(save).toHaveBeenCalledTimes(2);
+});

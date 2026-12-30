@@ -9,7 +9,7 @@ import { runQuietGroupPlan } from '../services/dailyMomentRuntime';
 import { STUDY_ENGINE } from '../services/engines/studyEngine';
 import { afterGroupSilence, rememberInterest } from '../services/personalActivity';
 import { getRoomTemplate, type RoomTemplateKey } from '../services/roomTemplates';
-import { chooseNightAction } from '../services/sessionScenarios/nightChoice';
+import { runSessionLoop } from '../services/sessionRunner';
 import { privateNightResult } from '../services/sessionScenarios/werewolfScenario';
 import { getStoryChoiceGateState } from '../services/storyChoices';
 
@@ -41,6 +41,7 @@ export async function observeMixedWorld(profile: AIModelProfile) {
     const story = other('story_reader', 'scripted_play', 'choice');
     const study = other('learning_progress', 'classroom', 'practice');
     const game = other('werewolf', 'werewolf', 'night');
+    game.memberIds = [...memberIds, 'user'];
     const control = createTestChat({ id: 'control', memberIds, isActive: false });
     const waiting = [story, study, control, other('courtroom_deliberation', 'roundtable', 'courtroom'),
       other('roundtable_review', 'roundtable', 'roundtable'), other('murder_mystery', 'murder_mystery', 'investigation'),
@@ -70,12 +71,43 @@ export async function observeMixedWorld(profile: AIModelProfile) {
       requests.push(request);
       return request;
     });
-    const inspection = await chooseNightAction(game, actors, profile, () => game);
-    expect(inspection?.runtimeEvents).toEqual([]);
-    Object.assign(game, inspection?.chatPatch);
+    const due = home.scenarioState?.quietPlanWake?.at;
+    if (!due || due <= Date.now()) throw Error('Expected a future appointment');
+    await vi.advanceTimersByTimeAsync(due - Date.now() - 1000);
+    const committed = vi.fn();
+    const unexpected = vi.fn((): never => { throw Error('Unexpected speech or public event during inspection'); });
+    const loopErrors = vi.fn();
+    let startsDuringSave: number | undefined;
+    const paused = vi.fn();
+    const turnInGame = () => runSessionLoop({
+      pauseLoop: paused,
+      loopId: 'mixed-inspection', executionMode: 'single_turn', chatId: game.id, chat: game,
+      characters: actors, api: profile, getCurrentChat: () => game, getCurrentMessages: () => [],
+      isRunning: () => true, isPaused: () => false, isActiveLoop: () => true,
+      onActionCommitted: committed, onSpeakerSelected: unexpected, onMessageChunk: unexpected,
+      onDiscardStreamingMessage: vi.fn(), onClearStreamingState: vi.fn(),
+      onEngineError: loopErrors, onLoopError: loopErrors, onCommit: unexpected, upsertMessage: unexpected,
+      updateCharacter: unexpected, appendEventMessage: unexpected, recordSpeak: unexpected,
+      updateChat: async (id, patch) => {
+        expect(id).toBe(game.id);
+        await vi.advanceTimersByTimeAsync(1000);
+        startsDuringSave = requests.length;
+        Object.assign(game, patch);
+      },
+    });
+    await turnInGame();
+    expect(paused).not.toHaveBeenCalled();
+    expect(startsDuringSave).toBe(0);
     expect(privateNightResult(game, actors[0].id)).toBeTruthy();
     expect(privateNightResult(game, actors[1].id)).toBeFalsy();
-    await vi.advanceTimersByTimeAsync(2 * 86400000);
+    expect(privateNightResult(game, 'user')).toBeUndefined();
+    const afterInspection = structuredClone(game);
+    await turnInGame();
+    expect(paused).toHaveBeenCalledTimes(1);
+    expect(loopErrors.mock.calls).toEqual([]);
+    expect(unexpected).not.toHaveBeenCalled();
+    expect(committed).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
     await Promise.all(requests);
     expect(requests).toHaveLength(1);
     expect(errors).not.toHaveBeenCalled();
@@ -88,6 +120,7 @@ export async function observeMixedWorld(profile: AIModelProfile) {
     expect(['plan', 'skip']).toContain(choice);
     expect(getStoryChoiceGateState(story, [reader]).waiting).toBe(true);
     expect(STUDY_ENGINE.resolveTurnPolicy?.({ conversation: study, characters: actors, messages: [lesson] })?.runChat).toBe(false);
+    expect(game).toEqual(afterInspection);
     expect(waiting).toEqual(before);
     return choice;
   } finally {
