@@ -226,13 +226,16 @@ function projectWindow(input: ConversationProjectionInput, visible: Message[], l
     }
     // Keep the generation task outside the transcript, including in an empty room.
     // Historical sends retain their authors instead of becoming first-person examples.
+    const task = options.allowNoSend
+      ? `Current turn: ${speakerName || 'the current speaker'}` + (visible.length
+        ? ' is reading the group chat. Decide whether you want to say anything. Use the system output contract for your choice.'
+        : '。没有可见的聊天记录。想想此刻自己在意什么，是否想主动和群友聊聊，或留给自己。不要假设之前发生过什么。')
+      : speakerName
+        ? `Current turn: ${speakerName} is deciding what to send in the room now. Generate only this person's next turn using the system output contract.`
+        : "Current turn: generate the current speaker's next turn in the room using the system output contract.";
     projected.push({
       role: 'user',
-      content: (options.allowNoSend
-        ? `Current turn: ${speakerName || 'the current speaker'} is reading the group chat. Decide whether you want to say anything. Use the system output contract for your choice.`
-        : speakerName
-        ? `Current turn: ${speakerName} is deciding what to send in the room now. Generate only this person's next turn using the system output contract.`
-        : "Current turn: generate the current speaker's next turn in the room using the system output contract.") + (options.simulationMinute === undefined ? '' :
+      content: task + (options.simulationMinute === undefined ? '' :
           '\n场景现在是' + simulationTimeLabel(options.simulationMinute) + (visible.length
             ? '。对照每条记录发生的时间，考虑此时你自己在做什么，哪些话仍值得回应。'
             : '。房间内还没有人说过话。根据自己的处境决定是否开口，不要假设已有对话。'))
