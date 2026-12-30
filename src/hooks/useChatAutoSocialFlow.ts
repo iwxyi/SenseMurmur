@@ -1,5 +1,5 @@
+import { isOrdinarySocialGroup } from '../services/recallScope';
 import { currentQuietWake } from '../services/personalActivity';
-import { isWorldSimulation } from '../services/simulationClock';
 import { useEffect, useRef } from 'react';
 import type { GroupChat } from '../types/chat';
 
@@ -53,7 +53,7 @@ export function getAutoSocialFlowDelayMs(chat: GroupChat, now = Date.now()) {
 }
 
 function getSchedule(chat: GroupChat | undefined, nextWorldAt?: number, skipCandidates = false) {
-  if (!chat || chat.type !== 'group' || isWorldSimulation(chat)) return null;
+  if (!chat || !isOrdinarySocialGroup(chat)) return null;
   const pendingIds = getPendingCandidateIds(chat);
   if (pendingIds.length && !skipCandidates) {
     return { mode: 'candidate', key: JSON.stringify([chat.id, pendingIds]), delayMs: PENDING_AUTO_SOCIAL_DELAY_MS };

@@ -535,6 +535,19 @@ describe('daily moments from character memories', () => {
     expect(projectWorldMoments(chats, [actor])).toEqual([]);
   });
 
+  it('discards a late publication when the room has become a closed scenario', async () => {
+    vi.mocked(generateJsonWithAdapter).mockImplementationOnce(async () => {
+      chats[0] = createTestChat({ ...chats[0], mode: 'werewolf', sessionKind: {
+        topology: 'group', family: 'deduction', scenarioId: 'werewolf-classic', surfaceProfile: 'text',
+      } });
+      return '{"publish":true,"text":"不应发布"}';
+    });
+    await runDailyMomentFlow('room-a', ops());
+    expect(generateJsonWithAdapter).toHaveBeenCalledOnce();
+    expect(generateImageWithAdapter).not.toHaveBeenCalled();
+    expect(projectWorldMoments(chats, [actor])).toEqual([]);
+  });
+
   it('does not publish into a switched account after generation', async () => {
     let current = true;
     vi.mocked(generateJsonWithAdapter).mockImplementationOnce(async () => {

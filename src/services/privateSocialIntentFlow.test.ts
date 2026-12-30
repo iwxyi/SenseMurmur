@@ -39,6 +39,17 @@ function fixture(target = 'user') {
 }
 
 describe('private social intention handoff', () => {
+  it('never transfers a sealed room intention to a global private thread', async () => {
+    const f = fixture('b');
+    f.setChats([{ ...f.chats()[0], mode: 'werewolf', sessionKind: {
+      topology: 'group', family: 'deduction', scenarioId: 'werewolf-classic', surfaceProfile: 'text',
+    } }]);
+    await runPrivateSocialIntentFlow(f.ops);
+    expect(f.ops.addChat).not.toHaveBeenCalled();
+    expect(f.chats()).toHaveLength(1);
+    expect(f.chats()[0].runtimeEventsV2).toEqual([f.intent]);
+  });
+
   it.each(['user', 'b'])('routes to an authorized %s conversation and returns only committed result state', async (target) => {
     const f = fixture(target);
     await runPrivateSocialIntentFlow(f.ops);

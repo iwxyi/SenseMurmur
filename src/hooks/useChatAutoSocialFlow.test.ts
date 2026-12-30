@@ -5,7 +5,7 @@ import { createChatAutoSocialScheduler, getAutoSocialFlowDelayMs, hasPendingAuto
 function chatWithRuntimeEvents(runtimeEventsV2: GroupChat['runtimeEventsV2']): GroupChat {
   return {
     id: 'chat-1',
-    type: 'group',
+    type: 'group', mode: 'open_chat',
     runtimeEventsV2,
   } as GroupChat;
 }

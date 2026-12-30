@@ -63,6 +63,12 @@ async function request(prompt, messages, format, onUsage) {
     if (messages.some(m => m.content.includes('newMessageId'))) return JSON.stringify({ facts: [] });
     throw Error('Unexpected model task in private interest control');
   }
+  if (process.env.SOCIETY_SCENARIO === 'mixed-control') {
+    const material = JSON.stringify([prompt, messages]);
+    expect(material).not.toMatch(/局内隐情|进门|请你来试试/);
+    if (prompt.includes('独处，没人在等回复')) expect(material).not.toMatch(/查验|狼人/);
+    else expect(material).not.toContain('软铅笔');
+  }
   if (process.env.SOCIETY_SCENARIO === 'offer-control') {
     expect(JSON.stringify([prompt, messages])).not.toContain('秘密印泥');
   }
@@ -318,6 +324,14 @@ it.skipIf(!interestRegression && process.env.SOCIETY_LIVE !== '1')('observes syn
   }
   if (!interestRegression) ledger = openWorldAcceptanceLedger();
   try {
+    if (process.env.SOCIETY_SCENARIO === 'mixed-control') {
+      vi.useRealTimers();
+      const { observeMixedWorld } = await import('../src/test/mixedWorld');
+      const choice = await observeMixedWorld(profile);
+      expect(meter.receipts).toBe(2);
+      console.log('MIXED', choice);
+      return;
+    }
     sync();
     const offer = process.env.SOCIETY_SCENARIO === 'offer-control';
     if (offer || process.env.SOCIETY_SCENARIO === 'quiet-control') {

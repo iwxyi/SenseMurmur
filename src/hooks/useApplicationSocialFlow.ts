@@ -1,3 +1,4 @@
+import { isOrdinarySocialGroup } from '../services/recallScope';
 import { currentQuietWake } from '../services/personalActivity';
 import { canContinueConversationsInBackground } from '../services/backgroundExecutionPreferences';
 import { scheduleBackgroundExecution } from '../services/backgroundExecutionScheduler';
@@ -36,7 +37,7 @@ export function createApplicationSocialScheduler() {
   const schedulers = new Map<string, ReturnType<typeof createChatAutoSocialScheduler>>();
   return {
     update(chats: GroupChat[], run: (chat: GroupChat) => Promise<unknown>, onError: (error: unknown) => void, runQuietPlan?: (chat: GroupChat) => Promise<void>) {
-      const available = chats.filter((chat) => chat.type === 'group' && chat.deletedAt == null);
+      const available = chats.filter((chat) => isOrdinarySocialGroup(chat) && chat.deletedAt == null);
       const ids = new Set(available.map((chat) => chat.id));
       for (const [id, scheduler] of schedulers) {
         if (!ids.has(id)) {
@@ -135,7 +136,7 @@ export function useApplicationSocialFlow() {
       const dataUserId = getLocalDataUserId();
       const isCurrentSource = () => {
         const source = useChatStore.getState().getChat(chat.id);
-        return getLocalDataUserId() === dataUserId && source != null && source.deletedAt == null;
+        return getLocalDataUserId() === dataUserId && source != null && isOrdinarySocialGroup(source) && source.deletedAt == null;
       };
       const loaded = await useChatStore.getState().loadChat(chat.id);
       if (!loaded || loaded.deletedAt != null || !isCurrentSource()) return;

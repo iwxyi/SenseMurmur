@@ -1,3 +1,4 @@
+import { isOrdinarySocialGroup } from './recallScope';
 import { availableCareTopic, careDedupeKey, careExpression } from './careFollowUp';
 import { recallScope } from './recallScope';
 import type { AICharacter } from '../types/character';
@@ -1591,8 +1592,10 @@ async function evaluateWorldDrivenDecision(
 }
 
 export async function runSocialEventAutoFlow(sourceChat: GroupChat, ops: SocialEventRuntimeOps): Promise<{ privateChatId?: string | null; handledEventId?: string | null }> {
+  if (sourceChat.type === 'group' && !isOrdinarySocialGroup(sourceChat)) return { handledEventId: null };
   const commitCandidate = (candidate: RuntimeEventV2, buildPatch: (chat: GroupChat) => Partial<GroupChat>) => (
     ops.applyChatRuntimePatch(sourceChat.id, (currentChat) => {
+      if (sourceChat.type === 'group' && !isOrdinarySocialGroup(currentChat)) return null;
       const currentCandidate = currentChat.runtimeEventsV2?.find((event) => event.id === candidate.id && event.kind === 'event_candidate');
       if (!currentCandidate || hasHandledSocialEvent(currentChat, candidate.id)
         || !isValidAutoFlowCandidate(currentChat, currentCandidate.payload as SocialEventCandidatePayload)) return null;
@@ -1765,6 +1768,8 @@ export async function runSocialEventAutoFlow(sourceChat: GroupChat, ops: SocialE
 
   if (ops.allowWorldFallback === false) return { handledEventId: null };
   const worldRequiresActiveChat = ops.allowWorldFallback === true || sourceChat.isActive;
+  const canCommitWorld = (room: GroupChat) => room.deletedAt == null && (!worldRequiresActiveChat || room.isActive)
+    && (sourceChat.type !== 'group' || isOrdinarySocialGroup(room));
 
   const worldDrivenDecision = await evaluateWorldDrivenDecision(
     sourceChat,
@@ -1776,7 +1781,7 @@ export async function runSocialEventAutoFlow(sourceChat: GroupChat, ops: SocialE
   if (worldDrivenCandidate) {
     const payload = worldDrivenCandidate.payload as SocialEventCandidatePayload;
     const applied = await ops.applyChatRuntimePatch(sourceChat.id, (currentChat) => {
-      if ((worldRequiresActiveChat && !currentChat.isActive) || !isValidAutoFlowCandidate(currentChat, payload)
+      if (!canCommitWorld(currentChat) || !isValidAutoFlowCandidate(currentChat, payload)
         || hasHandledSocialEvent(currentChat, worldDrivenCandidate.id)) return null;
       const seededChat = {
         ...currentChat,
@@ -1834,7 +1839,7 @@ export async function runSocialEventAutoFlow(sourceChat: GroupChat, ops: SocialE
   }
 
   if (worldDrivenDecision.suppressionEvents.length || worldDrivenDecision.decisionEvents.length) {
-    await ops.applyChatRuntimePatch(sourceChat.id, (chat) => (!worldRequiresActiveChat || chat.isActive) ? withFrameworkPatch(chat, {
+    await ops.applyChatRuntimePatch(sourceChat.id, (chat) => canCommitWorld(chat) ? withFrameworkPatch(chat, {
       runtimeEventsV2: appendStructuredRuntimeEvents(chat, [...worldDrivenDecision.suppressionEvents, ...worldDrivenDecision.decisionEvents]),
     }) : null);
   }

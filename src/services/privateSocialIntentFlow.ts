@@ -1,3 +1,4 @@
+import { isOrdinarySocialGroup } from './recallScope';
 import type { AICharacter } from '../types/character';
 import type { GroupChat } from '../types/chat';
 import type { RuntimeEventV2 } from '../types/runtimeEvent';
@@ -55,12 +56,12 @@ function appendEvent(chat: GroupChat, event: RuntimeEventV2) {
 
 // The target is written first. A retry can finish the source marker without sending a message twice.
 export async function runPrivateSocialIntentFlow(ops: PrivateSocialIntentOps) {
-  for (const sourceId of ops.getChats().filter((chat) => chat.type === 'group' && chat.deletedAt == null).map((chat) => chat.id)) {
+  for (const sourceId of ops.getChats().filter((chat) => isOrdinarySocialGroup(chat) && chat.deletedAt == null).map((chat) => chat.id)) {
     if (!ops.isCurrent()) return;
-    const source = ops.getChats().find((chat) => chat.id === sourceId && chat.deletedAt == null);
+    const source = ops.getChats().find((chat) => chat.id === sourceId && isOrdinarySocialGroup(chat) && chat.deletedAt == null);
     if (!source) continue;
     const isLiveSource = () => ops.isCurrent()
-      && ops.getChats().some((chat) => chat.id === sourceId && chat.deletedAt == null);
+      && ops.getChats().some((chat) => chat.id === sourceId && isOrdinarySocialGroup(chat) && chat.deletedAt == null);
     for (const intent of getUnsettledSocialIntents(source)) {
       if (!isLiveSource()) break;
       const pair = intentPair(source, intent);
@@ -100,7 +101,7 @@ export async function runPrivateSocialIntentFlow(ops: PrivateSocialIntentOps) {
       if (!destination?.runtimeEventsV2?.some((event) => event.id === intent.id
         && (event.payload as IntentPayload).originConversationId === sourceId)) continue;
       await ops.applyPatch(sourceId, (current) => {
-        if (!isLiveIntent() || !getUnsettledSocialIntents(current).some((event) => event.id === intent.id)) return null;
+        if (!isOrdinarySocialGroup(current) || !isLiveIntent() || !getUnsettledSocialIntents(current).some((event) => event.id === intent.id)) return null;
         return appendEvent(current, { id: markerId, conversationId: sourceId, kind: 'artifact',
           createdAt: Date.now(), actorIds: [pair[0]], targetIds: [pair[1]], visibility: 'pair_private', visibleToIds: pair,
           summary: '私域意图已交接，等待实际表达',
@@ -117,7 +118,7 @@ export async function runPrivateSocialIntentFlow(ops: PrivateSocialIntentOps) {
           || outcome.actorIds?.[0] !== pair[0] || outcome.visibility !== 'pair_private'
           || !outcome.evidenceMessageIds?.length) continue;
         await ops.applyPatch(sourceId, (current) => {
-          if (!isLiveIntent() || !getUnsettledSocialIntents(current).some((event) => event.id === intent.id)) return null;
+          if (!isOrdinarySocialGroup(current) || !isLiveIntent() || !getUnsettledSocialIntents(current).some((event) => event.id === intent.id)) return null;
           return appendEvent(current, { id: `${intent.id}:private-result`, conversationId: sourceId,
             kind: 'artifact', createdAt: outcome.createdAt, actorIds: [pair[0]], targetIds: [pair[1]],
             visibility: 'pair_private', visibleToIds: pair, summary: '私域意图的结果已记录',

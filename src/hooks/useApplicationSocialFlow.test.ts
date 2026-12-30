@@ -15,7 +15,7 @@ describe('application social execution host', () => {
   let host: ReturnType<typeof createApplicationSocialScheduler>;
   beforeEach(() => { vi.useFakeTimers(); host = createApplicationSocialScheduler(); });
   afterEach(() => { host.dispose(); vi.useRealTimers(); });
-  const chat = (id: string): GroupChat => ({ id, type: 'group', runtimeEventsV2: [
+  const chat = (id: string): GroupChat => ({ id, type: 'group', mode: 'open_chat', runtimeEventsV2: [
     { id: `${id}-candidate`, kind: 'event_candidate', payload: { eventKind: 'check_in' } },
   ] } as GroupChat);
 

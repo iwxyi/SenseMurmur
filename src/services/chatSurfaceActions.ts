@@ -1,3 +1,4 @@
+import { isOrdinarySocialGroup } from './recallScope';
 import type { AICharacter } from '../types/character';
 import type { GroupChat } from '../types/chat';
 import type { CharacterMention, Message, MessageAttachment } from '../types/message';
@@ -462,7 +463,8 @@ export async function runAutoSocialEventFlowImpl(sourceChat: GroupChat, context:
   const dataUserId = getLocalDataUserId();
   const isCurrentSource = () => {
     const source = useChatStore.getState().getChat(sourceChat.id);
-    return getLocalDataUserId() === dataUserId && source != null && source.deletedAt == null;
+    return getLocalDataUserId() === dataUserId && source != null && source.deletedAt == null
+      && (sourceChat.type !== 'group' || isOrdinarySocialGroup(source));
   };
   const assertCurrentSource = () => {
     if (!isCurrentSource()) throw new Error('自动社交任务的账户或来源会话已失效');

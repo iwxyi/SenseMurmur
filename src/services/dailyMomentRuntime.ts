@@ -1,10 +1,9 @@
-import { isWorldSimulation } from './simulationClock';
 import { currentQuietWake, quietPlan, readLifeChoice, type QuietPlanWake } from './personalActivity';
 import { currentActivityMessages } from './factualMemory';
 import { isCharacterAvailableForScheduling } from './characterPresence';
 import { experienceBoundary, publicationBoundary } from './experienceEvidence';
 import { privateDecision, publishedPosts } from './publishedMomentMemory';
-import { recallScope } from './recallScope';
+import { isOrdinarySocialGroup, recallScope } from './recallScope';
 import { isContradictedOrEphemeral } from './memoryCueSelection';
 import type { AICharacter } from '../types/character';
 import type { GroupChat } from '../types/chat';
@@ -157,7 +156,7 @@ function dailyTimingMinutes(actorId: string, now: number, salt: string, base: nu
 
 function nextDailyMomentTime(chats: GroupChat[], actorId: string, memoryAt: number, now: number) {
   const latestConversationAt = Math.max(0, ...chats.filter((item) => item.deletedAt == null
-    && item.type === 'group' && !isWorldSimulation(item) && item.isActive && item.memberIds.includes(actorId))
+    && isOrdinarySocialGroup(item) && item.isActive && item.memberIds.includes(actorId))
     .map((item) => item.lastMessageAt || 0).filter((at) => at <= now));
   const memoryDelayMinutes = dailyTimingMinutes(actorId, now, 'memory', 25, 121);
   return Math.max(memoryAt + memoryDelayMinutes * 60_000,
@@ -284,16 +283,17 @@ async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops: LifeOp
 // One owner room per character prevents parallel room timers from publishing twice.
 export async function runDailyMomentFlow(chatId: string, ops: DailyMomentOps) {
   if (!ops.isCurrentSource()) return;
-  const chat = ops.getChats().find((item) => item.id === chatId);
-  if (!chat || chat.deletedAt != null || chat.type !== 'group' || isWorldSimulation(chat) || !chat.isActive) return;
+  const lifeRooms = () => ops.getChats().filter(room => room.type !== 'group' || isOrdinarySocialGroup(room));
+  const chat = lifeRooms().find((item) => item.id === chatId);
+  if (!chat || chat.deletedAt != null || !isOrdinarySocialGroup(chat) || !chat.isActive) return;
   if (!getUsablePreferredAIProfile(ops.getProfiles(), 'text')) return;
   const failures: DailyMomentFailure[] = [];
   let nextCheckAt: number | undefined;
   for (const actorId of chat.memberIds) {
     if (actorId === 'user' || runningActors.has(actorId)) continue;
-    const ownerRoom = ops.getChats().filter((item) => item.type === 'group' && !isWorldSimulation(item) && item.isActive
+    const ownerRoom = lifeRooms().filter((item) => isOrdinarySocialGroup(item) && item.isActive
       && item.deletedAt == null && item.memberIds.includes(actorId)).sort((a, b) => a.id.localeCompare(b.id))[0];
-    const posted = hasTodayMoment(ops.getChats(), actorId, Date.now());
+    const posted = hasTodayMoment(lifeRooms(), actorId, Date.now());
     const hasPlan = chat.runtimeEventsV2?.some(e => e.kind === 'calendar_item_patch' && e.actorIds?.[0] === actorId);
     if ((ownerRoom?.id !== chatId || posted) && !hasPlan) continue;
     runningActors.add(actorId);
@@ -302,8 +302,8 @@ export async function runDailyMomentFlow(chatId: string, ops: DailyMomentOps) {
       const actor = await ops.loadCharacter(actorId);
       if (!ops.isCurrentSource()) return;
       if (!actor || actor.deletedAt != null) continue;
-      const currentChat = ops.getChats().find((item) => item.id === chatId);
-      if (!currentChat || isWorldSimulation(currentChat) || !currentChat.isActive || currentChat.deletedAt != null) continue;
+      const currentChat = lifeRooms().find((item) => item.id === chatId);
+      if (!currentChat || !isOrdinarySocialGroup(currentChat) || !currentChat.isActive || currentChat.deletedAt != null) continue;
       const now = Date.now();
       if (hasPlan) {
         stage = '独处时的选择';
@@ -311,10 +311,10 @@ export async function runDailyMomentFlow(chatId: string, ops: DailyMomentOps) {
         if (!ops.isCurrentSource()) return;
       }
       if (ownerRoom?.id !== chatId || posted || !isCharacterFeatureEnabled(actor, 'moments')) continue;
-      const through = processedThroughAt(ops.getChats(), actorId);
+      const through = processedThroughAt(lifeRooms(), actorId);
       const memoryItems = getDailyMomentMemoryItems(actor, currentChat, now, through);
       const pending = !memoryItems.length && recallScope(currentChat) === 'history'
-        ? pendingRevisit(ops.getChats(), actorId, now) : undefined;
+        ? pendingRevisit(lifeRooms(), actorId, now) : undefined;
       if (pending && pending.at > now) {
         nextCheckAt = Math.min(nextCheckAt ?? Infinity, pending.at);
         continue;
@@ -324,14 +324,14 @@ export async function runDailyMomentFlow(chatId: string, ops: DailyMomentOps) {
         + '公开写过（当时的打算，不能当成已经完成）：' + JSON.stringify(pending.post.text));
       if (!memories.length) continue;
       const signature = pending ? 'revisit-' + pending.post.id : memorySignature(memoryItems);
-      if (hasSkippedMemories(ops.getChats(), actorId, signature)) continue;
+      if (hasSkippedMemories(lifeRooms(), actorId, signature)) continue;
       const memoryAt = pending ? pending.post.timestamp : Math.max(...memoryItems.map((item) => item.updatedAt || item.createdAt));
       const displayAt = !pending && memoryAt < startOfDay(now)
         ? Math.min(now, memoryAt + dailyTimingMinutes(actorId, memoryAt, 'memory', 25, 121) * 60_000)
         : now;
       let appointmentAt = now;
       if (ops.getCharacters().filter((item) => item.deletedAt == null && isCharacterFeatureEnabled(item, 'moments')).length > 1) {
-        const schedule = ops.getChats().flatMap((item) => item.deletedAt == null ? item.runtimeEventsV2 || [] : [])
+        const schedule = lifeRooms().flatMap((item) => item.deletedAt == null ? item.runtimeEventsV2 || [] : [])
           .filter((event) => {
             const payload = event.payload as Record<string, unknown>;
             return event.kind === 'artifact' && event.actorIds?.[0] === actorId
@@ -348,7 +348,7 @@ export async function runDailyMomentFlow(chatId: string, ops: DailyMomentOps) {
         if (!schedule || resumeOverdue) {
           stage = '保存发布预约';
           await ops.applyChatRuntimePatch(chatId, (latest) => {
-            if (!ops.isCurrentSource() || latest.deletedAt != null) return null;
+            if (!ops.isCurrentSource() || !isOrdinarySocialGroup(latest) || !latest.isActive || latest.deletedAt != null) return null;
             const event: RuntimeEventV2 = { id: createRuntimeEventId(), conversationId: chatId,
               kind: 'artifact', createdAt: now, actorIds: [actorId], visibility: 'role_private',
               summary: '分享检查已预约', payload: { artifactType: 'daily_moment_schedule', memorySignature: signature,
@@ -357,7 +357,7 @@ export async function runDailyMomentFlow(chatId: string, ops: DailyMomentOps) {
           });
         }
       }
-      const nextPublishAt = Math.max(appointmentAt, nextDailyMomentTime(ops.getChats(), actorId, memoryAt, now));
+      const nextPublishAt = Math.max(appointmentAt, nextDailyMomentTime(lifeRooms(), actorId, memoryAt, now));
       if (nextPublishAt > now) {
         nextCheckAt = Math.min(nextCheckAt ?? nextPublishAt, nextPublishAt);
         continue;
@@ -373,7 +373,7 @@ export async function runDailyMomentFlow(chatId: string, ops: DailyMomentOps) {
         visibilityPlan: 'public', expectedArtifacts: ['moment_text'],
         title: '日常碎片', activityType: '日常动态', dedupeKey: `daily-moment-${actorId}-${dateKey}`,
       };
-      const guardChat = { ...currentChat, runtimeEventsV2: ops.getChats().flatMap((item) => item.deletedAt == null ? item.runtimeEventsV2 || [] : []) };
+      const guardChat = { ...currentChat, runtimeEventsV2: lifeRooms().flatMap((item) => item.deletedAt == null ? item.runtimeEventsV2 || [] : []) };
       if (!resolvePostMomentPublishGuard({ chat: guardChat, actor, payload, now }).allow) continue;
       const textProfile = getUsablePreferredAIProfile(ops.getProfiles(), 'text');
       if (!textProfile) continue;
@@ -394,10 +394,12 @@ export async function runDailyMomentFlow(chatId: string, ops: DailyMomentOps) {
         ].join('\n') }],
         aiUsage: { type: 'moment_generation', label: '生成每日朋友圈', scope: 'moment', resourceId: chatId },
       });
-      if (!ops.isCurrentSource()) return;
+      const mayPublish = () => ops.isCurrentSource() && lifeRooms().some(room =>
+        room.id === chatId && isOrdinarySocialGroup(room) && room.isActive && room.deletedAt == null && room.memberIds.includes(actorId));
+      if (!mayPublish()) return;
       stage = '校验发布判断与正文';
       const decision = parseMomentDecision(rawDecision);
-      const stillValid = () => !pending || pendingRevisit(ops.getChats(), actorId, Date.now())?.post.id === pending.post.id;
+      const stillValid = () => mayPublish() && (!pending || pendingRevisit(lifeRooms(), actorId, Date.now())?.post.id === pending.post.id);
       const cursor = pending ? through : memoryAt;
       if (pending && decision.publish && decision.text !== pending.post.text) {
         stage = '核对旧动态后续';
@@ -417,7 +419,7 @@ export async function runDailyMomentFlow(chatId: string, ops: DailyMomentOps) {
       if (!decision.publish || (pending && decision.text === pending.post.text)) {
         stage = '保存不发布判断';
         await ops.applyChatRuntimePatch(chatId, (latest) => {
-          if (!ops.isCurrentSource() || !stillValid() || !latest.memberIds.includes(actorId) || latest.deletedAt != null || hasSkippedMemories(ops.getChats(), actorId, signature)) return null;
+          if (!ops.isCurrentSource() || !stillValid() || !isOrdinarySocialGroup(latest) || !latest.isActive || !latest.memberIds.includes(actorId) || latest.deletedAt != null || hasSkippedMemories(lifeRooms(), actorId, signature)) return null;
           const note = pending && !decision.publish && decision.privateNote
             ? sanitizeUserFacingText(decision.privateNote, members) : undefined;
           const skip: RuntimeEventV2 = { id: createRuntimeEventId(), conversationId: chatId,
@@ -452,6 +454,7 @@ export async function runDailyMomentFlow(chatId: string, ops: DailyMomentOps) {
             negativePrompt: actor.visualIdentity?.negativePrompt, seed: actor.visualIdentity?.seed,
             aiUsage: { type: 'moment_generation', label: '生成朋友圈配图', scope: 'moment', resourceId: chatId },
           });
+          if (!stillValid()) return;
           if (!images[0]?.dataUrl) throw new Error('朋友圈图片模型未返回图片');
           const stored = await persistGeneratedMomentMedia({ chatId, eventId: artifact.id, actor,
             dataUrl: images[0].dataUrl, mimeType: images[0].mimeType, alt: '日常碎片' });
@@ -466,15 +469,15 @@ export async function runDailyMomentFlow(chatId: string, ops: DailyMomentOps) {
       stage = '保存朋友圈';
       await ops.applyChatRuntimePatch(chatId, (latest) => {
         const latestActor = ops.getCharacters().find((item) => item.id === actorId);
-        if (!ops.isCurrentSource() || !stillValid() || isWorldSimulation(latest) || !latest.isActive || latest.deletedAt != null || !latest.memberIds.includes(actorId)
+        if (!ops.isCurrentSource() || !stillValid() || !isOrdinarySocialGroup(latest) || !latest.isActive || latest.deletedAt != null || !latest.memberIds.includes(actorId)
           || !latestActor || latestActor.deletedAt != null || !isCharacterFeatureEnabled(latestActor, 'moments')
-          || hasTodayMoment(ops.getChats(), actorId, Date.now())) return null;
-        const nextPublishAt = nextDailyMomentTime(ops.getChats(), actorId, memoryAt, Date.now());
+          || hasTodayMoment(lifeRooms(), actorId, Date.now())) return null;
+        const nextPublishAt = nextDailyMomentTime(lifeRooms(), actorId, memoryAt, Date.now());
         if (nextPublishAt > Date.now()) {
           nextCheckAt = Math.min(nextCheckAt ?? nextPublishAt, nextPublishAt);
           return null;
         }
-        const latestGuardChat = { ...latest, runtimeEventsV2: ops.getChats().flatMap((item) => item.deletedAt == null ? item.runtimeEventsV2 || [] : []) };
+        const latestGuardChat = { ...latest, runtimeEventsV2: lifeRooms().flatMap((item) => item.deletedAt == null ? item.runtimeEventsV2 || [] : []) };
         if (!resolvePostMomentPublishGuard({ chat: latestGuardChat, actor: latestActor, payload }).allow) return null;
         const patch = updateSourceChatAfterPostMoment(latest, payload, actor.name, { createdAt: displayAt });
         const handled: RuntimeEventV2 = {

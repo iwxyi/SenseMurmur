@@ -20,3 +20,10 @@ export function canUseChatFacts(chat: Room) {
   const scope = recallScope(chat);
   return scope === 'history' || scope === 'facts';
 }
+
+// Other scenarios own their turns and disclosure rules. Being a group alone
+// does not authorize background posts or routing its material into private chats.
+export function isOrdinarySocialGroup(chat: Room) {
+  return chat.type === 'group' && chat.mode === 'open_chat' && (!chat.sessionKind
+    || (chat.sessionKind.family === 'conversation' && chat.sessionKind.scenarioId === 'open-chat'));
+}
