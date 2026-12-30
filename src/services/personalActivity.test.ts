@@ -344,6 +344,10 @@ it('binds personal interests to a real public turn and prioritizes calendar comm
   const source = { id: 'topic', type: 'ai', chatId: room.id, senderId: 'b', timestamp: start, content: '有股松木香。' } as Message;
   const record = (row = source, excerpt = '松木') => rememberInterest(room, 'b', [row], excerpt);
   expect(record(source, '咖啡')).toBeUndefined();
+  const mixed = { ...source, content: '我先停水，把它挪到阴凉处。要是真爬出来，我拍给你们看。' };
+  expect(record(mixed, '拍给你们看')).toBeUndefined();
+  expect(record(mixed, '停水挪到阴凉处')).toBeUndefined();
+  expect(record(mixed, '挪到阴凉处')?.runtimeEventsV2.upserts[0].evidenceMessageIds).toEqual([mixed.id]);
   expect(record({ ...source, senderId: 'a' })).toBeUndefined();
   expect(record({ ...source, isDeleted: true })).toBeUndefined();
   expect(record({ ...source, metadata: { withdrawal: { withdrawn: true } } })).toBeUndefined();

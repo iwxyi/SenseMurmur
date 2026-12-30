@@ -280,6 +280,7 @@ async function transport(prompt, messages, format, onUsage, decision) {
       return JSON.stringify({ choice: 'plan', text: '我想再试试软铅笔。', discuss: false });
     }
     if (prompt.includes('顶层回答 revisit')) {
+      expect(prompt).toContain('只摘自己的动作或关注的事物');
       if (inspirationRegression && !offeredAdvice) {
         offeredAdvice = true;
         return JSON.stringify({ delivery: 'send', messages: [{ content: '别离得太近，声音会炸。' }], attention: 'leave' });
