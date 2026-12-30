@@ -293,6 +293,39 @@ describe('useMessageStore', () => {
     vi.clearAllMocks();
   });
 
+  it.each(['load', 'edit', 'clear', 'switch', 'failed'])('keeps the foreground intact during background prefetch (%s)', async mode => {
+    localStorage.setItem(storageKey('auth-mode'), 'cloud');
+    const { useAuthStore } = await import('./useAuthStore');
+    useAuthStore.setState({ authMode: 'cloud', isLoggedIn: true, token: 'token' });
+    const { useMessageStore, ensureMessageStoreHydrated } = await import('./useMessageStore');
+    await ensureMessageStoreHydrated();
+    const active = buildMessage(2, 'active');
+    const target = buildMessage(1, 'background-' + mode);
+    useMessageStore.setState({ activeChatId: active.chatId, messages: [active], hasMore: true });
+    const store = useMessageStore.getState();
+    getMessagesMock.mockImplementationOnce(async () => {
+      if (mode === 'edit') store.upsertMessage({ ...target, content: '更新' });
+      if (mode === 'clear') store.clearChatMessagesLocal(target.chatId);
+      if (mode === 'switch') localStorage.setItem(storageKey('last-cloud-user-id'), 'different-account');
+      if (mode === 'failed') throw Error('unavailable');
+      return [target];
+    });
+    const pending = store.prefetchMessages(target.chatId);
+    if (mode === 'failed') await expect(pending).rejects.toThrow('unavailable');
+    else await pending;
+    const state = useMessageStore.getState();
+    expect(state.activeChatId).toBe(active.chatId);
+    expect(state.messages).toEqual([active]);
+    expect(state.hasMore).toBe(true);
+    expect(state.messageWindowsByChatId[target.chatId]?.messages[0]?.content)
+      .toBe(mode === 'load' ? target.content : mode === 'edit' ? '更新' : undefined);
+    expect(getMessagesMock).toHaveBeenCalledOnce();
+    if (mode === 'load') {
+      await store.prefetchMessages(target.chatId);
+      expect(getMessagesMock).toHaveBeenCalledOnce();
+    }
+  });
+
   it('retries a cached missing-chat response with a fresh operation key after the chat exists', async () => {
     localStorage.setItem(storageKey('auth-mode'), 'cloud');
     const { useAuthStore } = await import('./useAuthStore');

@@ -1,3 +1,5 @@
+import { currentQuietWake } from './quietReviewSchedule';
+import { workflowJsonDigest } from './workflowToolRequest';
 import { acceptsGroupText, projectGroupTexts } from './groupText';
 import type { AICharacter, CharacterRelationshipPreset } from '../types/character';
 import { measureModel, observed, replyTrace, recordEvidence, type Evidence, type ReplyTrace } from './replyDiagnostics';
@@ -786,14 +788,55 @@ export function currentGroupTexts(chat: GroupChat, viewer: string) {
   return projectGroupTexts(chat, currentActivityMessages(chat, viewer, Date.now() + 1, true, 'text'));
 }
 
+// Only the exact live message can use this proof. It never enters a
+// persisted window, the fact archive, or another actor's recall.
+const quietProofs = new WeakMap<Message, { digest: string; workspace: AbortSignal }>();
+
+function quietSource(chat: GroupChat, actor: string, row: Message) {
+  const wake = currentQuietWake(chat);
+  if (!wake || wake.actorId !== actor || row.senderId !== actor || row.type !== 'ai') return;
+  const event = chat.runtimeEventsV2?.find(e => e.id === wake.planId);
+  if (event?.kind !== 'artifact' || !('artifactType' in event.payload) || event.payload.artifactType !== 'personal_interest'
+    || event.evidenceMessageIds?.length !== 1 || event.actorIds?.[0] !== actor) return;
+  const id = event.evidenceMessageIds[0];
+  if (!id || ![row.id, row.clientKey, row.serverId, row.metadata?.branching?.nodeId].includes(id)) return;
+  return { id, digest: workflowJsonDigest([chat.id, wake.planId, wake.followUpId ?? null,
+    wake.branchName ?? 'main', wake.branchHead ?? null,
+    [...chat.memberIds].sort(), id, actor, row.timestamp, row.content]) };
+}
+
+export async function warmQuietSources(chat: GroupChat, signal: AbortSignal) {
+  const wake = currentQuietWake(chat);
+  if (!wake || wake.claimed || wake.personalTime) return;
+  const workspace = getWorkspaceSignal();
+  await useMessageStore.getState().prefetchMessages(chat.id);
+  assertWorkspaceActive(workspace);
+  signal.throwIfAborted();
+  if (!cloudMode() || blockedHistorySources().has(chat.id)) return;
+  const source = currentRoomRows(chat).find(row => quietSource(chat, wake.actorId, row));
+  if (!source || source.metadata?.memoryAudience) return;
+  quietProofs.delete(source);
+  const { digest } = await api.request<{ digest: string | null }>('GET',
+    '/chats/' + encodeURIComponent(chat.id) + '/quiet-source', undefined, { signal: AbortSignal.any([signal, workspace]) });
+  assertWorkspaceActive(workspace);
+  signal.throwIfAborted();
+  if (digest && digest === quietSource(chat, wake.actorId, source)?.digest) quietProofs.set(source, { digest, workspace });
+}
+
 export function currentActivityMessages(chat: GroupChat, actor: string, before: number, includePeers = false,
   archiveKind: 'outing' | 'text' | 'discussion' | { messageId: string; quote: string } = 'outing'): Message[] {
   if (!chat.memberIds.includes(actor)) return [];
   const branch = chat.messageBranchState;
   const active = branch?.activeBranchName || 'main';
   if (!storedBranchHead(branch) && (active !== 'main' || branch?.refs?.[active])) return [];
-  const rows = currentRoomRows(chat);
   const audience = ['user', ...chat.memberIds];
+  const rows = currentRoomRows(chat).map(row => {
+    const proof = quietProofs.get(row);
+    if (!proof || proof.workspace.aborted || !cloudMode() || blockedHistorySources().has(chat.id)) return row;
+    const source = quietSource(chat, actor, row);
+    return source?.digest === proof.digest
+      ? { ...row, id: source.id, metadata: { ...row.metadata, memoryAudience: audience } } : row;
+  });
   // A private review checks the source message, not the current summary.
   // Merges inherit every source ID. A withdrawn, deleted or inaccessible
   // successor still reserves those IDs in both the live and archived paths.

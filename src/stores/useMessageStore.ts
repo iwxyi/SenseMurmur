@@ -12,6 +12,7 @@ import { bindSyncTaskCancellation, cancelSyncTasks, filterCancelledSyncTasks } f
 import { createSyncScheduler } from './storeSyncScheduler';
 import { canAttemptOnlineSync, getPendingQueueWorkerPriority, isTerminalSyncError, recoverInterruptedOperations, retryFailedOperations, runPendingOperationQueue } from './storeSyncHelpers';
 import { scopedStorageKey } from '../constants/brand';
+import { getWorkspaceSignal } from '../services/workspaceLifecycle';
 import { getLocalDataUserId } from '../services/authStorageScope';
 import { getChatExecutionFence } from '../services/chatExecutionFence';
 import { isCloudSyncEnabled } from '../services/cloudSyncPreference';
@@ -1256,10 +1257,27 @@ export const useMessageStore = create<MessageStore>()(
         get().clearChatMessagesLocal(chatId);
       },
 
-      prefetchMessages: async (chatId: string, options?: { limit?: number }) => {
+      prefetchMessages: async (chatId, options) => {
+        const signal = getWorkspaceSignal();
+        const account = getLocalDataUserId();
+        const barrier = getClearBarrier(chatId);
+        const current = () => account === getLocalDataUserId() && !signal.aborted && !shouldSkipCloudSync()
+          && barrier === getClearBarrier(chatId) && !get().hasMessageWindow(chatId);
         await ensureMessageStoreHydrated();
-        if (get().messageWindowsByChatId[chatId]?.messages?.length) return;
-        await get().loadMessages(chatId, { limit: options?.limit ?? DEFAULT_MESSAGE_WINDOW_LIMIT });
+        if (!current() || isChatCreatePendingForMessages(chatId)) return;
+        // A background review must never navigate, upload or replace an
+        // intervening foreground edit. Only fill an empty window.
+        const limit = getRequestedWindowLimit(options?.limit);
+        const fetched = await api.getMessages(chatId, { limit, signal }) as unknown as Message[];
+        if (!current() || !fetched.length) return;
+        const messages = fetched.map(normalizeFetchedCloudMessage);
+        set(state => ({
+          messageWindowsByChatId: trimCache({
+            ...state.messageWindowsByChatId,
+            [chatId]: { messages: trimMessagesWithBranchContext(messages), lastSyncedAt: Date.now(),
+              updatedAt: Date.now(), remoteExhausted: fetched.length < limit, remoteNewerExhausted: true },
+          }, state.pendingOperations),
+        }));
       },
 
       hasMessageWindow: (chatId: string) => Boolean(get().messageWindowsByChatId[chatId]?.messages?.length),

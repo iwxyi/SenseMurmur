@@ -66,6 +66,11 @@ export async function runScheduledQuietPlan(chat: GroupChat) {
     const current = loaded && currentQuietWake(loaded);
     if (!loaded || !current || !sameQuietReview(current, wake) || signal.aborted || workspace.aborted || scope !== currentWorkflowScope()) return;
     if (!canContinueConversationsInBackground()) return 'busy' as const;
+    if (!current.claimed && !current.personalTime && !(quietDeferredUntil && quietDeferredUntil > Date.now())) {
+      const { warmQuietSources } = await import('../services/factualMemory');
+      await warmQuietSources(loaded, signal);
+      if (signal.aborted || !isCurrentSource()) return;
+    }
     return runQuietGroupPlan(loaded, {
       quietDeferredUntil,
       isCurrentSource,
