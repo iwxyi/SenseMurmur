@@ -71,14 +71,19 @@ describe('world migration baseline across existing rooms', () => {
     expect(turn(study, [question, line(study, 'ai', 2)]).runChat).toBe(false);
   });
 
-  it.each(['roundtable-review', 'courtroom-deliberation'])('records the current continuation override for %s', id => {
+  it.each(['roundtable-review', 'courtroom-deliberation'])('only continues %s after new discussion material', id => {
     const chat = room(id, 'group_discussion', id === 'roundtable-review' ? 'roundtable' : 'courtroom');
     const messages = [line(chat, 'ai', 1)];
     const rawDecision = deriveLoopDecisionFromTurnPolicy(turn(chat, messages));
     expect(rawDecision.canRun).toBe(false);
     const result = applyAnalysisRunPolicy({ chat, messages, iterationCount: 2, rawDecision });
     expect(result.trace.latestHasArtifacts).toBe(false);
-    expect(result.decision.runChat).toBe(true);
+    expect(result.decision.runChat).toBe(false);
+    expect(result.trace.reason).toBe('no_structural_progress');
+    const issue = { ...line(chat, 'ai', 2), metadata: { deliberationArtifacts: { issues: [{ text: '原件是否核对？' }] } } };
+    const resume = applyAnalysisRunPolicy({ chat, messages: [...messages, issue], iterationCount: 2, rawDecision });
+    expect(resume.decision.runChat).toBe(true);
+    expect(resume.trace.reason).toBe('structural_continuation');
   });
 
   it('distinguishes a night turn from permission to speak publicly', () => {

@@ -314,22 +314,23 @@ export function useChatSidebarProjection(params: {
 }) {
   const { chat, members, activeMembers, characters, currentChatMessages, rightPanelTab, speakAsChar, language } = params;
   const isZh = language.startsWith('zh');
-  const [projectionData, setProjectionData] = useState<SessionProjectionData | null>(null);
-  const [projectedDetailState, setProjectedDetailState] = useState<ProjectedChatDetailState | null>(null);
+  const [projection, setProjection] = useState<{ source: GroupChat; data: SessionProjectionData; detail: ProjectedChatDetailState | null } | null>(null);
+  // A room change or seat edit can precede the asynchronous engine load.
+  const current = projection?.source === chat ? projection : null;
+  const projectionData = current?.data;
+  const projectedDetailState = current?.detail ?? null;
   const [directMemoryPanelContext, setDirectMemoryPanelContext] = useState<DirectMemoryPanelContext | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     if (!chat) {
-      setProjectionData(null);
-      setProjectedDetailState(null);
+      setProjection(null);
       return undefined;
     }
 
     if (shouldUseLightweightSidebarProjection(chat, rightPanelTab)) {
       const nextProjectionData = buildLightweightProjectionData(chat);
-      setProjectionData(nextProjectionData as SessionProjectionData);
-      setProjectedDetailState(nextProjectionData.frameworkState.definition ? buildLightweightProjectedChatDetailState({
+      const detail = nextProjectionData.frameworkState.definition ? buildLightweightProjectedChatDetailState({
         chat,
         runtimeState: nextProjectionData.runtimeState,
         privatePayloads: nextProjectionData.privatePayloads,
@@ -338,7 +339,8 @@ export function useChatSidebarProjection(params: {
         frameworkState: nextProjectionData.frameworkState,
         speakAsChar,
         members,
-      }) : null);
+      }) : null;
+      setProjection({ source: chat, data: nextProjectionData as SessionProjectionData, detail });
       return undefined;
     }
 
@@ -350,10 +352,8 @@ export function useChatSidebarProjection(params: {
       if (cancelled) return;
       const engine = await engineLoader.loadSessionEngine(chat);
       if (cancelled) return;
-      const runtimeContext = kernel.createSessionRuntimeContext(engine, chat);
-      const nextProjectionData = kernel.resolveSessionProjectionData(engine, runtimeContext);
-      setProjectionData(nextProjectionData);
-      setProjectedDetailState(nextProjectionData.frameworkState.definition ? sessionProjection.buildProjectedChatDetailState({
+      const nextProjectionData = kernel.resolveSidebarProjectionData(engine, chat);
+      const detail = nextProjectionData.frameworkState.definition ? sessionProjection.buildProjectedChatDetailState({
         chat,
         runtimeState: nextProjectionData.runtimeState,
         privatePayloads: nextProjectionData.privatePayloads,
@@ -364,7 +364,8 @@ export function useChatSidebarProjection(params: {
         frameworkState: nextProjectionData.frameworkState,
         speakAsChar,
         members,
-      }) : null);
+      }) : null;
+      setProjection({ source: chat, data: nextProjectionData, detail });
     });
 
     return () => {

@@ -9,9 +9,12 @@ export function createSessionRuntimeContext(engine: SessionEngineDefinition, con
 
 export function resolveSessionView(engine: SessionEngineDefinition, context: SessionProjectionContext): SessionViewProjection {
   const projected = projectSessionView(engine, context);
+  const allowed = getAllowedSessionActions(engine, context);
   return {
     ...projected,
-    availableActions: getAllowedSessionActions(engine, context),
+    availableActions: engine.key === 'werewolf'
+      ? allowed.filter(action => projected.availableActions.some(visible => visible.type === action.type))
+      : allowed,
   };
 }
 
@@ -24,4 +27,11 @@ export function resolveSessionProjectionData(engine: SessionEngineDefinition, co
     frameworkState: projectSessionFrameworkState(context.conversation, actionSchema),
     privatePayloads: projectPrivatePayloads(context.conversation, context),
   };
+}
+
+// The page belongs to the human seat. A selected speaking persona does
+// not grant its private game view, even when the human is a spectator.
+export function resolveSidebarProjectionData(engine: SessionEngineDefinition, chat: GroupChat) {
+  const viewer = engine.key === 'werewolf' && chat.memberIds.includes('user') ? 'user' : undefined;
+  return resolveSessionProjectionData(engine, createSessionRuntimeContext(engine, chat, viewer));
 }
