@@ -1,3 +1,4 @@
+import { characterVoice } from './personalityDrift';
 import { semanticText } from './memoryHistory';
 import { isChatMemberMuted } from './scheduler';
 import { allowsQuietOpening, allowsQuietReply, quietOpening, type QuietPlanWake } from './personalActivity';
@@ -13,7 +14,7 @@ import { scheduleBackgroundExecution } from './backgroundExecutionScheduler';
 import { runWithConversationExecutionLock } from './conversationExecutionLock';
 import { messagesForDirectChat, directCommitOps, isDirectBackgroundActive } from './directBackgroundReply';
 import { currentActivityMessages } from './factualMemory';
-import { hasMultipleOpeningQuestions, planProactiveOpening, supportedShare } from './proactiveOpening';
+import { discussionBoundary, hasMultipleOpeningQuestions, planProactiveOpening, supportedShare } from './proactiveOpening';
 import { currentWorkflowScope } from './workflowRunRuntime';
 import { getWorkspaceSignal } from './workspaceLifecycle';
 import { splitGeneratedRoundMessage } from './generatedMessageSegmenter';
@@ -187,7 +188,7 @@ export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake
           && semanticText(row.content, 200) === discussion.comment))) return;
       return { chat, actor, characters, rows, opening: { key: last.id, peerId: actor.id, peerMessageId: invitation.peerMessageId, discussion,
         instruction: discussion
-          ? '群友刚邀请你交流看法。只说自己的感受、看法或疑问，可以不同意、婉拒或保持沉默。不约活动，不假定任何人参加，不向用户提问。只发一条简短文字。'
+          ? '群友刚邀请你交流看法。original 是对方的原话，comment 是你当时的回应，question 是对方刚发的邀请。可以回应或婉拒。'
           : '群友刚邀请了你。只决定自己是否感兴趣，可以接受、拒绝、提出不同想法或不发。只说当前意愿，不描述自己做过或没做过什么，不假定有人带领、教学或提供工具，不向用户提问。只发一条简短文字或保持沉默。',
         evidence: discussion ? JSON.stringify({ original: discussion.original, comment: discussion.comment, question: last.content }) : last.content } };
     }
@@ -207,8 +208,12 @@ export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake
     const reply = await generateSpeakerMessage({
       chat: { ...chat, runtimeEventsV2: chat.runtimeEventsV2?.filter(e => e.visibility === 'public') },
       characters, speaker: actor, messages: rows, apiConfig: profiles, profiles, allowNoSend: true, signal: timeout,
-      opening: { instruction: invitation ? opening.instruction : opening.discussion
-        ? opening.instruction + '只发一条简短文字或保持沉默。' : opening.instruction + '只发一条简短文字或保持沉默。只谈未来的想法和邀请，不谈现在的物品或准备情况。不要续接旧对话，不向用户索取回应。' },
+      opening: opening.discussion ? {
+        discussionEvidence: opening.evidence,
+        instruction: '你是群聊中的一位成员。' + opening.instruction + discussionBoundary
+          + '以下仅用于把握语气，不要复述指标。' + JSON.stringify(characterVoice(actor))
+          + '只发一条简短文字，也可以保持沉默。只返回 {"delivery":"send","messages":[{"content":"发言"}],"conversationUpdate":null} 或 {"delivery":"no_send","messages":[],"conversationUpdate":null}。',
+      } : { instruction: invitation ? opening.instruction : opening.instruction + '只发一条简短文字或保持沉默。只谈未来的想法和邀请，不谈现在的物品或准备情况。不要续接旧对话，不向用户索取回应。' },
     });
     if (timeout.aborted || !source(invitation)) return record('stale');
     if ('delivery' in reply) return record('no_send');

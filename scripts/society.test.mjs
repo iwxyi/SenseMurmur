@@ -47,6 +47,8 @@ const follow = privateTimeRegression || process.env.SOCIETY_OFFER === 'follow';
 const exchange = follow || answerFixture || process.env.SOCIETY_OFFER === 'exchange';
 const interruption = process.env.SOCIETY_INTERRUPT;
 let responseAttempts = 0;
+let discussionEvidence;
+let invitationAttempts = 0;
 let offeredInterest = false;
 const maxCalls = discussionControl ? 10 : process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
 const softLimit = maxCalls - 4;
@@ -82,6 +84,7 @@ async function request(prompt, messages, format, onUsage, decision) {
     expect(input).not.toMatch(/秘密印泥|秘密录音/);
     if (prompt.includes('核对群聊看法交流')) {
       expect(discussionRegression).toBe(true);
+      expect(JSON.parse(messages[0].content).post).toBe(discussionEvidence);
       expect(input).toContain('有人在陪着');
       return JSON.stringify({ supported: true, newFacts: false, assignedRole: interruption === 'unsupported' });
     }
@@ -90,6 +93,16 @@ async function request(prompt, messages, format, onUsage, decision) {
     const answer = input.includes(discussionRegression ? '群友刚邀请你交流看法' : '群友刚邀请了你');
     if (discussionRegression) {
       expect(input).toContain('交流看法');
+      expect(input).not.toMatch(/无关的雨伞票根|activityUpdate|socialEventHints/);
+      expect(prompt).not.toContain('有人在陪着');
+      expect(messages).toHaveLength(1);
+      expect(messages[0].role).toBe('user');
+      discussionEvidence = messages[0].content;
+      const evidence = JSON.parse(discussionEvidence);
+      expect(evidence.original).toContain('砂纸目数');
+      expect(evidence.comment).toContain('有人在陪着');
+      expect(Boolean(evidence.question)).toBe(answer);
+      if (!answer && process.env.SOCIETY_RETRY === '1' && ++invitationAttempts === 1) return 'invalid';
       expect(input).not.toMatch(/一起试试|只谈未来的想法和邀请/);
     }
     if (answer) {
@@ -597,14 +610,16 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         content: '你们这已经聊到砂纸目数了，我插一句：刻的时候旁边要是有点动静，那声音挺好听的。' };
       const reply = { ...own, id: 'peer', senderId: peer.id, senderName: peer.name, timestamp: start + 1000,
         content: '阿远这句我懂。刀一下一下走，旁边有点声音，反而像有人在陪着。' };
+      const unrelated = { ...own, id: 'unrelated', timestamp: start - 1000, content: '无关的雨伞票根',
+        metadata: { ...own.metadata, branching: { nodeId: 'unrelated', parentNodeId: null } } };
       if (interruption !== 'unlinked') {
         const { buildBranchStateWithHead } = await import('../src/services/messageBranching');
-        own.metadata = { ...own.metadata, branching: { nodeId: own.id, parentNodeId: null } };
+        own.metadata = { ...own.metadata, branching: { nodeId: own.id, parentNodeId: discussionRegression ? unrelated.id : null } };
         reply.metadata = { ...reply.metadata, branching: { nodeId: reply.id, parentNodeId: own.id } };
         room.messageBranchState = buildBranchStateWithHead(room.messageBranchState, reply.id);
       }
       useCharacterStore.setState({ characters: actors });
-      useMessageStore.setState({ messages: [own, reply], activeChatId: room.id });
+      useMessageStore.setState({ messages: discussionRegression ? [unrelated, own, reply] : [own, reply], activeChatId: room.id });
       room.runtimeEventsV2 = rememberInterest(room, actor.id, [own], '声音').runtimeEventsV2.upserts;
       await patch(room.id, afterGroupSilence(room, room.lastMessageAt));
       const wake = room.scenarioState.quietPlanWake;
@@ -643,6 +658,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         expect(saved.isActive).toBe(false);
         return;
       }
+      if (process.env.SOCIETY_RETRY === '1') expect(invitationAttempts).toBe(2);
       expect(stages.invitation).toBe('persisted');
       expect(responseAttempts).toBe(interruption === 'unlinked' ? 0 : 1);
       expect(stages.response).toBe(interruption === 'unlinked' ? 'ineligible' : interruption ? 'stale' : process.env.SOCIETY_DECLINE === '1' ? 'no_send' : 'persisted');

@@ -3147,6 +3147,7 @@ function buildJsonProtocolReminder(chat: Pick<GroupChat, 'type' | 'mode' | 'sess
 }
 
 async function generateWithPrompt(params: {
+  discussion?: { instruction: string; evidence: string };
   reading?: MeetingReading;
   diagnostics?: ReplyTrace;
   chat: GroupChat;
@@ -3183,9 +3184,13 @@ async function generateWithPrompt(params: {
   const speechReminder = params.avatarCall
     ? '\n通话的可朗读台词只写入 messages[0].content，通话表现另填 avatarPerformance。仍以 JSON 对象输出，不能直接输出台词。' : '';
   // Keep this next to the send contract. A memory cue is not a request for confirmation.
-  const jsonPrompt = `${params.systemPrompt}\n\n${protocolReminder}${continuityReminder}${speechReminder}${params.listening.system}`;
+  // Reuse turn validation and delivery, but keep even retries within the
+  // exact public evidence the independent discussion check will receive.
+  const jsonPrompt = params.discussion?.instruction ?? `${params.systemPrompt}\n\n${protocolReminder}${continuityReminder}${speechReminder}${params.listening.system}`;
   const useJsonResponseFormat = shouldUseJsonResponseFormat(params.chat, params.resolvedApi, params.avatarCall && params.attempt === 1);
-  const { messages: requestMessages, dropped, overflow } = params.window.fit(jsonPrompt, params.listening.task);
+  const { messages: requestMessages, dropped, overflow } = params.discussion
+    ? { messages: [{ role: 'user' as const, content: params.discussion.evidence }], dropped: 0, overflow: 0 }
+    : params.window.fit(jsonPrompt, params.listening.task);
   const requestStartedAt = nowMs();
   let firstRawMs: number | undefined;
   let firstVisibleMs: number | undefined;
@@ -3404,6 +3409,7 @@ async function generateWithPrompt(params: {
 }
 
 async function generateNonDuplicateResponse(params: {
+  discussion?: { instruction: string; evidence: string };
   reading?: MeetingReading;
   diagnostics?: ReplyTrace;
   historyBefore?: number;
@@ -4256,7 +4262,7 @@ type GenerateSpeakerMessageParams = {
   onLocalInterception?: (event: LocalInterceptionEvent) => void | Promise<void>;
   voiceCall?: boolean;
   audioOnlyCall?: boolean;
-  opening?: { instruction: string; topic?: import('../types/companionship').PendingCareTopic };
+  opening?: { instruction: string; discussionEvidence?: string; topic?: import('../types/companionship').PendingCareTopic };
   delay?: (ms: number) => Promise<void>;
   signal?: AbortSignal;
 };
@@ -4795,7 +4801,8 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     recallMode: opportunity?.mode,
     pairVoice: !params.opening && (call || responseSurface.kind === 'chat') ? privateVoice : undefined,
     casualReaction,
-    allowAssociation: !invited && !care && !roomCare && memoryTrace.injectedIds.length < memoryConfig.maxCuesPerTurn,
+    discussion: params.opening?.discussionEvidence ? { instruction: params.opening.instruction, evidence: params.opening.discussionEvidence } : undefined,
+    allowAssociation: !params.opening?.discussionEvidence && !invited && !care && !roomCare && memoryTrace.injectedIds.length < memoryConfig.maxCuesPerTurn,
     chat: params.chat,
     resolvedApi,
     systemPrompt,

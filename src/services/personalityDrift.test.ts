@@ -6,7 +6,7 @@ import {
   DEFAULT_EMOTIONAL_STATE,
   type AICharacter,
 } from '../types/character';
-import { applyInteractionEmotion, applyInteractionEmotions, deriveEmotionalState, formatEmotionStateLabel, formatLocalizedEmotionSummary } from './personalityDrift';
+import { characterVoice, applyInteractionEmotion, applyInteractionEmotions, deriveEmotionalState, formatEmotionStateLabel, formatLocalizedEmotionSummary } from './personalityDrift';
 
 function buildCharacter(patch: Partial<AICharacter> = {}): AICharacter {
   return {
@@ -39,6 +39,16 @@ function buildCharacter(patch: Partial<AICharacter> = {}): AICharacter {
     ...patch,
   };
 }
+
+it('only projects known personality and mood axes into the discussion voice', () => {
+  const actor = buildCharacter({ background: '私人经历' });
+  actor.personality.openness = 72;
+  actor.emotionalState = Object.assign({ ...DEFAULT_EMOTIONAL_STATE, excitement: 42 }, { 私人记录: 99 });
+  actor.personalityDrift = Object.assign({ humor: 6 }, { 私人记录: 28 });
+  expect(characterVoice(actor)).toEqual({
+    traits: '开放性 72（0 至 100，50 为中间值）', mood: '兴奋', drift: '幽默感+6',
+  });
+});
 
 describe('deriveEmotionalState', () => {
   it('captures common Chinese challenge phrasing as visible irritation', () => {

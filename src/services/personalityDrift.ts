@@ -1,4 +1,4 @@
-import type { AICharacter, PersonalityParams, EmotionalState } from '../types/character';
+import { DEFAULT_EMOTIONAL_STATE, DEFAULT_PERSONALITY, type AICharacter, type PersonalityParams, type EmotionalState } from '../types/character';
 import type { InteractionEventPayload } from '../types/runtimeEvent';
 
 export const DRIFT_DISPLAY_AXES = ['assertiveness', 'empathy', 'openness', 'humor', 'neuroticism'] as const;
@@ -409,4 +409,26 @@ export function getAffectChipColor(label: string) {
   if (/烦躁|戒备|尴尬|Irritation|Guardedness|Embarrassment/.test(label)) return 'warning' as const;
   if (/亲近|共情|幽默|兴奋|Affinity|Empathy|Humor|Excitement/.test(label)) return 'success' as const;
   return 'default' as const;
+}
+
+// Only bounded axes and localized labels can shape public wording.
+export function characterVoice(person: AICharacter) {
+  const mood = { ...DEFAULT_EMOTIONAL_STATE };
+  for (const key of EMOTION_DISPLAY_AXES) {
+    const score = person.emotionalState?.[key];
+    if (score !== undefined && Number.isFinite(score)) mood[key] = score;
+  }
+  const drift: Partial<PersonalityParams> = {};
+  const traits = (Object.keys(DEFAULT_PERSONALITY) as (keyof PersonalityParams)[]).flatMap(axis => {
+    const change = person.personalityDrift?.[axis];
+    if (change !== undefined && Number.isFinite(change)) drift[axis] = change;
+    const score = person.personality?.[axis];
+    return Number.isFinite(score) && score >= 0 && score <= 100 && score !== DEFAULT_PERSONALITY[axis]
+      ? [getRuntimeAxisLabel(axis, 'zh') + ' ' + score] : [];
+  });
+  return {
+    ...(traits.length ? { traits: traits.join('、') + '（0 至 100，50 为中间值）' } : {}),
+    mood: getDominantEmotionLabel(mood, 'zh') || undefined,
+    drift: formatLocalizedDriftSummary(drift, 'zh') || undefined,
+  };
 }

@@ -1,4 +1,4 @@
-import { DEFAULT_PERSONALITY, type AICharacter, type PersonalityParams } from '../types/character';
+import type { AICharacter } from '../types/character';
 import type { GroupChat } from '../types/chat';
 import type { Message } from '../types/message';
 import type { RuntimeEventV2 } from '../types/runtimeEvent';
@@ -7,7 +7,7 @@ import { deferQuietReview, quietDueAt, canResumeQuietQueue, nextQuietReview, sam
   quietReviewTime, allowsQuietOpening, currentQuietWake, type QuietPlanWake } from './quietReviewSchedule';
 import { interestContext, quietPlan, readLifeChoice, type LifeChoiceRejection } from './personalActivity';
 import { buildCharacterRelationshipStance } from './relationshipStance';
-import { getDominantEmotionLabel, formatLocalizedDriftSummary, getRuntimeAxisLabel } from './personalityDrift';
+import { characterVoice } from './personalityDrift';
 import { semanticText } from './memoryHistory';
 import { experienceBoundary } from './experienceEvidence';
 import { sanitizeUserFacingText } from './displayTextSanitizer';
@@ -114,17 +114,10 @@ export async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops:
     const core = person.coreProfile;
     const values = (core?.valuePriority?.length ? core.valuePriority : core?.values || [])
       .map(value => semanticText(sanitizeUserFacingText(value, members), 48)).filter(Boolean).slice(0, 3);
-    const traits = (Object.keys(DEFAULT_PERSONALITY) as (keyof PersonalityParams)[]).flatMap(axis => {
-      const score = person.personality?.[axis];
-      return Number.isFinite(score) && score >= 0 && score <= 100 && score !== DEFAULT_PERSONALITY[axis]
-        ? [getRuntimeAxisLabel(axis, 'zh') + ' ' + score] : [];
-    });
     const stance = context?.sender ? buildCharacterRelationshipStance(person, room, context.sender) : [];
     return {
       ...(values.length ? { values } : {}),
-      ...(traits.length ? { traits: traits.join('、') + '（0 至 100，50 为中间值）' } : {}),
-      mood: getDominantEmotionLabel(person.emotionalState, 'zh') || undefined,
-      drift: formatLocalizedDriftSummary(person.personalityDrift || {}, 'zh') || undefined,
+      ...characterVoice(person),
       ...(stance.length ? { myViewOfReplyAuthor: stance } : {}),
     };
   };
