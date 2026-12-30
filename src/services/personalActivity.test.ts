@@ -598,3 +598,26 @@ it('binds only a unique visible inspiration and never uses it as an invitation',
     payload: { artifactType: 'life_step', planId: wake.planId, choice: 'plan', text: '我想试试距离。', discuss: true } });
   expect(quietOpening(room, wake, [peer, own], new Set(room.memberIds), wake.at)).toBeUndefined();
 });
+
+it('only carries untouched appointments across the publisher’s exact branch extension', async () => {
+  const { afterQuietExchange, currentQuietWake } = await import('./quietReviewSchedule');
+  const { buildBranchStateWithHead } = await import('./messageBranching');
+  const wake = { actorId: 'a', planId: 'p', at: start, sourceAt: start - day, branchHead: 'old' };
+  const other = { ...wake, actorId: 'b', planId: 'later', notBefore: start + day };
+  const before = createTestChat({ id: 'group', isActive: false, memberIds: ['a','b'], lastMessageAt: wake.sourceAt,
+    messageBranchState: buildBranchStateWithHead(undefined, 'old'),
+    scenarioState: { allowQuietPlans: 'follow', quietPlanWake: { ...wake, claimed: true, claimStage: 'opening', remaining: [other] } } });
+  const sent = { chatId: before.id, type: 'ai', senderId: 'a', timestamp: start,
+    metadata: { proactiveOpening: true, branching: { parentNodeId: 'old', nodeId: 'new' } } } as Message;
+  const room = { ...before, lastMessageAt: start, messageBranchState: buildBranchStateWithHead(before.messageBranchState, 'new') };
+  const patch = afterQuietExchange(before, room, wake, [sent]);
+  expect(currentQuietWake({ ...room, ...patch })).toMatchObject({ actorId: 'b', notBefore: start + day, branchHead: 'new' });
+  for (const change of [{ isActive: true }, { memberIds: ['a'] }, { lastMessageAt: start + 1 },
+    { messageBranchState: buildBranchStateWithHead(room.messageBranchState, 'other') },
+    { scenarioState: { ...room.scenarioState, quietPlanWake: null } },
+    { scenarioState: { ...room.scenarioState, quietPlanWake: { ...before.scenarioState!.quietPlanWake!, remaining: [] } } }]) {
+    expect(afterQuietExchange(before, { ...room, ...change }, wake, [sent])).toBeNull();
+  }
+  const interrupted = { ...sent, metadata: { proactiveOpening: true, branching: { parentNodeId: 'user-interjection', nodeId: 'new' } } };
+  expect(afterQuietExchange(before, room, wake, [interrupted])).toBeNull();
+});

@@ -91,7 +91,12 @@ async function runScheduledQuietPlan(chat: GroupChat) {
       },
     }, signal, async claimed => {
       const { offerQuietGroupMessage } = await import('../services/proactiveOpeningRuntime');
-      return offerQuietGroupMessage(chat.id, claimed, signal, isCurrentSource);
+      const published = await offerQuietGroupMessage(chat.id, claimed, signal, isCurrentSource);
+      const updated = useChatStore.getState().getChat(chat.id);
+      if (published && updated && currentQuietWake(updated) && !signal.aborted && isCurrentSource()) {
+        await commitChatExecutionCheckpoint(chat.id, signal, { room: updated, addedEventIds: [] });
+      }
+      return published;
     });
   }, workspace, wake.actorId), workspace, 'quiet-plan-' + chat.id + '-' + wake.planId).catch((error: unknown) => {
     if (!started && error instanceof ChatExecutionLeaseOwnedError) return 'busy' as const;

@@ -6,7 +6,7 @@ import { retainRuntimeEvents } from './runtimeEventRetention';
 import { commonInterestOpening, sharedDiary } from './sharedOuting';
 import { diaryExchanges, experienceBoundary, type ActivitySource } from './experienceEvidence';
 import { quietDueAt, allowsIndividualReviews, allowsQuietOpening, allowsQuietPlans, clearQuietWake, currentQuietWake,
-  quietReviewTime, sameQuietReview, validPersonalTime, type QuietPlanWake } from './quietReviewSchedule';
+  quietPeriod, quietReviewTime, sameQuietReview, validPersonalTime, type QuietPlanWake } from './quietReviewSchedule';
 export { allowsIndividualReviews, allowsQuietOpening, allowsQuietPlans, allowsQuietReply, clearQuietWake, currentQuietWake,
   quietReviewTime, sameQuietReview, canResumeQuietQueue, nextQuietReview, requestPersonalTime, type QuietPlanWake } from './quietReviewSchedule';
 import type { GroupChat } from '../types/chat';
@@ -434,7 +434,7 @@ export function afterGroupSilence(chat: GroupChat, now: number,
       && 'artifactType' in e.payload && e.payload.artifactType === 'life_step');
     const request = chat.scenarioState?.personalTimeRequests?.find(item => item.actorId === actorId);
     if (request && validPersonalTime(chat, request, now)) {
-      const at = quietReviewTime(Math.max(now, chat.lastMessageAt + 18 * 60000, request.requestedAt + request.days * day,
+      const at = quietReviewTime(Math.max(now, chat.lastMessageAt + quietPeriod, request.requestedAt + request.days * day,
         ...prior.map(e => e.createdAt + 2 * day)));
       if (at <= request.requestedAt + 14 * day) {
         wake = { at, actorId, planId: request.id, personalTime: request, sourceAt: chat.lastMessageAt,
@@ -446,7 +446,7 @@ export function afterGroupSilence(chat: GroupChat, now: number,
       const plan = steps.at(-1);
       if (!plan || !soloEvidence(plan.quote + plan.title) || prior.some(e => 'planId' in e.payload && e.payload.planId === plan.id)) continue;
       if (plan.stage !== 'planned' && (chat.scenarioState?.allowQuietPlans !== 'follow' || !didWork(plan))) continue;
-      const at = quietReviewTime(Math.max(now, chat.lastMessageAt + 18 * 60000, didWork(plan) ? plan.time + 2 * day : planReviewTime(plan),
+      const at = quietReviewTime(Math.max(now, chat.lastMessageAt + quietPeriod, didWork(plan) ? plan.time + 2 * day : planReviewTime(plan),
         ...prior.map(e => e.createdAt + 2 * day)));
       if (!Number.isSafeInteger(at) || at > plan.time + 14 * day) continue;
       const earlier = didWork(plan) ? earlierPractice(history, plan, at) : undefined;
@@ -477,7 +477,7 @@ export function quietPlan(chat: GroupChat, actor: string, now: number, read: (so
     const current = currentQuietWake(chat);
     if (!current?.claimed || current.actorId !== actor || !sameQuietReview(current, wake) || now < quietDueAt(current)) return;
   } else if (chat.type === 'group' ? !chat.isActive : chat.type !== 'direct' || chat.memberIds.length !== 1 || chat.isActive) return;
-  if (now - chat.lastMessageAt < 18 * 60000) return;
+  if (now - chat.lastMessageAt < quietPeriod) return;
   const request = wake?.personalTime;
   if (request && (!validPersonalTime(chat, request, now) || request.actorId !== actor || request.id !== wake.planId
     || wake.at < request.requestedAt + request.days * day || wake.practiceSourceId

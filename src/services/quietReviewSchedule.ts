@@ -1,7 +1,9 @@
 import type { GroupChat, PersonalTimeRequest } from '../types/chat';
+import type { Message } from '../types/message';
 import { storedBranchHead } from './storedBranchHead';
 
 const day = 86400000;
+export const quietPeriod = 18 * 60000;
 
 // One quiet opportunity per outstanding solo plan. A generated reflection
 // never becomes a calendar patch and therefore cannot schedule itself.
@@ -115,9 +117,40 @@ export function deferQuietReview(room: GroupChat, wake: QuietPlanWake, until: nu
 export function sameQuietCheckpoint(room: GroupChat, saved: GroupChat) {
   const a = currentQuietWake(room);
   const b = currentQuietWake(saved);
-  const tail = b?.remaining ?? [];
-  return !!a && !!b && room.id === saved.id && room.scenarioState?.allowQuietPlans === saved.scenarioState?.allowQuietPlans
+  return !!a && !!b && sameQueue(room, saved, a, b);
+}
+
+function sameQueue(room: GroupChat, saved: GroupChat, a: QuietPlanWake, b: QuietPlanWake) {
+  const tail = b.remaining ?? [];
+  return room.id === saved.id && room.scenarioState?.allowQuietPlans === saved.scenarioState?.allowQuietPlans
     && room.memberIds.length === saved.memberIds.length && room.memberIds.every((id, i) => id === saved.memberIds[i])
     && sameQuietReview(a, b) && !!a.claimed === !!b.claimed && a.claimStage === b.claimStage
     && (a.remaining?.length ?? 0) === tail.length && tail.every((item, i) => sameQuietReview(item, a.remaining![i]));
+}
+
+// Only the live publisher can prove which nodes it appended. A restart or
+// unrelated send must never move an old appointment onto a new conversation.
+export function afterQuietExchange(before: GroupChat, room: GroupChat, wake: QuietPlanWake, sent: Message[]) {
+  const claim = currentQuietWake(before);
+  const current = room.scenarioState?.quietPlanWake;
+  if (!claim || !current || room.scenarioState?.allowQuietPlans !== 'follow' || room.isActive
+    || !sameQueue(room, before, current, claim) || !sent.length
+    || (room.messageBranchState?.activeBranchName || 'main') !== (wake.branchName || 'main')) return null;
+  const next = nextQuietReview(before, wake, 'opening')?.scenarioState?.quietPlanWake;
+  if (!next) return null;
+  let head = wake.branchHead;
+  for (const message of sent) {
+    const edge = message.metadata?.branching;
+    if (!head || !edge?.nodeId || edge.parentNodeId !== head || !message.metadata?.proactiveOpening
+      || message.chatId !== room.id || message.isDeleted || message.metadata.withdrawal?.withdrawn) return null;
+    head = edge.nodeId;
+  }
+  if (storedBranchHead(room.messageBranchState) !== head || room.lastMessageAt !== sent.at(-1)?.timestamp) return null;
+  const { remaining = [], ...first } = next;
+  const earliest = quietReviewTime(room.lastMessageAt + quietPeriod);
+  const [pending, ...rest] = [first, ...remaining].map(item => ({
+    ...item, branchHead: head, sourceAt: room.lastMessageAt,
+    ...(quietDueAt(item) < earliest ? { notBefore: earliest } : {}),
+  }));
+  return { scenarioState: { ...room.scenarioState, quietPlanWake: { ...pending, remaining: rest } } };
 }

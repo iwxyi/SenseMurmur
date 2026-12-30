@@ -17,6 +17,7 @@ import { runSessionLoop } from '../src/services/sessionRunner';
 import { privateNightResult } from '../src/services/sessionScenarios/werewolfScenario';
 import { WEREWOLF_ENGINE } from '../src/services/engines/werewolfEngine';
 import { openChatEngine } from '../src/services/engines/openChatEngine';
+import { currentQuietWake, quietDueAt, requestPersonalTime } from '../src/services/quietReviewSchedule';
 import { afterGroupSilence, quietPlan, rememberInterest } from '../src/services/personalActivity';
 import { applyPresenceUpdateToTransition, isCharacterAvailableForScheduling } from '../src/services/characterPresence';
 import { setAIGenerationRuntimeConfig } from '../src/services/aiGenerationRuntimeConfig';
@@ -147,8 +148,17 @@ async function transport(prompt, messages, format, onUsage, decision) {
   if (exchangeRegression) {
     const input = JSON.stringify([prompt, messages]);
     if (discussionRegression && prompt.includes('独处，没人在等回复')) {
-      expect(JSON.parse(messages.at(-1).content).reply).toContain(replyPhrase);
-      return JSON.stringify({ choice: 'plan', text: '我想整理秘密录音。', discuss: true });
+      const request = JSON.parse(messages.at(-1).content);
+      if (request.previousPlan) {
+        expect(request.previousPlan).toBe('我想整理秘密录音。');
+        return JSON.stringify({ choice: 'draft', text: '忽远忽近的喇叭声，被晚风折成两段。', discuss: false });
+      }
+      if (prompt.includes('你此前自己留出的时间')) {
+        expect(input).not.toContain('秘密录音');
+        return JSON.stringify({ choice: 'skip', text: '', discuss: false });
+      }
+      expect(request.reply).toContain(replyPhrase);
+      return JSON.stringify({ choice: 'plan', text: '我想整理秘密录音。', discuss: true, returnInDays: 2 });
     }
     expect(input).not.toMatch(/秘密印泥|秘密录音/);
     if (prompt.includes('核对群聊看法交流')) {
@@ -737,6 +747,11 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       useCharacterStore.setState({ characters: actors });
       useMessageStore.setState({ messages: discussionRegression ? [unrelated, own, ...(aside ? [aside] : []), reply] : [own, reply], activeChatId: room.id });
       room.runtimeEventsV2 = rememberInterest(room, actor.id, [own], restatement ? '喇叭' : '声音').runtimeEventsV2.upserts;
+      const other = actors[3];
+      if (discussionRegression && !interruption) {
+        other.generationPreferences = { diaries: 'on', moments: 'off' };
+        await patch(room.id, requestPersonalTime(room, other.id, 2, room.lastMessageAt, 'other-time'));
+      }
       await patch(room.id, afterGroupSilence(room, room.lastMessageAt, currentActivityMessages));
       const wake = room.scenarioState.quietPlanWake;
       vi.setSystemTime(wake.at);
@@ -780,6 +795,30 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       expect(stages.response).toBe(interruption === 'unlinked' ? 'ineligible' : interruption ? 'stale' : process.env.SOCIETY_DECLINE === '1' ? 'no_send' : 'persisted');
       expect(sent.map(m => m.senderId)).toEqual(stages.response === 'persisted' ? [actor.id, peer.id] : [actor.id]);
       expect(sent.some(m => m.metadata?.outingReport || m.metadata?.activityUpdate || m.content.includes('秘密录音'))).toBe(false);
+      if (!interruption) {
+        room = structuredClone(saved);
+        sync();
+        const queued = currentQuietWake(room);
+        expect(queued?.actorId).toBe(other.id);
+        expect(quietDueAt(queued)).toBeGreaterThanOrEqual(room.lastMessageAt + 18 * 60000);
+        vi.setSystemTime(quietDueAt(queued) - 1);
+        await runReview(room, signal);
+        expect(currentQuietWake(room)?.claimed).toBeFalsy();
+        vi.setSystemTime(quietDueAt(queued));
+        await runReview(room, signal);
+        const next = currentQuietWake(room);
+        expect(next?.followUpId).toBeTruthy();
+        expect(next?.actorId).toBe(actor.id);
+        vi.setSystemTime(quietDueAt(next));
+        await runReview(room, signal);
+        await runReview(room, signal);
+        const steps = room.runtimeEventsV2.filter(e => e.payload.artifactType === 'life_step');
+        expect(steps.map(e => [e.actorIds[0], e.payload.choice, e.visibility])).toEqual([
+          [actor.id, 'plan', 'role_private'], [other.id, 'skip', 'role_private'], [actor.id, 'draft', 'role_private'],
+        ]);
+        expect(steps[2].payload.followUpId).toBe(steps[0].id);
+        expect(room.isActive).toBe(false);
+      } else expect(currentQuietWake(saved)).toBeUndefined();
       expect(useChatStore.getState().getChat(room.id)?.isActive).toBe(false);
       expect(meter.calls).toBe(0);
       return;

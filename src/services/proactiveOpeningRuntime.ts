@@ -1,3 +1,4 @@
+import { afterQuietExchange } from './quietReviewSchedule';
 import { characterVoice } from './personalityDrift';
 import { semanticText } from './memoryHistory';
 import { isChatMemberMuted } from './scheduler';
@@ -195,6 +196,7 @@ export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake
     const opening = quietOpening(chat, wake, rows, available, Date.now(), onBlocked);
     if (opening) return { chat, actor, characters, rows, opening };
   };
+  let declined = false;
   const send = async (invitation?: Parameters<typeof source>[0]) => {
     const record = (stage: OpeningStage) => { observe?.(invitation ? 'response' : 'invitation', stage); };
     let blocked: OpeningStage = 'ineligible';
@@ -217,7 +219,10 @@ export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake
       } : { instruction: invitation ? opening.instruction : opening.instruction + '只发一条简短文字或保持沉默。只谈未来的想法和邀请，不谈现在的物品或准备情况。不要续接旧对话，不向用户索取回应。' },
     });
     if (timeout.aborted || !source(invitation)) return record('stale');
-    if ('delivery' in reply) return record('no_send');
+    if ('delivery' in reply) {
+      declined = reply.delivery === 'no_send';
+      return record('no_send');
+    }
     const parts = splitGeneratedRoundMessage(reply);
     if (parts.length !== 1 || parts[0].metadata?.attachments?.length || parts[0].metadata?.withdrawal?.withdrawn) return record('invalid_message');
     // A discussion cannot silently create an activity or an agreement through
@@ -251,8 +256,13 @@ export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake
     record(message ? 'persisted' : 'not_persisted');
     if (message) return { message, peerId: opening.peerId, peerMessageId: opening.peerMessageId, discussion: opening.discussion };
   };
+  const before = useChatStore.getState().getChat(chatId);
   const sent = await send();
   if (!sent) return;
-  if (allowsQuietReply(useChatStore.getState().getChat(chatId))) await send(sent);
+  const answer = allowsQuietReply(useChatStore.getState().getChat(chatId)) ? await send(sent) : undefined;
+  if (before && (answer || declined) && !signal.aborted && isCurrent() && useChatStore.getState().currentChatId !== chatId) {
+    await useChatStore.getState().applyChatRuntimePatch(chatId, room =>
+      afterQuietExchange(before, room, wake, answer ? [sent.message, answer.message] : [sent.message]));
+  }
   return true;
 }
