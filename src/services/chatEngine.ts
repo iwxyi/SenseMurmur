@@ -23,7 +23,7 @@ import { beginReplyTrace, finishReplyTrace, measureModel, observed, recordEviden
 import { acceptsGroupText, bindContribution, groupTextPrompt } from './groupText';
 import { currentGroupTexts, localAssociationSnapshot, relatedFactPrompt, buildDetailedFactPrompt, listDetailedFacts, voluntaryGroupCue, peerActivityCue, recallHistory, callHistoryEvidence } from './factualMemory';
 import { CHAT_INPUT_UNITS, excerptAllowance, fitSearchResults, recallAllowance, OPTIONAL_CUE_UNITS, textUnits } from './chatContextBudget';
-import { prepareConversationWindow } from './conversationProjection';
+import { containsAttachmentCard, prepareConversationWindow } from './conversationProjection';
 import { isEventRecall, eventTranscript, semanticText, asksMeetingOpinion, asksEventView, pendingMeetingQuestion, HISTORY_TOOL, historyQuestionGuidance, associationRequest, conflictingMentionOrder, explicitHistoryRequest, type HistoryWitness, type MentionOrder, historyTurn, parseHistoryRequest, type HistoryRequest } from './memoryHistory';
 import { userProfileMemoryPayloadOf } from './directUserProfileMemory';
 import { decideRecallOpportunity, directReplyReminder, groupReplyReminder, invitesQuestion, isBriefReaction, isCasualReaction, roomRecallInstruction, sharesChoice, type Opportunity } from './recallOpportunity';
@@ -3182,12 +3182,14 @@ async function generateWithPrompt(params: {
   const continuityReminder = requiresConversationUpdate
     ? '\n顶层必须包含 conversationUpdate：先判断本轮是否改变已知公共事项；没有变化写 null，有变化按协议写 items 对象，不可省略，也不要为了填字段制造承诺。'
     : '';
+  const attachmentReminder = requiresGroupEnvelope
+    ? '\n正文只能发文字。不能用标签或文件名假装发送附件。语音转述和文字描述不代表你听过原声或看过原件。没有实际材料时可以问、直说没收到或不接话。' : '';
   const speechReminder = params.avatarCall
     ? '\n通话的可朗读台词只写入 messages[0].content，通话表现另填 avatarPerformance。仍以 JSON 对象输出，不能直接输出台词。' : '';
   // Keep this next to the send contract. A memory cue is not a request for confirmation.
   // Reuse turn validation and delivery, but keep even retries within the
   // exact public evidence the independent discussion check will receive.
-  const jsonPrompt = params.discussion?.instruction ?? `${params.systemPrompt}\n\n${protocolReminder}${continuityReminder}${speechReminder}${params.listening.system}`;
+  const jsonPrompt = params.discussion?.instruction ?? `${params.systemPrompt}\n\n${protocolReminder}${continuityReminder}${attachmentReminder}${speechReminder}${params.listening.system}`;
   const useJsonResponseFormat = shouldUseJsonResponseFormat(params.chat, params.resolvedApi, params.avatarCall && params.attempt === 1);
   const { messages: requestMessages, dropped, overflow } = params.discussion
     ? { messages: [{ role: 'user' as const, content: params.discussion.evidence }], dropped: 0, overflow: 0 }
@@ -3406,6 +3408,7 @@ async function generateWithPrompt(params: {
   const fullResponse = messageParts?.length
     ? messageParts.map((part) => part.content).join('\n')
     : buildFullTurnResponse(finalResponse, extraMessages);
+  if (requiresGroupEnvelope && containsAttachmentCard(fullResponse)) return protocolFailure('simulated_attachment');
   const eventStoryChoices = narrativeRuntime ? narrativeRuntime.getStoryChoicesFromEvents(storyEvents) : [];
   const storyChoices = eventStoryChoices?.length ? eventStoryChoices : normalizeStoryChoiceSuggestions(parsedEnvelope?.storyChoices);
   const fullNarrativeResponse = narrativeBlocks.map((block) => block.text).join('\n\n') || finalizedNarrativeText;
@@ -3693,6 +3696,7 @@ async function generateNonDuplicateResponse(params: {
     }
     if (generated.protocolError) {
       params.onChunk?.('');
+      const simulatedAttachment = generated.protocolError === 'simulated_attachment';
       const unsupportedTool = generated.protocolError === 'unsupported_tool_protocol';
       const invalidStateEvidence = generated.protocolError === 'invalid_state_evidence';
       const invalidMemberReference = generated.protocolError === 'invalid_member_reference';
@@ -3703,7 +3707,7 @@ async function generateNonDuplicateResponse(params: {
       logAiGenerationFailure({
         chat: params.chat, speaker: params.speaker, reason: generated.protocolError,
         details: generated.diagnostic,
-        message: unsupportedTool ? (attempt < 2
+        message: simulatedAttachment ? '回复含有模拟附件的文字，本轮内容未提交。' : unsupportedTool ? (attempt < 2
           ? '模型尝试调用当前不可用的工具，正在重新生成回复。'
           : '模型多次尝试调用当前不可用的工具，未生成有效回复。')
           : invalidStateEvidence ? 'AI 状态更新的证据不属于本轮发言，本次生成未提交。'
@@ -3715,7 +3719,8 @@ async function generateNonDuplicateResponse(params: {
             : 'AI 回复缺少有效的结构化输出，本次生成未提交。', attempt: attempt + 1,
       });
       if (attempt < 2) {
-        const failure = unsupportedTool ? 'unsupported tool-call markup. No tools are available for this reply. Write the character’s reply directly using the supplied JSON contract. Do not emit DSML, function calls, or memory lookup requests'
+        const failure = simulatedAttachment ? 'a simulated attachment. Remove the card and do not claim a file was sent or received'
+          : unsupportedTool ? 'unsupported tool-call markup. No tools are available for this reply. Write the character’s reply directly using the supplied JSON contract. Do not emit DSML, function calls, or memory lookup requests'
           : invalidStateEvidence ? 'a state update whose evidenceText was not an exact quote from one of this response\'s visible sends'
             : invalidMemberReference ? 'a state update referencing an id outside the supplied member list, or outgoing routing referencing an unknown member or the current speaker'
               : invalidDelivery ? 'an invalid delivery state or fields that contradict it'

@@ -400,3 +400,26 @@ it('keeps real elapsed time anchored to visible sends and the current speaker du
   expect(task()).toContain('最近3条消息中，最早一条距今8秒。你上次发言距今8秒');
   expect(task(480)).not.toContain('距今');
 });
+
+it.each([undefined, 'room-record'] as const)('distinguishes typed cards from ready media in %s history', historyFormat => {
+  const messages = [message({ content: '[音频] 白鹭起飞_原声.m4a' }), message({ id: 'real', content: '这是我配的旁白。',
+    metadata: { attachments: [
+      { id: 'a', kind: 'audio', status: 'ready', altText: '白鹭起飞', createdAt: 1, updatedAt: 1 },
+      { id: 'b', kind: 'audio', status: 'generating', altText: '未完成的声音', createdAt: 1, updatedAt: 1 },
+      { id: 'c', kind: 'image', status: 'queued', url: 'pending.png', altText: '排队的图', createdAt: 1, updatedAt: 1 },
+    ] } })];
+  const projection = projectConversationForModel({ messages, characters: new Map(), options: {
+    historyFormat, currentSpeakerId: 'char-a', chatType: 'group', imageAttachmentMode: 'all' } });
+  const material = JSON.stringify(projection);
+  expect(material).toContain('附件标记只是文字');
+  expect(material).toContain('[语音] 白鹭起飞');
+  expect(material).not.toMatch(/未完成的声音|排队的图|pending.png/);
+  expect(messages[0].content).toBe('[音频] 白鹭起飞_原声.m4a');
+});
+
+it('does not treat discussion of a filename or UI label as a delivered card', async () => {
+  const { containsAttachmentCard } = await import('./conversationProjection');
+  expect(containsAttachmentCard('我还在找白鹭.m4a')).toBe(false);
+  expect(containsAttachmentCard('[图片] 是什么意思？')).toBe(false);
+  expect(containsAttachmentCard('看这里。\n【文件】 随笔.pdf')).toBe(true);
+});

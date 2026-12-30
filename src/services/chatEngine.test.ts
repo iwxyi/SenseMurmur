@@ -207,6 +207,33 @@ function buildGuidanceIntervention(
 }
 
 describe('autonomous no-send delivery', () => {
+  it('rejects the whole send when a second bubble imitates a file and retries without claiming delivery', async () => {
+    generateResponseMock.mockReset();
+    generateResponseMock.mockResolvedValueOnce(JSON.stringify({ delivery: 'send', messages: [
+      { content: '行，那我就不修了，原样发。' }, { content: '[音频] 白鹭起飞_原声.m4a' },
+    ], revisit: '原样发', attention: 'leave' })).mockResolvedValueOnce(JSON.stringify({
+      delivery: 'send', messages: [{ content: '我这边传不了录音。' }],
+    }));
+    const characters = [buildCharacter('mei', '小梅'), buildCharacter('hui', '小灰')];
+    const result = await generateSpeakerMessage({ chat: buildChat(), speaker: characters[0], characters,
+      messages: [], apiConfig: buildProfiles() });
+    expect(generateResponseMock).toHaveBeenCalledTimes(2);
+    expect(generateResponseMock.mock.calls[1][1]).toContain('simulated attachment');
+    expect(result.content).toBe('我这边传不了录音。');
+    expect(result.revisit).toBeUndefined();
+    expect(result.leaveAfterSend).toBeUndefined();
+    expect(JSON.stringify(result)).not.toContain('白鹭起飞');
+  });
+
+  it('stops after bounded retries when the model keeps inventing a voice card', async () => {
+    generateResponseMock.mockReset();
+    generateResponseMock.mockResolvedValue(JSON.stringify({ delivery: 'send', messages: [{ content: '[语音] 12秒' }] }));
+    const characters = [buildCharacter('mei', '小梅'), buildCharacter('hui', '小灰')];
+    await expect(generateSpeakerMessage({ chat: buildChat(), speaker: characters[0], characters,
+      messages: [], apiConfig: buildProfiles() })).rejects.toMatchObject({ protocolReason: 'simulated_attachment' });
+    expect(generateResponseMock).toHaveBeenCalledTimes(3);
+  });
+
   it('carries distinct per-send recipients through generation and ignores legacy turn routing', async () => {
     generateResponseMock.mockReset();
     generateResponseMock.mockResolvedValue(JSON.stringify({ delivery: 'send',

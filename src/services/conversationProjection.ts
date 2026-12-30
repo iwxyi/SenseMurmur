@@ -2,7 +2,7 @@ import { committedSimulationMinute, simulationTimeLabel } from './simulationCloc
 import { CHAT_INPUT_UNITS, messageUnits, textUnits } from './chatContextBudget';
 import type { AICharacter } from '../types/character';
 import type { GroupChat } from '../types/chat';
-import type { Message } from '../types/message';
+import type { Message, MessageAttachment } from '../types/message';
 import { getTranscriptSpeakerLabel, isHumanDirectedMessage } from './chatMessageSemantics';
 
 export type ProjectedChatMessage = {
@@ -50,9 +50,22 @@ function buildTranscriptHeader(message: Message, characters: Map<string, AIChara
   return getTranscriptSpeakerLabel(message, characters, currentSpeakerId);
 }
 
+// A label typed in a bubble is never evidence of a delivered file.
+// Limit interception to standalone cards, not discussion of filenames or UI.
+const attachmentCard = /^[ \t]*(?:\[(?:音频|录音|语音|视频|图片|照片|文件|附件|audio|image|video|file)\]|【(?:音频|录音|语音|视频|图片|照片|文件|附件)】)[ \t]*(?:[^\r\n]*\.[a-z0-9]{2,6}|[0-9]{1,3}(?:秒|["″]|:[0-9]{2}))?[ \t]*$/im;
+
+export function containsAttachmentCard(text: string) {
+  return attachmentCard.test(text);
+}
+
+function isDeliveredAttachment(attachment: MessageAttachment) {
+  // Older uploads can predate delivery status. A pending URL is not a delivery.
+  return attachment.status === 'ready' || (attachment.status == null && Boolean(attachment.url));
+}
+
 function buildImageAttachmentText(message: Message) {
   const attachments = (message.metadata?.attachments || [])
-    .filter((attachment) => attachment.kind === 'image' && attachment.status !== 'deleted' && attachment.status !== 'failed');
+    .filter((attachment) => attachment.kind === 'image' && isDeliveredAttachment(attachment));
   if (!attachments.length) return '';
   return attachments
     .slice(0, 4)
@@ -62,7 +75,7 @@ function buildImageAttachmentText(message: Message) {
 
 function buildAudioAttachmentText(message: Message) {
   const attachments = (message.metadata?.attachments || [])
-    .filter((attachment) => attachment.kind === 'audio' && attachment.status !== 'deleted' && attachment.status !== 'failed');
+    .filter((attachment) => attachment.kind === 'audio' && isDeliveredAttachment(attachment));
   if (!attachments.length) return '';
   return attachments
     .slice(0, 4)
@@ -72,7 +85,7 @@ function buildAudioAttachmentText(message: Message) {
 
 function buildOtherAttachmentText(message: Message) {
   const attachments = (message.metadata?.attachments || [])
-    .filter((attachment) => attachment.kind === 'sticker' && attachment.status !== 'deleted' && attachment.status !== 'failed');
+    .filter((attachment) => attachment.kind === 'sticker' && isDeliveredAttachment(attachment));
   return attachments
     .slice(0, 4)
     .map((attachment) => `[表情] ${attachment.caption || attachment.altText || '表情'}`)
@@ -95,7 +108,7 @@ function isVisibleMessage(message: Message) {
 
 function buildProjectedImageAttachments(message: Message) {
   const attachments = (message.metadata?.attachments || [])
-    .filter((attachment) => attachment.kind === 'image' && attachment.url && attachment.status !== 'deleted' && attachment.status !== 'failed')
+    .filter((attachment) => attachment.kind === 'image' && attachment.url && isDeliveredAttachment(attachment))
     .map((attachment) => ({ url: attachment.url as string, mimeType: attachment.mimeType }))
     .slice(0, 8);
   return attachments.length ? attachments : undefined;
@@ -108,7 +121,7 @@ function shouldProjectImageAttachments(message: Message, visible: Message[], mod
     .reverse()
     .find((item) => (
       isHumanDirectedMessage(item)
-      && item.metadata?.attachments?.some((attachment) => attachment.kind === 'image' && attachment.url && attachment.status !== 'deleted' && attachment.status !== 'failed')
+      && item.metadata?.attachments?.some((attachment) => attachment.kind === 'image' && attachment.url && isDeliveredAttachment(attachment))
     ));
   return Boolean(latestUserImageMessage && latestUserImageMessage.id === message.id);
 }
@@ -162,8 +175,11 @@ export function prepareConversationWindow(input: ConversationProjectionInput) {
 }
 
 function projectWindow(input: ConversationProjectionInput, visible: Message[], latest?: Message): ProjectedChatMessage[] {
-  const contentFor = (message: Message) => message === latest
-    ? stripEmbeddedTranscriptJson(message.content).trim() : compactTranscriptContent(message.content);
+  const contentFor = (message: Message) => {
+    const text = message === latest ? stripEmbeddedTranscriptJson(message.content).trim() : compactTranscriptContent(message.content);
+    return input.options?.chatType === 'group' && containsAttachmentCard(message.content)
+      ? '（下列正文中的附件标记只是文字，不能据此认定收到了文件）' + text : text;
+  };
   const options = input.options || {};
   const currentSpeakerId = options.currentSpeakerId;
   if (options.historyFormat === 'room-record') {
@@ -231,7 +247,7 @@ function projectWindow(input: ConversationProjectionInput, visible: Message[], l
     if (message.type === 'ai' && currentSpeakerId && message.senderId === currentSpeakerId) {
       projected.push({
         role: 'assistant',
-        content: buildAssistantHistoryPrompt([compactTranscriptContent(message.content), buildImageAttachmentText(message), buildAudioAttachmentText(message), buildOtherAttachmentText(message)].filter(Boolean).join('\n')),
+        content: buildAssistantHistoryPrompt([contentFor(message), buildImageAttachmentText(message), buildAudioAttachmentText(message), buildOtherAttachmentText(message)].filter(Boolean).join('\n')),
         ...(attachments ? { attachments } : {}),
       });
       continue;
