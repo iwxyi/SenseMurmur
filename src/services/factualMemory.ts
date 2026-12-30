@@ -6,7 +6,7 @@ import { measureModel, observed, replyTrace, recordEvidence, type Evidence, type
 import { withBackgroundSlot } from './chatRequestBudget';
 import { sharedCue, circleOpening, outingOpportunity, meetingAccount } from './sharedOuting';
 import { peerBoundary, peerExchange, type ActivitySource } from './experienceEvidence';
-import { personalActivityCue, groupInterest, verifiedInspiration } from './personalActivity';
+import { personalActivityCue, groupInterest, replyTargets, verifiedInspiration } from './personalActivity';
 import { readActiveCompanionshipCareTopicsFromEvents } from './directCompanionshipCare';
 import { formatMemoryPerspectiveText } from './memoryDisclosure';
 import { publishedMomentCue, publishedPosts } from './publishedMomentMemory';
@@ -809,20 +809,32 @@ function quietSource(chat: GroupChat, actor: string, rows: Message[]) {
     || row.isDeleted || row.metadata?.withdrawal?.withdrawn || !row.content.includes(quote)))) return;
   const peerId = event.evidenceMessageIds[1];
   const prior = (event.payload as Record<string, unknown>).inspirationDigest;
-  let peer: Message | undefined;
+  let peers: Message[] = [];
   if (event.evidenceMessageIds.length === 2) {
     if (!row || !peerId || typeof prior !== 'string') return;
     const candidates = matches(peerId);
     if (candidates.length !== 1) return;
-    peer = verifiedInspiration(chat, row, candidates, { id: peerId, digest: prior });
+    const peer = verifiedInspiration(chat, row, candidates, { id: peerId, digest: prior });
     if (!peer) return;
+    peers = [peer];
   } else if (prior !== undefined) return;
+  else if (row) {
+    const active = storedBranchHead(chat.messageBranchState) && collectActiveBranchEvidence(chat, rows, () => true);
+    peers = rows.filter(m => m.type === 'ai' && m.senderId !== actor && chat.memberIds.includes(m.senderId)
+      && m.timestamp > row.timestamp && m.timestamp - row.timestamp <= 30 * 60000
+      && !m.isDeleted && !m.isOptimistic && !m.isStreaming && !m.metadata?.withdrawal?.withdrawn
+      && !m.metadata?.eventRetelling && (!m.metadata?.visibility || m.metadata.visibility === 'public')
+      && (active ? active.has(m.id) : !m.metadata?.branching));
+  }
   const anchor = row ?? (wake.branchHead && matches(wake.branchHead)[0]);
   if (!anchor || anchor.isDeleted || anchor.isOptimistic || anchor.isStreaming || anchor.metadata?.withdrawal?.withdrawn) return;
   const digest = workflowJsonDigest([chat.id, wake.planId, wake.followUpId ?? null,
     wake.branchName ?? 'main', wake.branchHead ?? null, [...chat.memberIds].sort(), id, actor, event.createdAt,
-    peer ? [row?.content, quote, prior] : row ? row.content : ['excerpt', quote]]);
-  return { id, anchor, row, peer, quote, timestamp: event.createdAt, digest };
+    peerId ? [row?.content, quote, prior]
+      : peers.length ? [row?.content, quote, peers.map(m =>
+        JSON.stringify([idOf(m), m.senderId, m.timestamp, m.content, replyTargets(m)])).sort()]
+      : row ? row.content : ['excerpt', quote]]);
+  return { id, anchor, row, peers, quote, timestamp: event.createdAt, digest };
 }
 
 export async function warmQuietSources(chat: GroupChat, signal: AbortSignal) {
@@ -834,7 +846,7 @@ export async function warmQuietSources(chat: GroupChat, signal: AbortSignal) {
   signal.throwIfAborted();
   if (!cloudMode() || blockedHistorySources().has(chat.id)) return;
   const source = quietSource(chat, wake.actorId, currentRoomRows(chat));
-  if (!source || (source.row?.metadata?.memoryAudience && (!source.peer || source.peer.metadata?.memoryAudience))) return;
+  if (!source || (source.row?.metadata?.memoryAudience && source.peers.every(m => m.metadata?.memoryAudience))) return;
   quietProofs.delete(source.anchor);
   const path = '/chats/' + encodeURIComponent(chat.id) + '/quiet-source' + (source.row ? '' : '?excerpt=1');
   const { digest } = await api.request<{ digest: string | null }>('GET', path, undefined,
@@ -858,8 +870,8 @@ export function currentActivityMessages(chat: GroupChat, actor: string, before: 
     && !blockedHistorySources().has(chat.id) ? source : undefined;
   const exact = verified && typeof archiveKind === 'object' && archiveKind.messageId === verified.id
     && archiveKind.quote === verified.quote;
-  const rows = verified?.row && (!verified.peer || exact) ? loaded.map(row => {
-    if (row !== verified.row && row !== verified.peer) return row;
+  const rows = verified?.row && (!verified.peers.length || exact) ? loaded.map(row => {
+    if (row !== verified.row && !verified.peers.includes(row)) return row;
     return { ...row, id: row === verified.row ? verified.id : row.id,
       metadata: { ...row.metadata, memoryAudience: row.metadata?.memoryAudience ?? audience } };
   }) : loaded;
@@ -877,7 +889,7 @@ export function currentActivityMessages(chat: GroupChat, actor: string, before: 
   }
   // Only verify a discussion against live, unchanged public turns. Never
   // reconstruct a peer's comment from a fact summary or an evicted message.
-  if (archiveKind === 'discussion' || (typeof archiveKind === 'object' && archiveKind.liveOnly) || (exact && verified.peer)) {
+  if (archiveKind === 'discussion' || (typeof archiveKind === 'object' && archiveKind.liveOnly) || (exact && verified.peers.length)) {
     const nodes = useFactArchiveStore.getState().chats[chat.id]?.nodes;
     return visible.filter(row => {
       const node = nodes?.[row.metadata?.branching?.nodeId || row.clientKey || row.id];

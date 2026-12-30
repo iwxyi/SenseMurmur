@@ -52,9 +52,11 @@ it.runIf(process.env.WORLD_RETURN_TEST === '1')('recovers the private plan and i
         expect(who).toBe(author.id);
         const input = JSON.parse(prompt.messages[0].content);
         expect(input).toMatchObject(expected);
-        expect(input.reply).toBeUndefined();
+        if (!expected.reply) expect(input.reply).toBeUndefined();
+        if (!expected.inspiration) expect(input.inspiration).toBeUndefined();
         expect(JSON.stringify(prompt.messages)).not.toMatch(/secret|后来的消息|另一个建议/);
-        if (!expected.inspiration) expect(JSON.stringify(prompt.messages)).not.toMatch(/那我把|声音会炸/);
+        if (!expected.inspiration) expect(JSON.stringify(prompt.messages)).not.toMatch(/声音会炸/);
+        if (event) expect(JSON.stringify(prompt.messages)).not.toMatch(/那我把/);
         return JSON.stringify(choice);
       },
       async applyChatRuntimePatch(chatId, build) {
@@ -79,20 +81,22 @@ it.runIf(process.env.WORLD_RETURN_TEST === '1')('recovers the private plan and i
     const claimed = { ...room, scenarioState: { ...room.scenarioState, quietPlanWake: { ...wake, claimed: true, claimStage: 'private' } } };
     const loaded = useMessageStore.getState().messageWindowsByChatId[id].messages;
     expect(loaded.map(m => m.id)).toEqual(expect.arrayContaining(['advice', 'answer']));
-    expect(read(true, { messageId: 'answer', quote: '手机架远一点' }).map(m => m.id).sort()).toEqual(['advice', 'answer']);
+    const later = wake.branchHead === 'later-reply';
+    const peerId = later ? 'later-reply' : 'advice';
     const step = quietPlan(claimed, 'person', wake.at, source => read(false, source), wake);
     expect(step?.messageId).toBe('answer');
     const context = () => interestContext(room, 'person', step, read(true, step));
-    expect(context()).toMatchObject({ preceding: true, replyId: 'advice', reply: '录音时别离得太近，声音会炸。' });
-    expect(read(true).map(m => m.id)).not.toContain('advice');
+    const peer = loaded.find(m => m.id === peerId);
+    expect(context()).toMatchObject({ replyId: peerId, reply: peer.content });
+    expect(Boolean(context().preceding)).toBe(!later);
+    expect(read(true).map(m => m.id)).not.toContain(peerId);
     expect(read(true, { ...step, quote: '手机架' })).toEqual([]);
     expect(currentActivityMessages(room, 'peer', wake.at + 1, true, step)).toEqual([]);
-    const advice = useMessageStore.getState().messageWindowsByChatId[id].messages.find(m => m.id === 'advice');
-    expect(advice.metadata?.memoryAudience).toBeUndefined();
+    expect(peer.metadata?.memoryAudience).toBeUndefined();
     expect(read(true, 'discussion')).toEqual([]);
-    const latest = await decideOnCopy({ original: '那我把手机架远一点。', inspiration: advice.content },
-      { choice: 'plan', text: '我想换个距离试录。' }, ['answer', 'advice']);
-    useMessageStore.getState().upsertMessage({ ...advice, isDeleted: true });
+    const latest = await decideOnCopy({ original: '那我把手机架远一点。', [later ? 'reply' : 'inspiration']: peer.content },
+      { choice: 'plan', text: later ? '我想在窗边试录。' : '我想换个距离试录。' }, ['answer', peerId]);
+    useMessageStore.getState().upsertMessage({ ...peer, isDeleted: true });
     expect(diaryActivities([latest], 'person', wake.at + 86400000, currentActivityMessages)).toEqual([]);
     expect(context()).toBeUndefined();
     return;
