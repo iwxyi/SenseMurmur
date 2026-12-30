@@ -745,7 +745,7 @@ settled={"scope":"room","evidenceText":"short exact quote from this turn"} stops
       ? 'Per send, addressedTargets and replyDebtTargets are null or {"targetIds":["user"],"primaryTargetId":"user","confidence":0.9,"reason":"why"}. Use addressedTargets for a direct address, replyDebtTargets only when expecting an answer. Leave both null for a personal aside.'
       : `Each messages[] item has its own addressedTargets and replyDebtTargets; use null when absent. addressedTargets records who this send is actually directed to, even without expecting an answer: {"targetIds":["member-id"],"primaryTargetId":"member-id","confidence":0.9,"reason":"why this send is directed to this member"}. Include primaryTargetId in targetIds. Merely mentioning or affecting someone is not addressing them. replyDebtTargets uses the same shape only when this send actually expects that member to answer next; agreement, a brief reaction, or a goodbye alone need not create a debt. Use valid member ids below, never the speaker. Personal expression may have both fields null. Top-level routing is legacy only; leave null.`;
   const now = Date.now();
-  const speakerCalendar = currentGroupCalendar(projectWorldCalendar([params.chat], params.characters, { inferTemporalStatus: false, publicOnly: true }).items, now)
+  const speakerCalendar = currentGroupCalendar(projectWorldCalendar([params.chat], params.characters, { publicOnly: true }).items, now)
     .filter((item) => !item.derivedFromItemId && item.participantIds.includes(params.speaker.id))
     .filter(item => !ordinaryDirect || !dormantSoloActivity(item, now)
       || item.id === params.speaker.presence?.calendarItemId

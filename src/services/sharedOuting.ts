@@ -1,3 +1,5 @@
+import { outingDay, outingWindow } from './relativeSchedule';
+export { outingWindow } from './relativeSchedule';
 import type { CharacterRelationshipPreset } from '../types/character';
 import type { GroupChat } from '../types/chat';
 import type { GeneratedRoundMessage } from './chatEngine';
@@ -170,27 +172,6 @@ function familiarPeers(meetings: Meeting[], rows: Message[], now: number, maxDay
 }
 
 export const outingOpportunity = /约谁|找谁|叫谁|邀谁|想约|一起去|谁一起|约上谁|下次一起|周末.{0,10}(闲|空|去哪|出去|干什么|做什么)|难得.{0,5}有空|想出去走走/;
-
-// Resolve only an explicit day + part of day from an already committed
-// invitation. No estimated duration or elapsed time proves attendance.
-const outingDay = /(今天|明天|后天|[这本下]?(?:周|星期)[一二三四五六日天])\s*(早上|上午|中午|下午|傍晚|晚上)|([今明后])([早晚])(?!些|点|到|退|了)/;
-export function outingWindow(quote: string, invitedAt: number) {
-  const time = quote.match(outingDay);
-  if (time && outingDay.test(quote.slice((time.index || 0)+time[0].length))) return;
-  if (!time || /改天|或者|再说|取消|[一二三四五六七八九十两0-9]点|\d[:：]\d/.test(quote)) return;
-  const date = new Date(invitedAt);
-  if (!Number.isFinite(date.getTime())) return;
-  const dateText = time[1] || time[3] + '天';
-  const period = time[2] || (time[4] === '早' ? '早上' : '晚上');
-  const weekday = /周|星期/.test(dateText) ? '一二三四五六日'.indexOf(dateText.slice(-1).replace('天','日')) : -1;
-  const offset = weekday < 0 ? ['今天','明天','后天'].indexOf(dateText)
-    : weekday - (date.getDay()+6)%7 + (dateText.startsWith('下') ? 7 : 0);
-  if (offset < 0) return;
-  date.setDate(date.getDate()+offset);
-  const hours: Record<string,number[]> = {早上:[6,10],上午:[8,12],中午:[11,14],下午:[13,18],傍晚:[17,20],晚上:[18,23]};
-  const [start,end] = hours[period];
-  return { from:date.setHours(start,0,0,0), until:date.setHours(end,0,0,0) };
-}
 
 function currentPlan(chat: GroupChat, actor: string, recent: Message[], now: number) {
   for (const invite of recent) {

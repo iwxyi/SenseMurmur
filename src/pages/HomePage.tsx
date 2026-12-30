@@ -975,7 +975,7 @@ export default function HomePage() {
   const syncDownloadingCount = syncOverview.checkingDownloads + syncOverview.pendingDownload;
   const syncExceptionCount = syncOverview.failedUpload + syncOverview.failedScopes + syncOverview.backoffScopes;
   const ongoingActivities = useMemo(() => projectWorldCalendar(chats, characters, { now: calendarNow }).items
-    .filter((item) => item.status === 'in_progress')
+    .filter((item) => item.status === 'in_progress' && item.scheduleWindow !== 'elapsed')
     .sort((left, right) => (left.endAt || Number.MAX_SAFE_INTEGER) - (right.endAt || Number.MAX_SAFE_INTEGER))
     .slice(0, 4), [calendarNow, characters, chats]);
   const pinnedAnnouncements = useMemo(() => inAppNotifications.filter((item) => item.pinnedEnabled).slice(0, 3), [inAppNotifications]);

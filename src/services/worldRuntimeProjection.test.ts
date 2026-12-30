@@ -114,11 +114,11 @@ describe('worldRuntimeProjection', () => {
     chat.runtimeEventsV2?.push({ id: 'restricted-patch', conversationId: chat.id,
       kind: 'calendar_item_patch', createdAt: now - 1, visibility: 'public', visibleToIds: ['a'],
       summary: '受限变更', payload: { calendarItemId: 'patrol', locationHint: '秘密地点', status: 'cancelled' } });
-    const publicItems = projectWorldCalendar([chat], members, { now, inferTemporalStatus: false, publicOnly: true }).items;
+    const publicItems = projectWorldCalendar([chat], members, { now, publicOnly: true }).items;
     expect(publicItems).toHaveLength(1);
     expect(publicItems[0]).toMatchObject({ id: 'patrol', status: 'in_progress', locationHint: '南门' });
     expect(publicItems[0].sourceRefs[0].eventIds).toEqual(['public-source']);
-    const allItems = projectWorldCalendar([chat], members, { now, inferTemporalStatus: false }).items;
+    const allItems = projectWorldCalendar([chat], members, { now }).items;
     expect(allItems).toHaveLength(4);
     expect(allItems.find((item) => item.id === 'patrol')).toMatchObject({ status: 'cancelled', locationHint: '秘密地点' });
   });
@@ -194,8 +194,8 @@ describe('worldRuntimeProjection', () => {
       payload: { calendarItemId: 'scout', title: '探路', participantIds: ['a'], status: 'in_progress',
         startAt: now - 120_000, endAt: now - 60_000 },
     }])];
-    expect(projectWorldCalendar(chats, [character('a', 'A')], { now }).items[0]?.status).toBe('completed');
-    expect(projectWorldCalendar(chats, [character('a', 'A')], { now, inferTemporalStatus: false }).items[0]?.status).toBe('in_progress');
+    expect(projectWorldCalendar(chats, [character('a', 'A')], { now }).items[0]?.scheduleWindow).toBe('elapsed');
+    expect(projectWorldCalendar(chats, [character('a', 'A')], { now }).items[0]?.status).toBe('in_progress');
   });
 
   it('applies calendar patch updates for participants, details, and cancellation', () => {
@@ -1685,7 +1685,7 @@ describe('worldRuntimeProjection', () => {
     expect(states[0]?.reasons.some((reason) => reason.includes('最近已有私域触达'))).toBe(contacted);
   });
 
-  it('derives in-progress and completed statuses from schedule window', () => {
+  it('keeps confirmed outings unverified during and after their schedule windows', () => {
     const chats = [buildChat('chat-1', '群聊一', [
       {
         id: 'evt-1',
@@ -1727,8 +1727,8 @@ describe('worldRuntimeProjection', () => {
       },
     ])];
     const items = projectWorldCalendarItems(chats, [character('a', 'A'), character('b', 'B')], { now: 1800001200000 });
-    expect(items.find((item) => item.id === 'outing-in-progress')?.status).toBe('in_progress');
-    expect(items.find((item) => item.id === 'outing-completed')?.status).toBe('completed');
+    expect(items.find((item) => item.id === 'outing-in-progress')).toMatchObject({ status: 'confirmed', scheduleWindow: 'due' });
+    expect(items.find((item) => item.id === 'outing-completed')).toMatchObject({ status: 'confirmed', scheduleWindow: 'elapsed' });
   });
 
   it('accumulates source weights for repeated moment evidence under same dedupe key', () => {

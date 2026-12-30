@@ -9,7 +9,7 @@ import { historyTerms, semanticText } from './memoryHistory';
 import { recallScope } from './recallScope';
 
 const stages = { planned: '打算做', in_progress: '当时在做', completed: '明确做完了', cancelled: '已取消' };
-type Step = { messageId: string; id: string; title: string; stage: keyof typeof stages; time: number; quote: string; startAt?: number; interest?: true };
+type Step = { messageId: string; id: string; title: string; stage: keyof typeof stages; time: number; quote: string; reviewAt?: number; interest?: true };
 const cache = new WeakMap<RuntimeEventV2[], Map<string, Map<string, Step[]>>>();
 
 // Use committed first-person calendar updates, never a calendar's estimated
@@ -40,9 +40,9 @@ function activities(chat: GroupChat, actor: string) {
       const byId = actors.get(author) || new Map<string, Step[]>();
       const steps = byId.get(id) || [];
       if (!steps.length && (!Array.isArray(p.participantIds) || !p.participantIds.includes(author))) continue;
+      const review = p.reviewAt ?? p.startAt;
       steps.push({ messageId: event.evidenceMessageIds[0], id: event.id, title, stage: p.status as Step['stage'], time: event.createdAt, quote,
-        startAt: typeof p.startAt === 'number' && Number.isSafeInteger(p.startAt) && p.startAt > event.createdAt
-          ? p.startAt : undefined });
+        reviewAt: typeof review === 'number' && Number.isSafeInteger(review) && review > 0 ? review : undefined });
       byId.set(id, steps);
       actors.set(author, byId);
     }
@@ -334,7 +334,7 @@ function soloEvidence(text: string) {
 }
 
 function planReviewTime(step: Step) {
-  return step.startAt ?? step.time + 2 * day;
+  return step.reviewAt ?? step.time + 2 * day;
 }
 
 // One bounded opportunity after a natural stop. Never infer authorization from inactivity.

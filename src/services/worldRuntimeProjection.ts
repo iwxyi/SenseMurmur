@@ -16,6 +16,8 @@ export interface WorldCalendarSourceRef {
 
 export interface WorldCalendarItem {
   id: string;
+  /** Schedule only. Reaching the window never proves attendance or completion. */
+  scheduleWindow?: 'due' | 'elapsed';
   mergedItemIds?: string[];
   derivedFromItemId?: string;
   kind: 'activity' | 'travel' | 'reminder' | 'blocked_time' | 'rest' | 'preparation';
@@ -373,19 +375,10 @@ function mergeSourceEvidence(
   return Math.min(3, existingWeight + incomingWeight * 0.35);
 }
 
-function deriveTemporalCalendarStatus(
-  status: WorldCalendarItem['status'],
-  startAt: number | null | undefined,
-  endAt: number | null | undefined,
-  now: number,
-): WorldCalendarItem['status'] {
-  if (status === 'cancelled' || status === 'completed') return status;
-  const hasStart = typeof startAt === 'number';
-  const hasEnd = typeof endAt === 'number';
-  if (!hasStart) return status;
-  if (hasEnd && now >= (endAt as number)) return 'completed';
-  if (now >= (startAt as number)) return 'in_progress';
-  return status;
+function scheduleWindow(item: WorldCalendarItem, now: number): WorldCalendarItem['scheduleWindow'] {
+  if (item.status === 'cancelled' || item.status === 'completed') return;
+  if (typeof item.endAt === 'number' && item.endAt <= now) return 'elapsed';
+  if (typeof item.startAt === 'number' && item.startAt <= now) return 'due';
 }
 
 function buildCalendarKey(event: RuntimeEventV2) {
@@ -783,7 +776,7 @@ function buildPatchDraftQueue(items: WorldCalendarItem[]) {
   });
 }
 
-export function projectWorldCalendar(chats: GroupChat[], characters: AICharacter[], options: { conversationId?: string | null; now?: number; inferTemporalStatus?: boolean; publicOnly?: boolean } = {}): WorldCalendarProjectionResult {
+export function projectWorldCalendar(chats: GroupChat[], characters: AICharacter[], options: { conversationId?: string | null; now?: number; publicOnly?: boolean } = {}): WorldCalendarProjectionResult {
   const now = typeof options.now === 'number' ? options.now : Date.now();
   const names = characterNameMap(characters);
   const items = new Map<string, WorldCalendarItem>();
@@ -1054,7 +1047,7 @@ export function projectWorldCalendar(chats: GroupChat[], characters: AICharacter
   ))
     .map((item) => ({
       ...item,
-      status: options.inferTemporalStatus === false ? item.status : deriveTemporalCalendarStatus(item.status, item.startAt, item.endAt, now),
+      scheduleWindow: scheduleWindow(item, now),
     }))
     .filter((item) => !options.conversationId || item.sourceRefs.some((ref) => ref.conversationId === options.conversationId))
     .sort((left, right) => right.updatedAt - left.updatedAt);

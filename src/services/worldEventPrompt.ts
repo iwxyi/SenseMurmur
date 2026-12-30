@@ -16,8 +16,7 @@ export function dormantSoloActivity(item: WorldCalendarItem, now: number) {
 // dates only in model context, without changing the stored appointment.
 export function currentGroupCalendar(items: WorldCalendarItem[], now: number) {
   return items.flatMap(item => {
-    if (item.participantIds.length < 2 || item.startAt != null && item.startAt >= now) return [item];
-    if (Math.max(item.updatedAt,item.endAt || 0,item.startAt || 0) < now - 14 * 86400000) return [];
+    if (item.participantIds.length >= 2 && Math.max(item.updatedAt,item.endAt || 0,item.startAt || 0) < now - 14 * 86400000) return [];
     if (!item.timeHint || !/今天|今晚|今早|明天|明早|明晚|后天|这周|下周|本周/.test(item.timeHint)
       || new Date(item.updatedAt).toDateString() === new Date(now).toDateString()) return [item];
     return [{...item,timeHint:null}];
@@ -48,13 +47,13 @@ export function buildWorldEventContext(input: {
   const attention = projectWorldAttentionStates([input.chat], input.members, { now })
     .find((item) => item.actorId === input.speaker.id)
     || null;
-  const calendar = currentGroupCalendar(projectWorldCalendar([input.chat], input.members, { now, inferTemporalStatus: false, publicOnly: true }).items, now);
+  const calendar = currentGroupCalendar(projectWorldCalendar([input.chat], input.members, { now, publicOnly: true }).items, now);
   const otherCalendar = projectWorldCalendar((input.knownConversations || [])
     .filter((chat) => chat.id !== input.chat.id && chat.deletedAt == null && chat.memberIds.includes(input.speaker.id)
       && chat.type === 'group' && recallScope(chat) === 'history' && recallScope(input.chat) === 'history')
     .map((chat) => ({ ...chat, runtimeEventsV2: (chat.runtimeEventsV2 || [])
       .filter((event) => !event.visibleToIds?.length && !event.visibleToRoles?.length) })),
-  input.members, { now, inferTemporalStatus: false, publicOnly: true }).items;
+  input.members, { now, publicOnly: true }).items;
   const ownOtherCalendar = currentGroupCalendar(otherCalendar, now)
     .filter((item) => !item.derivedFromItemId && item.participantIds.includes(input.speaker.id)
       && item.participantStates[input.speaker.id] === 'going');

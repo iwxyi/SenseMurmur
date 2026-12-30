@@ -353,3 +353,29 @@ it('binds personal interests to a real public turn and prioritizes calendar comm
   room.runtimeEventsV2 = [interest, { ...later, payload: { ...later.payload, startAt: start + 4 * day } }];
   expect(afterGroupSilence(room, start).scenarioState?.quietPlanWake?.actorId).toBe('a');
 });
+
+it('anchors relative reviews at the original send, without inventing attendance or a start time', async () => {
+  const { afterGroupSilence } = await import('./personalActivity');
+  const { currentGroupCalendar } = await import('./worldEventPrompt');
+  const { projectWorldCalendar } = await import('./worldRuntimeProjection');
+  const sent = new Date(2026, 11, 29, 23, 59).getTime();
+  const processed = new Date(2026, 11, 30, 0, 1).getTime();
+  const room = createTestChat({ memberIds: ['a','b'], isActive: true, lastMessageAt: sent, scenarioState: { allowQuietPlans: true } });
+  function planned(content: string) {
+    const change = applyPresenceUpdateToTransition({ chat: room, now: processed,
+      transition: { chatPatch: {}, characterPatches: [], runtimeEvents: [] },
+      message: { id: 'bird', type: 'ai', senderId: 'a', timestamp: sent, content, metadata: { activityUpdate: {
+        title: '观鸟', kind: 'activity', status: 'planned', timeHint: content, evidenceText: content,
+      } } } });
+    return { ...room, ...change.chatPatch };
+  }
+  const tomorrow = planned('明早去观鸟。');
+  expect(afterGroupSilence(tomorrow, processed).scenarioState?.quietPlanWake?.at).toBe(new Date(2026, 11, 30, 8).getTime());
+  const friday = new Date(2027, 0, 1, 12).getTime();
+  const [item] = currentGroupCalendar(projectWorldCalendar([tomorrow], [], { now: friday }).items, friday);
+  expect(item.status).toBe('planned');
+  expect(item.startAt == null).toBe(true);
+  expect(item.timeHint).toBeNull();
+  expect(afterGroupSilence(planned('下周六去观鸟。'), processed).scenarioState?.quietPlanWake?.at)
+    .toBe(new Date(2027, 0, 9, 8).getTime());
+});

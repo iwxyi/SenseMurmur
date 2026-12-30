@@ -2778,7 +2778,7 @@ async function runStateReadbackSamples(model) {
   const seeded = runtime.applyPresenceUpdateToTransition({ chat, characters, message: seed,
     transition: { chatPatch: {}, characterPatches: [], runtimeEvents: [] }, now: seed.timestamp });
   const source = applyRuntimeTransition(runtime, chat, seeded);
-  const original = runtime.projectWorldCalendar([source], characters, { now, inferTemporalStatus: false }).items[0];
+  const original = runtime.projectWorldCalendar([source], characters, { now }).items[0];
   assertCondition(original, 'Activity readback seed was not committed');
   const fixtures = [
     { name: 'location_only', content: '大哥，俺刚巡到南门，一路都还安稳。', status: 'in_progress', locationHint: '南门', addressedIds: ['bei'] },
@@ -2843,7 +2843,7 @@ async function runStateReadbackSamples(model) {
         updatedChat = applyRuntimeTransition(runtime, updatedChat, transition);
       }
       const after = runtime.projectWorldCalendar([updatedChat], characters,
-        { now, inferTemporalStatus: false }).items.find((item) => item.id === original.id);
+        { now }).items.find((item) => item.id === original.id);
       assertCondition(after?.status === fixture.status && after.startAt === original.startAt, 'Production state or start changed');
       const expectedEnd = fixture.durationMinutes ? now + fixture.durationMinutes * 60_000
         : fixture.status === 'completed' ? now : original.endAt;
@@ -4790,7 +4790,7 @@ async function runRuntimeChatflowScenario(model, scenario) {
     characters = characters.map((character) => ({ ...character,
       ...(seeded.characterPatches.find((item) => item.characterId === character.id)?.patch || {}) }));
   }
-  const seedCalendar = runtime.projectWorldCalendar([chat], characters, { inferTemporalStatus: false }).items;
+  const seedCalendar = runtime.projectWorldCalendar([chat], characters).items;
 
   const conversationRunStart = chat;
   const seedConversationContinuity = structuredClone(chat.worldState.conversationContinuity || null);
@@ -4927,7 +4927,7 @@ async function runRuntimeChatflowScenario(model, scenario) {
     assertCondition(completed, `chatflow ${scenario.name} did not complete turn ${turn}`);
     if (config.activityReadback) {
       assertCondition(['longzhong_activity_update_room', 'longzhong_activity_update_followup_room'].includes(scenario.name), 'Activity readback experiment requires the patrol scenario');
-      const activities = runtime.projectWorldCalendar([chat], characters, { inferTemporalStatus: false }).items
+      const activities = runtime.projectWorldCalendar([chat], characters).items
         .filter((item) => !item.derivedFromItemId && item.participantIds.length === 1 && item.participantIds[0] === completed.senderId);
       if (activities.length) {
         const record = { turn, request: {
@@ -5083,7 +5083,7 @@ async function runRuntimeChatflowScenario(model, scenario) {
         .map((item) => ({ content: item.content, conflictFocus: item.conflictFocus })),
       conversationContinuityAfter: chat.worldState?.conversationContinuity || null,
       conversationUpdates: logicalTurnMessages.map((item) => item.metadata?.conversationUpdate).filter(Boolean),
-      calendarAfter: runtime.projectWorldCalendar([chat], characters, { inferTemporalStatus: false }).items,
+      calendarAfter: runtime.projectWorldCalendar([chat], characters).items,
       seedCalendar,
       activityUpdates: logicalTurnMessages.map((item) => item.metadata?.activityUpdate).filter(Boolean),
       socialIntentOutcomes: (chat.runtimeEventsV2 || []).filter((event) => event.kind === 'artifact'

@@ -1,3 +1,4 @@
+import { personalReviewAt } from './relativeSchedule';
 import { isWorldSimulation } from './simulationClock';
 import type { AICharacter, CharacterPresenceState } from '../types/character';
 import type { DriverMessageCommitTransition, GroupChat } from '../types/chat';
@@ -8,7 +9,7 @@ import { projectWorldCalendar } from './worldRuntimeProjection';
 const MIN_AWAY_MINUTES = 3;
 const MAX_AWAY_MINUTES = 30 * 24 * 60;
 
-type PresenceMessage = Pick<Message, 'id' | 'senderId' | 'metadata'> & Partial<Pick<Message, 'content' | 'type' | 'isDeleted'>>;
+type PresenceMessage = Pick<Message, 'id' | 'senderId' | 'metadata'> & Partial<Pick<Message, 'content' | 'type' | 'isDeleted' | 'timestamp'>>;
 
 function canCommitActivity(message: PresenceMessage) {
   return message.senderId !== 'user' && (!message.type || message.type === 'ai')
@@ -130,6 +131,8 @@ export function applyPresenceUpdateToTransition(params: {
       ? 'planned' : validActivity.status;
     const participantIds = Array.from(new Set([params.message.senderId,
       ...(validActivity.participantIds || []).filter((id) => params.chat?.memberIds.includes(id))]));
+    const reviewAt = activityStatus === 'planned' && participantIds.length === 1 && validActivity.startAt == null
+      ? personalReviewAt(validActivity.evidenceText, params.message.timestamp ?? now) : undefined;
     addEvent(`actor-activity-event-${params.message.id}`, {
       calendarItemId, title: validActivity.title, kind: validActivity.kind,
       status: activityStatus,
@@ -143,7 +146,7 @@ export function applyPresenceUpdateToTransition(params: {
       startAt, endAt: validActivity.status === 'completed' || validActivity.status === 'cancelled' ? now : endAt,
       durationMinutes, timeHint: validActivity.timeHint, locationHint: validActivity.locationHint,
       availabilityByActor: validActivity.availability ? { [params.message.senderId]: validActivity.availability } : undefined,
-      evidenceText: validActivity.evidenceText,
+      evidenceText: validActivity.evidenceText, ...(reviewAt != null ? { reviewAt } : {}),
     }, validActivity.title);
     const availability = validActivity.availability ?? (timingChanged ? linkedPresence?.status : undefined);
     if (isCurrent && availability) {
@@ -169,10 +172,16 @@ export function applyPresenceUpdateToTransition(params: {
   if (patch?.presence && speaker?.presence?.calendarItemId
     && patch.presence.calendarItemId !== speaker.presence.calendarItemId
     && validActivity?.calendarItemId !== speaker.presence.calendarItemId) {
-    addEvent(`actor-return-event-${params.message.id}`, {
-      calendarItemId: speaker.presence.calendarItemId, status: 'completed', endAt: now,
-      durationMinutes: Math.max(1, (now - speaker.presence.updatedAt) / 60_000),
-    }, '角色已结束此前活动');
+    // Returning to chat ends an absence. It cannot finish a shared outing,
+    // recreate an item from another room, or prove the task was completed.
+    const previous = params.chat && projectWorldCalendar([params.chat], params.characters || [], { now, publicOnly: true })
+      .items.find(item => item.id === speaker.presence?.calendarItemId);
+    if (previous?.status === 'in_progress' && previous.participantIds.length === 1
+      && previous.participantIds[0] === speaker.id && previous.scheduleWindow !== 'elapsed') {
+      addEvent(`actor-return-event-${params.message.id}`, {
+        calendarItemId: previous.id, endAt: now, availabilityByActor: { [speaker.id]: 'online' },
+      }, '角色已结束此前的暂离');
+    }
   }
   if (patch?.presence) {
     const continuing = speaker?.presence?.status === 'away'

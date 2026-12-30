@@ -180,7 +180,9 @@ function buildListSummary(item: WorldCalendarItem, scheduleHint: string | null, 
   return cleaned;
 }
 
-function getCalendarStatusMeta(status: WorldCalendarItem['status'], isZh: boolean) {
+function getCalendarStatusMeta({ status, scheduleWindow }: WorldCalendarItem, isZh: boolean) {
+  if (scheduleWindow === 'elapsed') return { label: isZh ? '已过预定时间，结果未知' : 'Time passed, outcome unknown', color: 'default' as const };
+  if (scheduleWindow === 'due' && status !== 'in_progress') return { label: isZh ? '时间已到，待确认' : 'Due, unverified', color: 'default' as const };
   const zh: Record<WorldCalendarItem['status'], string> = {
     tentative: '待确认',
     planned: '已计划',
@@ -237,7 +239,7 @@ function buildCalendarLifecycleDebugRows(items: WorldCalendarItem[], now: number
   return items
     .flatMap((item) => {
       const rows: Array<{ key: string; tone: 'primary' | 'success'; label: string; text: string; at: number }> = [];
-      if (item.status === 'in_progress' && typeof item.startAt === 'number') {
+      if (item.status === 'in_progress' && item.scheduleWindow !== 'elapsed' && typeof item.startAt === 'number') {
         rows.push({
           key: `${item.id}:started`,
           tone: 'primary',
@@ -318,8 +320,8 @@ export default function WorldCalendarPanel({
     actorId,
     kindFilter,
     statusFilter,
-    selectedDayStart: null,
-  }), [actorId, calendarItems, kindFilter, statusFilter]);
+    selectedDayStart: null, now: temporalNow,
+  }), [actorId, calendarItems, kindFilter, statusFilter, temporalNow]);
 
   useEffect(() => {
     if (!compact || userAdjustedCalendarRef.current) return;
@@ -605,6 +607,7 @@ export default function WorldCalendarPanel({
                 <MenuItem value="all">{isZh ? '全部状态' : 'All status'}</MenuItem>
                 <MenuItem value="upcoming">{isZh ? '待进行' : 'Upcoming'}</MenuItem>
                 <MenuItem value="in_progress">{isZh ? '进行中' : 'In progress'}</MenuItem>
+                <MenuItem value="elapsed">{isZh ? '已过期，结果未知' : 'Past, outcome unknown'}</MenuItem>
                 <MenuItem value="completed">{isZh ? '已完成' : 'Completed'}</MenuItem>
                 <MenuItem value="cancelled">{isZh ? '已取消' : 'Cancelled'}</MenuItem>
               </Select>
@@ -706,7 +709,7 @@ export default function WorldCalendarPanel({
               {groupedItems.flatMap((group) => group.items).map((item) => {
                 const scheduleHint = formatScheduleHint(item, isZh);
                 const listSummary = buildListSummary(item, scheduleHint, isZh);
-                const statusMeta = getCalendarStatusMeta(item.status, isZh);
+                const statusMeta = getCalendarStatusMeta(item, isZh);
                 return (
                   <SurfaceCard
                     key={item.id}

@@ -1,7 +1,7 @@
 import type { WorldCalendarItem } from './worldRuntimeProjection';
 
 export type CalendarKindFilter = 'all' | 'activity' | 'travel' | 'reminder';
-export type CalendarStatusFilter = 'all' | 'upcoming' | 'in_progress' | 'completed' | 'cancelled';
+export type CalendarStatusFilter = 'all' | 'upcoming' | 'elapsed' | 'in_progress' | 'completed' | 'cancelled';
 
 export function startOfDay(timestamp: number) {
   const date = new Date(timestamp);
@@ -29,11 +29,12 @@ export function filterAndSortCalendarItems(input: {
   const withActor = withKind.filter((item) => !input.actorId || item.participantIds.includes(input.actorId));
   const withStatus = withActor.filter((item) => {
     if (input.statusFilter === 'all') return true;
+    if (input.statusFilter === 'elapsed') return item.scheduleWindow === 'elapsed';
     if (input.statusFilter === 'completed') return item.status === 'completed';
     if (input.statusFilter === 'cancelled') return item.status === 'cancelled';
-    if (input.statusFilter === 'in_progress') return item.status === 'in_progress';
+    if (input.statusFilter === 'in_progress') return item.status === 'in_progress' && item.scheduleWindow !== 'elapsed';
     if (input.statusFilter === 'upcoming') {
-      if (item.status === 'completed' || item.status === 'cancelled') return false;
+      if (item.status === 'completed' || item.status === 'cancelled' || item.scheduleWindow === 'elapsed') return false;
       if (typeof item.endAt === 'number') return item.endAt >= now;
       if (typeof item.startAt === 'number') return item.startAt >= now;
       return true;

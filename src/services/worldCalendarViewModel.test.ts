@@ -22,6 +22,7 @@ function makeItem(input: Partial<WorldCalendarItem> & Pick<WorldCalendarItem, 'i
     id: input.id,
     kind: input.kind || 'activity',
     status: input.status || 'planned',
+    scheduleWindow: input.scheduleWindow,
     title: input.title,
     summary: input.summary,
     participantIds: input.participantIds || [],
@@ -39,6 +40,19 @@ function makeItem(input: Partial<WorldCalendarItem> & Pick<WorldCalendarItem, 'i
 }
 
 describe('worldCalendarViewModel', () => {
+  it('separates elapsed estimates from current work and confirmed outcomes', () => {
+    const items = [
+      makeItem({ id: 'past', title: '探路', summary: '', status: 'in_progress', scheduleWindow: 'elapsed' }),
+      makeItem({ id: 'done', title: '归还画册', summary: '', status: 'completed' }),
+      makeItem({ id: 'doing', title: '素描', summary: '', status: 'in_progress', scheduleWindow: 'due' }),
+    ];
+    const ids = (statusFilter: 'in_progress' | 'elapsed' | 'completed') =>
+      filterAndSortCalendarItems({ items, kindFilter: 'all', statusFilter }).map(item => item.id);
+    expect(ids('elapsed')).toEqual(['past']);
+    expect(ids('completed')).toEqual(['done']);
+    expect(ids('in_progress')).toEqual(['doing']);
+  });
+
   it('filters by status and actor then sorts by startAt', () => {
     const now = Date.UTC(2026, 5, 1, 12, 0, 0);
     const items = [

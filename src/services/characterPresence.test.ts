@@ -61,7 +61,7 @@ describe('characterPresence', () => {
     const items = projectWorldCalendar([{ ...chat, runtimeEventsV2: result.chatRuntimeDelta!.runtimeEventsV2!.upserts }], [], { now: 1000 }).items;
     expect(items[0]).toMatchObject({ title: '襄阳探路', kind: 'travel', status: 'in_progress', participantIds: ['a'],
       locationHint: '襄阳', durationMinutes: 4320, availabilityByActor: { a: 'away' } });
-    expect(projectWorldCalendar([{ ...chat, runtimeEventsV2: result.chatRuntimeDelta!.runtimeEventsV2!.upserts }], [], { now: 1000 + 4320 * 60_000 }).items[0].status).toBe('completed');
+    expect(projectWorldCalendar([{ ...chat, runtimeEventsV2: result.chatRuntimeDelta!.runtimeEventsV2!.upserts }], [], { now: 1000 + 4320 * 60_000 }).items[0]).toMatchObject({ status: 'in_progress', scheduleWindow: 'elapsed' });
   });
 
   it('records future plans without making the speaker unavailable, even with a duplicate legacy away field', () => {
@@ -98,13 +98,13 @@ describe('characterPresence', () => {
     expect(result.chatRuntimeDelta?.runtimeEventsV2?.upserts[0].payload).toMatchObject({ participantIds: ['a', 'b'], participantStates: { a: 'going', b: 'invited' } });
   });
 
-  it('ends the linked activity early on an explicit return', () => {
+  it('does not invent a local completion from a return linked to another room', () => {
     const character = { id: 'a', presence: { status: 'away', updatedAt: 1000, calendarItemId: 'trip', unavailableUntil: 100_000 } } as AICharacter;
     const result = applyPresenceUpdateToTransition({ chat, characters: [character], transition, now: 5000,
       message: message({ content: '我回来了。', metadata: { presenceUpdate: { status: 'online', evidenceText: '我回来了' } } }),
     });
     expect(result.characterPatches[0].patch.presence?.status).toBe('online');
-    expect(result.chatRuntimeDelta?.runtimeEventsV2?.upserts[0].payload).toMatchObject({ calendarItemId: 'trip', status: 'completed', endAt: 5000 });
+    expect(result.chatRuntimeDelta?.runtimeEventsV2?.upserts).toBeUndefined();
     expect(result.characterPatches[0].patch.presence?.lastAwayAt).toBe(1000);
   });
 
@@ -167,7 +167,7 @@ describe('characterPresence', () => {
         locationHint: '城南', evidenceText: '还在探路，到了城南',
       } } }),
     });
-    const item = projectWorldCalendar([{ ...source, ...result.chatPatch }], [], { now, inferTemporalStatus: false }).items[0];
+    const item = projectWorldCalendar([{ ...source, ...result.chatPatch }], [], { now }).items[0];
     expect(item).toMatchObject({ id, status: 'in_progress', startAt: 1000,
       endAt: 1000 + 180 * 60_000, durationMinutes: 180, locationHint: '城南',
       participantStates: { a: 'going', b: 'going' } });
@@ -244,7 +244,7 @@ describe('characterPresence', () => {
     expect(updatedCharacter.presence?.unavailableUntil).toBeUndefined();
     expect(isCharacterAvailableForScheduling(updatedCharacter, now)).toBe(true);
     expect(result.chatRuntimeDelta?.runtimeEventsV2?.upserts).toHaveLength(1);
-    const item = projectWorldCalendar([{ ...source, ...result.chatPatch }], [], { now, inferTemporalStatus: false }).items[0];
+    const item = projectWorldCalendar([{ ...source, ...result.chatPatch }], [], { now }).items[0];
     expect(item).toMatchObject({ id, status: 'planned', startAt: now + 24 * 60 * 60_000,
       participantStates: { a: 'going', b: 'going' } });
   });
@@ -295,16 +295,29 @@ describe('characterPresence', () => {
     expect(result.characterPatches[0].patch.presence?.unavailableUntil).toBe(item.endAt);
   });
 
-  it('closes the previous interval when the speaker starts a different activity', () => {
-    const character = { id: 'a', presence: { status: 'away', updatedAt: 1000, calendarItemId: 'trip', unavailableUntil: 100_000 } } as AICharacter;
-    const result = applyPresenceUpdateToTransition({ chat, characters: [character], transition, now: 5000,
+  it('keeps a shared outing intact when an individual returns', () => {
+    const { source, character } = ongoingActivity();
+    const result = applyPresenceUpdateToTransition({ chat: source, characters: [character], transition, now: 5000,
+      message: message({ id: 'back', content: '我回来了。', metadata: { presenceUpdate: { status: 'online' } } }),
+    });
+    expect(result.characterPatches[0].patch.presence?.status).toBe('online');
+    expect(result.chatRuntimeDelta?.runtimeEventsV2?.upserts).toBeUndefined();
+  });
+
+  it('closes the previous interval without inventing completion when the speaker changes activities', () => {
+    const started = applyPresenceUpdateToTransition({ chat, transition, now: 1000,
+      message: message({ id: 'trip', content: '出门探路。', metadata: { activityUpdate: { status: 'in_progress',
+        kind: 'travel', title: '探路', availability: 'away', evidenceText: '出门探路' } } }),
+    });
+    const character = { id: 'a', ...started.characterPatches[0].patch } as AICharacter;
+    const result = applyPresenceUpdateToTransition({ chat: { ...chat, ...started.chatPatch }, characters: [character], transition, now: 5000,
       message: message({ content: '探路结束，我去营里歇一个时辰。', metadata: { activityUpdate: {
         title: '营里休息', kind: 'rest', status: 'in_progress', startsNow: true,
         durationMinutes: 120, availability: 'away', evidenceText: '我去营里歇一个时辰',
       } } }),
     });
     const items = projectWorldCalendar([{ ...chat, ...result.chatPatch }], [], { now: 5000 }).items;
-    expect(items.find((item) => item.id === 'trip')?.status).toBe('completed');
+    expect(items.find((item) => item.id === 'actor-activity-trip')).toMatchObject({ endAt: 5000, status: 'in_progress', scheduleWindow: 'elapsed' });
     expect(items.find((item) => item.id === 'actor-activity-m1')?.status).toBe('in_progress');
     expect(result.characterPatches[0].patch.presence).toMatchObject({ status: 'away', lastAwayAt: 5000 });
   });

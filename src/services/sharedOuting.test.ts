@@ -288,3 +288,11 @@ it('anchors short date phrases to the invitation even across year boundaries', (
   expect(outingWindow('明早，等材料到了再说', sent)).toBeUndefined();
   expect(outingWindow('明早去河边吗？', Number.NaN)).toBeUndefined();
 });
+
+it('does not turn conditional or competing dates into an outing', () => {
+  const sent = new Date(2026, 11, 29, 23, 59).getTime();
+  expect(outingWindow('明早如果不下雨就去观鸟。', sent)).toBeUndefined();
+  expect(outingWindow('等明早收到材料再看。', sent)).toBeUndefined();
+  expect(outingWindow('明早或者下周六上午见。', sent)).toBeUndefined();
+  expect(outingWindow('下周六上午去观鸟。', sent)?.from).toBe(new Date(2027, 0, 9, 8).getTime());
+});
