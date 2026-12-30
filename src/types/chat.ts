@@ -214,10 +214,10 @@ export interface StoryChapterState {
   closedAt?: number;
 }
 
-export type QuietPlanPermission = boolean | 'offer' | 'each';
+export type QuietPlanPermission = boolean | 'offer' | 'each' | 'exchange';
 
 export function quietPlanPermission(value: unknown): QuietPlanPermission {
-  return value === 'offer' || value === 'each' ? value : value === true;
+  return value === 'offer' || value === 'each' || value === 'exchange' ? value : value === true;
 }
 
 interface PlanReview {

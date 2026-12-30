@@ -1,4 +1,4 @@
-import { allowsQuietOpening, currentQuietWake, interestContext, quietPlan, readLifeChoice, type QuietPlanWake } from './personalActivity';
+import { allowsIndividualReviews, allowsQuietOpening, currentQuietWake, interestContext, quietPlan, readLifeChoice, type QuietPlanWake } from './personalActivity';
 import { currentActivityMessages } from './factualMemory';
 import { isCharacterAvailableForScheduling } from './characterPresence';
 import { experienceBoundary, publicationBoundary } from './experienceEvidence';
@@ -237,7 +237,7 @@ export async function runQuietGroupPlan(chat: GroupChat, ops: LifeOps & Pick<Dai
       if (wake.remaining?.length && ops.isCurrentSource() && !signal.aborted) {
         await ops.applyChatRuntimePatch(chat.id, room => {
           const done = currentQuietWake(room);
-          if (room.scenarioState?.allowQuietPlans !== 'each' || !done?.claimed || done.planId !== wake.planId
+          if (!allowsIndividualReviews(room) || !done?.claimed || done.planId !== wake.planId
             || done.actorId !== actor.id || done.at !== wake.at || done.sourceAt !== wake.sourceAt
             || !ops.isCurrentSource() || signal.aborted) return null;
           const [next, ...remaining] = (done.remaining || []).filter(item => room.memberIds.includes(item.actorId)

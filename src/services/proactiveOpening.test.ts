@@ -7,7 +7,7 @@ import { useChatStore } from '../stores/useChatStore';
 import { useMessageStore } from '../stores/useMessageStore';
 import { useCharacterStore } from '../stores/useCharacterStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
-import { hasMultipleOpeningQuestions, planProactiveOpening } from './proactiveOpening';
+import { hasMultipleOpeningQuestions, planProactiveOpening, supportedShare } from './proactiveOpening';
 import { runOpeningTick } from './proactiveOpeningRuntime';
 import { getCompanionshipRuntimeConfig, setCompanionshipRuntimeConfig } from './companionshipRuntimeConfig';
 import { updateSourceChatAfterPostMoment } from './directSessionRuntime';
@@ -184,4 +184,18 @@ it('only projects a short invited question from an authorized matching message',
   expect(plan(source('记得问我密码是什么。'))?.instruction).not.toContain('密码');
   expect(plan([{ ...user, chatId: 'unrelated' }])).toBeUndefined();
   expect(plan([{ ...user, isDeleted: true }])).toBeUndefined();
+});
+
+it('rejects unsupported experience and assignments even when the answer also expresses interest', async () => {
+  const check = (draft: string) => supportedShare(DEFAULT_AI_PROFILE, 'test-room', '一起试试刻印吗？',
+    draft, new AbortController().signal, 'answer');
+  const model = vi.mocked(generateJsonResponse);
+  model.mockResolvedValueOnce('{"newFacts":true,"assignedRole":false,"supported":true}');
+  expect(await check('好啊，我以前没碰过。')).toBe(false);
+  model.mockResolvedValueOnce('{"newFacts":false,"assignedRole":true,"supported":true}');
+  expect(await check('正好有人带。')).toBe(false);
+  model.mockResolvedValueOnce('{"supported":true}');
+  await expect(check('行。')).rejects.toThrow('缺少事实或分工');
+  model.mockResolvedValueOnce('{"newFacts":false,"assignedRole":false,"supported":true}');
+  expect(await check('我这次先不参加。')).toBe(true);
 });

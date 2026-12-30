@@ -313,9 +313,13 @@ export function diaryActivities(chats: GroupChat[], actor: string, now: number,
 // never becomes a calendar patch and therefore cannot schedule itself.
 export type QuietPlanWake = NonNullable<NonNullable<GroupChat['scenarioState']>['quietPlanWake']>;
 
+export function allowsIndividualReviews(chat: GroupChat) {
+  const mode = chat.scenarioState?.allowQuietPlans;
+  return mode === 'each' || mode === 'exchange';
+}
+
 export function allowsQuietOpening(chat: GroupChat | undefined) {
-  const mode = chat?.scenarioState?.allowQuietPlans;
-  return mode === 'offer' || mode === 'each';
+  return !!chat && (chat.scenarioState?.allowQuietPlans === 'offer' || allowsIndividualReviews(chat));
 }
 
 export function allowsQuietPlans(chat: GroupChat) {
@@ -377,7 +381,7 @@ export function afterGroupSilence(chat: GroupChat, now: number): Partial<GroupCh
     }
     if (wake) options.push({ review: wake, interest: fromInterest });
   }
-  const each = chat.scenarioState?.allowQuietPlans === 'each';
+  const each = allowsIndividualReviews(chat);
   options.sort((a, b) => (each ? 0 : Number(a.interest) - Number(b.interest)) || a.review.at - b.review.at);
   const [wake, ...remaining] = options.map(item => item.review);
   if (each && remaining.length) wake.remaining = remaining;
@@ -530,6 +534,6 @@ export function quietOpening(chat: GroupChat, wake: QuietPlanWake, rows: Message
   if (!suggestion) return;
   const comment = semanticText(suggestion.peer.content, 300);
   if (!comment) return;
-  return { key: life.id, instruction: suggestion.instruction,
+  return { key: life.id, peerId: suggestion.peer.senderId, peerMessageId: suggestion.peer.id, instruction: suggestion.instruction,
     evidence: JSON.stringify({ [step.interest ? 'ownTopic' : 'ownPlan']: step.quote, peer: suggestion.peer.senderName, comment }) };
 }

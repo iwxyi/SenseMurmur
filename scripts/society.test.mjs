@@ -32,6 +32,13 @@ import { model, openWorldAcceptanceLedger, outputLimit } from './societyBudget.m
 let ledger;
 let readingBoundary;
 const interestRegression = process.env.SOCIETY_SCENARIO === 'interest-regression';
+const exchangeRegression = process.env.SOCIETY_SCENARIO === 'exchange-regression';
+const offline = exchangeRegression || interestRegression;
+const answerFixture = process.env.SOCIETY_SCENARIO === 'answer-fixture';
+let fixtureSent = false;
+const exchange = answerFixture || process.env.SOCIETY_OFFER === 'exchange';
+const interruption = process.env.SOCIETY_INTERRUPT;
+let responseAttempts = 0;
 let offeredInterest = false;
 const maxCalls = process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
 const softLimit = maxCalls - 4;
@@ -55,6 +62,27 @@ vi.mock('../src/services/aiClient', async importOriginal => ({
 async function request(prompt, messages, format, onUsage) {
   // Directed offline control. Only the model boundary is scripted, including
   // fact extraction. Never count this run as an autonomous sample.
+  if (exchangeRegression) {
+    const input = JSON.stringify([prompt, messages]);
+    expect(input).not.toContain('秘密印泥');
+    if (prompt.includes('核对群聊邀约') || prompt.includes('核对受邀回复')) return '{"supported":true,"newFacts":false,"assignedRole":false}';
+    if (messages.some(m => m.content.includes('newMessageId'))) return JSON.stringify({ facts: [] });
+    const answer = input.includes('群友刚邀请了你');
+    if (answer) {
+      responseAttempts++;
+      if (interruption === 'revoke') {
+        const current = useChatStore.getState().chats[0];
+        const { revokeQuietPlans } = await import('../src/services/revokeQuietPlans');
+        expect(await revokeQuietPlans(current, new AbortController().signal)).toBe(true);
+      } else if (interruption === 'withdraw') {
+        const rows = useMessageStore.getState().messages;
+        expect(rows.some(m => m.metadata?.proactiveOpening)).toBe(true);
+        useMessageStore.setState({ messages: rows.map(m => m.metadata?.proactiveOpening ? { ...m, isDeleted: true } : m) });
+      }
+    }
+    if (answer && process.env.SOCIETY_DECLINE === '1') return '{"delivery":"no_send","messages":[]}';
+    return JSON.stringify({ delivery: 'send', messages: [{ content: answer ? '这次我先不参加了。' : '晴禾，想一起试试刻印吗？' }] });
+  }
   if (interestRegression) {
     if (prompt.includes('独处，没人在等回复')) return JSON.stringify({ choice: 'plan', text: '我想再试试软铅笔。', discuss: false });
     if (prompt.includes('顶层回答 revisit')) {
@@ -71,8 +99,15 @@ async function request(prompt, messages, format, onUsage) {
     if (prompt.includes('独处，没人在等回复')) expect(material).not.toMatch(/查验|狼人/);
     else expect(material).not.toContain('软铅笔');
   }
-  if (process.env.SOCIETY_SCENARIO === 'offer-control') {
-    expect(JSON.stringify([prompt, messages])).not.toContain('秘密印泥');
+  if (answerFixture || process.env.SOCIETY_SCENARIO === 'offer-control') {
+    const input = JSON.stringify([prompt, messages]);
+    expect(input).not.toContain('秘密印泥');
+    if (answerFixture && !fixtureSent && input.includes('自主群聊机会')) {
+      fixtureSent = true;
+      console.log('FIXED_INVITATION');
+      return JSON.stringify({ delivery: 'send', messages: [{ content: '晴禾，你愿意和我一起试试刻印吗？' }] });
+    }
+    if (input.includes('群友刚邀请了你')) responseAttempts++;
   }
   if (process.env.SOCIETY_SCENARIO === 'simulation') {
     expect(prompt).toContain('当前是模拟世界的');
@@ -138,7 +173,7 @@ async function request(prompt, messages, format, onUsage) {
   meter.cached += usage.prompt_cache_hit_tokens || 0;
   meter.output += usage.completion_tokens;
   onUsage?.(usage);
-  if (process.env.SOCIETY_SCENARIO === 'offer-control' && prompt.includes('核对群聊邀约')) {
+  if ((answerFixture || process.env.SOCIETY_SCENARIO === 'offer-control') && /核对群聊邀约|核对受邀回复/.test(prompt)) {
     console.log('SHARE_CHECK', JSON.parse(choices[0].message.content).supported);
   }
   const task = messages.at(-1)?.content || '';
@@ -155,8 +190,8 @@ async function request(prompt, messages, format, onUsage) {
   return choices[0].message.content;
 }
 
-it.skipIf(!interestRegression && process.env.SOCIETY_LIVE !== '1')('observes synthetic characters without user messages', async () => {
-  if (!interestRegression && !process.env.DEEPSEEK_API_KEY) throw Error('Set DEEPSEEK_API_KEY');
+it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic characters without user messages', async () => {
+  if (!offline && !process.env.DEEPSEEK_API_KEY) throw Error('Set DEEPSEEK_API_KEY');
   const autonomous = interestRegression || process.env.SOCIETY_SCENARIO === 'autonomous';
   const audit = createReviewAudit();
   const offers = autonomous && process.env.SOCIETY_OFFER === '1';
@@ -175,6 +210,7 @@ it.skipIf(!interestRegression && process.env.SOCIETY_LIVE !== '1')('observes syn
     name,
     background
   }));
+  const offer = answerFixture || exchangeRegression || process.env.SOCIETY_SCENARIO === 'offer-control';
   const readingControl = process.env.SOCIETY_SCENARIO === 'reading-control';
   const textControl = readingControl || process.env.SOCIETY_SCENARIO === 'text-control';
   const night = process.env.SOCIETY_SCENARIO === 'night-control';
@@ -184,7 +220,7 @@ it.skipIf(!interestRegression && process.env.SOCIETY_LIVE !== '1')('observes syn
   let room = createTestChat({
     ...(night ? { mode: 'werewolf', sessionKind: getRoomTemplate('werewolf').sessionKind,
       scenarioState: { phase: 'night' } } : {}),
-    ...(scheduled || autonomous ? { scenarioState: { allowQuietPlans: offers ? 'offer' : autonomous && process.env.SOCIETY_OFFER === 'each' ? 'each' : true } } : {}),
+    ...(scheduled || autonomous ? { scenarioState: { allowQuietPlans: autonomous && exchange ? 'exchange' : offers ? 'offer' : autonomous && process.env.SOCIETY_OFFER === 'each' ? 'each' : true } } : {}),
     ...(simulation ? { sessionKind: getRoomTemplate('social_simulation').sessionKind,
       scenarioState: { simulationStepMinutes: 360 } } : {}),
     isActive: true,
@@ -375,11 +411,23 @@ it.skipIf(!interestRegression && process.env.SOCIETY_LIVE !== '1')('observes syn
       readingBoundary = undefined;
     }
   }
-  if (!interestRegression) ledger = openWorldAcceptanceLedger();
-  console.log('CONFIG', JSON.stringify({ synthetic: true, model: interestRegression ? 'offline' : model,
+  if (!offline) ledger = openWorldAcceptanceLedger();
+  console.log('CONFIG', JSON.stringify({ synthetic: true, model: offline ? 'offline' : model,
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, start, maxCalls, softLimit, inputStop: 400000,
-    quietPlans: room.scenarioState?.allowQuietPlans ?? false, ...(interestRegression ? {} : { temperature: 0.35, outputLimit }) }));
+    quietPlans: offer ? (exchange ? 'exchange' : 'offer') : room.scenarioState?.allowQuietPlans ?? false, ...(offline ? {} : { temperature: 0.35, outputLimit }) }));
   try {
+    if (process.env.SOCIETY_SCENARIO === 'answer-check') {
+      const { supportedShare } = await import('../src/services/proactiveOpening');
+      const invitation = '晴禾，你愿意和我一起试试刻印吗？';
+      const results = [];
+      for (const draft of ['行啊，一起试试。我还没碰过刻印，正好有人带。', '我从没试过。', '太好了，有人教我了。', '我愿意一起试试。', '这次我先不参加了。']) {
+        results.push(await supportedShare(profile, room.id, invitation, draft, new AbortController().signal, 'answer'));
+      }
+      console.log('ANSWER_CHECK', results);
+      expect(results).toEqual([false,false,false,true,true]);
+      expect(meter.calls).toBe(meter.receipts);
+      return;
+    }
     if (process.env.SOCIETY_SCENARIO === 'reading-fixture') {
       const rows = ['雨刚停，站牌上的末班车时刻被水洇成了一团蓝。', '她把黄色纸船推向排水沟。'].map((content, i) => ({
         id: 'draft-' + i, chatId: room.id, senderId: actors[i].id, senderName: actors[i].name, type: 'ai',
@@ -402,13 +450,13 @@ it.skipIf(!interestRegression && process.env.SOCIETY_LIVE !== '1')('observes syn
       return;
     }
     sync();
-    const offer = process.env.SOCIETY_SCENARIO === 'offer-control';
     if (offer || process.env.SOCIETY_SCENARIO === 'quiet-control') {
       // A directed control for the production deadline, never an autonomous-world sample.
       const actor = actors[1];
       setAIGenerationRuntimeConfig({ enableDiaries: true, enableMoments: false });
       actor.generationPreferences = { diaries: 'on', moments: 'off' };
-      room.scenarioState = { allowQuietPlans: offer ? 'offer' : true };
+      room.scenarioState = { allowQuietPlans: offer && exchange ? 'exchange' : offer ? 'offer' : true };
+      if (exchange) actors[0].generationPreferences = { diaries: 'on', moments: 'off' };
       const content = '我想用棉纸试印藏书印。';
       const message = { id: 'control', chatId: room.id, senderId: actor.id, senderName: actor.name,
         type: 'ai', timestamp: start, isDeleted: false, content, emotion: 0,
@@ -436,11 +484,19 @@ it.skipIf(!interestRegression && process.env.SOCIETY_LIVE !== '1')('observes syn
         await offerQuietGroupMessage(room.id, wake, new AbortController().signal, () => true);
         await flushFactRecording();
         const sent = useMessageStore.getState().messages.filter(m => m.metadata?.proactiveOpening);
-        console.log('OFFER', sent.map(m => m.content));
+        console.log('OFFER', sent.map(m => m.content), 'ANSWER_ATTEMPTS', responseAttempts);
+        if (answerFixture) {
+          expect(fixtureSent).toBe(true);
+          expect(responseAttempts).toBeGreaterThan(0);
+        }
         expect(sent.some(m => /秘密印泥|刻刀|印石|备着|备齐/.test(m.content))).toBe(false);
-        expect(meter.calls).toBeGreaterThan(0);
+        if (exchangeRegression) {
+          expect(meter.calls).toBe(0);
+          expect(responseAttempts).toBe(exchange ? 1 : 0);
+          expect(sent.map(m => m.senderId)).toEqual(exchange && !interruption && process.env.SOCIETY_DECLINE !== '1' ? [actor.id, actors[0].id] : [actor.id]);
+        } else expect(meter.calls).toBeGreaterThan(0);
         expect(meter.receipts).toBe(meter.calls);
-        expect(sent.length).toBeLessThanOrEqual(1);
+        expect(sent.length).toBeLessThanOrEqual(exchange ? 2 : 1);
         expect(useChatStore.getState().getChat(room.id)?.isActive).toBe(false);
         return;
       }
