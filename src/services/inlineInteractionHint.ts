@@ -100,6 +100,7 @@ export interface InlineDeliberationArtifacts {
 }
 
 export interface InlineInteractionEnvelope {
+  groupText?: unknown;
   careFollowUpQuote?: string | null;
   avatarPerformance?: unknown;
   reactionOnly?: boolean;

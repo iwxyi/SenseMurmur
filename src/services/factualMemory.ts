@@ -1,3 +1,4 @@
+import { acceptsGroupText, projectGroupTexts } from './groupText';
 import type { AICharacter, CharacterRelationshipPreset } from '../types/character';
 import { measureModel, observed, replyTrace, recordEvidence, type Evidence, type ReplyTrace } from './replyDiagnostics';
 import { withBackgroundSlot } from './chatRequestBudget';
@@ -242,6 +243,10 @@ export function captureFactEvidence(chat: GroupChat, messages: Message[], newMes
       id: idOf(message), serverId: message.serverId, nodeId: message.metadata?.branching?.nodeId || message.clientKey || message.id,
       parentNodeId: message.metadata?.branching?.parentNodeId,
       content: message.content, senderId: message.senderId, senderName: message.senderName, timestamp: message.timestamp,
+      ...(acceptsGroupText(chat) && message.type === 'ai' && !message.metadata?.eventRetelling
+        && message.metadata?.groupText && message.content.includes(message.metadata.groupText.evidenceText)
+        && (!message.metadata.visibility || message.metadata.visibility === 'public')
+        ? { groupText: message.metadata.groupText } : {}),
       ...(!message.metadata?.eventRetelling && message.metadata?.outingReport && message.type === 'ai' && chat.type === 'group'
         && (!message.metadata.visibility || message.metadata.visibility === 'public')
         ? { outingReport: message.metadata.outingReport } : {}),
@@ -768,7 +773,13 @@ function currentSourceFacts(chat: GroupChat, actor: string) {
     ? recallLocalFacts(actor, chat, false, chat.id) : [];
 }
 
-export function currentActivityMessages(chat: GroupChat, actor: string, before: number, includePeers = false) {
+export function currentGroupTexts(chat: GroupChat, viewer: string) {
+  if (!acceptsGroupText(chat) || !chat.memberIds.includes(viewer)) return [];
+  return projectGroupTexts(chat, currentActivityMessages(chat, viewer, Date.now() + 1, true, 'text'));
+}
+
+export function currentActivityMessages(chat: GroupChat, actor: string, before: number, includePeers = false,
+  archiveKind: 'outing' | 'text' = 'outing') {
   if (!chat.memberIds.includes(actor)) return [];
   const rows = currentRoomRows(chat);
   const audience = ['user', ...chat.memberIds];
@@ -785,7 +796,22 @@ export function currentActivityMessages(chat: GroupChat, actor: string, before: 
   const current = new Map(rows.map(m => [m.metadata?.branching?.nodeId || m.clientKey || m.id, m]));
   const included = new Set(visible.map(m => m.id));
   let reserved: Set<string> | undefined;
+  const reservedSources = () => {
+    const allowed = new Set(facts.filter(f => !f.userDeleted && !f.retracted).map(f => f.id));
+    return new Set(Object.values(archive.entries).flatMap(e => e.facts.flatMap((f,i) =>
+        allowed.has(e.messageId + ':' + i) ? [] : f.sourceIds)));
+  };
   const append = (node: FactEvidence) => {
+    if (archiveKind === 'text') {
+      const part = node.groupText;
+      if (!part || node.invalid || current.has(node.nodeId) || node.timestamp >= before
+        || !chat.memberIds.includes(node.senderId) || audience.some(id => !node.audience.includes(id))) return;
+      reserved ??= reservedSources();
+      if (!reserved.has(node.id)) visible.push({ chatId: chat.id, id: node.id, clientKey: node.nodeId, type: 'ai',
+        senderId: node.senderId, senderName: node.senderName, timestamp: node.timestamp, emotion: 0, isDeleted: false,
+        content: part.evidenceText, metadata: { groupText: part, memoryAudience: node.audience } });
+      return;
+    }
     const report = node.outingReport;
     if (!report || node.invalid || node.timestamp >= before || before - node.timestamp > 180 * 86400000
       || !chat.memberIds.includes(node.senderId) || audience.some(id => !node.audience.includes(id))) return;
@@ -795,11 +821,7 @@ export function currentActivityMessages(chat: GroupChat, actor: string, before: 
       || !loaded.content.includes(report.quote) || loaded.metadata?.outingReport?.key !== report.key
       || (loaded.metadata.visibility && loaded.metadata.visibility !== 'public')
       || (loaded.metadata.memoryAudience && audience.some(id => !loaded.metadata?.memoryAudience?.includes(id)))))) return;
-    if (!reserved) {
-      const allowed = new Set(facts.filter(f => !f.userDeleted && !f.retracted).map(f => f.id));
-      reserved = new Set(Object.values(archive.entries).flatMap(e => e.facts.flatMap((f,i) =>
-        allowed.has(e.messageId + ':' + i) ? [] : f.sourceIds)));
-    }
+    reserved ??= reservedSources();
     if (reserved.has(node.id)) return;
     visible.push({ chatId: chat.id, id: node.id, type: 'ai', senderId: node.senderId, senderName: node.senderName,
       content: report.quote, timestamp: node.timestamp, emotion: 0, isDeleted: false,

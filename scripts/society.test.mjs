@@ -5,7 +5,7 @@ import 'fake-indexeddb/auto';
 import { runSocialEventAutoFlow } from '../src/services/directSessionRuntime';
 import { runPrivateSocialIntentFlow } from '../src/services/privateSocialIntentFlow';
 import { persistLocalFirstMessage } from '../src/services/chatCommitMessage';
-import { flushFactRecording } from '../src/services/factualMemory';
+import { currentGroupTexts, flushFactRecording } from '../src/services/factualMemory';
 import { it, vi, expect } from 'vitest';
 import { createTestChat, createTestCharacter } from '../src/test/fixtures';
 import { createChatAutoSocialScheduler } from '../src/hooks/useChatAutoSocialFlow';
@@ -124,6 +124,7 @@ it.skipIf(process.env.SOCIETY_LIVE !== '1')('observes synthetic characters witho
     name,
     background
   }));
+  const textControl = process.env.SOCIETY_SCENARIO === 'text-control';
   const night = process.env.SOCIETY_SCENARIO === 'night-control';
   if (night) actors.splice(4);
   const engine = night ? WEREWOLF_ENGINE : openChatEngine;
@@ -136,7 +137,7 @@ it.skipIf(process.env.SOCIETY_LIVE !== '1')('observes synthetic characters witho
       scenarioState: { simulationStepMinutes: 360 } } : {}),
     isActive: true,
     memberIds: actors.map(a => a.id),
-    name: '街坊群',
+    ...(textControl ? { name: '共写一篇微型故事', topic: '共同写一篇题为《末班车》的微型故事，每人自愿接写一句正文，交给大家继续写，沿用同一稿名。' } : { name: '街坊群' }),
     createdAt: start,
     updatedAt: start,
     lastMessageAt: start
@@ -304,10 +305,10 @@ it.skipIf(process.env.SOCIETY_LIVE !== '1')('observes synthetic characters witho
       return;
     }
     let stopReason;
-    for (const day of night || simulation || scheduled || autonomous ? [0] : [0, 1, 3, 6]) {
+    for (const day of textControl || night || simulation || scheduled || autonomous ? [0] : [0, 1, 3, 6]) {
       if (!scheduled) vi.setSystemTime(start + day * 86400000);
       if (day) await runDailyMomentFlow(room.id, ops);
-      for (let i = 0; i < (night ? 2 : simulation ? 6 : autonomous ? softLimit : scheduled ? 24 : 4) && !stopped && meter.calls < softLimit; i++) {
+      for (let i = 0; i < (textControl ? 5 : night ? 2 : simulation ? 6 : autonomous ? softLimit : scheduled ? 24 : 4) && !stopped && meter.calls < softLimit; i++) {
         if (autonomous && i) {
           const next = Date.now() + backgroundConversationDelayMs(room);
           await advanceUntil(next);
@@ -391,8 +392,29 @@ it.skipIf(process.env.SOCIETY_LIVE !== '1')('observes synthetic characters witho
         console.log('EXIT', stopped ? 'stopped' : 'trial_limit', Date.now() - start);
       }
       await flushFactRecording();
-      if (!simulation && !scheduled && !autonomous && !night) await socialTick();
+      if (!simulation && !scheduled && !autonomous && !night && !textControl) await socialTick();
       if (failure) throw failure;
+      const works = currentGroupTexts(room, actors[0].id);
+      console.log('TEXTS', works.map(w => [w.title, w.versions.length, new Set(w.versions.map(v => v.author)).size]));
+      if (textControl) {
+        expect(works.length).toBeGreaterThan(0);
+        expect(currentGroupTexts(room, actors[1].id)).toEqual(works);
+        const first = works.find(w => w.versions.length >= 2) || works[0];
+        const source = messages().find(m => m.id === first.versions[0].sourceMessageId);
+        expect(source).toBeDefined();
+        const state = useMessageStore.getState();
+        try {
+          vi.setSystemTime(start + 86400000);
+          useMessageStore.setState({ messages: [], messageWindowsByChatId: {} });
+          expect(currentGroupTexts(room, actors[1].id)).toEqual(works);
+          useMessageStore.setState({ messages: [{ ...source, isDeleted: true }] });
+          expect(currentGroupTexts(room, actors[1].id).some(w => w.title === first.title)).toBe(false);
+          console.log('ARCHIVE_READ_AND_REVOKE', first.versions.length);
+        } finally {
+          useMessageStore.setState(state, true);
+        }
+        expect(works.some(w => new Set(w.versions.map(v => v.author)).size >= 2)).toBe(true);
+      }
       console.log('WORLD', day, JSON.stringify({
         privateRooms: privateRooms.length,
         events,

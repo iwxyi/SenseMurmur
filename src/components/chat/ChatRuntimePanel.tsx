@@ -1,3 +1,5 @@
+import { currentGroupTexts } from '../../services/factualMemory';
+import { useFactArchiveStore } from '../../stores/useFactArchiveStore';
 import { RecentReplies } from './ReplyDiagnostics';
 import { useMemo, useState } from 'react';
 import { Box, Button, Chip, Stack, Tooltip, Typography } from '@mui/material';
@@ -352,6 +354,12 @@ export default function ChatRuntimePanel({ chat, members, messages = [], private
   const isDialogueDebugView = developerMode && (showSpeechStyle || showAdvancedRuntimePanels || showDeliberationDebug || showPresenceDebug);
   const isZh = i18n.language.startsWith('zh');
 
+  const archive = useFactArchiveStore(state => state.chats[chat.id]);
+  const works = useMemo(() => {
+    if (!archive && !messages.some(m => m.metadata?.groupText)) return [];
+    const viewer = chat.memberIds.find(id => id !== 'user');
+    return viewer ? currentGroupTexts(chat, viewer) : [];
+  }, [chat, archive, messages]);
   const roomRows = useMemo(() => projectRoomOverviewRows(chat, members), [chat, members]);
   const projectedTimeline = useMemo(() => projectRuntimeTimeline(chat, members), [chat, members]);
   const displayTimeline = useMemo(
@@ -386,6 +394,26 @@ export default function ChatRuntimePanel({ chat, members, messages = [], private
           </Stack>
         </SurfaceCard>
 
+        {works.length ? <SurfaceCard>
+          <SectionHeader title="群内共创" dense />
+          <Stack spacing={1.5} sx={{ overflowWrap: 'anywhere', minWidth: 0 }}>
+            {works.map(work => <Box key={work.versions[0].id}>
+              <Typography variant="subtitle2">{work.title}</Typography>
+              <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap' }}>{work.versions.at(-1)?.content}</Typography>
+              <details>
+                <Typography component="summary" variant="caption" color="text.secondary" sx={{ cursor: 'pointer' }}>
+                  查看 {work.versions.length} 次投稿
+                </Typography>
+                {work.versions.map(version => <Box key={version.id} sx={{ mt: 1 }}>
+                  <Typography variant="caption" color="text.secondary">
+                    第 {version.revision} 版 · {members.find(m => m.id === version.author)?.name || '群成员'}
+                  </Typography>
+                  <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap' }}>{version.content}</Typography>
+                </Box>)}
+              </details>
+            </Box>)}
+          </Stack>
+        </SurfaceCard> : null}
         {renderConflictPanel(chat, members)}
         {renderMediaGenerationPanel(mediaItems, isAdvancedRuntimeView, members)}
 

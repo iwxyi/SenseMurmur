@@ -277,6 +277,7 @@ export interface CharacterMention {
 }
 
 export interface MessageMetadata {
+  groupText?: import('../services/groupText').TextContribution;
   simulationMinute?: number;
   avatarCall?: { id: string; startedAt: number; endedAt?: number; mode?: 'voice' | 'video' };
   directReplyToUserMessageId?: string;

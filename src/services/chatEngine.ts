@@ -19,7 +19,8 @@ import { verifyActivityReply, type ActivitySource } from './experienceEvidence';
 import { redactAiDiagnosticText } from './aiDiagnosticText';
 import { requestedUserMemories, buildPromptAssemblyWithContext, type PromptAssemblyWithContext, type PromptCharacterMindTrace, type PromptMemoryTrace } from './promptBuilder';
 import { beginReplyTrace, finishReplyTrace, measureModel, observed, recordEvidence, traceWitness, type ReplyTrace } from './replyDiagnostics';
-import { localAssociationSnapshot, relatedFactPrompt, buildDetailedFactPrompt, listDetailedFacts, voluntaryGroupCue, peerActivityCue, recallHistory, callHistoryEvidence } from './factualMemory';
+import { acceptsGroupText, bindContribution, groupTextPrompt } from './groupText';
+import { currentGroupTexts, localAssociationSnapshot, relatedFactPrompt, buildDetailedFactPrompt, listDetailedFacts, voluntaryGroupCue, peerActivityCue, recallHistory, callHistoryEvidence } from './factualMemory';
 import { CHAT_INPUT_UNITS, excerptAllowance, fitSearchResults, recallAllowance, OPTIONAL_CUE_UNITS, textUnits } from './chatContextBudget';
 import { prepareConversationWindow } from './conversationProjection';
 import { isEventRecall, eventTranscript, semanticText, asksMeetingOpinion, asksEventView, pendingMeetingQuestion, HISTORY_TOOL, historyQuestionGuidance, associationRequest, conflictingMentionOrder, explicitHistoryRequest, type HistoryWitness, type MentionOrder, historyTurn, parseHistoryRequest, type HistoryRequest } from './memoryHistory';
@@ -4735,7 +4736,10 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     }) + buildChatReplyPreferencesPrompt(params.chat, useSettingsStore.getState().chatReplyPreferences)
     : composePromptBlocks(promptBlocks, promptPlayMode,
       CHAT_INPUT_UNITS - Math.min(window.units, 3000) - textUnits(recallInstruction) - textUnits(skillPrompt) - 160);
-  const systemPrompt = [baseSystemPrompt, recallInstruction, skillPrompt, simulationTimePrompt(simulationMinute)].filter(Boolean).join('\n\n');
+  const groupWorks = !params.opening && !call && acceptsGroupText(params.chat)
+    ? currentGroupTexts(params.chat, params.speaker.id) : undefined;
+  const systemPrompt = [baseSystemPrompt, recallInstruction, skillPrompt, simulationTimePrompt(simulationMinute),
+    groupWorks && groupTextPrompt(groupWorks)].filter(Boolean).join('\n\n');
   const promptPrepElapsedMs = Number((nowMs() - promptPrepStartedAt).toFixed(2));
   if (diagnostics) diagnostics.preparation = Math.max(0, Math.round(promptPrepElapsedMs) - diagnostics.recall);
   logDeveloperDiagnostic('chat-run:prompt-prep-ready', {
@@ -5075,6 +5079,8 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
       ...(turnParameters ? { turnParameters } : {}),
     }),
   })) || null;
+  const contribution = groupWorks && !eventRetelling
+    ? bindContribution(generated.parsedEnvelope?.groupText, groupWorks) : undefined;
   const completedMessage = buildCompletedMessage({
     chat: params.chat,
     characters: effectiveMembers,
@@ -5089,7 +5095,8 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     addressedTargets,
     replyDebt,
     previousVisibleMessage: activeMessages.filter((message) => !message.isDeleted && message.type !== 'system' && message.type !== 'event').at(-1) || null,
-    metadata: simulationMinute === undefined ? baseMetadata : { ...baseMetadata, simulationMinute },
+    metadata: contribution ? { ...baseMetadata, groupText: contribution, memoryAudience: ['user', ...params.chat.memberIds] }
+      : simulationMinute === undefined ? baseMetadata : { ...baseMetadata, simulationMinute },
   });
   const visibleMessage = maybeAutoWithdrawMessage(completedMessage, { language: 'zh' });
   if (visibleMessage.metadata?.withdrawal?.withdrawn) {

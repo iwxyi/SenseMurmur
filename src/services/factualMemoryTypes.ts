@@ -19,6 +19,7 @@ export interface FactMergeCandidate extends FactReference {
 }
 
 export interface FactEvidence {
+  groupText?: import('../types/message').MessageMetadata['groupText'];
   outingReport?: import('../types/message').MessageMetadata['outingReport'];
   id: string;
   serverId?: string;
