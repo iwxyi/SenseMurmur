@@ -29,7 +29,8 @@ function activityStatus(reply, failure) {
 export function createReviewAudit() {
   const messages = new Map();
   const inspiration = event => event.payload?.inspirationDigest
-    ? { inspiration: messages.get(event.evidenceMessageIds?.[1]) ?? null } : {};
+    ? { inspiration: messages.get(event.evidenceMessageIds?.[1]) ?? null }
+    : event.payload?.earlierQuoteDigest ? { earlierQuote: messages.get(event.evidenceMessageIds?.[1]) ?? null } : {};
   const attempts = [];
   let queue = [];
   let sources = [];

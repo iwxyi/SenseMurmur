@@ -102,6 +102,11 @@ export function verifiedInspiration(chat: GroupChat, own: Message, rows: Message
     && publicPeer(chat, own.senderId, row) && sourceDigest(row) === source.digest);
 }
 
+// Recognize an earlier occurrence, not authorship or an intention to quote.
+function hasClause(row: Message, quote: string) {
+  return Array.from(quote).length >= 5 && row.content.split(/[。！？!?；;，,\n]/u).some(part => part.trim() === quote);
+}
+
 export function validInterestExcerpt(excerpt: string) {
   return excerpt.length >= 2 && excerpt.length <= 32 && soloEvidence(excerpt)
     && semanticText(excerpt, 32) === excerpt;
@@ -124,12 +129,16 @@ export function rememberInterest(chat: GroupChat, actor: string, rows: Message[]
   const promise = accepted && ownPromise(chat, actor, accepted.id);
   const row = accepted || (excerpt && validInterestExcerpt(excerpt) && eligible.find(m => m.content.includes(excerpt)));
   if (!row) return;
-  const selected = source && !promise && verifiedInspiration(chat, row, current, source) ? source : undefined;
+  const repeated = !promise && !source && excerpt && hasClause(row, excerpt)
+    ? selectedInspiration(chat, actor, current.filter(m => m.timestamp < row.timestamp), excerpt) : undefined;
+  const candidate = source ?? repeated;
+  const peer = candidate && !promise && verifiedInspiration(chat, row, current, candidate);
+  const selected = peer && (!repeated || (excerpt && hasClause(peer, excerpt))) ? candidate : undefined;
   const prior = chat.runtimeEventsV2 ?? [];
   const event: RuntimeEventV2 = { id: 'interest-' + row.id, conversationId: chat.id, kind: 'artifact',
     visibility: 'role_private', actorIds: [actor], evidenceMessageIds: selected ? [row.id, selected.id] : [row.id], createdAt: row.timestamp,
     summary: promise ? '本人接下的事项' : '角色希望以后再想想', payload: { artifactType: 'personal_interest',
-      ...(selected ? { inspirationDigest: selected.digest } : {}),
+      ...(selected ? { [repeated ? 'earlierQuoteDigest' : 'inspirationDigest']: selected.digest } : {}),
       ...(promise ? { commitmentKey: promise.key, excerpt: promise.evidenceText,
         reviewAt: personalReviewAt(promise.evidenceText, row.timestamp) } : { excerpt }) } };
   if (prior.some(e => e.id === event.id)) return;
@@ -617,6 +626,12 @@ export function interestContext(chat: GroupChat, actor: string, plan: Step, rows
       && historyTerms(prefix, false, true).includes(prefix);
   });
   const reply = related(direct) ?? shortSubject ?? related(general);
+  if (!reply && plan.reviewKind === 'interest' && sourceId && reminder && 'earlierQuoteDigest' in reminder.payload
+    && typeof reminder.payload.earlierQuoteDigest === 'string' && hasClause(own, plan.quote)) {
+    const earlier = verifiedInspiration(chat, own, eligible, { id: sourceId, digest: reminder.payload.earlierQuoteDigest });
+    if (earlier && hasClause(earlier, plan.quote)) return { original: original || plan.quote, preceding: true,
+      earlierQuote: true, reply: plan.quote, replyId: earlier.id, sender: earlier.senderId };
+  }
   // Repeating a complete opening phrase can identify the speaker even
   // without a name. Require one source for that phrase in the visible thread.
   const lead = reply?.content.match(/^(\p{Script=Han}{5,})(?=[。！？!?；;，,])/u)?.[1];

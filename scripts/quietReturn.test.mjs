@@ -52,9 +52,10 @@ it.runIf(process.env.WORLD_RETURN_TEST === '1')('recovers the private plan and i
         expect(who).toBe(author.id);
         const input = JSON.parse(prompt.messages[0].content);
         expect(input).toMatchObject(expected);
+        if (!expected.earlierQuote) expect(input.earlierQuote).toBeUndefined();
         if (!expected.reply) expect(input.reply).toBeUndefined();
         if (!expected.inspiration) expect(input.inspiration).toBeUndefined();
-        expect(JSON.stringify(prompt.messages)).not.toMatch(/secret|后来的消息|另一个建议/);
+        expect(JSON.stringify(prompt.messages)).not.toMatch(/secret|后来的消息|另一个建议|哪段硬/);
         if (!expected.inspiration) expect(JSON.stringify(prompt.messages)).not.toMatch(/声音会炸/);
         if (event) expect(JSON.stringify(prompt.messages)).not.toMatch(/那我把/);
         return JSON.stringify(choice);
@@ -82,20 +83,24 @@ it.runIf(process.env.WORLD_RETURN_TEST === '1')('recovers the private plan and i
     const loaded = useMessageStore.getState().messageWindowsByChatId[id].messages;
     expect(loaded.map(m => m.id)).toEqual(expect.arrayContaining(['advice', 'answer']));
     const later = wake.branchHead === 'later-reply';
+    const repeated = room.runtimeEventsV2.some(e => e.payload.earlierQuoteDigest);
     const peerId = later ? 'later-reply' : 'advice';
     const step = quietPlan(claimed, 'person', wake.at, source => read(false, source), wake);
     expect(step?.messageId).toBe('answer');
     const context = () => interestContext(room, 'person', step, read(true, step));
     const peer = loaded.find(m => m.id === peerId);
-    expect(context()).toMatchObject({ replyId: peerId, reply: peer.content });
+    const reference = repeated ? '手指比眼睛先知道' : peer.content;
+    expect(context()).toMatchObject({ replyId: peerId, reply: reference });
     expect(Boolean(context().preceding)).toBe(!later);
     expect(read(true).map(m => m.id)).not.toContain(peerId);
     expect(read(true, { ...step, quote: '手机架' })).toEqual([]);
     expect(currentActivityMessages(room, 'peer', wake.at + 1, true, step)).toEqual([]);
     expect(peer.metadata?.memoryAudience).toBeUndefined();
     expect(read(true, 'discussion')).toEqual([]);
-    const latest = await decideOnCopy({ original: '那我把手机架远一点。', [later ? 'reply' : 'inspiration']: peer.content },
-      { choice: 'plan', text: later ? '我想在窗边试录。' : '我想换个距离试录。' }, ['answer', peerId]);
+    const latest = await decideOnCopy(repeated
+      ? { original: '手指比眼睛先知道，这句我记下了。', earlierQuote: reference }
+      : { original: '那我把手机架远一点。', [later ? 'reply' : 'inspiration']: peer.content },
+      { choice: 'plan', text: repeated ? '我想写写触感。' : later ? '我想在窗边试录。' : '我想换个距离试录。' }, ['answer', peerId]);
     useMessageStore.getState().upsertMessage({ ...peer, isDeleted: true });
     expect(diaryActivities([latest], 'person', wake.at + 86400000, currentActivityMessages)).toEqual([]);
     expect(context()).toBeUndefined();

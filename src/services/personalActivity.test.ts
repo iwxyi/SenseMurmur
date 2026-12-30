@@ -635,3 +635,32 @@ it('only carries untouched appointments across the publisher’s exact branch ex
   const interrupted = { ...sent, metadata: { proactiveOpening: true, branching: { parentNodeId: 'user-interjection', nodeId: 'new' } } };
   expect(afterQuietExchange(before, room, wake, [interrupted])).toBeNull();
 });
+
+it('retains a unique earlier occurrence of a chosen line without inventing an endorsement (428)', async () => {
+  const { rememberInterest, interestContext } = await import('./personalActivity');
+  const room = createTestChat({ memberIds: ['a','b','c'], isActive: true, scenarioState: { allowQuietPlans: 'follow' } });
+  const quote = '手指比眼睛先知道';
+  const peer = { id: 'peer', chatId: room.id, senderId: 'b', type: 'ai', timestamp: start,
+    content: '下刀前摸一遍。哪段硬、哪段软，手指比眼睛先知道。' } as Message;
+  const own = { ...peer, id: 'own', senderId: 'a', timestamp: start + 1, content: '手指比眼睛先知道，这句我记下了。' };
+  const retain = (before: Message[], excerpt = quote) => rememberInterest(room, 'a', [own], excerpt,
+    undefined, [...before, own])!.runtimeEventsV2.upserts[0];
+  const event = retain([peer]);
+  expect(event.evidenceMessageIds).toEqual(['own', 'peer']);
+  expect(event.payload).not.toHaveProperty('inspirationDigest');
+  expect(JSON.stringify(event)).not.toContain('下刀前');
+  for (const prior of [[peer, { ...peer, id: 'same', senderId: 'c' }], [{ ...peer, isDeleted: true }],
+    [{ ...peer, metadata: { memoryAudience: ['b'] } }], [{ ...peer, timestamp: start - 31 * 60000 }],
+    [{ ...peer, content: '别说手指比眼睛先知道。' }]]) {
+    expect(retain(prior).evidenceMessageIds).toEqual(['own']);
+  }
+  expect(retain([peer], '手指比眼睛').evidenceMessageIds).toEqual(['own']);
+  room.runtimeEventsV2 = [event];
+  const step = { id: event.id, messageId: own.id, quote, stage: 'planned', reviewKind: 'interest', time: own.timestamp, title: quote } as const;
+  const read = (...others: Message[]) => interestContext(room, 'a', step, [own, ...others]);
+  expect(read(peer)).toMatchObject({ preceding: true, earlierQuote: true, replyId: peer.id, sender: 'b', reply: quote });
+  expect(read({ ...peer, content: '改了。' + peer.content })?.replyId).toBeUndefined();
+  expect(read({ ...peer, isDeleted: true })?.replyId).toBeUndefined();
+  const later = { ...peer, id: 'later', senderId: 'c', timestamp: start + 2, addressedTargetIds: ['a'] };
+  expect(read(peer, later)?.replyId).toBe(later.id);
+});

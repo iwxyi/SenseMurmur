@@ -808,7 +808,9 @@ function quietSource(chat: GroupChat, actor: string, rows: Message[]) {
   if (sources.length > 1 || (row && (row.senderId !== actor || row.type !== 'ai' || row.timestamp !== event.createdAt
     || row.isDeleted || row.metadata?.withdrawal?.withdrawn || !row.content.includes(quote)))) return;
   const peerId = event.evidenceMessageIds[1];
-  const prior = (event.payload as Record<string, unknown>).inspirationDigest;
+  const { inspirationDigest, earlierQuoteDigest } = event.payload as Record<string, unknown>;
+  if (inspirationDigest !== undefined && earlierQuoteDigest !== undefined) return;
+  const prior = inspirationDigest ?? earlierQuoteDigest;
   let peers: Message[] = [];
   if (event.evidenceMessageIds.length === 2) {
     if (!row || !peerId || typeof prior !== 'string') return;
@@ -818,22 +820,23 @@ function quietSource(chat: GroupChat, actor: string, rows: Message[]) {
     if (!peer) return;
     peers = [peer];
   } else if (prior !== undefined) return;
-  else if (row) {
+  if (row && inspirationDigest === undefined) {
     const active = storedBranchHead(chat.messageBranchState) && collectActiveBranchEvidence(chat, rows, () => true);
-    peers = rows.filter(m => m.type === 'ai' && m.senderId !== actor && chat.memberIds.includes(m.senderId)
+    peers.push(...rows.filter(m => m.type === 'ai' && m.senderId !== actor && chat.memberIds.includes(m.senderId)
       && m.timestamp > row.timestamp && m.timestamp - row.timestamp <= 30 * 60000
       && !m.isDeleted && !m.isOptimistic && !m.isStreaming && !m.metadata?.withdrawal?.withdrawn
       && !m.metadata?.eventRetelling && (!m.metadata?.visibility || m.metadata.visibility === 'public')
-      && (active ? active.has(m.id) : !m.metadata?.branching));
+      && (active ? active.has(m.id) : !m.metadata?.branching)));
   }
   const anchor = row ?? (wake.branchHead && matches(wake.branchHead)[0]);
   if (!anchor || anchor.isDeleted || anchor.isOptimistic || anchor.isStreaming || anchor.metadata?.withdrawal?.withdrawn) return;
+  const replies = peers.filter(m => m.timestamp > event.createdAt).map(m =>
+    JSON.stringify([idOf(m), m.senderId, m.timestamp, m.content, replyTargets(m)])).sort();
+  const material = earlierQuoteDigest ? [row?.content, quote, earlierQuoteDigest, replies]
+    : peerId ? [row?.content, quote, prior] : replies.length ? [row?.content, quote, replies]
+    : row ? row.content : ['excerpt', quote];
   const digest = workflowJsonDigest([chat.id, wake.planId, wake.followUpId ?? null,
-    wake.branchName ?? 'main', wake.branchHead ?? null, [...chat.memberIds].sort(), id, actor, event.createdAt,
-    peerId ? [row?.content, quote, prior]
-      : peers.length ? [row?.content, quote, peers.map(m =>
-        JSON.stringify([idOf(m), m.senderId, m.timestamp, m.content, replyTargets(m)])).sort()]
-      : row ? row.content : ['excerpt', quote]]);
+    wake.branchName ?? 'main', wake.branchHead ?? null, [...chat.memberIds].sort(), id, actor, event.createdAt, material]);
   return { id, anchor, row, peers, quote, timestamp: event.createdAt, digest };
 }
 

@@ -53,7 +53,8 @@ const textRegression = process.env.SOCIETY_SCENARIO === 'text-regression';
 const leaveWithTime = process.env.SOCIETY_SCENARIO === 'leave-time-regression';
 const privateTimeRegression = leaveWithTime || process.env.SOCIETY_SCENARIO === 'private-time-regression';
 const promiseRegression = process.env.SOCIETY_SCENARIO === 'promise-regression';
-const inspirationRegression = process.env.SOCIETY_SCENARIO === 'inspiration-regression';
+const earlierQuoteRegression = process.env.SOCIETY_SCENARIO === 'earlier-quote-regression';
+const inspirationRegression = earlierQuoteRegression || process.env.SOCIETY_SCENARIO === 'inspiration-regression';
 const interestRegression = inspirationRegression || privateTimeRegression || promiseRegression || process.env.SOCIETY_SCENARIO === 'interest-regression';
 const quoteControl = process.env.SOCIETY_SCENARIO === 'quote-control';
 const restatementControl = process.env.SOCIETY_SCENARIO === 'restatement-control';
@@ -274,6 +275,11 @@ async function transport(prompt, messages, format, onUsage, decision) {
       }
       if (inspirationRegression) {
         const evidence = JSON.parse(messages.at(-1).content);
+        if (earlierQuoteRegression) {
+          expect(evidence).toMatchObject({ original: '手指比眼睛先知道，这句我记下了。', earlierQuote: '手指比眼睛先知道' });
+          expect(JSON.stringify(evidence)).not.toMatch(/哪段硬|inspiration|reply/);
+          return JSON.stringify({ choice: 'plan', text: '我想写写触感。', discuss: true });
+        }
         expect(evidence.inspiration).toBe('别离得太近，声音会炸。');
         expect(evidence).not.toHaveProperty('reply');
         expect(evidence.original).toBe('那我把手机架远一点。');
@@ -286,12 +292,16 @@ async function transport(prompt, messages, format, onUsage, decision) {
       expect(prompt).toContain('以你最后选的可用原话为准');
       if (inspirationRegression && !offeredAdvice) {
         offeredAdvice = true;
+        if (earlierQuoteRegression) return JSON.stringify({ delivery: 'send', attention: 'leave',
+          messages: [{ content: '木头不吭声，所以下刀前得先摸一遍。哪段硬、哪段软，手指比眼睛先知道。' }] });
         return JSON.stringify({ delivery: 'send', messages: [{ content: '别离得太近，声音会炸。' }], attention: 'leave' });
       }
       if (offeredInterest) return JSON.stringify({ delivery: 'no_send', messages: [] });
       offeredInterest = true;
       if (inspirationRegression) {
         expect(prompt).toContain('同群不代表在同一地点');
+        if (earlierQuoteRegression) return JSON.stringify({ delivery: 'send', attention: 'leave',
+          messages: [{ content: '手指比眼睛先知道，这句我记下了。' }], revisit: '手指比眼睛先知道' });
         expect(prompt).toContain('inspiredBy');
         return JSON.stringify({ delivery: 'send', messages: [{ content: '那我把手机架远一点。' }],
           attention: 'leave', revisit: '手机架远一点', inspiredBy: '别离得太近' });
@@ -1249,14 +1259,14 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       ]);
       if (inspirationRegression) {
         expect(messages()).toHaveLength(2);
-        expect(audit.report().sources).toEqual([{ kind: 'interest', message: 2, inspiration: 1, slot: 1 }]);
+        expect(audit.report().sources).toEqual([{ kind: 'interest', message: 2, [earlierQuoteRegression ? 'earlierQuote' : 'inspiration']: 1, slot: 1 }]);
         const [peer, own] = messages();
         expect(peer.senderId).not.toBe(own.senderId);
-        expect(JSON.stringify(messages())).not.toMatch(/inspiredBy|inspirationDigest|"inspiration"|"revisit"/);
+        expect(JSON.stringify(messages())).not.toMatch(/earlierQuote|inspiredBy|inspirationDigest|"inspiration"|"revisit"/);
         for (const kind of ['personal_interest', 'life_step']) {
           const event = room.runtimeEventsV2.find(e => e.payload.artifactType === kind);
           expect(event).toMatchObject({ actorIds: [own.senderId], visibility: 'role_private', evidenceMessageIds: [own.id, peer.id] });
-          expect(JSON.stringify(event)).not.toContain('别离得太近');
+          expect(JSON.stringify(event)).not.toMatch(/别离得太近|哪段硬/);
         }
         return;
       }
