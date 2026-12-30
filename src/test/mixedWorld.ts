@@ -53,7 +53,7 @@ export async function observeMixedWorld(profile: AIModelProfile) {
     useMessageStore.setState({ activeChatId: null, messages: [turn, reader, lesson] });
     const run = vi.fn();
     const errors = vi.fn();
-    const requests: Promise<void>[] = [];
+    const requests: ReturnType<typeof runQuietGroupPlan>[] = [];
     scheduler.update(chats, run, errors, room => {
       const request = runQuietGroupPlan(room, {
         isCurrentSource: () => true, getChats: () => chats, getCharacters: () => actors,

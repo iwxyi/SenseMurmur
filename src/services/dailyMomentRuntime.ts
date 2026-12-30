@@ -1,3 +1,4 @@
+import { tryBeginCharacterWork } from './characterAvailability';
 import { currentQuietWake, quietDueAt, type QuietPlanWake } from './quietReviewSchedule';
 import { advanceQuietPlan, processQuietGroupPlan, type QuietDecisionOps } from './quietDecision';
 import { currentActivityMessages, currentGroupTexts } from './factualMemory';
@@ -22,7 +23,6 @@ import { retainRuntimeEvents } from './runtimeEventRetention';
 import { characterPublicationOffset, MOMENT_SPREAD_WINDOW_MS } from './characterPublicationSchedule';
 import { buildMomentImagePrompt } from './momentImagePrompt';
 
-const runningActors = new Set<string>();
 const CHAT_QUIET_PERIOD_MS = 18 * 60_000;
 const MOMENT_CATCHUP_WINDOW_MS = 15 * 60_000;
 const MOMENT_DECISION_POLICY_VERSION = 2;
@@ -206,11 +206,12 @@ interface DailyMomentOps {
 type LifeOps = Pick<DailyMomentOps, 'getChats' | 'getCharacters' | 'getProfiles' | 'isCurrentSource' | 'applyChatRuntimePatch'>;
 
 export async function runDirectLife(chat: GroupChat, actor: AICharacter, ops: LifeOps, signal: AbortSignal) {
-  if (chat.type !== 'direct' || runningActors.has(actor.id) || signal.aborted || !ops.isCurrentSource()) return;
-  runningActors.add(actor.id);
+  if (chat.type !== 'direct' || signal.aborted || !ops.isCurrentSource()) return;
+  const finish = tryBeginCharacterWork(actor.id);
+  if (!finish) return;
   try {
     await advanceQuietPlan(chat, actor, quietDecisionOps(ops), Date.now(), signal);
-  } finally { runningActors.delete(actor.id); }
+  } finally { finish(); }
 }
 
 export function quietDecisionOps(ops: LifeOps): QuietDecisionOps {
@@ -230,12 +231,12 @@ export function quietDecisionOps(ops: LifeOps): QuietDecisionOps {
 export async function runQuietGroupPlan(chat: GroupChat, ops: LifeOps & Pick<DailyMomentOps, 'loadCharacter'> & { quietDeferredUntil?: number }, signal: AbortSignal,
   onWilling?: (wake: QuietPlanWake) => Promise<boolean | undefined>) {
   const wake = currentQuietWake(chat);
-  if (!wake || Date.now() < quietDueAt(wake) || signal.aborted || !ops.isCurrentSource()
-    || runningActors.has(wake.actorId)) return;
-  runningActors.add(wake.actorId);
+  if (!wake || Date.now() < quietDueAt(wake) || signal.aborted || !ops.isCurrentSource()) return;
+  const finish = tryBeginCharacterWork(wake.actorId);
+  if (!finish) return 'busy' as const;
   try {
     await processQuietGroupPlan(chat, { ...quietDecisionOps(ops), loadCharacter: ops.loadCharacter, quietDeferredUntil: ops.quietDeferredUntil }, signal, onWilling);
-  } finally { runningActors.delete(wake.actorId); }
+  } finally { finish(); }
 }
 
 // One owner room per character prevents parallel room timers from publishing twice.
@@ -248,13 +249,14 @@ export async function runDailyMomentFlow(chatId: string, ops: DailyMomentOps) {
   const failures: DailyMomentFailure[] = [];
   let nextCheckAt: number | undefined;
   for (const actorId of chat.memberIds) {
-    if (actorId === 'user' || runningActors.has(actorId)) continue;
+    if (actorId === 'user') continue;
     const ownerRoom = lifeRooms().filter((item) => isOrdinarySocialGroup(item) && item.isActive
       && item.deletedAt == null && item.memberIds.includes(actorId)).sort((a, b) => a.id.localeCompare(b.id))[0];
     const posted = hasTodayMoment(lifeRooms(), actorId, Date.now());
     const hasPlan = chat.runtimeEventsV2?.some(e => e.kind === 'calendar_item_patch' && e.actorIds?.[0] === actorId);
     if ((ownerRoom?.id !== chatId || posted) && !hasPlan) continue;
-    runningActors.add(actorId);
+    const finish = tryBeginCharacterWork(actorId);
+    if (!finish) continue;
     let stage = '加载角色';
     try {
       const actor = await ops.loadCharacter(actorId);
@@ -456,7 +458,7 @@ export async function runDailyMomentFlow(chatId: string, ops: DailyMomentOps) {
       const profile = getUsablePreferredAIProfile(ops.getProfiles(), 'text');
       failures.push({ actorId, stage, error, provider: profile?.provider, model: profile?.model });
     } finally {
-      runningActors.delete(actorId);
+      finish();
     }
   }
   if (failures.length) throw new DailyMomentFlowError(failures);

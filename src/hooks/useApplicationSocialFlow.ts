@@ -63,7 +63,7 @@ async function runScheduledQuietPlan(chat: GroupChat) {
     const loaded = await useChatStore.getState().loadChat(chat.id);
     const current = loaded && currentQuietWake(loaded);
     if (!loaded || !current || !sameQuietReview(current, wake) || !isCurrentSource()) return;
-    await runQuietGroupPlan(loaded, {
+    return runQuietGroupPlan(loaded, {
       quietDeferredUntil,
       isCurrentSource,
       getChats: () => useChatStore.getState().chats,
