@@ -1,7 +1,7 @@
 import { generateImageWithAdapter, generateJsonWithAdapter } from './aiGenerationAdapter';
 import { api } from './api';
 import { generateJsonResponse, type PublicAiRequestError } from './aiClient';
-import { avatarCallCamera, avatarCallExpressionPrompt, avatarCallSpeakingBoundaryPrompt, avatarCallVisualEffectPrompt, avatarCallVoiceDeliveryPrompt, isSharedAvatarCallMessage, readAvatarCallPerformance, type AvatarCallPerformance, type AvatarCallReplyReviewer } from './avatarCall';
+import { avatarCallCamera, avatarCallExpressionPrompt, avatarCallSpeakingBoundaryPrompt, avatarCallVisualEffectPrompt, avatarCallVoiceDeliveryPrompt, isSharedAvatarCallMessage, readAvatarCallPerformance, type AvatarCallPerformance, type AvatarCallReplyDraft, type AvatarCallReplyReviewer } from './avatarCall';
 import type { buildAvatarCallSituation } from './avatarCallSituation';
 import { assertMultimediaGenerationPermission } from './multimediaPermission';
 import { sanitizeUserFacingText } from './displayTextSanitizer';
@@ -327,16 +327,11 @@ async function rewriteAvatarCallReplyFromEvidence(
   }
 }
 
-export async function reviewAvatarCallReply(options: {
-  api: APIConfig;
-  situation: ReturnType<typeof buildAvatarCallSituation>;
-  draft: string;
-  action?: string;
-  activityUpdate?: NonNullable<Message['metadata']>['activityUpdate'];
+export async function reviewAvatarCallReply(options: AvatarCallReplyDraft & {
+  situation: CallSituation;
   renderContext?: string;
   language?: string;
   callerTurn?: Pick<Message, 'content' | 'timestamp'>;
-  signal?: AbortSignal;
 }): ReturnType<AvatarCallReplyReviewer> {
   const context = options.situation.openingContext();
   const activityEvidence = collectActivityEvidence(options.situation.scene, context.recentDialogue);
@@ -374,7 +369,7 @@ export async function reviewAvatarCallReply(options: {
     const signal = AbortSignal.any([controller.signal, timeout, ...(options.signal ? [options.signal] : [])]);
     let approved = false;
     void generateJsonResponse(options.api, [
-      '仅复核视频通话本轮尚未执行的动作。以已经校验的 finalLine 为准，动作应自然配合这句回复。若动作假定了已删去的线索或与最终台词冲突，拒绝该动作。无需改写台词。',
+      '仅复核视频通话本轮尚未执行的动作。以最终台词 finalLine 为准，动作应自然配合这句回复。若动作假定了已删去的线索或与最终台词冲突，拒绝该动作。无需改写台词。',
       avatarActionReviewInstructions,
       '以当前处境、来电者关系与 renderContext 的取景信息为准。只返回 JSON {"actionGrounded":false,"actionActivityClaims":[]}，允许时将 actionGrounded 改为 true。',
     ].join('\n'), [{ role: 'user', content: JSON.stringify({
@@ -399,6 +394,7 @@ export async function reviewAvatarCallReply(options: {
       return ready;
     } };
   };
+  if (options.reactionOnly && options.action) return reviewActionForLine(options.action, options.draft);
   let rejectedAction = false;
   const retainActivityEvidence = (line: string, claims: unknown[]) => {
     const ongoing = claims.filter((claim) => claim && typeof claim === 'object' && 'status' in claim && claim.status === 'ongoing');

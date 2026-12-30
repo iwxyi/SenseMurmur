@@ -4484,6 +4484,28 @@ describe('chatEngine streaming preview', () => {
     expect(message.metadata?.runtimeDecision?.responseSurface?.kind).toBe('chat');
   });
 
+  it.each([
+    { caller: '我想说说今天的事。', flag: true, audioOnlyCall: true, expected: true },
+    { caller: '我想说说今天的事。', flag: true, audioOnlyCall: false, expected: true },
+    { caller: '我想说说今天的事。', flag: 'true', audioOnlyCall: true, expected: false },
+    { caller: '还记得上次在哪儿吗？', flag: true, audioOnlyCall: true, expected: false },
+    { caller: '请再说一遍。', flag: true, audioOnlyCall: false, expected: false },
+    { caller: '能看看你那边吗？', flag: true, audioOnlyCall: false, expected: false, scene: '排练室' },
+  ])('routes only explicit call reactions for $caller (voice $audioOnlyCall, $flag)', async ({ caller, flag, audioOnlyCall, expected, scene }) => {
+    const speaker = buildCharacter('actor', '余夏');
+    const draft = '嗯，你慢慢讲。';
+    generateResponseMock.mockReset().mockResolvedValue(JSON.stringify({
+      delivery: 'send', messages: [{ content: draft }], reactionOnly: flag, avatarPerformance: { scene },
+    }));
+    const reviewAvatarSpeech = vi.fn().mockResolvedValue(undefined);
+    const reply = await generateSpeakerMessage({ chat: buildChat({ type: 'direct', memberIds: [speaker.id] }),
+      speaker, characters: [speaker], messages: [buildUserMessage(caller, 2)], apiConfig: buildProfiles(),
+      audioOnlyCall, onAvatarPerformance: vi.fn(), reviewAvatarSpeech });
+    expect(reviewAvatarSpeech).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ draft, reactionOnly: expected }));
+    expect(reply.content).toBe(draft);
+    expect(reply.metadata).not.toHaveProperty('reactionOnly');
+  });
+
   it('replaces an ungrounded call draft before releasing its text or applying its proposed action', async () => {
     generateResponseMock.mockReset();
     const draft = '工具已经收完了，进来看看吧。';
@@ -4509,7 +4531,7 @@ describe('chatEngine streaming preview', () => {
       onAvatarPerformance,
       reviewAvatarSpeech,
     });
-    expect(reviewAvatarSpeech.mock.calls[0]?.[0]).toBe(draft);
+    expect(reviewAvatarSpeech.mock.calls[0]?.[0].draft).toBe(draft);
     expect(onChunk).not.toHaveBeenCalled();
     expect(message.content).toBe(revision);
     expect(message.metadata?.activityUpdate).toBeFalsy();
@@ -4535,7 +4557,7 @@ describe('chatEngine streaming preview', () => {
       }], onAvatarPerformance, reviewAvatarSpeech });
     expect(generateResponseMock.mock.calls[0]?.[4]).toMatchObject({ responseFormat: 'json' });
     expect(generateResponseMock.mock.calls[0]?.[2]?.at(-1)).toMatchObject({ role: 'user', content: expect.stringContaining('要不要去桥边？') });
-    expect(reviewAvatarSpeech.mock.calls[0]?.[3]).toBe(action);
+    expect(reviewAvatarSpeech.mock.calls[0]?.[0].action).toBe(action);
     expect(message.content).toBe(draft);
     expect(onAvatarPerformance).toHaveBeenCalledWith(expect.objectContaining({ action: undefined, actionTiming: undefined, voiceDelivery: { loudness: 'soft' } }));
   });
@@ -4547,12 +4569,12 @@ describe('chatEngine streaming preview', () => {
   ])('scopes call activity writes to the separately approved update for %s (%s)', async (draft, permitted) => {
     generateResponseMock.mockReset();
     const activityUpdate = { title: '温番茄汤', kind: 'activity', status: 'completed', evidenceText: draft };
-    generateResponseMock.mockResolvedValue(JSON.stringify({ delivery: 'send', messages: [{ content: draft }], activityUpdate }));
+    generateResponseMock.mockResolvedValue(JSON.stringify({ delivery: 'send', messages: [{ content: draft }], reactionOnly: true, activityUpdate }));
     const speaker = buildCharacter('actor', '余夏');
     const reviewAvatarSpeech = vi.fn().mockResolvedValue(permitted === undefined ? undefined : { activityUpdateAllowed: permitted });
     const message = await generateSpeakerMessage({ chat: buildChat({ type: 'direct', memberIds: [speaker.id] }),
       speaker, characters: [speaker], messages: [buildUserMessage('还是去木桥等你吗？', 2)], apiConfig: buildProfiles(), reviewAvatarSpeech });
-    expect(reviewAvatarSpeech.mock.calls[0]?.[4]).toMatchObject(activityUpdate);
+    expect(reviewAvatarSpeech.mock.calls[0]?.[0]).toMatchObject({ activityUpdate, reactionOnly: false });
     expect(message.content).toBe(draft);
     if (permitted) expect(message.metadata?.activityUpdate).toMatchObject(activityUpdate);
     else expect(message.metadata?.activityUpdate).toBeUndefined();
@@ -4585,7 +4607,7 @@ describe('chatEngine streaming preview', () => {
       speaker: actor, characters: [actor], messages: [buildUserMessage('我想说说今天的事。', 2)],
       apiConfig: buildProfiles(), onAvatarPerformance, reviewAvatarSpeech });
     expect(message.content).toBe('慢慢讲，我听着。');
-    expect(reviewAvatarSpeech.mock.calls[0]?.[3]).toBe(gesture.action);
+    expect(reviewAvatarSpeech.mock.calls[0]?.[0].action).toBe(gesture.action);
     expect(onAvatarPerformance).toHaveBeenCalledWith(gesture);
   });
 
@@ -5891,11 +5913,15 @@ describe('model-directed history lookup', () => {
         { ...buildUserMessage('只给别人看的话', 20), chatId: earlier.id, metadata: { memoryAudience: ['user', 'hui'] } },
       ] });
       generateResponseMock.mockReset().mockResolvedValueOnce('{"memoryLookup":{"terms":["青松亭"]}}')
-        .mockResolvedValueOnce('{"delivery":"send","messages":[{"content":"青松亭那次，你等了一早上。"}]}');
+        .mockResolvedValueOnce('{"delivery":"send","reactionOnly":true,"messages":[{"content":"青松亭那次，你等了一早上。"}]}');
       let read: (() => string[]) | undefined;
       const performance = vi.fn();
       await generateSpeakerMessage({ chat, speaker: actor, characters: [actor], voiceCall: true, onAvatarPerformance: performance,
-        reviewAvatarSpeech: async (...args) => { read = args[5]; return undefined; },
+        reviewAvatarSpeech: async ({ recalled, reactionOnly }) => {
+          read = recalled;
+          expect(reactionOnly).toBe(false);
+          return undefined;
+        },
         messages: [buildUserMessage('那时候我等了好久。', 100)], apiConfig: buildProfiles() });
       expect(performance).toHaveBeenCalledOnce();
       expect(read?.().join('')).toContain('来电者说：在青松亭等了一早上');

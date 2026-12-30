@@ -614,9 +614,9 @@ async function continueAcrossRooms({ speaker, direct, chats, q, answer, index })
   const situation = buildAvatarCallSituation({chat:room,character:speaker,characters:[speaker],messages:[question],knownConversations:rooms,now:Date.now()});
   let proof = [];
   const voice = save(question,await generateSpeakerMessage({...options,chat:room,messages:[question],voiceCall:true,
-    onAvatarPerformance:vi.fn(),reviewAvatarSpeech:async(draft,api,signal,action,activityUpdate,read)=>{
-      proof=read?.()||[];
-      return reviewAvatarCallReply({draft,api,signal,action,activityUpdate,callerTurn:question,
+    onAvatarPerformance:vi.fn(),reviewAvatarSpeech:async({recalled,...reply})=>{
+      proof=recalled?.()||[];
+      return reviewAvatarCallReply({...reply,callerTurn:question,
         situation:{...situation,memoryEvidence:[...situation.memoryEvidence,...proof]}});
     }}));
   const ask = next(47,'public','还记得我那本拓印册叫什么，在哪里上过课吗？',true);
@@ -871,9 +871,9 @@ it.skipIf(!systemTrial && process.env.CHAT_CONTACT_LIVE !== '1')('checks voice r
       const voiceStarted = performance.now();
       const reply = await generateSpeakerMessage({ ...options, messages: [...messages, ...sent.map((p,i) => ({
         ...messages[1], ...p, timestamp: now - 100 + i, id: 's' + i })), question], voiceCall: true, onAvatarPerformance: vi.fn(),
-        reviewAvatarSpeech: async (draft, api, signal, action, activityUpdate, read) => {
-          evidence = read?.() || [];
-          return reviewAvatarCallReply({ draft, api, signal, action, activityUpdate, callerTurn: question,
+        reviewAvatarSpeech: async ({ recalled, ...draft }) => {
+          evidence = recalled?.() || [];
+          return reviewAvatarCallReply({ ...draft, callerTurn: question,
             situation: { ...situation, memoryEvidence: [...situation.memoryEvidence, ...evidence] } });
         } });
       const voiceTextMs = Math.round(performance.now() - voiceStarted);

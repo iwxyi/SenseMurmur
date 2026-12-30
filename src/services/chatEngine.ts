@@ -626,7 +626,7 @@ function trimHumanChatStyle(content: string, preserveParagraphs = false) {
 
 function stripLeakedInlineProtocol(content: string) {
   return content
-    .replace(/\s+(?:["'`])?(?:extraMessages|intentionalRepeat|presenceUpdate|interactionHints|socialEventHints|conflictFocus)(?:["'`])?\s*:[\s\S]*$/u, '')
+    .replace(/\s+(?:["'`])?(?:extraMessages|intentionalRepeat|reactionOnly|presenceUpdate|interactionHints|socialEventHints|conflictFocus)(?:["'`])?\s*:[\s\S]*$/u, '')
     .trim();
 }
 
@@ -4793,9 +4793,17 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
   let actionAllowed: boolean | undefined;
   let takeReviewedAction: (() => boolean) | undefined;
   if (generated.fullResponse && params.reviewAvatarSpeech) {
-    const intent = readAvatarCallPerformance(generated.parsedEnvelope?.avatarPerformance);
-    const activityUpdate = generated.parsedEnvelope?.activityUpdate ?? undefined;
-    const reviewed = await params.reviewAvatarSpeech(generated.fullResponse, resolvedApi, params.signal, params.audioOnlyCall ? undefined : intent.action, activityUpdate, callHistory?.read);
+    const envelope = generated.parsedEnvelope;
+    const intent = readAvatarCallPerformance(envelope?.avatarPerformance);
+    const activityUpdate = envelope?.activityUpdate ?? undefined;
+    const caller = recallTurn ?? historyTurn(params.chat, activeMessages);
+    const needsEvidence = !caller || callHistory?.used || activityUpdate || envelope?.presenceUpdate ||
+      intent.scene || intent.actionRequiresScene || isExplicitRepeatOrAnswerRequest(caller.content) || explicitHistoryRequest(caller);
+    const reviewed = await params.reviewAvatarSpeech({
+      draft: generated.fullResponse, api: resolvedApi, signal: params.signal,
+      action: params.audioOnlyCall ? undefined : intent.action, activityUpdate, recalled: callHistory?.read,
+      reactionOnly: needsEvidence ? false : envelope?.reactionOnly,
+    });
     if (params.signal?.aborted) throw new GenerationCancelledError();
     actionAllowed = reviewed?.actionAllowed;
     takeReviewedAction = reviewed?.takeReviewedAction;

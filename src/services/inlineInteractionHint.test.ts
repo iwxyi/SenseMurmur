@@ -35,14 +35,17 @@ describe('envelope rejection diagnostics', () => {
     const speaker = { id: 'speaker', name: '角色' } as AICharacter;
     const options = { chat: createTestChat({ type: 'direct', memberIds: [speaker.id] }), speaker, characters: [speaker], recentMessages: [] };
     const ordinaryContract = buildInlineInteractionContract(options);
+    expect(ordinaryContract).not.toContain('reactionOnly');
     expect(ordinaryContract).not.toContain('avatarPerformance');
     expect(ordinaryContract).not.toContain('角色此刻愿意分享的部分');
     const voiceContract = buildInlineInteractionContract({ ...options, avatarCall: 'voice' });
+    expect(voiceContract).toContain('"reactionOnly":false');
     expect(voiceContract).toContain('"avatarPerformance":{"voiceStyle":null,"voiceDelivery":null}');
     expect(voiceContract).toContain('角色此刻愿意分享的部分');
     expect(voiceContract).not.toContain('actionRequiresScene');
     expect(voiceContract).not.toContain('visualEffect');
     const callContract = buildInlineInteractionContract({ ...options, avatarCall: true });
+    expect(callContract).toContain('reactionOnly:true');
     expect(callContract).toContain('"avatarPerformance":{"action":null');
     expect(callContract).toContain('"actionTiming":null');
     expect(callContract).toContain('"actionTiming":"listening"');

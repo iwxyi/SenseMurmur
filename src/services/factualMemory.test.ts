@@ -147,7 +147,7 @@ describe('detailed fact recording notifications', () => {
     const direct = { ...chat, type: 'direct', messageBranchState: { activeLeafNodeId: 'r' } } as GroupChat;
     mocks.chats = [direct];
     mocks.messages = [{ ...message, metadata: { branching: { nodeId: 'r' },
-      runtimeDecision: { companionshipContext: { phase: 'warm' } } } }] as Message[];
+      runtimeDecision: { companionshipContext: { phase: 'fond' } } } }] as Message[];
     const read = () => recallHistory(direct, 'actor-1', { terms: [], from: 0, before: 200 }, []);
     expect(await read()).toContain(message.content);
     mocks.chats = [{ ...direct, memberIds: ['other'] }];
@@ -168,7 +168,7 @@ describe('detailed fact recording notifications', () => {
       { ...message, id: 'q', senderId: 'user', type: 'user', content: '以前在竹林', timestamp: 1,
         metadata: { branching: { nodeId: 'q' } } },
       { ...message, id: 'r', timestamp: 2, metadata: { branching: { nodeId: 'r', parentNodeId: 'q' },
-        runtimeDecision: { companionshipContext: { phase: 'warm' } } } },
+        runtimeDecision: { companionshipContext: { phase: 'fond' } } } },
     ] as Message[];
     const read = (dest: GroupChat) => recallHistory(dest, 'actor-1', { terms: [], from: 0, before: 4 }, []);
     expect(await read(direct)).toContain('以前在竹林');
@@ -273,6 +273,7 @@ describe('detailed fact recording notifications', () => {
     mocks.messages = [original];
     mocks.chats = [direct];
     const review = callHistoryEvidence('actor-1');
+    expect(review.used).toBe(false);
     const prompt = await recallHistory(direct,'actor-1',{terms:['山茶花'],from:0,before:200},[],undefined,
       undefined,undefined,[],900,review.witness);
     expect(prompt).toContain('山茶花 开了');
@@ -280,6 +281,7 @@ describe('detailed fact recording notifications', () => {
     for (const metadata of [{withdrawal:{withdrawn:true}}, {memoryAudience:['user']}, {visibility:'private'}]) {
       mocks.messages = [{ ...original,metadata:{...original.metadata,...metadata} }];
       expect(review.read()).toEqual([]);
+      expect(review.used).toBe(true);
       expect(currentActivityMessages(direct,'actor-1',200)).toEqual([]);
     }
     captureFactEvidence(direct,[],mocks.messages[0]);

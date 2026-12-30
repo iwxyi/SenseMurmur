@@ -8,8 +8,15 @@ import type { buildAvatarCallSituation } from './avatarCallSituation';
 
 export type AvatarCallReferenceKind = 'background' | 'garment' | 'object' | 'appearance';
 type TakeReviewedAction = (mode?: 'if-ready') => boolean;
-export type AvatarCallReplyReviewer = (draft: string, api: APIConfig, signal?: AbortSignal, action?: string,
-  activityUpdate?: NonNullable<Message['metadata']>['activityUpdate'], recalled?: () => string[]) =>
+export type AvatarCallReplyDraft = {
+  draft: string;
+  api: APIConfig;
+  signal?: AbortSignal;
+  action?: string;
+  activityUpdate?: NonNullable<Message['metadata']>['activityUpdate'];
+  reactionOnly?: boolean;
+};
+export type AvatarCallReplyReviewer = (options: AvatarCallReplyDraft & { recalled?: () => string[] }) =>
   Promise<{
     line?: string;
     actionAllowed?: boolean;

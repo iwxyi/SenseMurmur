@@ -498,7 +498,7 @@ describe('runDirectUserReplyFlow', () => {
       generation.onAvatarPerformance?.({ action: '笑起来' });
       const isCurrent = onPerformance.mock.calls[0]?.[1];
       expect(isCurrent?.()).toBe(true);
-      const review = generation.reviewAvatarSpeech?.('有段没拉好。', DEFAULT_API_CONFIG);
+      const review = generation.reviewAvatarSpeech?.({ draft: '有段没拉好。', api: DEFAULT_API_CONFIG, reactionOnly: true });
       if (changesAgain) await review;
       else expect(await review).toEqual({ line: '晚点再聊吧。' });
       expect(isCurrent?.()).toBe(false);
@@ -552,7 +552,7 @@ describe('runDirectUserReplyFlow', () => {
       const isCurrent = onPerformance.mock.calls[0]?.[1];
       useMessageStore.setState({ messages: [earlier, userMessage, ownReply] });
       expect(isCurrent?.()).toBe(true);
-      await expect(generation.reviewAvatarSpeech?.('我们在松树下碰面。', DEFAULT_API_CONFIG))
+      await expect(generation.reviewAvatarSpeech?.({ draft: '我们在松树下碰面。', api: DEFAULT_API_CONFIG }))
         .resolves.toEqual({ line: ownReply.content });
       expect(isCurrent?.()).toBe(false);
     });
@@ -576,11 +576,12 @@ describe('runDirectUserReplyFlow', () => {
   });
 
   it.each([
-    { activityClaim: false, locationOnly: false, moveBeforeCommit: false },
-    { activityClaim: true, locationOnly: false, moveBeforeCommit: false },
-    { activityClaim: false, locationOnly: true, moveBeforeCommit: false },
-    { activityClaim: false, locationOnly: false, moveBeforeCommit: true },
-  ])('rechecks speech and expression before playback ($activityClaim, $locationOnly, $moveBeforeCommit)', async ({ activityClaim, locationOnly, moveBeforeCommit }) => {
+    { activityClaim: false, locationOnly: false, moveBeforeCommit: false, reactionOnly: undefined },
+    { activityClaim: true, locationOnly: false, moveBeforeCommit: false, reactionOnly: false },
+    { activityClaim: false, locationOnly: true, moveBeforeCommit: false, reactionOnly: false },
+    { activityClaim: false, locationOnly: false, moveBeforeCommit: false, reactionOnly: true },
+    { activityClaim: false, locationOnly: false, moveBeforeCommit: true, reactionOnly: true },
+  ])('rechecks speech and expression before playback ($activityClaim, $locationOnly, $moveBeforeCommit, $reactionOnly)', async ({ activityClaim, locationOnly, moveBeforeCommit, reactionOnly }) => {
     const directChat = chat('direct');
     const userMessage = message('方便说话吗？');
     const actor = { ...character(),
@@ -602,7 +603,7 @@ describe('runDirectUserReplyFlow', () => {
       activityClaims: activityClaim ? [{ text: '收琴包', status: 'ongoing', source: 'ongoing', quote: '收琴包' }] : [],
     }));
     directFlowMocks.generateAndCommitAiMessage.mockImplementationOnce(async (generation: Parameters<typeof generateAndCommitAiMessage>[0]) => {
-      await generation.reviewAvatarSpeech?.(line, DEFAULT_API_CONFIG);
+      await generation.reviewAvatarSpeech?.({ draft: line, api: DEFAULT_API_CONFIG, reactionOnly });
       if (moveBeforeCommit) {
         useCharacterStore.setState({ characters: [{ ...actor, presence: {
           ...actor.presence, locationHint: '门厅', updatedAt: 15,
@@ -656,7 +657,7 @@ describe('runDirectUserReplyFlow', () => {
         characterId: 'user', warmth: 50, trust: 50, competence: 50, threat: 0, note: '先不和对方聊排练的事。',
       }] }] });
       expect(delivery.stillCurrent()).toBe(false);
-      expect(generateJsonResponseMock).toHaveBeenCalledTimes(1);
+      expect(generateJsonResponseMock).toHaveBeenCalledTimes(reactionOnly ? 0 : 1);
     } finally {
       useCharacterStore.setState({ characters: previous.characters });
       useChatStore.setState({ chats: previous.chats });
@@ -692,13 +693,13 @@ describe('runDirectUserReplyFlow', () => {
     expect(directFlowMocks.generateAndCommitAiMessage).not.toHaveBeenCalled();
   });
 
-  it('commits a call reply against the live mood and memories rather than the generation snapshot', async () => {
+  it('reviews and commits a call reaction against the live mood and memories', async () => {
     const directChat = chat('direct');
     const actor = character();
     const userMessage = message('刚才那个约定还算数吗？');
     const liveActor = {
       ...actor,
-      emotionalState: { ...actor.emotionalState, embarrassment: 81 },
+      emotionalState: { ...DEFAULT_EMOTIONAL_STATE, embarrassment: 81 },
       memory: { ...actor.memory, longTerm: ['约好在东侧木桥碰头。'] },
     };
     const previous = {
@@ -713,6 +714,9 @@ describe('runDirectUserReplyFlow', () => {
     useMessageStore.setState({ messages: [userMessage] });
     directFlowMocks.generateAndCommitAiMessage.mockImplementationOnce(async (generation: Parameters<typeof generateAndCommitAiMessage>[0]) => {
       useCharacterStore.setState({ characters: [liveActor] });
+      generateJsonResponseMock.mockResolvedValueOnce('{"verdict":"keep","history":false,"activityClaims":[]}');
+      await generation.reviewAvatarSpeech?.({ draft: '当然。', api: DEFAULT_API_CONFIG, reactionOnly: true });
+      expect(generateJsonResponseMock.mock.lastCall?.[3]?.aiUsage?.label).toBe('通话回复事实校验');
       await generation.onCommit({
         conversation: directChat, characters: generation.characters,
         message: { content: '当然。', type: 'ai', senderId: actor.id }, previousAiMessage: null,

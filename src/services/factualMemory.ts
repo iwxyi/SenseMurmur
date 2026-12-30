@@ -1033,10 +1033,15 @@ export function callHistoryEvidence(actor: string, secrets: string[] = []) {
         && !currentRoomRows(chat).some(m => m.timestamp === row.timestamp) ? line : '';
     } });
   };
-  return { witness, read: () => {
-    const rooms = new Map<string, Message[]>();
-    return entries.map(item => item.current(rooms)).filter(Boolean);
-  } };
+  return {
+    witness,
+    // A withdrawn source still influenced the draft, even when read() no longer returns it.
+    get used() { return entries.length > 0; },
+    read: () => {
+      const rooms = new Map<string, Message[]>();
+      return entries.map(item => item.current(rooms)).filter(Boolean);
+    },
+  };
 }
 
 function blockedHistorySources() {

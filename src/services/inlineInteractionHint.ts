@@ -101,6 +101,7 @@ export interface InlineDeliberationArtifacts {
 export interface InlineInteractionEnvelope {
   careFollowUpQuote?: string | null;
   avatarPerformance?: unknown;
+  reactionOnly?: boolean;
   delivery?: 'send' | 'no_send';
   conversationUpdate?: ConversationUpdate | null;
   content: string;
@@ -310,6 +311,7 @@ function sanitizeEnvelope(envelope: InlineInteractionEnvelope): InlineInteractio
     : cleanMessages;
   return {
     ...envelope,
+    ...(envelope.reactionOnly !== undefined ? { reactionOnly: envelope.reactionOnly === true } : {}),
     content: messages?.[0]?.content || (typeof envelope.content === 'string' ? envelope.content : ''),
     messages,
     socialEventHints: normalizeSocialEventHints(envelope.socialEventHints),
@@ -814,7 +816,7 @@ Known conflicts for writeback: ${JSON.stringify(Array.from(new Map([
   ].filter(Boolean).join('\n') + '\n\n' : '';
   const contract = `${mediaCapabilityInstruction}\n## Output Contract
 Return exactly one JSON object. It must be parseable. messages is the ordered list of this speaker's visible sends, including a single send; ${sparseGroup ? 'omit unchanged optional top-level fields such as "presenceUpdate":null and "conflictFocus":null. Keep both per-send routing fields and never expose protocol text' : 'use null for absent fields and never expose protocol text'}.
-{"messages":[{"content":"visible send","addressedTargets":null,"replyDebtTargets":null${mediaExample}}],"delivery":"send"${sparseGroup ? '' : ',"intentionalRepeat":false'}${deliberationExample}${studyUpdateExample}${sparseGroup ? '' : ',"presenceUpdate":null'},${attendanceKey ? '"outingAttendance":null,' : ''}"activityUpdate":${ongoing ? JSON.stringify({ calendarItemId: ongoing.calendarItemId, title: ongoing.title, kind: ongoing.kind, status: 'planned', evidenceText: 'exact words establishing next step' }) : 'null'}${sparseGroup ? '' : ',"conflictFocus":null,"incomingImpact":null,"interactionHints":null'},"socialEventHints":null${continuityEnabled ? ',"conversationUpdate":null' : ''}${toolRequestExample}${params.avatarCall === 'voice' ? ',"avatarPerformance":{"voiceStyle":null,"voiceDelivery":null}' : params.avatarCall ? ',"avatarPerformance":{"action":null,"actionTiming":null,"actionRequiresScene":null,"voiceStyle":null,"voiceDelivery":null,"scene":null,"referenceKind":null,"visualEffect":null}' : ''}}
+{"messages":[{"content":"visible send","addressedTargets":null,"replyDebtTargets":null${mediaExample}}],"delivery":"send"${sparseGroup ? '' : ',"intentionalRepeat":false'}${deliberationExample}${studyUpdateExample}${sparseGroup ? '' : ',"presenceUpdate":null'},${attendanceKey ? '"outingAttendance":null,' : ''}"activityUpdate":${ongoing ? JSON.stringify({ calendarItemId: ongoing.calendarItemId, title: ongoing.title, kind: ongoing.kind, status: 'planned', evidenceText: 'exact words establishing next step' }) : 'null'}${sparseGroup ? '' : ',"conflictFocus":null,"incomingImpact":null,"interactionHints":null'},"socialEventHints":null${continuityEnabled ? ',"conversationUpdate":null' : ''}${toolRequestExample}${params.avatarCall ? ',"reactionOnly":false' : ''}${params.avatarCall === 'voice' ? ',"avatarPerformance":{"voiceStyle":null,"voiceDelivery":null}' : params.avatarCall ? ',"avatarPerformance":{"action":null,"actionTiming":null,"actionRequiresScene":null,"voiceStyle":null,"voiceDelivery":null,"scene":null,"referenceKind":null,"visualEffect":null}' : ''}}
 
 ${params.allowNoSend ? 'This is an autonomous opportunity to speak, not an obligation. If you have nothing you want to express now, return exactly {"delivery":"no_send","messages":[]}. This sends nothing and changes no state; it does not mean leaving or ending the room. Otherwise use delivery="send" and the contract below.' : 'This turn requires a delivered reply. Use delivery="send"; delivery="no_send" is not available.'}
 
@@ -826,7 +828,7 @@ ${isOrdinaryConversation ? '闲聊时可以有自己的兴趣和新打算。说�
 ${split ? '' : interactionRule}
 Address people naturally from context. No forced names, @ mentions or invented familiarity.
 ${split ? '' : addressedTargetRule}
-${params.avatarCall ? avatarCallSpeakingBoundaryPrompt : ''}
+${params.avatarCall ? avatarCallSpeakingBoundaryPrompt + ' 本轮台词只是在打招呼、表达当下感受、倾听或自然追问时，填 reactionOnly:true。只要涉及事实、回忆、约定、隐私、地点或活动进展，或不确定，就填 false。' : ''}
 ${params.avatarCall === true ? '先判断动作是在回应哪一刻。对刚听到的内容有反应、表达自己的话或应对方要求做动作，都随台词，actionTiming 留空。只有你明确让对方接着讲、想安静听下文，才用 "actionTiming":"listening"，在自己说完、把话交给对方时切换到倾听。此时 action 只写一次符合心情的短暂眼神或眉眼变化，不预判下文。两种时机只选一次，也可以不动。' : ''}
 ${params.avatarCall === 'voice' ? avatarCallVoiceDeliveryPrompt : params.avatarCall ? 'avatarPerformance is optional and independent of spoken words. For a visible response or a suitable gesture requested by the caller, use action. Keep the action out of content. ' + avatarCallExpressionPrompt + ' voiceStyle describes speech delivery. If a current activity or an explicit agreement makes a visible change appropriate, use scene for a short description of what to show and referenceKind for background, garment, object, or appearance. Use appearance only for a reason to change the same character’s full visual appearance. For an agreed introduction clip, describe it with the appearance intent. The application selects the files separately; do not output asset or transition numbers. If there is no reason to change what is shown, leave scene and referenceKind empty. Do not say a new image or clip is already visible. If the action needs the proposed image, set actionRequiresScene to true. All fields can be null. ' + avatarCallVoiceDeliveryPrompt + ' ' + avatarCallVisualEffectPrompt : ''}
 ${split && !continuityContext ? '' : continuityRule}${split ? '' : roomRules}

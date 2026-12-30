@@ -450,6 +450,28 @@ describe('avatar call reactions', () => {
     await expect(reviewAvatarCallReply(options)).rejects.toThrow('未能完成事实校验');
   });
 
+  it('releases a reaction while its gesture is being checked and never plays a late gesture', async () => {
+    const actor = createTestCharacter();
+    const chat = createTestChat({ type: 'direct', memberIds: [actor.id] });
+    const situation = buildAvatarCallSituation({ chat, character: actor, characters: [actor], messages: [], knownConversations: [] });
+    const options = { api: DEFAULT_API_CONFIG, situation, draft: '嗯，你接着说。', action: '眉梢轻轻一抬', reactionOnly: true };
+    const generate = vi.mocked(generateJsonResponse).mockClear();
+    let finish!: (decision: string) => void;
+    const approved = '{"actionGrounded":true,"actionActivityClaims":[]}';
+    generate.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const pending = await reviewAvatarCallReply(options);
+    expect(generate).toHaveBeenCalledOnce();
+    expect(generate.mock.lastCall?.[3]?.aiUsage?.label).toBe('通话回复动作校验');
+    expect(pending?.takeReviewedAction?.()).toBe(false);
+    finish(approved);
+    await Promise.resolve();
+    expect(pending?.takeReviewedAction?.()).toBe(false);
+    generate.mockResolvedValueOnce(approved);
+    const ready = await reviewAvatarCallReply(options);
+    expect(ready?.takeReviewedAction?.()).toBe(true);
+    expect(ready?.takeReviewedAction?.()).toBe(false);
+  });
+
   it('recovers a missing action decision without rewriting approved speech or retrying a rejection', async () => {
     const actor = createTestCharacter();
     const chat = createTestChat({ type: 'direct', memberIds: [actor.id] });

@@ -243,12 +243,10 @@ export async function runDirectUserReplyFlow(params: {
     });
   } : undefined;
   const sceneStillCurrent = callSituation && readCurrentCallSituation
-    ? () => {
-      const current = readCurrentCallSituation();
-      return Boolean(current && current.activityKey === callSituation.activityKey && current.dialogueKey === callSituation.dialogueKey &&
+    ? (current = readCurrentCallSituation()) =>
+      Boolean(current && current.activityKey === callSituation.activityKey && current.dialogueKey === callSituation.dialogueKey &&
         (current.reactionKey === callSituation.reactionKey || current.reactionKey === startingReactionKey ||
-          current.reactionKey === spokenReactionKey));
-    } : undefined;
+          current.reactionKey === spokenReactionKey)) : undefined;
   const onAvatarPerformance = params.onAvatarPerformance;
   let readRecalled: (() => string[]) | undefined;
   const withHistory = (situation: NonNullable<typeof callSituation>) => {
@@ -270,7 +268,7 @@ export async function runDirectUserReplyFlow(params: {
     avatarCall: params.userMessage.metadata?.avatarCall,
     audioOnlyCall: Boolean(params.voiceCall && !params.avatarSceneContext),
     onAvatarPerformance: onAvatarPerformance ? (value) => onAvatarPerformance(value, sceneStillCurrent) : undefined,
-    reviewAvatarSpeech: callSituation && readCurrentCallSituation ? async (draft, api, signal, action, activityUpdate, recalled) => {
+    reviewAvatarSpeech: callSituation && readCurrentCallSituation ? async ({ recalled, reactionOnly, ...reply }) => {
       readRecalled = recalled;
       const readSpeechSituation = () => {
         const current = readCurrentCallSituation();
@@ -278,14 +276,15 @@ export async function runDirectUserReplyFlow(params: {
         return withHistory(current);
       };
       const situation = readSpeechSituation();
-      if (!action && !activityUpdate && !situation.memoryEvidence.length && !situation.callerRelationshipNote && !situation.scene.latestRecordedActivity && !situation.scene.currentPresence.activity &&
-        !situation.scene.currentPresence.location &&
-        !situation.generationInputs.messages.some((message) => message.type === 'ai') &&
-        situation.activityKey === callSituation.activityKey && sceneStillCurrent?.()) return;
+      const canUseDraft = !situation.callerRelationshipNote && sceneStillCurrent?.(situation);
+      const legacyFirstExchange = reactionOnly === undefined && !situation.memoryEvidence.length && !situation.scene.latestRecordedActivity &&
+        !situation.scene.currentPresence.activity && !situation.scene.currentPresence.location &&
+        !situation.generationInputs.messages.some((message) => message.type === 'ai');
+      if (canUseDraft && !reply.action && (reactionOnly || legacyFirstExchange)) return;
       const { reviewAvatarCallReply } = await import('./avatarCallScene');
-      const reviewOptions = { api, draft, signal, action, activityUpdate, renderContext: params.avatarSceneContext,
+      const reviewOptions = { ...reply, renderContext: params.avatarSceneContext,
         language: useSettingsStore.getState().language, callerTurn: params.userMessage };
-      const revised = await reviewAvatarCallReply({ ...reviewOptions, situation });
+      const revised = await reviewAvatarCallReply({ ...reviewOptions, situation, reactionOnly: canUseDraft && reactionOnly });
       const latest = readSpeechSituation();
       if (latest.activityKey === situation.activityKey && latest.reactionKey === situation.reactionKey &&
         latest.dialogueKey === situation.dialogueKey && revised?.citedMemoryStillSupported?.(latest) !== false) {
