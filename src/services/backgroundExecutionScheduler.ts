@@ -1,6 +1,10 @@
 import { onWorkspaceShutdown } from './workspaceLifecycle';
 import { getBackgroundExecutionPreferences, subscribeBackgroundExecutionPreferences } from './backgroundExecutionPreferences';
 
+export class BackgroundExecutionDisabledError extends Error {
+  constructor() { super('后台会话运行已关闭'); }
+}
+
 interface QueuedWork<T> {
   chatId: string;
   workId?: string;
@@ -35,7 +39,7 @@ function pump() {
   if (getBackgroundExecutionPreferences().maxActiveConversations === 0) {
     for (const item of queue.splice(0)) {
       if (item.onAbort) item.signal?.removeEventListener('abort', item.onAbort);
-      item.reject(new Error('后台会话运行已关闭'));
+      item.reject(new BackgroundExecutionDisabledError());
     }
     publish();
     return;
@@ -88,7 +92,7 @@ function pump() {
 
 export function scheduleBackgroundExecution<T>(chatId: string, run: () => Promise<T>, signal?: AbortSignal, workId?: string): Promise<T> {
   if (!chatId) return Promise.reject(new Error('后台任务缺少会话'));
-  if (getBackgroundExecutionPreferences().maxActiveConversations === 0) return Promise.reject(new Error('后台会话运行已关闭'));
+  if (getBackgroundExecutionPreferences().maxActiveConversations === 0) return Promise.reject(new BackgroundExecutionDisabledError());
   if (signal?.aborted) return Promise.reject(signal.reason || new Error('任务已取消'));
   if (workId) {
     const scheduled = scheduledWorkById.get(workId);

@@ -1,12 +1,12 @@
 import { isOrdinarySocialGroup } from '../services/recallScope';
 import { currentQuietWake, sameQuietReview, sameQuietCheckpoint } from '../services/quietReviewSchedule';
-import { canContinueConversationsInBackground } from '../services/backgroundExecutionPreferences';
-import { scheduleBackgroundExecution } from '../services/backgroundExecutionScheduler';
+import { canContinueConversationsInBackground, subscribeBackgroundExecutionPreferences } from '../services/backgroundExecutionPreferences';
+import { BackgroundExecutionDisabledError, scheduleBackgroundExecution } from '../services/backgroundExecutionScheduler';
 import { ChatExecutionLeaseOwnedError, commitChatExecutionCheckpoint } from '../services/chatExecutionLease';
 import { runWithConversationExecutionLock } from '../services/conversationExecutionLock';
 import { currentWorkflowScope } from '../services/workflowRunRuntime';
 import { getWorkspaceSignal } from '../services/workspaceLifecycle';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { readCommittedChatForExecution, useChatStore } from '../stores/useChatStore';
 import { useCharacterStore } from '../stores/useCharacterStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
@@ -48,9 +48,10 @@ const appendEventMessage: AutoSocialEventFlowContext['appendEventMessage'] = asy
   });
 };
 
-async function runScheduledQuietPlan(chat: GroupChat) {
+export async function runScheduledQuietPlan(chat: GroupChat) {
   const wake = currentQuietWake(chat);
-  if (!wake || !canContinueConversationsInBackground()) return;
+  if (!wake) return;
+  if (!canContinueConversationsInBackground()) return 'busy' as const;
   const scope = currentWorkflowScope();
   const workspace = getWorkspaceSignal();
   const isCurrentSource = () => !workspace.aborted && scope === currentWorkflowScope()
@@ -58,11 +59,13 @@ async function runScheduledQuietPlan(chat: GroupChat) {
   let started = false;
   return scheduleBackgroundExecution(chat.id, () => runWithConversationExecutionLock(scope, chat.id, async (signal, quietDeferredUntil) => {
     started = true;
-    if (!isCurrentSource() || signal.aborted) return;
+    if (signal.aborted || workspace.aborted || scope !== currentWorkflowScope()) return;
+    if (!canContinueConversationsInBackground()) return 'busy' as const;
     const { runQuietGroupPlan } = await import('../services/dailyMomentRuntime');
     const loaded = await useChatStore.getState().loadChat(chat.id);
     const current = loaded && currentQuietWake(loaded);
-    if (!loaded || !current || !sameQuietReview(current, wake) || !isCurrentSource()) return;
+    if (!loaded || !current || !sameQuietReview(current, wake) || signal.aborted || workspace.aborted || scope !== currentWorkflowScope()) return;
+    if (!canContinueConversationsInBackground()) return 'busy' as const;
     return runQuietGroupPlan(loaded, {
       quietDeferredUntil,
       isCurrentSource,
@@ -99,12 +102,13 @@ async function runScheduledQuietPlan(chat: GroupChat) {
       return published;
     });
   }, workspace, wake.actorId), workspace, 'quiet-plan-' + chat.id + '-' + wake.planId).catch((error: unknown) => {
-    if (!started && error instanceof ChatExecutionLeaseOwnedError) return 'busy' as const;
+    if (!started && (error instanceof ChatExecutionLeaseOwnedError || error instanceof BackgroundExecutionDisabledError)) return 'busy' as const;
     throw error;
   });
 }
 
 export function useApplicationSocialFlow() {
+  const backgroundEnabled = useSyncExternalStore(subscribeBackgroundExecutionPreferences, canContinueConversationsInBackground);
   const chats = useChatStore((state) => state.chats);
   const characters = useCharacterStore((state) => state.characters);
   const aiProfiles = useSettingsStore((state) => state.aiProfiles);
@@ -182,13 +186,13 @@ export function useApplicationSocialFlow() {
       if (dailyFailure) throw dailyFailure.error;
       return nextCheckAt ? { nextCheckAt } : result;
     }, (error) => reportRecoverableError({ location: 'application-social-flow', error,
-      userMessage: '自动社交活动未完成，将按重试策略处理。' }), async chat => {
+      userMessage: '自动社交活动未完成，将按重试策略处理。' }), backgroundEnabled ? async chat => {
       try {
         return await runScheduledQuietPlan(chat);
       } catch (error) {
         reportRecoverableError({ location: 'quiet-personal-plan', error,
           userMessage: '角色的个人计划未能处理，本次不会自动重复请求。' });
       }
-    });
-  }, [chats, characters, aiProfiles]);
+    } : undefined);
+  }, [chats, characters, aiProfiles, backgroundEnabled]);
 }
