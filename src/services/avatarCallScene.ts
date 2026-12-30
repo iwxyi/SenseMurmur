@@ -1,7 +1,7 @@
 import { generateImageWithAdapter, generateJsonWithAdapter } from './aiGenerationAdapter';
 import { api } from './api';
 import { generateJsonResponse, type PublicAiRequestError } from './aiClient';
-import { avatarCallCamera, avatarCallExpressionPrompt, avatarCallSpeakingBoundaryPrompt, avatarCallVisualEffectPrompt, avatarCallVoiceDeliveryPrompt, isSharedAvatarCallMessage, readAvatarCallPerformance, type AvatarCallPerformance, type AvatarCallReplyDraft, type AvatarCallReplyReviewer } from './avatarCall';
+import { avatarCallBackgroundKey, avatarCallCamera, avatarCallExpressionPrompt, avatarCallSpeakingBoundaryPrompt, avatarCallVisualEffectPrompt, avatarCallVoiceDeliveryPrompt, isSharedAvatarCallMessage, readAvatarCallPerformance, type AvatarCallPerformance, type AvatarCallReplyDraft, type AvatarCallReplyReviewer } from './avatarCall';
 import type { buildAvatarCallSituation } from './avatarCallSituation';
 import { assertMultimediaGenerationPermission } from './multimediaPermission';
 import { sanitizeUserFacingText } from './displayTextSanitizer';
@@ -607,6 +607,16 @@ export function collectAvatarSceneAssets(messages: Message[], identity?: Charact
     if (assets.size >= 8) break;
   }
   return [...assets.values(), ...transitions.values()];
+}
+
+export function avatarCallReactionScene(plan: AvatarCallPerformance, assets: AvatarSceneAsset[]) {
+  const kind = plan.referenceKind ?? 'background';
+  const key = kind === 'appearance' || plan.actionRequiresScene ? avatarCallBackgroundKey(plan, assets) : undefined;
+  return {
+    kind, key,
+    independent: kind === 'background' && !plan.actionRequiresScene,
+    transitionAssetId: key && kind === 'appearance' && plan.transition ? assets[plan.transition - 1]?.transitionAssetId : undefined,
+  };
 }
 
 export function describeAvatarSceneAssets(assets: AvatarSceneAsset[]) {

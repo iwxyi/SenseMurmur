@@ -24,7 +24,7 @@ import { isDeveloperDiagnosticScopeEnabled, logDeveloperDiagnostic } from '../..
 import { api, ApiError } from '../../services/api';
 import type { PublicAiRequestError } from '../../services/aiClient';
 import { avatarCallBackgroundKey, avatarCallCamera, avatarCallImageIssue, avatarCallImages, avatarCallPreview, avatarCallProfile, avatarCallVoiceGain, type AvatarCallPerformance, type AvatarCallReplyDelivery, type AvatarCallVisualEffect } from '../../services/avatarCall';
-import type { AvatarCallReaction, AvatarSceneAsset } from '../../services/avatarCallScene';
+import type { avatarCallReactionScene, AvatarCallReaction, AvatarSceneAsset } from '../../services/avatarCallScene';
 import { captureAvatarScene, coverAvatarPoseRestoration, observeAvatarScenePlayback } from '../../services/avatarCallScenePlayback';
 import { AVATAR_FIRST_AUDIO_PROBE_MS, AVATAR_PLAYING_PROBE_MS, AVATAR_CALL_OUTPUT_STOP_GRACE_MS, AVATAR_CALL_PLAYBACK_GRACE_MS, avatarCallAudioNeedsReplay, avatarCallListeningCueDue, avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout, monitorInterruptedAudioTail, type AvatarCallPlayoutSample } from '../../services/avatarCallPlayout';
 import { AVATAR_CALL_REPLY_VIDEO_WAIT_MS, observeAvatarCallVideoLag, observeAvatarCallVideoProgress } from '../../services/avatarCallVideoHealth';
@@ -39,6 +39,7 @@ import type { AIModelProfile } from '../../types/settings';
 type Session = Awaited<ReturnType<typeof api.startAvatarCall>>;
 type CallRecord = NonNullable<NonNullable<Message['metadata']>['avatarCall']>;
 type ReactionValidity = (ownSpeechClientKey?: string) => boolean;
+type ReactionScene = ReturnType<typeof avatarCallReactionScene>;
 type Phase = 'preview' | 'connecting' | 'connected' | 'ended';
 const providerEndPending = '已退出网页通话，平台结束状态待核对';
 const audioTrackInterruptedNotice = '这一轮播放时音轨中断。声音恢复后可以重试播放。';
@@ -51,6 +52,7 @@ const openingActionSceneWaitMs = 1_600;
 type AudioSource = 'mic' | 'avatar';
 // A confirmed location can outlive a reply. Its relevance is checked against the branch and scene.
 type SceneRequest = { key: string; description?: string; epoch: number | undefined; stillRelevant?: () => boolean };
+type AppliedReference = Pick<SceneRequest, 'key' | 'description'>;
 type ReplayableAudio = Pick<AvatarCallPerformance, 'voiceStyle' | 'voiceDelivery'> & {
   sessionId: string;
   branchName: string;
@@ -413,34 +415,38 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
   const sceneController = useRef<AbortController | null>(null);
   const currentMessages = useRef(messages);
   currentMessages.current = messages;
+  const situationInput = useCallback((ownSpeechClientKey?: string) => {
+    const { chats, getChat } = useChatStore.getState();
+    const { characters } = useCharacterStore.getState();
+    return {
+      chat: getChat(chat.id) ?? chat,
+      character: characters.find((item) => item.id === character.id) ?? character,
+      characters, messages: currentMessages.current, ownSpeechClientKey,
+      knownConversations: chats, knownMessageWindows: useMessageStore.getState().messageWindowsByChatId,
+    };
+  }, [character, chat]);
   const sceneRequest = useRef<SceneRequest | null>(null);
   const pendingBackground = useRef<(SceneRequest & (
     { image: string; kind?: 'garment' | 'object' } | { kind: 'appearance'; assetId: string; transitionAssetId?: string }
   )) | null>(null);
-  const appearanceInFlight = useRef<Session | null>(null);
-  const transitionCompleted = useRef(false);
-  const videoSceneRevision = useRef(0);
-  const appliedReferences = useRef<Partial<Record<'garment' | 'object' | 'appearance', { key: string; description?: string; assetId?: string }>>>({});
-  const readAppliedReferences = useCallback(() => {
-    const references = { ...appliedReferences.current };
-    const revision = videoSceneRevision.current;
-    const stillCurrent = () => revision === videoSceneRevision.current &&
-      references.appearance === appliedReferences.current.appearance &&
-      references.garment === appliedReferences.current.garment && references.object === appliedReferences.current.object;
-    return { references, stillCurrent };
-  }, []);
-  const shownScene = useRef('');
-  const shownSceneKey = useRef('');
-  const presentedSceneKey = useRef('');
-  const backgroundApplied = useRef(false);
+  const changingBackground = useRef<{ background: NonNullable<typeof pendingBackground.current>; completed: Promise<void> } | null>(null);
+  const canOverlapBackground = useCallback((scene?: ReactionScene) =>
+    scene?.independent === true && !pendingBackground.current?.kind && !changingBackground.current?.background.kind, []);
+  // Replace the snapshot on a reference or track change. Ordinary backgrounds can change during a gesture.
+  const appliedReferences = useRef<{
+    garment?: AppliedReference;
+    object?: AppliedReference;
+    appearance?: AppliedReference & { assetId: string; transitionAssetId?: string };
+  }>({});
+  // A replaced track can lose the visible scene while the room still has a custom background.
+  const appliedBackground = useRef<{ key?: string; description?: string; presented: boolean } | null>(null);
   const visualReferenceIsReady = useCallback((key?: string) => Boolean(key && (
-    presentedSceneKey.current === key || Object.values(appliedReferences.current).some((reference) => reference?.key === key)
+    (appliedBackground.current?.presented && appliedBackground.current.key === key) ||
+    Object.values(appliedReferences.current).some((reference) => reference.key === key)
   )), []);
   const readPresentedBackground = useCallback(() => {
-    const key = presentedSceneKey.current;
-    return !changingBackground.current && !poseRestoration.current && key && key === shownSceneKey.current
-      ? { key, description: shownScene.current }
-      : undefined;
+    const scene = appliedBackground.current;
+    if (scene?.presented && !changingBackground.current && !poseRestoration.current) return scene;
   }, []);
   const priorSpeech = useRef<Pick<ReplayableAudio, 'branchName' | 'voiceStyle' | 'voiceDelivery'> | null>(null);
   const previousTone = (branchName: string) => {
@@ -454,14 +460,13 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     id: string; sessionId: string; text: string; activityKey: string | null; branchName: string;
     stillRelevant?: () => boolean; submitted?: boolean; finished?: boolean; listening?: boolean;
   } | null>(null);
-  const deferredPose = useRef<{ id: string; sessionId: string; branchName: string; sceneKey: string } | null>(null);
+  const deferredPose = useRef<{ id: string; sessionId: string; branchName: string; sceneKey?: string } | null>(null);
   const actionResetTimer = useRef<number | undefined>(undefined);
   const actionCancellation = useRef<{ sessionId: string; actionId: string } | null>(null);
-  const openingAction = useRef<{ text?: string; backgroundKey?: string; reaction?: AvatarCallReaction;
-    effect?: AvatarCallVisualEffect; appearanceKey?: string; stillRelevant: ReactionValidity;
-    independentOfBackground: boolean; actionStillRelevant?: ReactionValidity }>(undefined);
+  const openingAction = useRef<{ text?: string; scene: ReactionScene; reaction?: AvatarCallReaction;
+    effect?: AvatarCallVisualEffect; stillRelevant: ReactionValidity; actionStillRelevant?: ReactionValidity }>(undefined);
   const playReaction = useRef<(reaction: AvatarCallReaction, options: {
-    backgroundKey?: string; stillRelevant: ReactionValidity; actionStillRelevant?: ReactionValidity;
+    scene?: ReactionScene; stillRelevant: ReactionValidity; actionStillRelevant?: ReactionValidity;
     referencePreparation?: Promise<boolean>; opening?: boolean;
   }) => Promise<{ action?: string; actionStillRelevant: ReactionValidity } | undefined>>(undefined);
   const pendingReaction = useRef<AbortController | null>(null);
@@ -477,7 +482,6 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
   const lastUserReply = useRef<{ at: number; branch: string; checked?: boolean; retried?: boolean }>(undefined);
   const lastVoiceSignal = useRef(0);
   const interactionEpoch = useRef(0);
-  const changingBackground = useRef<{ background: NonNullable<typeof pendingBackground.current>; completed: Promise<void> } | null>(null);
   const saveRecord = useRef(onRecord);
   saveRecord.current = onRecord;
   const controller = useRef<AbortController | null>(null);
@@ -572,6 +576,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
   const closeTransport = useCallback(async (videoOnly = false) => {
     if (!videoOnly || !voiceReply.current) controller.current?.abort();
     sceneController.current?.abort();
+    changingBackground.current = null;
     poseRestoration.current?.cancel();
     poseRestoration.current = null;
     deferredPose.current = null;
@@ -694,12 +699,8 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
   const showPendingBackground = useCallback(async (): Promise<void> => {
     const background = pendingBackground.current;
     if (!background) return;
-    while (changingBackground.current) {
-      const inFlight = changingBackground.current;
-      if (inFlight.background === background) return inFlight.completed;
-      if (pendingBackground.current !== background) return;
-      await inFlight.completed;
-    }
+    // Each prepared request waits for its predecessor. A newer one replaces the pending slot.
+    if (changingBackground.current) await changingBackground.current.completed;
     if (pendingBackground.current !== background) return;
     const active = session.current;
     const signal = sceneController.current?.signal;
@@ -707,8 +708,8 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       controller.current || pendingInterrupt.current || unconfirmedStop.current || textSubmission.current ||
       phaseRef.current !== 'connected' || connectedAt.current == null) return;
     pendingBackground.current = null;
-    const revision = videoSceneRevision.current;
-    const sameVideoScene = () => revision === videoSceneRevision.current;
+    const references = appliedReferences.current;
+    const sameVideoScene = () => references === appliedReferences.current;
     const stillRelevant = () => (background.epoch === undefined || background.epoch === interactionEpoch.current) &&
       background.stillRelevant?.() !== false;
     if (!stillRelevant()) {
@@ -718,35 +719,31 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     }
     let complete!: () => void;
     const completed = new Promise<void>((resolve) => { complete = resolve; });
-    changingBackground.current = { background, completed };
+    const change = { background, completed };
+    changingBackground.current = change;
+    const { key, description } = background;
     try {
       if (background.kind === 'appearance') {
-        appearanceInFlight.current = active;
         const result = await api.switchAvatarCallAppearance(active.id, background.assetId, signal, background.transitionAssetId);
         if (!signal.aborted && session.current === active && sameVideoScene()) {
           const accepted = stillRelevant();
-          transitionCompleted.current = accepted && result.playedTransition;
-          appliedReferences.current = accepted
-            ? { appearance: { key: background.key, description: background.description, assetId: background.assetId } }
-            : {};
+          const transitionAssetId = result.playedTransition ? background.transitionAssetId : undefined;
+          appliedReferences.current = accepted ? { appearance: { key, description, assetId: background.assetId, transitionAssetId } } : {};
+          appliedBackground.current = null;
           if (accepted) {
             logDeveloperDiagnostic('avatar-call:visual-acknowledged', { kind: 'appearance', playedTransition: result.playedTransition }, 'debug', 'avatar-call');
           } else {
             logDeveloperDiagnostic('avatar-call:visual-discarded', { stage: 'after-acknowledgement', kind: 'appearance' }, 'debug', 'avatar-call');
           }
-          backgroundApplied.current = false;
-          shownScene.current = '';
-          shownSceneKey.current = '';
-          presentedSceneKey.current = '';
         }
         return;
       }
       const video = videoHost.current?.querySelector('video') ?? null;
-      if (video && !background.kind && !initialScene.current && !shownSceneKey.current && !Object.keys(appliedReferences.current).length) {
+      if (video && !background.kind && !initialScene.current && !appliedBackground.current?.key && !Object.keys(references).length) {
         initialScene.current = captureAvatarScene(video);
       }
       const waitForPresentation = background.kind ? undefined : observeAvatarScenePlayback(video);
-      const reference = background.kind ? { kind: background.kind, description: background.description } : undefined;
+      const reference = background.kind ? { kind: background.kind, description } : undefined;
       try {
         await api.setAvatarCallBackground(active.id, background.image, signal, reference);
       } catch (failure) {
@@ -759,23 +756,23 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       }
       if (!signal.aborted && session.current === active && sameVideoScene()) {
         if (background.kind) {
+          const next = { ...references };
+          appliedReferences.current = next;
           if (!stillRelevant()) {
-            delete appliedReferences.current[background.kind];
+            delete next[background.kind];
             logDeveloperDiagnostic('avatar-call:visual-discarded', { stage: 'after-acknowledgement', kind: background.kind }, 'debug', 'avatar-call');
             return;
           }
-          appliedReferences.current[background.kind] = { key: background.key, description: background.description };
+          next[background.kind] = { key, description };
         }
         logDeveloperDiagnostic('avatar-call:visual-acknowledged', { kind: background.kind ?? 'background' }, 'debug', 'avatar-call');
         if (background.kind) return;
-        backgroundApplied.current = true;
-        shownScene.current = background.description || '';
-        shownSceneKey.current = background.key;
-        presentedSceneKey.current = '';
+        const scene = { key, description, presented: false };
+        appliedBackground.current = scene;
         const submittedAt = performance.now();
         const presented = await waitForPresentation?.(signal, () => session.current === active &&
           sameVideoScene() && stillRelevant() && videoHost.current?.querySelector('video') === video);
-        if (presented && session.current === active && sameVideoScene()) presentedSceneKey.current = background.key;
+        if (presented && session.current === active && sameVideoScene()) scene.presented = true;
         if (!signal.aborted && session.current === active) {
           logDeveloperDiagnostic('avatar-call:background-presentation', {
             result: presented ? 'observed' : waitForPresentation ? 'unconfirmed' : 'unavailable',
@@ -789,10 +786,8 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         logDeveloperDiagnostic('avatar-call:background-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
       }
     } finally {
-      if (appearanceInFlight.current === active) appearanceInFlight.current = null;
-      changingBackground.current = null;
+      if (changingBackground.current === change) changingBackground.current = null;
       complete();
-      if (pendingBackground.current) void showPendingBackground();
     }
   }, [callVideoAvailable]);
 
@@ -803,7 +798,8 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
   const cancelCurrentAction = useCallback((active: Session, keepRecentAction = false, finishPose = false) => {
     const action = activeAction.current;
     const deferred = finishPose && !action ? deferredPose.current : null;
-    const sceneKey = shownSceneKey.current;
+    const scene = appliedBackground.current;
+    const sceneKey = scene?.key;
     const actionId = action?.sessionId === active.id ? action.id :
       deferred?.sessionId === active.id && deferred.branchName === readBranchName() && deferred.sceneKey === sceneKey ? deferred.id : undefined;
     if (!actionId) {
@@ -817,14 +813,13 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     const initial = initialScene.current;
     let cover: ReturnType<typeof coverAvatarPoseRestoration>;
     if (finishPose && video && !document.hidden && !changingBackground.current && !pendingBackground.current && !Object.keys(appliedReferences.current).length) {
-      if (host && initial && sceneKey && presentedSceneKey.current === sceneKey) {
+      if (host && initial && scene?.presented) {
         cover = coverAvatarPoseRestoration(video, host, initial);
       }
     } else {
       finishPose = false;
     }
-    // Losing the video track clears the displayed scene, but does not undo Vidu's background change.
-    finishPose = finishPose && (!backgroundApplied.current || Boolean(cover));
+    finishPose = finishPose && (!scene || Boolean(cover));
     if (deferred && !finishPose) return;
     deferredPose.current = action?.finished && !finishPose
       ? { id: actionId, sessionId: active.id, branchName: action.branchName, sceneKey }
@@ -846,10 +841,9 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         if (sceneRestored && cover) {
           cover.confirm();
           await cover.done;
-        } else if (sceneRestored === false && sceneKey && session.current === active && shownSceneKey.current === sceneKey) {
+        } else if (sceneRestored === false && sceneKey && appliedBackground.current === scene) {
           // A successful reset can clear the background even if its reapplication fails.
-          presentedSceneKey.current = '';
-          shownSceneKey.current = '';
+          appliedBackground.current = { presented: false };
           if (sceneRequest.current?.key === sceneKey) sceneRequest.current = null;
         }
       } catch (failure) {
@@ -959,12 +953,11 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       return;
     }
     if (controller.current || pendingInterrupt.current || userInputPending.current || now - lastVoiceSignal.current < 1_200) return;
-    const canOverlapBackground = action.independentOfBackground && !pendingBackground.current?.kind && !changingBackground.current?.background.kind;
-    const referenceInFlight = !canOverlapBackground && Boolean(preparingOpeningReference.current || pendingBackground.current || changingBackground.current);
-    const requiredReference = action.appearanceKey ?? (action.reaction?.utterance || action.independentOfBackground ? undefined : action.backgroundKey);
-    if (requiredReference) {
+    const { scene } = action;
+    const referenceInFlight = !canOverlapBackground(scene) && Boolean(preparingOpeningReference.current || pendingBackground.current || changingBackground.current);
+    if (scene.kind === 'appearance' || (scene.key && !action.reaction?.utterance)) {
       if (referenceInFlight) return;
-      if (!visualReferenceIsReady(requiredReference)) {
+      if (!visualReferenceIsReady(scene.key)) {
         openingAction.current = undefined;
         return;
       }
@@ -972,8 +965,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     if (action.reaction && !pendingReaction.current && now - startedAt >= 1_500) {
       openingAction.current = undefined;
       const outcome = await playReaction.current?.(action.reaction, {
-        backgroundKey: action.appearanceKey ?? action.backgroundKey, stillRelevant: stillOpening, actionStillRelevant: action.stillRelevant,
-        opening: true,
+        scene, stillRelevant: stillOpening, actionStillRelevant: action.stillRelevant, opening: true,
       });
       const approvedAction = action.text && outcome?.action;
       if (outcome && (approvedAction || action.effect) && !signal.aborted && session.current === active &&
@@ -993,7 +985,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     } catch (failure) {
       if (!signal.aborted) logDeveloperDiagnostic('avatar-call:opening-action-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
     }
-  }, [callVideoAvailable, sendQuietAction, visualReferenceIsReady]);
+  }, [callVideoAvailable, canOverlapBackground, sendQuietAction, visualReferenceIsReady]);
 
   useEffect(() => {
     if (phase === 'connected' && videoReady && !transportPaused) {
@@ -1011,7 +1003,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     const key = avatarCallBackgroundKey(plan, assets);
     if (!signal || signal.aborted || !key || stillRelevant?.() === false) return false;
     if (visualReferenceIsReady(key)) return true;
-    if (key === shownSceneKey.current) return false;
+    if (key === appliedBackground.current?.key) return false;
     if (key === sceneRequest.current?.key && epoch === sceneRequest.current.epoch &&
       sceneRequest.current.stillRelevant?.() !== false) return false;
     const request = { key, description, epoch, stillRelevant };
@@ -1029,33 +1021,26 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         const textProfile = avatarCallProfile(character, profiles, 'text');
         if (!textProfile) return false;
         const { buildAvatarCallSituation } = await import('../../services/avatarCallSituation');
-        const knownConversations = useChatStore.getState().chats;
-        const current = knownConversations.find((item) => item.id === chatId) || chat;
-        const characters = useCharacterStore.getState().characters;
-        const speaker = characters.find((item) => item.id === character.id) || character;
-        const situation = buildAvatarCallSituation({ chat: current, character: speaker, messages: currentMessages.current, characters, knownConversations,
-          knownMessageWindows: useMessageStore.getState().messageWindowsByChatId });
+        if (!isCurrent()) return false;
         const decision = await reviewAvatarCallReference({
-          profile: textProfile, situation, kind, description, signal,
+          profile: textProfile, situation: buildAvatarCallSituation(situationInput()), kind, description, signal,
           transition: transition?.transitionAssetId ? transition.description : undefined,
         });
-        if (!decision.apply) return false;
+        if (!decision.apply || !isCurrent()) return false;
         if (decision.applyTransition) transitionAssetId = transition?.transitionAssetId;
-        if (!isCurrent()) return false;
       }
       if (kind === 'appearance') {
         if (!asset?.appearanceAssetId || epoch !== interactionEpoch.current) return false;
         pendingBackground.current = { ...request, kind, assetId: asset.appearanceAssetId, transitionAssetId };
-        await showPendingBackground();
-        return isCurrent() && visualReferenceIsReady(key);
+      } else {
+        const image = await prepareAvatarCallBackground({ chatId, plan, assets, signal, imageProfile, isCurrent });
+        if (!isCurrent()) {
+          if (!signal.aborted) logDeveloperDiagnostic('avatar-call:visual-discarded', { stage: 'after-preparation' }, 'debug', 'avatar-call');
+          return false;
+        }
+        if (!image) return false;
+        pendingBackground.current = { ...request, image, kind };
       }
-      const image = await prepareAvatarCallBackground({ chatId, plan, assets, signal, imageProfile, isCurrent });
-      if (!isCurrent()) {
-        if (!signal.aborted) logDeveloperDiagnostic('avatar-call:visual-discarded', { stage: 'after-preparation' }, 'debug', 'avatar-call');
-        return false;
-      }
-      if (!image) return false;
-      pendingBackground.current = { ...request, image, kind };
       setSceneNotice('');
       await showPendingBackground();
       return isCurrent() && visualReferenceIsReady(key);
@@ -1076,7 +1061,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     } finally {
       if (sceneRequest.current === request && !isCurrent()) sceneRequest.current = null;
     }
-  }, [allowSceneGeneration, character, chat, chatId, profiles, showPendingBackground, visualReferenceIsReady]);
+  }, [allowSceneGeneration, character, chatId, profiles, showPendingBackground, situationInput, visualReferenceIsReady]);
 
   const selectedBranchName = chat.messageBranchState?.activeBranchName ?? 'main';
   const confirmReplyStopped = useCallback(async (active: Session) => {
@@ -1210,10 +1195,10 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       let replyVisualStillCurrent: (() => boolean) | undefined;
       if (isUserReply) {
         const epoch = interactionEpoch.current;
-        const { references: observedReferences, stillCurrent: referencesStillCurrent } = readAppliedReferences();
+        const observedReferences = appliedReferences.current;
         const camera = avatarCallCamera(reference, observedReferences.appearance);
         const observedBackground = readPresentedBackground();
-        replyVisualStillCurrent = () => observedBackground?.key === readPresentedBackground()?.key && referencesStillCurrent();
+        replyVisualStillCurrent = () => observedBackground === readPresentedBackground() && observedReferences === appliedReferences.current;
         const context = [
           observedBackground?.description ? `播放画面已确认的背景：${observedBackground.description}`
             : '当前背景尚未从播放画面确认，取景候选和渲染服务回执不能证明画面里有什么。',
@@ -1247,14 +1232,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
                 import('../../services/avatarCallSituation'), import('../../services/avatarCallScene'),
               ]);
               if (!canSelect()) return;
-              const readSituation = () => {
-                const knownConversations = useChatStore.getState().chats;
-                const current = knownConversations.find((item) => item.id === chatId) || chat;
-                const characters = useCharacterStore.getState().characters;
-                const speaker = characters.find((item) => item.id === character.id) || character;
-                return buildAvatarCallSituation({ chat: current, character: speaker, messages: currentMessages.current, characters, knownConversations,
-                  knownMessageWindows: useMessageStore.getState().messageWindowsByChatId });
-              };
+              const readSituation = () => buildAvatarCallSituation(situationInput());
               const situation = readSituation();
               const speaker = situation.generationInputs.speaker;
               const currentAssetId = appliedReferences.current.appearance?.assetId ?? referenceAssetId;
@@ -1324,7 +1302,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       };
       const listening = isUserReply && expression.actionTiming === 'listening';
       if (!playbackSuppressed.current && !planned && !existingReply && !listening && !takeReviewedAction && expression.action && !expression.actionRequiresScene &&
-        !expression.scene && !isRepeatingAction() && !appearanceInFlight.current && !changingBackground.current &&
+        !expression.scene && !isRepeatingAction() && !changingBackground.current &&
         !pendingBackground.current && !poseRestoration.current && audioEnabled.current && !autoplayBlocked.current && audio.current && actionStillCurrent()) {
         earlyAction = true;
         const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(2_000)]);
@@ -1340,7 +1318,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       const waitForPresentation = async () => {
         const deadline = performance.now() + AVATAR_CALL_REPLY_VIDEO_WAIT_MS;
         while (session.current === active && !abort.signal.aborted && readBranchName() === branchName &&
-          (appearanceInFlight.current === active || poseRestoration.current?.session === active || !callVideoAvailable())) {
+          (changingBackground.current?.background.kind === 'appearance' || poseRestoration.current?.session === active || !callVideoAvailable())) {
           setReplyStage('waiting-video');
           if (performance.now() >= deadline) {
             throw new Error(persisted ? '画面暂未恢复。已保留回复，恢复后可重试播放。' : '画面暂未恢复，已取消这次主动发言。');
@@ -1608,7 +1586,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         if (playout === 'finished' && (finishedAction || deferredPose.current)) {
           // The original background needs no scene restoration. Start returning to rest before the next turn.
           window.clearTimeout(actionResetTimer.current);
-          if (!backgroundApplied.current && readBranchName() === branchName) {
+          if (!appliedBackground.current && readBranchName() === branchName) {
             cancelCurrentAction(active, true, true);
           } else actionResetTimer.current = window.setTimeout(() => {
             if (session.current !== active || (activeAction.current && activeAction.current.id !== turnId)) return;
@@ -1790,7 +1768,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       if (action?.sessionId === active.id && action.id === playback.turnId) {
         activeAction.current = null;
         if (recentAction.current?.text === action.text) recentAction.current = null;
-        deferredPose.current = { id: action.id, sessionId: active.id, branchName: action.branchName, sceneKey: shownSceneKey.current };
+        deferredPose.current = { id: action.id, sessionId: active.id, branchName: action.branchName, sceneKey: appliedBackground.current?.key };
       }
       unconfirmedStop.current = { sessionId: active.id, turnId: playback.turnId, recoveryNotice, waitingForNetwork };
       setStopNeedsRetry(true);
@@ -1842,7 +1820,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     setSubtitle(playback.text);
     if (interruptedPlayback) void interruptReply(audioTrackInterruptedNotice);
   };
-  playReaction.current = async (reaction, { backgroundKey, stillRelevant, actionStillRelevant, referencePreparation, opening }) => {
+  playReaction.current = async (reaction, { scene, stillRelevant, actionStillRelevant, referencePreparation, opening }) => {
     const sceneSignal = sceneController.current?.signal;
     const record = callRecord.current;
     if (!sceneSignal || !record || pendingReaction.current) return;
@@ -1863,31 +1841,32 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     let approvedAction: string | undefined;
     let actionId: string | undefined;
     let handedOff = false;
-    const { references, stillCurrent: referencesStillCurrent } = readAppliedReferences();
+    const references = appliedReferences.current;
     const pendingReference = referencePreparation ?? changingBackground.current?.completed;
     let referencePending = Boolean(pendingReference);
     const referenceReady = pendingReference?.then(() => { referencePending = false; });
-    const independentAction = !reaction.actionRequiresScene &&
-      (!reaction.referenceKind || reaction.referenceKind === 'background');
-    const canOverlapBackground = () => independentAction && !changingBackground.current?.background.kind && !pendingBackground.current?.kind;
+    const backgroundKey = scene?.key;
     const reviewedActionStillRelevant: ReactionValidity = (ownSpeechClientKey) =>
-      (!referencePending || canOverlapBackground()) &&
-      referencesStillCurrent() && (!reaction.actionRequiresScene || visualReferenceIsReady(backgroundKey)) &&
+      (!referencePending || canOverlapBackground(scene)) &&
+      references === appliedReferences.current && (!reaction.actionRequiresScene || visualReferenceIsReady(backgroundKey)) &&
       (actionStillRelevant ?? stillRelevant)?.(ownSpeechClientKey) !== false;
     try {
+      const transitionCompleted = Boolean(scene?.transitionAssetId && references.appearance?.key === scene.key &&
+        references.appearance?.transitionAssetId === scene.transitionAssetId);
       const review = await reaction.reviewPerformance?.(signal, active ? {
         background: readPresentedBackground()?.description,
         appearance: references.appearance?.description,
         garment: references.garment?.description,
         object: references.object?.description,
         camera: avatarCallCamera(reference, references.appearance),
-        transitionCompleted: transitionCompleted.current,
+        transitionCompleted,
       } : undefined, valid);
       if (!valid()) return;
       approvedAction = review?.action ? reaction.action : undefined;
       const response = speechTextFromMessage(review?.line ?? reaction.utterance ?? '');
       const awaitingReplay = () => replayAudio.current?.branchName === readBranchName();
-      if (!review?.speech || (opening && !openingGreetingAvailable.current) || !tts || !response || awaitingReplay() || (reaction.transition && !transitionCompleted.current)) {
+      if (!review?.speech || (opening && !openingGreetingAvailable.current) || !tts || !response || awaitingReplay() ||
+        (reaction.transition && (!transitionCompleted || references.appearance !== appliedReferences.current.appearance))) {
         return { action: approvedAction, actionStillRelevant: reviewedActionStillRelevant };
       }
       const { synthesizeAvatarAudio } = await import('../../services/avatarCallAudio');
@@ -1917,7 +1896,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       }
       let voiceReady = false;
       const actionReady = () => valid() && reviewedActionStillRelevant() && !poseRestoration.current && (
-        canOverlapBackground() || (!changingBackground.current && !pendingBackground.current && (!backgroundKey || visualReferenceIsReady(backgroundKey)))
+        canOverlapBackground(scene) || (!changingBackground.current && !pendingBackground.current && (!backgroundKey || visualReferenceIsReady(backgroundKey)))
       );
       const prepareAction = () => {
         const lastAction = recentAction.current;
@@ -2038,21 +2017,13 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       ambientPlanning.current = planning;
       let attemptedKey: string | undefined;
       try {
-        const [{ buildAvatarCallSituation }, { collectAvatarSceneAssets, planAvatarScene }] = await Promise.all([
+        const [{ buildAvatarCallSituation }, { avatarCallReactionScene, collectAvatarSceneAssets, planAvatarScene }] = await Promise.all([
           import('../../services/avatarCallSituation'), import('../../services/avatarCallScene'),
           opening && useChatStore.getState().loadWorldRuntime(),
         ]);
         if (!quiet() || (opening && voiceOpeningBranch.current !== readBranchName())) return;
         if (opening) voiceOpeningBranch.current = null;
-        const readSituation = (ownSpeechClientKey?: string) => {
-          const knownConversations = useChatStore.getState().chats;
-          const currentChat = knownConversations.find(({ id }) => id === chatId) || chat;
-          const characters = useCharacterStore.getState().characters;
-          const speaker = characters.find(({ id }) => id === character.id) || character;
-          return buildAvatarCallSituation({ chat: currentChat, character: speaker, characters, messages: currentMessages.current, knownConversations,
-            ownSpeechClientKey,
-            knownMessageWindows: useMessageStore.getState().messageWindowsByChatId });
-        };
+        const readSituation = (ownSpeechClientKey?: string) => buildAvatarCallSituation(situationInput(ownSpeechClientKey));
         const situation = readSituation();
         const key = situation.activityKey;
         const branch = readBranchName();
@@ -2117,49 +2088,27 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         // The plan is handled even if its media is still pending. A different
         // activity may start planning while the old image is being generated.
         ambientPlanning.current = null;
-        const isBackground = !plan.referenceKind || plan.referenceKind === 'background';
-        const followLocation = !pauseDue && isBackground &&
+        const scene = avatarCallReactionScene(plan, assets);
+        const followLocation = !pauseDue && scene.kind === 'background' &&
           Boolean(situation.scene.latestRecordedActivity?.location || situation.scene.currentPresence.location);
         const sceneStillRelevant = followLocation ? () => {
           const current = readSituation();
           return readBranchName() === branch && current.sceneKey === situation.sceneKey &&
             current.callerRelationshipNote === situation.callerRelationshipNote;
         } : stillRelevant;
-        const prepareScene = () => prepareBackground(plan, followLocation ? undefined : epoch, assets, sceneStillRelevant);
-        const appearance = plan.referenceKind === 'appearance';
-        const reviewAfterReference = appearance || (plan.actionRequiresScene && !plan.utterance);
-        let background = reviewAfterReference ? prepareScene() : undefined;
-        if (background && (!(await background) || !quiet() || !stillRelevant())) return;
-        const waitForScene = !appearance && (plan.actionRequiresScene || (isBackground && Boolean(plan.asset && assets[plan.asset - 1])));
-        let approvedAction: string | undefined;
-        let actionStillRelevant: ReactionValidity | undefined;
-        if ((plan.utterance || plan.action) && !userInputPending.current) {
-          background ??= prepareScene();
-          const outcome = await playReaction.current?.(plan, {
-            backgroundKey: appearance || waitForScene ? avatarCallBackgroundKey(plan, assets) : undefined,
-            stillRelevant,
-            referencePreparation: background,
-          });
-          if (!outcome) return;
-          approvedAction = outcome.action;
-          actionStillRelevant = outcome.actionStillRelevant;
-        }
-        const actionIsCurrent = () => stillRelevant() && actionStillRelevant?.() !== false;
-        const sendApprovedAction = async () => {
-          if (!approvedAction || (recentAction.current?.branchName === branch && approvedAction === recentAction.current.text) || userInputPending.current ||
-            !quiet() || !actionIsCurrent()) return;
-          await sendQuietAction(active, approvedAction, signal, trigger, actionIsCurrent);
-          approvedAction = undefined;
-        };
-        if (waitForScene && isBackground && !plan.actionRequiresScene) await sendApprovedAction();
-        if (waitForScene && !(await (background ?? prepareScene()))) return;
-        if (!quiet() || !stillRelevant()) return;
-        if (!userInputPending.current && actionIsCurrent()) {
-          if (plan.visualEffect) setVisualEffect(plan.visualEffect);
-          await sendApprovedAction();
-        }
-        if (!background && !waitForScene && quiet() && stillRelevant()) {
-          await prepareScene();
+        const referencePreparation = prepareBackground(plan, followLocation ? undefined : epoch, assets, sceneStillRelevant);
+        const reviewAfterReference = scene.kind === 'appearance' || (plan.actionRequiresScene && !plan.utterance);
+        if (reviewAfterReference && (!await referencePreparation || !quiet() || !stillRelevant())) return;
+        if (userInputPending.current) return;
+        const needsReview = plan.utterance || plan.action;
+        const outcome = needsReview ? await playReaction.current?.(plan, { scene, stillRelevant, referencePreparation }) : undefined;
+        if (needsReview && !outcome) return;
+        if (plan.actionRequiresScene && !reviewAfterReference && !await referencePreparation) return;
+        const actionIsCurrent = () => stillRelevant() && outcome?.actionStillRelevant() !== false;
+        if (userInputPending.current || !quiet() || !actionIsCurrent()) return;
+        if (plan.visualEffect) setVisualEffect(plan.visualEffect);
+        if (outcome?.action && !(recentAction.current?.branchName === branch && outcome.action === recentAction.current.text)) {
+          await sendQuietAction(active, outcome.action, signal, trigger, actionIsCurrent);
         }
       } catch (failure) {
         if (!signal.aborted && !(failure instanceof DOMException && failure.name === 'AbortError')) {
@@ -2173,7 +2122,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     void reconsider();
     const timer = window.setInterval(() => { void reconsider(); }, 5_000);
     return () => window.clearInterval(timer);
-  }, [callVideoAvailable, cancelCurrentAction, character, chat, chatId, isStarting, phase, prepareBackground, profiles, reference, referenceAssetId, readBranchName, readPresentedBackground, readyForInput, sendQuietAction, transportPaused, tts, videoMode]);
+  }, [callVideoAvailable, cancelCurrentAction, isStarting, phase, prepareBackground, profiles, reference, referenceAssetId, readBranchName, readPresentedBackground, readyForInput, sendQuietAction, situationInput, transportPaused, videoMode]);
 
   useEffect(() => {
     if (phase !== 'connected') return undefined;
@@ -2252,12 +2201,8 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     sceneController.current = backgroundController;
     sceneRequest.current = null;
     pendingBackground.current = null;
-    shownScene.current = '';
-    backgroundApplied.current = false;
+    appliedBackground.current = null;
     appliedReferences.current = {};
-    transitionCompleted.current = false;
-    shownSceneKey.current = '';
-    presentedSceneKey.current = '';
     recentAction.current = null;
     activeAction.current = null;
     deferredPose.current = null;
@@ -2280,22 +2225,13 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     const prepareOpening = async () => {
       const resources = await openingResources;
       if (!resources || backgroundController.signal.aborted) return;
-      const [{ collectAvatarSceneAssets, planAvatarScene }, { buildAvatarCallSituation }] = resources;
+      const [{ avatarCallReactionScene, collectAvatarSceneAssets, planAvatarScene }, { buildAvatarCallSituation }] = resources;
       const textProfile = avatarCallProfile(character, profiles, 'text');
       if (!textProfile) return;
-      const readSituation = (ownSpeechClientKey?: string) => {
-        const knownConversations = useChatStore.getState().chats;
-        const current = knownConversations.find((item) => item.id === chatId) || chat;
-        const characters = useCharacterStore.getState().characters;
-        const speaker = characters.find((item) => item.id === character.id) || character;
-        return buildAvatarCallSituation({ chat: current, character: speaker, messages: currentMessages.current, characters, knownConversations,
-          ownSpeechClientKey,
-          knownMessageWindows: useMessageStore.getState().messageWindowsByChatId });
-      };
-      const branchRef = () => useChatStore.getState().chats.find((item) => item.id === chatId)?.messageBranchState?.activeBranchName ?? 'main';
-      const branch = branchRef();
+      const readSituation = (ownSpeechClientKey?: string) => buildAvatarCallSituation(situationInput(ownSpeechClientKey));
+      const branch = readBranchName();
       const stillOpening = () => !backgroundController.signal.aborted && !hasSpoken.current && !userInputPending.current &&
-        interactionEpoch.current === openingEpoch && branchRef() === branch &&
+        interactionEpoch.current === openingEpoch && readBranchName() === branch &&
         (connectedAt.current == null || Date.now() - connectedAt.current <= 15_000);
       if (!stillOpening()) return;
       let situation = readSituation();
@@ -2325,43 +2261,34 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       } finally {
         if (openingPlanning.current === backgroundController) openingPlanning.current = null;
       }
-      if (backgroundController.signal.aborted || hasSpoken.current || branchRef() !== branch || !matchesOpening(readSituation())) return;
+      if (backgroundController.signal.aborted || hasSpoken.current || readBranchName() !== branch || !matchesOpening(readSituation())) return;
       activityKey.current = situation.activityKey;
       const stillRelevant: ReactionValidity = (ownSpeechClientKey) => {
-        if (activityKey.current !== situation.activityKey || branchRef() !== branch) return false;
+        if (activityKey.current !== situation.activityKey || readBranchName() !== branch) return false;
         return matchesOpening(readSituation(ownSpeechClientKey));
       };
-      if (!backgroundController.signal.aborted && !hasSpoken.current && stillRelevant()) {
-        const isBackground = !plan.referenceKind || plan.referenceKind === 'background';
-        const candidate = isBackground && plan.asset ? assets[plan.asset - 1] : undefined;
-        const matchedAsset = candidate?.transitionAssetId ? undefined : candidate;
-        const appearance = plan.referenceKind === 'appearance';
-        const appearanceKey = appearance ? avatarCallBackgroundKey(plan, assets) : undefined;
-        const backgroundKey = matchedAsset?.url || (!appearance && plan.actionRequiresScene ? avatarCallBackgroundKey(plan, assets) : undefined);
-        const action = plan.action && (!plan.actionRequiresScene || backgroundKey || appearanceKey) ? plan.action : undefined;
-        const reaction = action || (plan.utterance && openingGreetingAvailable.current) ? plan : undefined;
-        const effect = !plan.actionRequiresScene || backgroundKey || appearanceKey ? plan.visualEffect : undefined;
-        openingAction.current = action || reaction || effect
-          ? { text: action, backgroundKey, reaction, effect, appearanceKey, stillRelevant, independentOfBackground: isBackground && !plan.actionRequiresScene }
-          : undefined;
-        preparingOpeningReference.current = Boolean(backgroundKey || appearanceKey);
-        if (!preparingOpeningReference.current) void showOpeningAction();
-        try {
-          const followLocation = isBackground &&
-            Boolean(situation.scene.latestRecordedActivity?.location || situation.scene.currentPresence.location);
-          await prepareBackground(plan, followLocation ? undefined : openingEpoch, assets, followLocation
-            ? () => {
-              const current = readSituation();
-              return branchRef() === branch && current.sceneKey === situation.sceneKey &&
-                current.callerRelationshipNote === situation.callerRelationshipNote &&
-                JSON.stringify(collectOpeningAssets(current)) === assetsKey;
-            }
-            : stillRelevant);
-        } finally {
-          if (sceneController.current === backgroundController) {
-            preparingOpeningReference.current = false;
-            void showOpeningAction();
-          }
+      const scene = avatarCallReactionScene(plan, assets);
+      const canShow = !plan.actionRequiresScene || scene.key;
+      const action = canShow ? plan.action : undefined;
+      const reaction = action || (plan.utterance && openingGreetingAvailable.current) ? plan : undefined;
+      const effect = canShow ? plan.visualEffect : undefined;
+      openingAction.current = reaction || effect ? { text: action, scene, reaction, effect, stillRelevant } : undefined;
+      preparingOpeningReference.current = Boolean(scene.key);
+      if (!preparingOpeningReference.current) void showOpeningAction();
+      const followLocation = scene.kind === 'background' &&
+        Boolean(situation.scene.latestRecordedActivity?.location || situation.scene.currentPresence.location);
+      const sceneStillRelevant = followLocation ? () => {
+        const current = readSituation();
+        return readBranchName() === branch && current.sceneKey === situation.sceneKey &&
+          current.callerRelationshipNote === situation.callerRelationshipNote &&
+          JSON.stringify(collectOpeningAssets(current)) === assetsKey;
+      } : stillRelevant;
+      try {
+        await prepareBackground(plan, followLocation ? undefined : openingEpoch, assets, sceneStillRelevant);
+      } finally {
+        if (sceneController.current === backgroundController) {
+          preparingOpeningReference.current = false;
+          void showOpeningAction();
         }
       }
     };
@@ -2435,12 +2362,9 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         if (request && (visualReferenceIsReady(request.key) || changingBackground.current?.background.key === request.key)) {
           sceneRequest.current = null;
         }
-        videoSceneRevision.current++;
         initialScene.current = undefined;
-        presentedSceneKey.current = '';
-        shownSceneKey.current = '';
+        if (appliedBackground.current) appliedBackground.current = { presented: false };
         appliedReferences.current = {};
-        transitionCompleted.current = false;
         recheckActiveAction();
       };
       const subscribePublished = async (user: IAgoraRTCRemoteUser, media: 'audio' | 'video' | 'datachannel', recovering = false) => {

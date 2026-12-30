@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { collectAvatarSceneAssets, planAvatarScene, prepareAvatarCallBackground, reviewAvatarCallReference, reviewAvatarCallReply, selectAvatarCallReplyReference } from './avatarCallScene';
+import { avatarCallReactionScene, collectAvatarSceneAssets, planAvatarScene, prepareAvatarCallBackground, reviewAvatarCallReference, reviewAvatarCallReply, selectAvatarCallReplyReference } from './avatarCallScene';
 import { generateJsonResponse } from './aiClient';
 import { generateImageWithAdapter, generateJsonWithAdapter } from './aiGenerationAdapter';
 import { buildAvatarCallSituation } from './avatarCallSituation';
@@ -155,6 +155,29 @@ describe('avatar call reactions', () => {
     } finally {
       setCompanionshipRuntimeConfig(saved);
     }
+  });
+
+  it('lets independent expressions overlap a background and waits for the exact reference a gesture uses', () => {
+    const assets = [{ url: '/fixture/image', description: '餐桌上的茶杯' }];
+    expect(avatarCallReactionScene({ asset: 1, action: '轻轻一笑' }, assets))
+      .toMatchObject({ independent: true, key: undefined });
+    expect(avatarCallReactionScene({ asset: 1, actionRequiresScene: true }, assets))
+      .toMatchObject({ independent: false, key: '/fixture/image' });
+    expect(avatarCallReactionScene({ asset: 1, referenceKind: 'object', actionRequiresScene: true }, assets))
+      .toMatchObject({ independent: false, key: 'object:/fixture/image' });
+    expect(avatarCallReactionScene({ scene: '餐厅', actionRequiresScene: true }, [])).toMatchObject({ key: '餐厅' });
+  });
+
+  it('only associates a transition with the selected appearance and a numbered clip', () => {
+    const assets = [
+      { url: '/fixture/coat', description: '外套', appearanceAssetId: 'coat' },
+      { url: '/fixture/intro.mp4', description: '片头', transitionAssetId: 'intro' },
+    ];
+    const plan = { referenceKind: 'appearance' as const, asset: 1, transition: 2 };
+    expect(avatarCallReactionScene(plan, assets)).toMatchObject({ key: 'appearance:coat', transitionAssetId: 'intro', independent: false });
+    expect(avatarCallReactionScene({ ...plan, transition: 1 }, assets).transitionAssetId).toBeUndefined();
+    expect(avatarCallReactionScene({ ...plan, asset: 2 }, assets).transitionAssetId).toBeUndefined();
+    expect(avatarCallReactionScene({ ...plan, referenceKind: 'garment' }, assets).transitionAssetId).toBeUndefined();
   });
 
   it('selects a reference only for the authored intent without trusting draft asset or transition numbers', async () => {
