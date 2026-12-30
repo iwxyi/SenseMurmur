@@ -38,7 +38,7 @@ export const avatarCallSpeakingBoundaryPrompt = '结合当前关系、共同经�
 
 export const avatarCallVoiceDeliveryPrompt = '根据关系、情绪、性格和处境，一起决定台词与实际的说话方式。需要调整语速或音量时，用 voiceDelivery 传给播放器：pace 为 slow、normal 或 fast，loudness 为 soft、normal 或 firm，可以只选一项。角色这句会压低声音时，填写 loudness: soft，不能只在台词里说自己会小声。保持平常语速与音量时省略。voiceStyle 可补充声调和语气，台词只写实际说出口的话。';
 
-export const avatarCallExpressionPrompt = '先想这一刻哪里触动了角色，再决定是否用 action。熟悉的细节、意外或欲言又止，都可以让神态先有反应，无需等对方要求。结合角色惯常神态、心情和亲疏，写一个短暂、自然收住的可见变化。说话时优先用眉眼和视线传情，留出口型。避免持续歪头、定格摆拍和换词重复上个动作。没有触动可以不动。';
+export const avatarCallExpressionPrompt = '先想这一刻哪里触动了角色，再决定是否用 action。熟悉的细节、意外或欲言又止，都可以让神态先有反应，无需等对方要求。结合角色惯常神态、心情和亲疏，写一个短暂、自然收住的可见变化。说话时留出口型。近景用眉眼和视线传情；半身或全身时，让肩颈、上身或重心随语气自然变化，例如想听清时稍微前倾，松口气时放松肩膀。保持原取景和原有坐姿或站姿，不为做动作改变镜头。避免持续歪头、定格摆拍和换词重复上个动作。结合个人表达习惯变化动作，安静的人可以只收敛视线，活泼的人可随语气舒展肩颈。参考图中喝水或整理头发等短动作应自然收住，避免持续重复。';
 
 export function avatarCallVoiceGain(delivery?: AvatarCallVoiceDelivery) {
   return delivery?.loudness === 'soft' ? 0.72 : delivery?.loudness === 'firm' ? 1.12 : 1;

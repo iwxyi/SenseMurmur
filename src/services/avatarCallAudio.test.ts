@@ -1,6 +1,7 @@
+import { api } from './api';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { avatarCallVoiceGain, readAvatarCallPerformance } from './avatarCall';
-import { applyAvatarVoiceGain, avatarCallSpeechSpeed, encodeAvatarPcm, playAvatarCallAudio, synthesizeAvatarAudio } from './avatarCallAudio';
+import { applyAvatarVoiceGain, avatarCallSpeechSpeed, encodeAvatarPcm, playAvatarCallAudio, prepareCallAudio, synthesizeAvatarAudio } from './avatarCallAudio';
 import type { AICharacter } from '../types/character';
 import type { AIModelProfile } from '../types/settings';
 
@@ -90,4 +91,39 @@ describe('video call voice delivery', () => {
     controller.abort();
     expect(fetch.mock.calls.map(([, options]) => options?.signal?.aborted)).toEqual([true, true]);
   });
+});
+
+it('plays Seed PCM before the final event, then reconstructs a single exact replay', async () => {
+  const transport = new TransformStream<Uint8Array>();
+  const writer = transport.writable.getWriter();
+  const request = vi.spyOn(api, 'fetchWithAuth').mockResolvedValue(new Response(transport.readable));
+  class TestBuffer {
+    length: number;
+    mono: Float32Array;
+    constructor({ length }: { length: number }) { this.length = length; this.mono = new Float32Array(length); }
+    getChannelData() { return this.mono; }
+  }
+  vi.stubGlobal('AudioBuffer', TestBuffer);
+  vi.stubGlobal('OfflineAudioContext', class {
+    createBuffer(_channels: number, length: number) { return new TestBuffer({ length }); }
+  });
+  const send = (event: object) => writer.write(new TextEncoder().encode('data: ' + JSON.stringify(event) + '\n\n'));
+  try {
+    const profile = { provider: 'official', model: 'tts-volcengine:seed3' } as AIModelProfile;
+    const voice = prepareCallAudio(profile, {} as AICharacter, '我在听。', 'zh', new AbortController().signal, {});
+    const first = voice.first();
+    await send({ type: 'pcm', data: btoa('\x00\x40'.repeat(16800)) });
+    expect((await first).getChannelData(0)[0]).toBeCloseTo(.5);
+    expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toMatchObject({ streamPcm: true, text: '我在听。' });
+    await send({ type: 'pcm', data: btoa('\x00\x80') });
+    await send({ type: 'final' });
+    await writer.close();
+    const lengths = [];
+    for await (const part of voice.remaining()) lengths.push(part.length);
+    expect(lengths).toEqual([1]);
+    expect(voice.complete().getChannelData(0).slice(-2)).toEqual(new Float32Array([16384 / 32767, -1]));
+    expect(request).toHaveBeenCalledOnce();
+  } finally {
+    request.mockRestore();
+  }
 });

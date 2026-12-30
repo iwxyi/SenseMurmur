@@ -42,6 +42,37 @@ describe('avatar call reactions', () => {
       trigger: 'pause' as const, assets: [], audioOnly: true };
   }
 
+  it('reviews an open-ended silent gesture and uses the model timing without changing clothes or speaking', async () => {
+    const options = pauseOptions('你听我说。', '嗯。');
+    const model = vi.mocked(generateJsonWithAdapter);
+    model.mockResolvedValueOnce(JSON.stringify({ action: '肩膀稍稍向镜头靠近', actionSeconds: 9,
+      nextCheckSeconds: 31, utterance: '抢话', scene: '蓝外套', referenceKind: 'garment', asset: 1 }))
+      .mockResolvedValueOnce('{"actionGrounded":true,"actionActivityClaims":[]}');
+    const plan = await planAvatarScene({ ...options, audioOnly: false, trigger: 'presence', camera: '半身',
+      presence: { mode: 'listening', emphasized: true }, recentActions: ['稍稍抬眼'] });
+    expect(plan).toMatchObject({ action: '肩膀稍稍向镜头靠近', durationMs: 9000, reconsiderSeconds: 31 });
+    expect(plan.utterance || plan.asset || plan.scene).toBeUndefined();
+    expect(JSON.parse(model.mock.lastCall![0].messages[0].content)).toMatchObject({
+      recentActions: ['稍稍抬眼'], presence: { mode: 'listening', emphasized: true },
+    });
+    await expect(plan.reviewPerformance?.(options.signal)).resolves.toMatchObject({ action: true, speech: false });
+  });
+
+  it('keeps moving views separate from the outfit comparison history', async () => {
+    const options = pauseOptions('我们逛逛吧。', '我正在沿商场长廊往前走。');
+    const model = vi.mocked(generateJsonWithAdapter);
+    model.mockResolvedValueOnce('{"referenceKind":"background","scene":"长廊前方的中庭","nextCheckSeconds":1}');
+    const plan = await planAvatarScene({ ...options, audioOnly: false, trigger: 'presence',
+      presence: { mode: 'waiting', emphasized: false }, previousScene: '商场长廊' });
+    expect(plan).toMatchObject({ scene: '长廊前方的中庭', reconsiderSeconds: 8 });
+    model.mockResolvedValueOnce('{"apply":true,"imageNumber":2}');
+    const next = await selectAvatarCallReplyReference({ ...options, callerLine: '再试下一件', shownGarments: ['蓝外套'],
+      allowBackgroundGeneration: false, intent: { referenceKind: 'garment', scene: '下一件' },
+      assets: [{ url: '/a', description: '蓝外套' }, { url: '/b', description: '米色开衫' }] });
+    expect(next?.asset).toBe(2);
+    expect(JSON.parse(model.mock.lastCall![0].messages[0].content).shownGarments).toEqual(['蓝外套']);
+  });
+
   it('lets the character open a voice call from the current conversation without inventing a caller turn', async () => {
     const options = pauseOptions('我去桥边等你，待会儿电话里说。', '好，等你电话。');
     const model = vi.mocked(generateJsonWithAdapter);

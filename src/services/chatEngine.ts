@@ -3175,7 +3175,7 @@ async function generateWithPrompt(params: {
   const streamBridge = createStreamingDisplayBridge(params.speaker, params.showRoleActions, params.onChunk);
   // Formatting is an application instruction, not a new turn from a person.
   // Keep the last transcript message intact as the conversational input.
-  const protocolReminder = shouldAddJsonProtocolReminder(params.chat, params.resolvedApi)
+  const protocolReminder = params.avatarCall ? '只输出紧凑 JSON，省略空字段，禁止聊天附件。' : shouldAddJsonProtocolReminder(params.chat, params.resolvedApi)
     ? buildJsonProtocolReminder(params.chat, params.mediaCapabilities)
     : 'The response must be exactly one valid JSON object. Do not wrap it in markdown.';
   const requiresGroupEnvelope = requiresOrdinaryGroupEnvelope(params.chat);
@@ -3199,7 +3199,8 @@ async function generateWithPrompt(params: {
   let firstRawMs: number | undefined;
   let firstVisibleMs: number | undefined;
   let streamedProtocolError = false;
-  const rawChunkHandler = params.onChunk
+  // Reviewed calls consume SSE privately. Only the verified message can reach the caption or voice.
+  const rawChunkHandler = params.onChunk || params.avatarCall
     ? (raw: string) => {
         const visible = partialSpeech(raw);
         streamedProtocolError ||= containsUnsupportedToolProtocol(raw)
@@ -4832,7 +4833,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     guidance: userGuidance,
     mediaCapabilities,
     onChunk,
-    avatarCall: Boolean(params.onAvatarPerformance),
+    avatarCall: call,
     onLocalInterception: params.onLocalInterception,
     signal: params.signal,
     allowNoSend, allowPrivateTime,
@@ -4856,7 +4857,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
       intent.scene || intent.actionRequiresScene || isExplicitRepeatOrAnswerRequest(caller.content) || explicitHistoryRequest(caller);
     const reviewed = await params.reviewAvatarSpeech({
       draft: generated.fullResponse, api: resolvedApi, signal: params.signal,
-      action: params.audioOnlyCall ? undefined : intent.action, activityUpdate, recalled: callHistory?.read,
+      action: params.audioOnlyCall ? undefined : intent.action, activityUpdate, recalled: callHistory?.used ? callHistory.read : undefined,
       reactionOnly: needsEvidence ? false : envelope?.reactionOnly,
     });
     if (params.signal?.aborted) throw new GenerationCancelledError();

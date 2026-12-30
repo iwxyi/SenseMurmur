@@ -829,6 +829,23 @@ Known conflicts for writeback: ${JSON.stringify(Array.from(new Map([
     roomRules,
     continuityContext ? '' : continuityRule,
   ].filter(Boolean).join('\n') + '\n\n' : '';
+  const callRules = `${params.avatarCall ? avatarCallSpeakingBoundaryPrompt + ' 写完后只看整段台词判断 reactionOnly，不看对方的意图或另填的表情动作。只有纯问候、倾听、当下感受或不预设事实的追问才填 reactionOnly:true。哪怕只顺带一句提到地点、手头的事、回忆、约定、隐私或其他事实，也填 false。不确定填 false。' : ''}
+${params.avatarCall === true ? '先判断动作是在回应哪一刻。对刚听到的内容有反应、表达自己的话或应对方要求做动作，都随台词，actionTiming 留空。只有你明确让对方接着讲、想安静听下文，才用 "actionTiming":"listening"，在自己说完、把话交给对方时切换到倾听。此时 action 只写一次符合心情的短暂眼神或眉眼变化，不预判下文。两种时机只选一次，也可以不动。' : ''}
+${params.avatarCall === 'voice' ? avatarCallVoiceDeliveryPrompt : params.avatarCall ? 'avatarPerformance is optional and independent of spoken words. For a visible response or a suitable gesture requested by the caller, use action. Keep the action out of content. ' + avatarCallExpressionPrompt + ' voiceStyle describes speech delivery. If a current activity or an explicit agreement makes a visible change appropriate, use scene for a short description of what to show and referenceKind for background, garment, object, or appearance. Use appearance only for a reason to change the same character’s full visual appearance. For an agreed introduction clip, describe it with the appearance intent. The application selects the files separately; do not output asset or transition numbers. If there is no reason to change what is shown, leave scene and referenceKind empty. Do not say a new image or clip is already visible. If the action needs the proposed image, set actionRequiresScene to true. All fields can be null. ' + avatarCallVoiceDeliveryPrompt + ' ' + avatarCallVisualEffectPrompt : ''}`;
+  if (ordinaryDirect && params.avatarCall && !params.allowNoSend) {
+    const performance = params.avatarCall === 'voice'
+      ? '{"voiceStyle":null,"voiceDelivery":null}'
+      : '{"action":null,"actionTiming":null,"actionRequiresScene":null,"voiceStyle":null,"voiceDelivery":null,"scene":null,"referenceKind":null,"visualEffect":null}';
+    return { prefix: '', contract: [
+      '## Output Contract',
+      '实时通话，只返回一个 JSON 对象。先写一段能直接说出口的台词，按人物的说话习惯自然停顿，不写旁白、动作或解释。省略所有空值和没有变化的字段，不生成聊天附件。',
+      `{"messages":[{"content":"台词"}],"reactionOnly":false,"avatarPerformance":${performance},"delivery":"send"}`,
+      callRules, speechDirection,
+      '刻意复述才填 intentionalRepeat:true。根据实际变化按需填写 presenceUpdate、incomingImpact、conflictFocus、socialEventHints、conversationUpdate。不得把猜测写成记忆或替人答应。',
+      ownActivityContext.length ? activityRule : '确实建立个人安排才填 activityUpdate，含 title、kind、status 和台词原文 evidenceText。',
+      compactConflict ? '' : conflictRule, continuityContext ? continuityRule : '', pendingRule, recentSocialEvents, toolRule,
+    ].filter(Boolean).join('\n') };
+  }
   const contract = `${mediaCapabilityInstruction}\n## Output Contract
 Return exactly one JSON object. It must be parseable. messages is the ordered list of this speaker's visible sends, including a single send; ${sparseGroup ? 'omit unchanged optional top-level fields such as "presenceUpdate":null and "conflictFocus":null. Keep both per-send routing fields and never expose protocol text' : 'use null for absent fields and never expose protocol text'}.
 {"messages":[{"content":"visible send","addressedTargets":null,"replyDebtTargets":null${mediaExample}}],"delivery":"send"${sparseGroup ? '' : ',"intentionalRepeat":false'}${deliberationExample}${studyUpdateExample}${sparseGroup ? '' : ',"presenceUpdate":null'},${attendanceKey ? '"outingAttendance":null,' : ''}"activityUpdate":${ongoing ? JSON.stringify({ calendarItemId: ongoing.calendarItemId, title: ongoing.title, kind: ongoing.kind, status: 'planned', evidenceText: 'exact words establishing next step' }) : 'null'}${sparseGroup ? '' : ',"conflictFocus":null,"incomingImpact":null,"interactionHints":null'},"socialEventHints":null${continuityEnabled ? ',"conversationUpdate":null' : ''}${toolRequestExample}${params.avatarCall ? ',"reactionOnly":false' : ''}${params.avatarCall === 'voice' ? ',"avatarPerformance":{"voiceStyle":null,"voiceDelivery":null}' : params.avatarCall ? ',"avatarPerformance":{"action":null,"actionTiming":null,"actionRequiresScene":null,"voiceStyle":null,"voiceDelivery":null,"scene":null,"referenceKind":null,"visualEffect":null}' : ''}}
@@ -847,9 +864,7 @@ ${sparseGroup && params.allowNoSend
 ${split ? '' : interactionRule}
 Address people naturally from context. No forced names, @ mentions or invented familiarity.
 ${split ? '' : addressedTargetRule}
-${params.avatarCall ? avatarCallSpeakingBoundaryPrompt + ' 写完后只看整段台词判断 reactionOnly，不看对方的意图或另填的表情动作。只有纯问候、倾听、当下感受或不预设事实的追问才填 reactionOnly:true。哪怕只顺带一句提到地点、手头的事、回忆、约定、隐私或其他事实，也填 false。不确定填 false。' : ''}
-${params.avatarCall === true ? '先判断动作是在回应哪一刻。对刚听到的内容有反应、表达自己的话或应对方要求做动作，都随台词，actionTiming 留空。只有你明确让对方接着讲、想安静听下文，才用 "actionTiming":"listening"，在自己说完、把话交给对方时切换到倾听。此时 action 只写一次符合心情的短暂眼神或眉眼变化，不预判下文。两种时机只选一次，也可以不动。' : ''}
-${params.avatarCall === 'voice' ? avatarCallVoiceDeliveryPrompt : params.avatarCall ? 'avatarPerformance is optional and independent of spoken words. For a visible response or a suitable gesture requested by the caller, use action. Keep the action out of content. ' + avatarCallExpressionPrompt + ' voiceStyle describes speech delivery. If a current activity or an explicit agreement makes a visible change appropriate, use scene for a short description of what to show and referenceKind for background, garment, object, or appearance. Use appearance only for a reason to change the same character’s full visual appearance. For an agreed introduction clip, describe it with the appearance intent. The application selects the files separately; do not output asset or transition numbers. If there is no reason to change what is shown, leave scene and referenceKind empty. Do not say a new image or clip is already visible. If the action needs the proposed image, set actionRequiresScene to true. All fields can be null. ' + avatarCallVoiceDeliveryPrompt + ' ' + avatarCallVisualEffectPrompt : ''}
+${callRules}
 ${split && !continuityContext ? '' : continuityRule}${split ? '' : roomRules}
 ${split ? '' : outingRule}
 ${pendingRule}

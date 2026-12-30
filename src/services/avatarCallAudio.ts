@@ -3,7 +3,7 @@ import { characterVoiceStyle } from './characterVoiceStyle';
 import type { AICharacter } from '../types/character';
 import type { AIModelProfile } from '../types/settings';
 import { synthesizeSpeechWithAdapter } from './aiGenerationAdapter';
-import { synthesizeSpeech, usesManagedSpeechProfile } from './speech';
+import { streamCallPcm, synthesizeSpeech, usesManagedSpeechProfile } from './speech';
 import { avatarCallVoiceGain, type AvatarCallPerformance } from './avatarCall';
 
 export function avatarCallSpeechSpeed(rate?: string, pace?: NonNullable<AvatarCallPerformance['voiceDelivery']>['pace']) {
@@ -44,7 +44,7 @@ export function encodeAvatarPcm(mono: Float32Array) {
   return base64.join('');
 }
 
-export function playAvatarCallAudio(context: AudioContext, output: AudioNode, buffer: AudioBuffer, signal: AbortSignal) {
+export function playAvatarCallAudio(context: AudioContext, output: AudioNode, buffer: AudioBuffer, signal: AbortSignal, when = 0) {
   signal.throwIfAborted();
   const source = context.createBufferSource();
   source.buffer = buffer;
@@ -59,12 +59,12 @@ export function playAvatarCallAudio(context: AudioContext, output: AudioNode, bu
       source.disconnect();
       resolve();
     };
-    source.start();
+    source.start(when);
     signal.addEventListener('abort', onAbort, { once: true });
   });
 }
 
-function decodeGeminiPcm(source: ArrayBuffer, mimeType: string, context: OfflineAudioContext) {
+function decodeMonoPcm(source: ArrayBuffer, mimeType: string, context: OfflineAudioContext) {
   const parameters = new Map(mimeType.toLowerCase().split(';').slice(1)
     .map((parameter) => parameter.trim().split('=', 2) as [string, string]));
   const rate = Number(parameters.get('rate') ?? 24_000);
@@ -88,23 +88,11 @@ export async function synthesizeAvatarAudio(
   profile: AIModelProfile, character: AICharacter, text: string, language: string, signal: AbortSignal,
   expression: Pick<AvatarCallPerformance, 'voiceStyle' | 'voiceDelivery'>,
 ) {
-  const voice = character.voiceConfig;
-  const { style, voiceTraits } = characterVoiceStyle(voice);
-  const options = {
-    language,
-    voice: modelVoiceName(voice, profile) || undefined,
-    voiceTraits,
-    style: [style, expression.voiceStyle].filter(Boolean).join('；') || undefined,
-    speed: avatarCallSpeechSpeed(profile.model.endsWith(':seed3') ? undefined : voice?.rate, expression.voiceDelivery?.pace),
-  };
+  const { options, request } = callSpeechRequest(profile, character, text, language, expression);
   let source: ArrayBuffer;
   let mimeType: string | undefined;
   if (usesManagedSpeechProfile(profile)) {
-    const audio = await synthesizeSpeech({
-      ...options, text, modelId: profile.model,
-      providerCode: profile.provider.startsWith('managed:') ? profile.provider.slice('managed:'.length) : undefined,
-      emotion: voice?.emotion || undefined,
-    }, { signal });
+    const audio = await synthesizeSpeech(request, { signal });
     source = await (await fetch(audio.audioDataUrl, { signal })).arrayBuffer();
   } else {
     const audio = await synthesizeSpeechWithAdapter({ ...options, profile, input: text, format: 'wav', intent: 'chat-audio', signal });
@@ -118,7 +106,7 @@ export async function synthesizeAvatarAudio(
   signal.throwIfAborted();
   const decoder = new OfflineAudioContext(1, 1, 24_000);
   const decoded = profile.provider === 'google' && mimeType && /^audio\/l16(?:;|$)/i.test(mimeType)
-    ? decodeGeminiPcm(source, mimeType, decoder)
+    ? decodeMonoPcm(source, mimeType, decoder)
     : await decoder.decodeAudioData(source);
   signal.throwIfAborted();
   if (decoded.duration > 60) throw new Error('这轮语音超过 60 秒，请缩短回复后重试');
@@ -134,4 +122,102 @@ export async function synthesizeAvatarAudio(
   }
   applyAvatarVoiceGain(buffer.getChannelData(0), avatarCallVoiceGain(expression.voiceDelivery));
   return buffer;
+}
+
+function callSpeechRequest(profile: AIModelProfile, character: AICharacter, text: string, language: string,
+  expression: Pick<AvatarCallPerformance, 'voiceStyle' | 'voiceDelivery'>) {
+  const voice = character.voiceConfig;
+  const { style, voiceTraits } = characterVoiceStyle(voice);
+  const options = {
+    language,
+    voice: modelVoiceName(voice, profile) || undefined,
+    voiceTraits,
+    style: [style, expression.voiceStyle].filter(Boolean).join('；') || undefined,
+    speed: avatarCallSpeechSpeed(profile.model.endsWith(':seed3') ? undefined : voice?.rate, expression.voiceDelivery?.pace),
+  };
+  return { options, request: {
+    ...options, text, modelId: profile.model,
+    providerCode: profile.provider.startsWith('managed:') ? profile.provider.slice('managed:'.length) : undefined,
+    emotion: voice?.emotion || undefined,
+  } };
+}
+
+// A single Seed request retains phrasing across sentences. Buffer a short lead, then
+// larger blocks so RTC needs only a few round trips. Keep the complete clip for replay.
+export function prepareCallAudio(...args: Parameters<typeof synthesizeAvatarAudio>) {
+  const [profile, character, text, language, signal, expression] = args;
+  const seed = usesManagedSpeechProfile(profile) && (profile.model.endsWith(':seed3') || profile.model === 'tts-volcengine');
+  const parts: AudioBuffer[] = [];
+  let samples = 0;
+  const stream = new ReadableStream<AudioBuffer>({
+    async start(controller) {
+      const push = (buffer: AudioBuffer) => {
+        signal.throwIfAborted();
+        samples += buffer.length;
+        if (samples > 60 * 24000) throw new Error('这轮语音超过 60 秒，请缩短回复后重试');
+        parts.push(buffer);
+        controller.enqueue(buffer);
+      };
+      if (seed) {
+        const { request } = callSpeechRequest(profile, character, text, language, expression);
+        const decoder = new OfflineAudioContext(1, 1, 24000);
+        let pending: Uint8Array[] = [];
+        let bytes = 0;
+        const flush = () => {
+          if (!bytes) return;
+          const data = new Uint8Array(bytes);
+          let offset = 0;
+          for (const chunk of pending) { data.set(chunk, offset); offset += chunk.length; }
+          const block = decodeMonoPcm(data.buffer, 'audio/pcm', decoder);
+          applyAvatarVoiceGain(block.getChannelData(0), avatarCallVoiceGain(expression.voiceDelivery));
+          push(block);
+          bytes = 0;
+          pending = [];
+        };
+        await streamCallPcm(request, signal, chunk => {
+          pending.push(chunk);
+          bytes += chunk.length;
+          if (bytes >= (parts.length ? 72000 : 33600)) flush();
+        });
+        flush();
+      } else {
+        // Preserve exact inline cues and avoid splitting short conversational turns.
+        const split = text.length > 28 && !expression.voiceStyle?.includes('；')
+          ? /^.{6,40}?[。！？!?](?=.{8})/u.exec(text)?.[0] : undefined;
+        push(await synthesizeAvatarAudio(...argsFor(split || text)));
+        if (split) push(await synthesizeAvatarAudio(...argsFor(text.slice(split.length))));
+      }
+      if (!parts.length) throw new Error('没有收到通话语音');
+      controller.close();
+    },
+  });
+  function argsFor(line: string): typeof args {
+    return [profile, character, line, language, signal, expression];
+  }
+  const reader = stream.getReader();
+  return {
+    async first() {
+      const result = await reader.read();
+      if (result.done) throw new Error('没有收到通话语音');
+      return result.value;
+    },
+    async *remaining() {
+      for (;;) {
+        const result = await reader.read();
+        signal.throwIfAborted();
+        if (result.done) return;
+        yield result.value;
+      }
+    },
+    complete() {
+      if (parts.length === 1) return parts[0];
+      const joined = new AudioBuffer({ length: samples, numberOfChannels: 1, sampleRate: 24000 });
+      let offset = 0;
+      for (const part of parts) {
+        joined.getChannelData(0).set(part.getChannelData(0), offset);
+        offset += part.length;
+      }
+      return joined;
+    },
+  };
 }

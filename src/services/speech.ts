@@ -120,3 +120,19 @@ export async function streamSpeechTranscription(request: SpeechTranscriptionRequ
   if (text === undefined) throw new Error('语音转写未返回最终结果');
   return { text };
 }
+
+export async function streamCallPcm(request: SpeechSynthesisRequest, signal: AbortSignal, receive: (bytes: Uint8Array) => void) {
+  const response = await api.fetchWithAuth(backendUrl('/api/speech/tts'), {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...request, streamPcm: true }), signal,
+  });
+  let finished = false;
+  await parseSSEStream(response, event => {
+    signal.throwIfAborted();
+    if (event.type === 'final') finished = true;
+    else if (!finished && event.type === 'pcm' && typeof event.data === 'string') {
+      receive(Uint8Array.from(atob(event.data), char => char.charCodeAt(0)));
+    } else throw new Error('通话语音合成中断，请重试');
+  }, 32_000);
+  if (!finished) throw new Error('通话语音未完整返回');
+}

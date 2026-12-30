@@ -24,6 +24,8 @@ export interface AvatarSceneAsset {
 
 export interface AvatarCallReaction extends AvatarCallPerformance {
   utterance?: string;
+  durationMs?: number;
+  reconsiderSeconds?: number;
   reviewPerformance?: (signal: AbortSignal, visual?: {
     background?: string;
     appearance?: string;
@@ -634,6 +636,8 @@ export async function selectAvatarCallReplyReference(options: {
   callerLine: string;
   assets: AvatarSceneAsset[];
   allowBackgroundGeneration: boolean;
+  shownGarments?: string[];
+  previousScene?: string;
   signal: AbortSignal;
 }): Promise<AvatarCallPerformance | undefined> {
   const { intent, assets, situation } = options;
@@ -652,12 +656,15 @@ export async function selectAvatarCallReplyReference(options: {
       currentCallActivityPrompt,
       avatarCallVisualSharingPrompt,
       '先用当前有效活动、共享约定或来电者这轮实际说的话，独立判断这个画面变化现在是否适合。意图和图片描述只是建议，不能证明角色已经在场、穿了某件衣服、拿到了某个道具或已经完成了某项活动。缺少明确的在场依据或当轮约定用 apply:false。若来电者明确希望现在展示已就绪的效果，可以采用合适素材。',
+      ...(options.callerLine ? [] : ['这是一次自主移动视角复核。必须有仍在移动的明确记录或角色近期明确确认在行进，画面与原地点和方向连续且没有停下的记录，才允许推进。只有地点、意图、计划或来电者猜测时拒绝。']),
       '从 images 选吻合的 imageNumber。相近但实际地点、道具或服装不同的图不能代替。appearance 的 images 已经限定为本角色可切换的完整形象图。只有双方明确约定本次还要放片头时，再从 clips 选对应的 clipNumber。两项有不同用途，片头不能作为形象图。没有匹配图片时，只有允许生成且有当前场景依据的 background 可以 apply:true 并留空 imageNumber。',
+      '参考 previousScene 保持移动中的视角连续。试穿下一套时对照 shownGarments，优先未展示且符合约定的服装。对方明确要求回看时可以重选。没有合适的新衣服则不操作。',
       '只返回 JSON {"apply":false,"imageNumber":null,"clipNumber":null}。',
     ].join('\n'),
     messages: [{ role: 'user', content: JSON.stringify({
       scene: situation.scene, continuity, recentDialogue, callerRelationshipNote, callerLine: options.callerLine,
       reference: { kind, description: intent.scene, canGenerate }, images, clips,
+      shownGarments: options.shownGarments, previousScene: options.previousScene,
     }) }],
     signal: options.signal,
     aiUsage: { type: 'direct_chat', label: '通话回复选材' },
@@ -712,7 +719,10 @@ export async function planAvatarScene(options: {
   situation: ReturnType<typeof buildAvatarCallSituation>;
   assets: AvatarSceneAsset[];
   signal: AbortSignal;
-  trigger: 'opening' | 'world-change' | 'pause';
+  trigger: 'opening' | 'world-change' | 'pause' | 'presence';
+  presence?: { mode: import('./avatarCallPresence').PresenceMode; emphasized: boolean; transcript?: string };
+  recentActions?: string[];
+  shownGarments?: string[];
   audioOnly?: boolean;
   previousAction?: string;
   previousScene?: string;
@@ -722,21 +732,29 @@ export async function planAvatarScene(options: {
   const { messages, speaker } = situation.generationInputs;
   const caller = messages.findLast(message => message.type === 'user' && message.senderId === 'user');
   const last = messages.at(-1);
+  const silent = options.trigger === 'presence';
   const pause = options.trigger === 'pause';
   const voiceOpening = audioOnly && options.trigger === 'opening';
   if ((pause || voiceOpening) && !isCharacterFeatureEnabled(speaker, 'companionship')) return {};
   const bond = caller && (options.trigger !== 'opening' || voiceOpening)
     ? buildUserCompanionshipProjection({ chat: situation.generationInputs.chat, character: speaker, messages }).userBond : null;
   const awaitingAnswer = pause && last?.type === 'ai' && /[?？][\p{P}\p{S}\s\uFE0F\u200D]*$/u.test(last.content);
-  const maySpeak = () => (options.trigger === 'opening' && !audioOnly) || (isCharacterFeatureEnabled(speaker, 'companionship') &&
+  const maySpeak = () => !silent && ((options.trigger === 'opening' && !audioOnly) || (isCharacterFeatureEnabled(speaker, 'companionship') &&
     !awaitingAnswer && !(bond && prefersLowProactiveContact(bond.userProfile)) &&
-    (!caller || canContinueDirectExchange(speaker.id, caller, messages, bond)));
+    (!caller || canContinueDirectExchange(speaker.id, caller, messages, bond))));
   if (audioOnly && !maySpeak()) return {};
   const opening = situation.openingContext();
   const context = { ...opening, scene: situation.scene, trigger: options.trigger, callerCamera: false };
   const request: Parameters<typeof generateJsonWithAdapter>[0] = {
     profile: options.profile,
-    systemPrompt: audioOnly ? [
+    systemPrompt: silent ? [
+      '这是视频通话中一个无声瞬间。根据性格、表达习惯、当前活动和最近对话，自主决定此刻是否有自然的可见反应。只返回 JSON，不发言、不更衣、不引入新物品。',
+      'presence.mode 是 waiting（自然空档）、listening（对方正在说话）或 thinking（正在组织回应）。emphasized 仅代表相对音量上升，转写片段可能不完整，不能据此推断情绪或改变事实。',
+      'action 写一个适合 camera 的自然动作，自主选择继续手头活动、收住短动作或把注意力转向对方。手或全身动作需要取景支持，取景未知时限头部和表情。参考图只是瞬间，recentActions 只是近期指令，不能证明已执行。避免换词重演。无动作可留空。',
+      '单独判断是否在持续移动。若 waiting 且 ongoingActivity 或角色近期明确确认仍在移动，按前进方向给出下一段连贯的环境视角 scene 和 referenceKind="background"，保持原有地点、光线与机位。已有停留迹象、没有移动证据或只是计划时省略场景。动作无需依赖新背景。',
+      avatarCallVisualSharingPrompt,
+      '格式 {"action":null,"actionSeconds":null,"nextCheckSeconds":null,"scene":null,"referenceKind":null}。按动作自然时长给 actionSeconds（2～20），nextCheckSeconds 是下次观察间隔（8～60）。',
+    ].join('\n') : audioOnly ? [
       '你决定生息角色此刻是否想在语音通话里开口。结合性格、情绪、彼此的关系、共同记忆、目前在做的事和最近对话。双方都没有画面。',
       avatarCallSpeakingBoundaryPrompt,
       voiceOpening
@@ -750,13 +768,17 @@ export async function planAvatarScene(options: {
       avatarCallSpeakingBoundaryPrompt,
       avatarCallVisualSharingPrompt,
       '来电者只提供语音或文字。没有对方摄像头画面，不说看到了对方、对方的画面或表情。',
-      '用当前地点和正在进行的活动选择画面。比较在场记录、进行中活动和对话的时间。新记录明确变更了地点时，按新地点选图。地点没有变就保留画面。回忆、猜测和将来日程不能当成现状。',
+      '用当前地点和正在进行的活动选择画面。比较在场记录、进行中活动和对话的时间。新记录明确变更了地点时，按新地点选图。同一地点静止时保留画面；有持续移动依据时，可以展示同一地点沿途的新视角。回忆、猜测和将来日程不能当成现状。',
       '接通时 shownBackground 为空表示还没布置背景。若已经确认角色所在地点，并且 assets 有与这个地点吻合的环境图，选择对应 asset 和 referenceKind: background，建立首个通话场景。已显示的背景与当前地点一致时保持画面。',
       currentCallActivityPrompt,
       '如要提到手头的事，按记录原有的进度说。进行中的工作可以说正在做，只有明确记录了某个进度才可以说刚做完、快做完、只剩几项、收尾了或能歇一会儿。单纯打招呼或接续共同约定时，可以省略工作进度。',
       '把是否换景、是否做动作、是否开口作为三个独立判断。接通时可以接一个已有的话题、约定或习惯。没有自然的开场理由，可以用表情接电话，省略寒暄和占位台词。关系和性格决定表达的亲疏、节奏与音量，已确认的事实仍然成立。',
       '活动变化本身只影响镜头。若这件事会影响对方的行动、共同安排、正在谈的事，或者角色与对方有明确分享这类经历的习惯，才考虑开口。日常工作、整理、检查或移动即使带来新画面，也不需要向对方汇报。没有由对话、关系或记忆支持的发言理由时省略 utterance。',
       avatarCallExpressionPrompt,
+      '结合 recentActions 自己判断是否需要变化，避免反复表演同一动作。actionSeconds 给出这一次动作自然持续的秒数（2～20），nextCheckSeconds 表示多少秒后值得再观察（8～60）。持续活动可长些，短动作要有自然收尾。',
+      '试衣时根据已展示的服装参考 shownGarments 和对方评价决定下一步。每次只展示一套，留出评价时间。未获确认时不要声称已换好。',
+      '结合 expressionHabits、interactionHabits 和性格选择习惯性动作。参考图只记录某个瞬间，不能当成持续指令。判断人物这一刻会自然延续还是结束照片中的动作，不反复重演。',
+      '结合 ongoingActivity、最近对话和当前取景决定怎样自然继续手头的事。区分一次性动作和持续活动，自主决定是否收尾、停留、转移注意力或安静相伴。不要按固定顺序循环，不凭空添加物件。',
       ...(options.previousAction ? ['previousAction 只是上次提交的动作提示，不能证明执行过。'] : []),
       ...(pause ? [pausePrompt, '对方还在说、需要陪伴或现场要安静时，别用台词打断。想回应时可以只给一个无声表情，省略 utterance。'] : []),
       ...(!maySpeak() ? ['这次只考虑无声反应，省略 utterance。'] : []),
@@ -769,17 +791,22 @@ export async function planAvatarScene(options: {
       '输出前按 camera 逐字复核 action。每次只写一个可见动作。全身或手部动作只有在构图明确包含所用部位时才能写。只拍脸或构图未知时，action 只能写脸部表情、头部小动作，或留空。把手举到脸旁也属于手部动作，不可借此绕过构图限制。',
       avatarCallVisualEffectPrompt,
       avatarCallVoiceDeliveryPrompt,
-      '返回 JSON {"referenceKind":null,"asset":null,"transition":null,"scene":null,"action":null,"actionRequiresScene":null,"utterance":null,"voiceStyle":null,"voiceDelivery":null,"visualEffect":null}。按实际选择填写，可省略字段，安静等待时可返回 {}。referenceKind 可为 background、garment、object 或 appearance。scene 是可选的环境描述。新背景是动作前提时设置 actionRequiresScene。utterance 是实际可朗读的台词，不加说话人标签、动作旁白、指令或引号。不写 URL。',
+      '返回 JSON {"referenceKind":null,"asset":null,"transition":null,"scene":null,"action":null,"actionSeconds":null,"nextCheckSeconds":null,"actionRequiresScene":null,"utterance":null,"voiceStyle":null,"voiceDelivery":null,"visualEffect":null}。按实际选择填写，可省略字段，安静等待时可返回 {}。referenceKind 可为 background、garment、object 或 appearance。scene 是可选的环境描述。新背景是动作前提时设置 actionRequiresScene。utterance 是实际可朗读的台词，不加说话人标签、动作旁白、指令或引号。不写 URL。',
     ].join('\n'),
     messages: [{ role: 'user', content: JSON.stringify(audioOnly ? context : {
-      ...context,
+      ...(silent ? { trigger: options.trigger, character: opening.character, callerRelationshipNote: opening.callerRelationshipNote,
+        recentDialogue: opening.recentDialogue.slice(-4), callerCamera: false } : context),
+      ongoingActivity: collectActivityEvidence(situation).ongoing,
+      presence: options.presence && { ...options.presence, transcript: options.presence.transcript
+        ? sanitizeUserFacingText(options.presence.transcript, situation.generationInputs.characters) : undefined },
+      recentActions: options.recentActions, shownGarments: options.shownGarments,
       previousAction: options.previousAction,
       shownBackground: options.previousScene,
       camera: options.camera || '取景未知，没有证据表明手、腿或物件在画面中',
-      assets: JSON.parse(describeAvatarSceneAssets(options.assets)),
+      assets: silent ? undefined : JSON.parse(describeAvatarSceneAssets(options.assets)),
     }) }],
     signal: options.signal,
-    aiUsage: { type: 'direct_chat', label: voiceOpening ? '语音通话开场' : options.trigger === 'opening' ? '通话开场场景'
+    aiUsage: { type: 'direct_chat', label: silent ? '通话自然动作' : voiceOpening ? '语音通话开场' : options.trigger === 'opening' ? '通话开场场景'
       : options.trigger === 'pause' ? '通话中对话停顿' : '通话中场景变化' },
   };
   const parseSceneResponse = (raw: string): Record<string, unknown> => {
@@ -803,8 +830,13 @@ export async function planAvatarScene(options: {
   const candidate = typeof result.utterance === 'string' ? result.utterance.trim() : '';
   const utterance = maySpeak() && candidate && candidate.length <= 120 &&
     !((pause || voiceOpening) && (hasMultipleOpeningQuestions(candidate) || candidate === last?.content.trim())) ? candidate : undefined;
-  const performance = readAvatarCallPerformance(audioOnly
+  const candidatePerformance = readAvatarCallPerformance(audioOnly
     ? { voiceStyle: result.voiceStyle, voiceDelivery: result.voiceDelivery } : result);
+  const allowView = silent && options.presence?.mode === 'waiting' && result.referenceKind === 'background';
+  const performance: AvatarCallPerformance = silent ? {
+    action: candidatePerformance.actionRequiresScene ? undefined : candidatePerformance.action,
+    ...(allowView ? { scene: candidatePerformance.scene, asset: candidatePerformance.asset, referenceKind: 'background' as const } : {}),
+  } : candidatePerformance;
   logDeveloperDiagnostic('avatar-call:reaction-planned', {
     trigger: options.trigger,
     speech: Boolean(utterance),
@@ -814,6 +846,10 @@ export async function planAvatarScene(options: {
   }, 'debug', 'avatar-call');
   return {
     ...performance,
+    ...(performance.action && typeof result.actionSeconds === 'number' && Number.isFinite(result.actionSeconds)
+      ? { durationMs: Math.round(Math.max(2, Math.min(20, result.actionSeconds)) * 1000) } : {}),
+    ...(silent && typeof result.nextCheckSeconds === 'number' && Number.isFinite(result.nextCheckSeconds)
+      ? { reconsiderSeconds: Math.min(60, Math.max(8, result.nextCheckSeconds)) } : {}),
     utterance,
     reviewPerformance: utterance || performance.action ? async (signal, visual, isCurrent) => {
       const activityEvidence = collectActivityEvidence(situation);
@@ -829,6 +865,7 @@ export async function planAvatarScene(options: {
         '核对其余明确事实和隐含前提。若包含未确认的物品细节或把猜测的他人心情当成事实，grounded 为 false。',
         ...(audioOnly ? [] : [
           avatarActionReviewInstructions,
+          '结合 recentActions 判断是否只是换词重演近期动作，无理由反复表演时 actionGrounded 为 false。动作历史不能证明已经做过。',
           '检查 visual.camera，未提供时用 planningCamera。画面素材和候选动作均不能证明实物已经出现在镜头里。缺少动作时返回 actionGrounded=false 和空数组。',
           '播放或切换画面只有 visual 中的已执行结果可以作证。若候选台词称画面已经换好、让对方看新形象或承诺此刻马上播放短片，但相应画面操作尚未执行，则 grounded 为 false。短片已经播完时，回顾片段可以成立，宣称现在才要播放则不成立。讨论过去或以后想看的画面不受此限。',
           'callerCamera 为 false 时，只有本角色单向出镜。若台词声称看到了来电者、对方的画面、外貌、气色、背景或动作，grounded 为 false。即使来电者询问能否看到，也不能把提问视为对方已出镜的证据。',
@@ -839,7 +876,7 @@ export async function planAvatarScene(options: {
         audioOnly ? '仅返回 JSON {"activityClaims":[],"grounded":false,"timely":false}，事实和发言时机分别判断。' :
           '先列出活动状态及其依据，再独立判断台词事实、发言时机和动作。JSON 格式 {"activityClaims":[],"reason":"依据","grounded":false,"timely":false,"actionActivityClaims":[],"actionGrounded":false}。台词只有事实和时机同时满足才开口；动作单独判断。',
       ];
-      const reviewContext = { ...context, planningCamera: options.camera, visual, activityEvidence };
+      const reviewContext = { ...context, recentActions: options.recentActions, planningCamera: options.camera, visual, activityEvidence };
       const reviewRequest = {
         profile: options.profile,
         signal,

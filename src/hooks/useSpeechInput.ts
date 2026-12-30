@@ -1,3 +1,4 @@
+import { createCallVoiceDetector } from '../services/avatarCallInterruption';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { transcribeAudioWithAdapter } from '../services/aiGenerationAdapter';
 import { ApiError, api } from '../services/api';
@@ -9,6 +10,7 @@ type SpeechInputOptions = {
   profile?: AIModelProfile;
   disabled?: boolean;
   autoStop?: boolean;
+  outputPlaying?: boolean;
   language?: string;
   getBaseText: () => string;
   onTranscript: (text: string) => void;
@@ -80,7 +82,7 @@ interface SpeechRecorder {
 
 const microphoneEndedNotice = '麦克风已断开。请重新连接设备后开启麦克风，或先用键盘输入。';
 
-export function useSpeechInput({ profile, disabled, autoStop = false, language = 'zh', getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onUtteranceStart, takePreparedStream }: SpeechInputOptions) {
+export function useSpeechInput({ profile, disabled, autoStop = false, outputPlaying = false, language = 'zh', getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onUtteranceStart, takePreparedStream }: SpeechInputOptions) {
   const [isRecording, setIsRecording] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
@@ -94,8 +96,8 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
   const transcriptionRef = useRef<AbortController | null>(null);
   const stopRecordingRef = useRef<() => void>(() => undefined);
   const baseTextRef = useRef('');
-  const optionsRef = useRef({ getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onUtteranceStart, takePreparedStream });
-  optionsRef.current = { getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onUtteranceStart, takePreparedStream };
+  const optionsRef = useRef({ outputPlaying, getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onUtteranceStart, takePreparedStream });
+  optionsRef.current = { outputPlaying, getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onUtteranceStart, takePreparedStream };
   const present = useCallback((speech: string) => {
     const text = speech.trim();
     const base = baseTextRef.current.trim();
@@ -161,7 +163,9 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
       // realtime handshake never degrades into a misleading post-recording error.
       await api.getMe();
       if (epoch !== recordingEpoch.current) return;
-      const stream = optionsRef.current.takePreparedStream?.() || await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = optionsRef.current.takePreparedStream?.() || await navigator.mediaDevices.getUserMedia({
+        audio: autoStop ? { echoCancellation: true, noiseSuppression: true } : true,
+      });
       acquiredStream = stream;
       if (epoch !== recordingEpoch.current) {
         stream.getTracks().forEach((track) => track.stop());
@@ -192,7 +196,7 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
       if (audioTracks.some((track) => track.readyState !== 'live')) throw new Error(microphoneEndedNotice);
       audioTracks.forEach((track) => { track.enabled = true; });
       baseTextRef.current = optionsRef.current.getBaseText();
-      const source = context.createMediaStreamSource(stream); const processor = context.createScriptProcessor(4096, 1, 1); const muted = context.createGain(); muted.gain.value = 0;
+      const source = context.createMediaStreamSource(stream); const processor = context.createScriptProcessor(autoStop ? 2048 : 4096, 1, 1); const muted = context.createGain(); muted.gain.value = 0;
       const connectRealtime = () => {
         optionsRef.current.onFallbackNotice?.('');
         if (usesMiniMaxSpeechInput(profile)) return null;
@@ -253,13 +257,10 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
         };
         return next;
       };
-      let realtimeStarted = !autoStop;
+      const detectVoice = createCallVoiceDetector();
       let session = autoStop ? null : connectRealtime();
       realtimeRef.current = session;
       const chunks: Float32Array[] = [];
-      let voicedMs = 0;
-      let silenceMs = 0;
-      let utteranceMs = 0;
       let signalDetected = false;
       const sendPcm = (target: RealtimeSession, chunk: Float32Array) => {
         if (target.failed || target.socket.readyState > WebSocket.OPEN) return;
@@ -286,26 +287,18 @@ export function useSpeechInput({ profile, disabled, autoStop = false, language =
           setSignalMissing(false);
         }
         const durationMs = chunk.length / context.sampleRate * 1_000;
-        if (rms >= 0.012) {
-          voicedMs += durationMs;
-          silenceMs = 0;
-        } else {
-          silenceMs += durationMs;
-        }
-        if (voicedMs < 160) {
-          if (silenceMs >= 300) voicedMs = 0;
-          if (!realtimeStarted && chunks.length > 6) chunks.shift();
+        const state = detectVoice(rms, durationMs, optionsRef.current.outputPlaying, session?.transcript);
+        if (state === 'waiting') {
+          if (chunks.length > Math.ceil(550 / durationMs)) chunks.shift();
           return;
         }
-        if (!realtimeStarted) {
-          realtimeStarted = true;
+        if (state === 'start') {
           optionsRef.current.onUtteranceStart?.();
           session = connectRealtime();
           realtimeRef.current = session;
           if (session) for (const buffered of chunks) sendPcm(session, buffered);
         }
-        utteranceMs += durationMs;
-        if (silenceMs >= 750 || utteranceMs >= 30_000) stopRecordingRef.current();
+        if (state === 'end') stopRecordingRef.current();
       };
       const onTrackEnded = () => {
         if (epoch !== recordingEpoch.current || recorderRef.current?.stream !== stream) return;

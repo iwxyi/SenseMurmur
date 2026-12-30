@@ -4612,6 +4612,7 @@ describe('chatEngine streaming preview', () => {
       reviewAvatarSpeech,
     });
     expect(reviewAvatarSpeech.mock.calls[0]?.[0].draft).toBe(draft);
+    expect(generateResponseMock.mock.calls[0]?.[3]).toBeTypeOf("function");
     expect(onChunk).not.toHaveBeenCalled();
     expect(message.content).toBe(revision);
     expect(message.metadata?.activityUpdate).toBeFalsy();

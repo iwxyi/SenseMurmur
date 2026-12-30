@@ -1122,7 +1122,7 @@ class ApiClient {
     return this.request<{ expiresAt: number }>('POST', `/calls/sessions/${encodeURIComponent(id)}/heartbeat`, { connected }, { keepalive: connected });
   }
 
-  async sendAvatarCallReply(id: string, text: string, pcm: string, signal: AbortSignal, action?: string, reportTiming?: boolean, turnId?: string, previousActionId?: string) {
+  async sendAvatarCallReply(id: string, text: string, pcm: string, signal: AbortSignal, action?: string, reportTiming?: boolean, turnId?: string, previousActionId?: string, continuation?: boolean) {
     return this.request<{
       success: true;
       actionSent?: boolean;
@@ -1136,7 +1136,7 @@ class ApiClient {
         maxSocketWriteOffsetMs?: number;
       };
     }>(
-      'POST', `/calls/sessions/${encodeURIComponent(id)}/reply`, { text, pcm, action, reportTiming, turnId, previousActionId }, { signal },
+      'POST', `/calls/sessions/${encodeURIComponent(id)}/reply`, { text, pcm, action, reportTiming, turnId, previousActionId, continuation }, { signal },
     );
   }
 
