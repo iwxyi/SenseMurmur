@@ -135,7 +135,11 @@ it('keeps execution consent, private schedules and private work out of both new 
   const actor = characterFixture('member-a', '甲');
   actor.layeredMemories![0].visibility = 'private';
   actor.layeredMemories![0].text = 'hidden-note';
-  const legacy = { id: 'test', kind: 'bundle_template', payload: { chat, characters: [{ localId: actor.id, template: actor }] } } as import('./marketApi').MarketItem;
+  const legacy: import('./marketApi').MarketItem = {
+    id: 'test', kind: 'bundle_template', ownerUserId: 'owner', title: '旧组合包', summary: '', status: 'approved',
+    payloadVersion: 1, importedCount: 0, createdAt: 1, updatedAt: 1,
+    payload: { chat, characters: [{ localId: actor.id, template: actor }] },
+  };
   const imported = buildImportedChatDraft(legacy);
   expect(imported.isActive).toBe(false);
   for (const copy of [buildChatMarketPayload(chat).chat, buildBundleMarketPayload(chat, [actor]).chat, imported]) {
