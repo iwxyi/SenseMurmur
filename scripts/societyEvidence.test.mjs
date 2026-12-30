@@ -89,3 +89,25 @@ it('links an exact public revision to its exposure and drops withdrawn or uncomm
   expect(audit.report([work])[4].outcome).toBe('not_visible');
   expect(JSON.stringify(report)).not.toContain('secret');
 });
+
+it('observes retained interests at a budget cutoff without treating them as scheduled actions', () => {
+  const audit = createReviewAudit();
+  audit.commit({ id: 'private-key' });
+  const interest = { conversationId: 'private-room', visibility: 'role_private', kind: 'artifact',
+    evidenceMessageIds: ['private-key'], payload: { artifactType: 'personal_interest', excerpt: 'private-words' } };
+  const room = { id: 'private-room', isActive: true, scenarioState: { personalTimeRequests: [{ actorId: 'private-role' }] },
+    runtimeEventsV2: [interest, { ...interest, conversationId: 'elsewhere' }, { ...interest, visibility: 'public' }] };
+  const report = audit.report(room);
+  expect(report).toEqual({ stage: 'no_natural_stop', retained: [{ kind: 'interest', message: 1 }],
+    personalRequests: 1, scheduled: null, attempts: [] });
+  expect(JSON.stringify(report)).not.toContain('private');
+  expect(room.isActive).toBe(true);
+  expect(room.scenarioState.quietPlanWake).toBeUndefined();
+  expect(audit.report().stage).toBe('no_natural_stop');
+});
+
+it('separates an unreadable answer from a deliberate omission', () => {
+  const audit = createTextAudit();
+  audit.begin('person', 1, [], [])(undefined, undefined, false);
+  expect(audit.report([])[0].outcome).toBe('unparsed_response');
+});

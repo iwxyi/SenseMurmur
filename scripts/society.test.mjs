@@ -84,8 +84,8 @@ async function request(prompt, messages, format, onUsage, decision) {
     ? textAudit.begin(selectedActor, (textRegression ? fixtureTurns : meter.calls) + 1, works.slice(0, 3), messages) : undefined;
   const answer = await transport(prompt, messages, format, onUsage, decision);
   if (capture) {
-    const proposal = parseInlineInteractionEnvelope(answer, { allowNoSend: true, allowPrivateTime: true })?.groupText;
-    capture(proposal, bindContribution(proposal, works));
+    const envelope = parseInlineInteractionEnvelope(answer, { allowNoSend: true, allowPrivateTime: true });
+    capture(envelope?.groupText, bindContribution(envelope?.groupText, works), !!envelope);
   }
   return answer;
 }
@@ -975,7 +975,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
   } finally {
     scheduler?.dispose();
     if (autonomous || textControl) console.log('TEXT_AUDIT', JSON.stringify(textAudit.report(currentGroupTexts(room, actors[0].id))));
-    if (autonomous) console.log('REVIEW_AUDIT', JSON.stringify(audit.report()));
+    if (autonomous) console.log('REVIEW_AUDIT', JSON.stringify(audit.report(room)));
     if (ledger) {
       console.log('BUDGET_CNY_UPPER', ledger.total() / 1e6);
       ledger.close();

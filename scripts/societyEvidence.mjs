@@ -47,7 +47,19 @@ export function createReviewAudit() {
       if (!attempt || attempt.slot !== queue.indexOf(wake.planId) + 1) throw Error('Unexpected review slot');
       (attempt.opening ??= []).push({ turn, stage });
     },
-    report() {
+    report(room) {
+      // A trial can end while discussion is active. Observe persisted
+      // intentions without manufacturing a stop, queue or decision.
+      if (!captured && room) {
+        const retained = (room.runtimeEventsV2 ?? []).flatMap(e => {
+          if (e.conversationId !== room.id || e.visibility !== 'role_private'
+            || e.kind !== 'artifact' || e.payload?.artifactType !== 'personal_interest') return [];
+          return [{ kind: e.payload.commitmentKey ? 'commitment' : 'interest',
+            message: messages.get(e.evidenceMessageIds?.[0]) ?? null }];
+        });
+        return { stage: 'no_natural_stop', retained, personalRequests: room.scenarioState?.personalTimeRequests?.length ?? 0,
+          scheduled: null, attempts };
+      }
       const stage = !captured ? 'no_natural_stop' : !sources.length ? 'no_source' : !queue.length ? 'not_scheduled'
         : !attempts.length ? 'not_triggered' : attempts.some(a => ['plan','action','draft','skip'].includes(a.outcome))
           ? 'decision' : 'no_valid_decision';
@@ -69,7 +81,8 @@ export function createTextAudit() {
       const attempt = { frame, actor };
       frames.push(attempt);
       active = attempt;
-      return (proposed, bound) => {
+      return (proposed, bound, parsed = true) => {
+        if (!parsed) { frame.outcome = 'unparsed_response'; return; }
         frame.outcome = !proposed ? 'no_proposal' : !bound ? 'invalid_version_or_text' : 'not_committed';
         if (!bound) return;
         attempt.bound = bound;
