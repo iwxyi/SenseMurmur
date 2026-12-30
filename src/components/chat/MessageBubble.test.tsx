@@ -428,3 +428,20 @@ describe('MessageBubble event rendering', () => {
     ]);
   });
 });
+
+it('shows the simulated time only inside the owning simulation room', async () => {
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { MemoryRouter } = await import('react-router-dom');
+  const { ThemeProvider } = await import('@mui/material/styles');
+  const { createAppTheme } = await import('../../theme');
+  const theme = createAppTheme('light');
+  const { default: MessageBubble } = await import('./MessageBubble');
+  const message: Message = { id: 'm', chatId: 'room', type: 'ai', senderId: 'a', senderName: '甲',
+    content: '出发了。', timestamp: 1000, emotion: 0, isDeleted: false, metadata: { simulationMinute: 1560 } };
+  const bubble = (simulationRoomId?: string, row = message) => renderToStaticMarkup(
+    <MemoryRouter><ThemeProvider theme={theme}><MessageBubble message={row} simulationRoomId={simulationRoomId} /></ThemeProvider></MemoryRouter>);
+  expect(bubble('room')).toContain('第 2 天 02:00');
+  expect(bubble()).not.toContain('第 2 天');
+  expect(bubble('other')).not.toContain('第 2 天');
+  expect(bubble('room', { ...message, isOptimistic: true })).not.toContain('第 2 天');
+}, 30000);

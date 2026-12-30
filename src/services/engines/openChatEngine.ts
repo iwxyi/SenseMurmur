@@ -1,4 +1,4 @@
-import { isWorldSimulation } from '../simulationClock';
+import { committedSimulationMinute, isWorldSimulation } from '../simulationClock';
 import type { DriverMessageCommitResult, GroupChat, OpenChatCommittedMessage } from '../../types/chat';
 import { createDefaultConversationEngineDefinition } from '../../types/sessionEngine';
 import type { SessionEngineDefinition, SessionRuntimeContextBundle } from '../../types/sessionEngine';
@@ -2077,10 +2077,9 @@ async function onMessageCommitted(params: {
 }): Promise<DriverMessageCommitResult> {
   if (isWorldSimulation(params.conversation)) {
     // Fiction stays on the committed branch. Do not publish room events into real social life.
-    const minute = params.message.metadata?.simulationMinute;
+    const minute = committedSimulationMinute(params.message);
     const state = params.conversation.scenarioState;
-    const advance = minute !== undefined && !params.message.metadata?.withdrawal?.withdrawn
-      && state?.lastSimulationMinute !== minute;
+    const advance = minute !== undefined && state?.lastSimulationMinute !== minute;
     return { chatPatch: advance ? { scenarioState: { ...state, lastSimulationMinute: minute } } : {},
       characterPatches: [], runtimeEvents: [] };
   }

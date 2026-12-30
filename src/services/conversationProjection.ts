@@ -1,4 +1,4 @@
-import { simulationTimeLabel } from './simulationClock';
+import { committedSimulationMinute, simulationTimeLabel } from './simulationClock';
 import { CHAT_INPUT_UNITS, messageUnits, textUnits } from './chatContextBudget';
 import type { AICharacter } from '../types/character';
 import type { GroupChat } from '../types/chat';
@@ -172,6 +172,7 @@ function projectWindow(input: ConversationProjectionInput, visible: Message[], l
       const attachments: NonNullable<ProjectedChatMessage['attachments']> = [];
       const sends = visible.map((message, index) => {
         const previous = visible[index - 1];
+        const minute = options.simulationMinute === undefined ? undefined : committedSimulationMinute(message);
         const hoursAgo = options.groupTurnAt !== undefined && options.chatType === 'group'
           ? Math.floor((options.groupTurnAt - message.timestamp) / 3600000) : undefined;
         const startsSession = !previous || message.timestamp - previous.timestamp >= 6 * 3600000;
@@ -181,8 +182,7 @@ function projectWindow(input: ConversationProjectionInput, visible: Message[], l
         if (images) attachments.push(...images);
         return {
           ...(startsSession && hoursAgo !== undefined && hoursAgo >= 0 && (hoursAgo >= 6 || previous) ? { sessionStart: hoursAgo > 0 ? hoursAgo + '小时前' : '刚才' } : {}),
-          ...(options.simulationMinute !== undefined && message.metadata?.simulationMinute !== undefined
-            ? { time: simulationTimeLabel(message.metadata.simulationMinute) } : {}),
+          ...(minute !== undefined ? { time: simulationTimeLabel(minute) } : {}),
           speaker: buildTranscriptHeader(message, input.characters),
           content: [contentFor(message), buildImageAttachmentText(message),
             buildAudioAttachmentText(message), buildOtherAttachmentText(message)].filter(Boolean).join('\n'),

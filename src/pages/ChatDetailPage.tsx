@@ -1,3 +1,4 @@
+import { isWorldSimulation } from '../services/simulationClock';
 import { ReplyCache } from '../services/replyCache';
 import { ReplyContext } from '../components/chat/replyContext';
 import { replyMode, resolveReplyCapability, type Capability } from '../services/replyCapabilities';
@@ -5111,6 +5112,7 @@ export default function ChatDetailPage() {
           {shouldDelayStoryMessageListForRestore ? null : <MessageList
             key={id}
             messages={visibleChatMessages}
+            simulationRoomId={isWorldSimulation(chat) ? chat.id : undefined}
             loadCallRecords={!callRequested}
             callHistoryContext={chat ? { chat, messages: currentChatAllMessages } : undefined}
             outgoingMessageMotion={outgoingMessageMotion}

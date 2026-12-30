@@ -141,6 +141,7 @@ interface MessageListProps {
   bottomInset?: ResponsiveInset;
   selfMemberId?: string | null;
   privateConversation?: boolean;
+  simulationRoomId?: string;
   emptyContent?: ReactNode;
   tailContent?: ReactNode;
   storyChoiceMessageId?: string | null;
@@ -576,6 +577,7 @@ export default function MessageList({
   bottomInset,
   selfMemberId = null,
   privateConversation = false,
+  simulationRoomId,
   emptyContent,
   tailContent,
   storyChoiceMessageId = null,
@@ -886,8 +888,9 @@ export default function MessageList({
       pending={item.pending}
       selfMemberId={selfMemberId}
       privateConversation={privateConversation}
+      simulationRoomId={simulationRoomId}
     />
-  ), [branchVersionInfoByMessageId, characters, continuousAiMessageKeys, currentUser, onAddImagesToReference, onAnalyzeMessage, onCharacterAvatarClick, onMentionCharacter, onConfirmWorkspaceMutationPlan, onCreateRevision, onDeleteMessage, onExpressionFeedback, onHtmlAutosave, onHtmlRepair, onRegenerateDrawing, onHtmlSubmit, onOpenArtifact, onOpenHtmlFullscreen, onRegenerate, onRetryMedia, onSwitchRevision, onWithdrawMessage, openChatDiagram, openChatImage, outgoingMessageMotion, privateConversation, readOnly, selfMemberId]);
+  ), [branchVersionInfoByMessageId, characters, continuousAiMessageKeys, currentUser, onAddImagesToReference, onAnalyzeMessage, onCharacterAvatarClick, onMentionCharacter, onConfirmWorkspaceMutationPlan, onCreateRevision, onDeleteMessage, onExpressionFeedback, onHtmlAutosave, onHtmlRepair, onRegenerateDrawing, onHtmlSubmit, onOpenArtifact, onOpenHtmlFullscreen, onRegenerate, onRetryMedia, onSwitchRevision, onWithdrawMessage, openChatDiagram, openChatImage, outgoingMessageMotion, privateConversation, readOnly, selfMemberId, simulationRoomId]);
 
   const renderMessageItem = useCallback((item: MessageListRenderItem) => {
     const anchorProps = {

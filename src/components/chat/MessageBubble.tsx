@@ -1,4 +1,4 @@
-import { simulationTimeLabel } from '../../services/simulationClock';
+import { committedSimulationMinute, simulationTimeLabel } from '../../services/simulationClock';
 import CharacterAvatar from '../character/CharacterAvatar';
 import { drawingMode, messageHtmlVersion } from '../../features/assistantHtml/svgDrawing';
 import { canRegenerateImage } from '../../services/visualChat';
@@ -78,6 +78,7 @@ interface MessageBubbleProps {
   currentUser?: { nickname?: string; avatar?: string };
   selfMemberId?: string | null;
   privateConversation?: boolean;
+  simulationRoomId?: string;
   branchVersionInfo?: MessageBranchVersionInfo[];
   onCreateRevision?: (message: Message, content: string) => void | Promise<void>;
   onRegenerate?: (message: Message) => void | Promise<void>;
@@ -155,7 +156,7 @@ function buildWithdrawalDebugTitle(withdrawal: NonNullable<Message['metadata']>[
   );
 }
 
-function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = false, character, characters = [], onDelete, onWithdraw, onAnalyze, onExpressionFeedback, onRetryMedia, onOpenImage, onAddImagesToReference, onOpenDiagram, onCharacterAvatarClick, onMentionCharacter, pending = false, currentUser, selfMemberId = null, privateConversation = false, branchVersionInfo, onCreateRevision, onRegenerate, onSwitchRevision, onOpenArtifact, onOpenHtmlFullscreen, onHtmlAutosave, onHtmlSubmit, onHtmlRepair, onRegenerateDrawing, onConfirmWorkspaceMutationPlan }: MessageBubbleProps) {
+function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = false, character, characters = [], onDelete, onWithdraw, onAnalyze, onExpressionFeedback, onRetryMedia, onOpenImage, onAddImagesToReference, onOpenDiagram, onCharacterAvatarClick, onMentionCharacter, pending = false, currentUser, selfMemberId = null, simulationRoomId, privateConversation = false, branchVersionInfo, onCreateRevision, onRegenerate, onSwitchRevision, onOpenArtifact, onOpenHtmlFullscreen, onHtmlAutosave, onHtmlSubmit, onHtmlRepair, onRegenerateDrawing, onConfirmWorkspaceMutationPlan }: MessageBubbleProps) {
   const outgoingBubbleRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const bubble = outgoingBubbleRef.current;
@@ -180,6 +181,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
   const compactBubbleMode = useSettingsStore((state) => state.compactBubbleMode);
   const compactPrivateBubbleMode = useSettingsStore((state) => state.compactPrivateBubbleMode);
   const hidePrivateChatIdentitySetting = useSettingsStore((state) => state.hidePrivateChatIdentity);
+  const simulationMinute = simulationRoomId && message.chatId === simulationRoomId ? committedSimulationMinute(message) : undefined;
   const chatAppearance = useSettingsStore((state) => state.chatAppearance);
   const developerMode = useSettingsStore((state) => state.developerMode);
   const showWithdrawnMessageContent = useSettingsStore((state) => state.developerUI.showWithdrawnMessageContent);
@@ -699,8 +701,8 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
                 {displaySenderName}
               </Typography>
             ) : null}
-            {message.metadata?.simulationMinute !== undefined && !message.metadata.turnSegment?.index ? (
-              <Typography variant="caption">{simulationTimeLabel(message.metadata.simulationMinute)}</Typography>
+            {simulationMinute !== undefined && !message.metadata?.turnSegment?.index ? (
+              <Typography variant="caption">{simulationTimeLabel(simulationMinute)}</Typography>
             ) : null}
             {onSwitchRevision && !message.isStreaming && !pending ? branchVersionInfo?.map((version) => {
               const isParentVersion = version.revisionNodeId !== resolveMessageNodeId(message);
@@ -1126,6 +1128,7 @@ function areMessageBubblePropsEqual(previous: MessageBubbleProps, next: MessageB
     && previous.pending === next.pending
     && previous.currentUser === next.currentUser
     && previous.selfMemberId === next.selfMemberId
+    && previous.simulationRoomId === next.simulationRoomId
     && previous.privateConversation === next.privateConversation
     && previous.branchVersionInfo === next.branchVersionInfo
     && previous.onCreateRevision === next.onCreateRevision

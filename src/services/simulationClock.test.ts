@@ -73,3 +73,13 @@ describe('room-local simulation time', () => {
     }
   });
 });
+
+it('does not let previews, imported invalid times or user turns advance a simulated world', async () => {
+  const preview = { ...turn(840), isOptimistic: true };
+  const attributedToUser = { ...turn(840), type: 'user' as const };
+  for (const message of [preview, attributedToUser, turn(-1), turn(0.5), turn(Number.MAX_SAFE_INTEGER)]) {
+    expect(nextSimulationMinute(simulation, [turn(480), message])).toBe(840);
+    const result = await openChatEngine.onMessageCommitted({ conversation: simulation, characters: [], message });
+    expect(result.chatPatch).toEqual({});
+  }
+});

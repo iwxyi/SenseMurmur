@@ -11,22 +11,30 @@ export function isWorldSimulation(chat: Pick<GroupChat, 'type' | 'sessionKind'>)
     && chat.sessionKind.scenarioId === 'world-simulation';
 }
 
+function validMinute(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER - 1440;
+}
+
+export function committedSimulationMinute(message: Pick<Message, 'type' | 'metadata'> &
+  Partial<Pick<Message, 'isDeleted' | 'isStreaming' | 'isOptimistic'>>) {
+  const minute = message.metadata?.simulationMinute;
+  if (message.type === 'ai' && !message.isDeleted && !message.isStreaming && !message.isOptimistic
+    && !message.metadata?.withdrawal?.withdrawn && validMinute(minute)) return minute;
+}
+
 // Local civil minutes, independent of machine timezone, generation latency and wall time.
 // Read the projected branch, never a global high-water mark shared with sibling branches.
 export function nextSimulationMinute(chat: GroupChat, messages: Message[]) {
   if (!isWorldSimulation(chat)) return undefined;
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    if (message.chatId !== chat.id || message.type !== 'ai' || message.isDeleted || message.isStreaming
-      || message.metadata?.withdrawal?.withdrawn) continue;
-    const minute = message.metadata?.simulationMinute;
-    if (minute !== undefined && Number.isSafeInteger(minute) && minute >= 0 && minute <= Number.MAX_SAFE_INTEGER - 1440) {
-      return minute + simulationStep(chat.scenarioState?.simulationStepMinutes);
-    }
+    if (message.chatId !== chat.id) continue;
+    const minute = committedSimulationMinute(message);
+    if (minute !== undefined) return minute + simulationStep(chat.scenarioState?.simulationStepMinutes);
   }
   // A long sequence of user messages can displace the last AI turn from the loaded window.
   const saved = chat.messageBranchState?.enabled ? undefined : chat.scenarioState?.lastSimulationMinute;
-  return saved !== undefined && Number.isSafeInteger(saved) && saved >= 0 && saved <= Number.MAX_SAFE_INTEGER - 1440
+  return validMinute(saved)
     ? saved + simulationStep(chat.scenarioState?.simulationStepMinutes) : 8 * 60;
 }
 
