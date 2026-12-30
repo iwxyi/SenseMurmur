@@ -843,7 +843,7 @@ export async function runSessionLoop(params: {
                   if ((message.revisit || committedTurn.results.some(r => r.persistedMessage.metadata?.conversationUpdate?.items?.length))
                     && params.applyChatRuntimeDelta && isActiveLoop(params)) {
                     const delta = rememberInterest(latestChat, message.senderId,
-                      committedTurn.results.map(result => result.persistedMessage), message.revisit);
+                      committedTurn.results.map(result => result.persistedMessage), message.revisit, message.inspiration, params.getCurrentMessages());
                     if (delta) await params.applyChatRuntimeDelta(latestChat.id, delta);
                   }
                   if (message.leaveAfterSend && committedTurn.results.some(({ persistedMessage: m }) =>

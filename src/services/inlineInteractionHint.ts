@@ -103,6 +103,7 @@ export interface InlineInteractionEnvelope {
   groupText?: unknown;
   attention?: 'stay' | 'leave';
   revisit?: string;
+  inspiredBy?: unknown;
   privateTimeDays?: number;
   careFollowUpQuote?: string | null;
   avatarPerformance?: unknown;

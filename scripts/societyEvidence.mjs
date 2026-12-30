@@ -2,6 +2,8 @@
 // private text, database keys, hidden actors or the model's internal reasoning.
 export function createReviewAudit() {
   const messages = new Map();
+  const inspiration = event => event.payload?.inspirationDigest
+    ? { inspiration: messages.get(event.evidenceMessageIds?.[1]) ?? null } : {};
   const attempts = [];
   let queue = [];
   let sources = [];
@@ -23,7 +25,7 @@ export function createReviewAudit() {
         if (!kind) return [];
         const index = queue.indexOf(event.id);
         const earlier = pair && room.runtimeEventsV2.find(e => e.id === pair);
-        return [{ kind, ...(pair ? { earlierMessage: messages.get(earlier?.evidenceMessageIds?.[0]) ?? null } : {}), message: messages.get(event.evidenceMessageIds?.[0]) ?? null, slot: index < 0 ? null : index + 1 }];
+        return [{ kind, ...inspiration(event), ...(pair ? { earlierMessage: messages.get(earlier?.evidenceMessageIds?.[0]) ?? null } : {}), message: messages.get(event.evidenceMessageIds?.[0]) ?? null, slot: index < 0 ? null : index + 1 }];
       });
       for (const [index, review] of reviews.entries()) {
         if (review.personalTime) sources.push({ kind: 'personal_time', message: null, slot: index + 1 });
@@ -54,7 +56,7 @@ export function createReviewAudit() {
         const retained = (room.runtimeEventsV2 ?? []).flatMap(e => {
           if (e.conversationId !== room.id || e.visibility !== 'role_private'
             || e.kind !== 'artifact' || e.payload?.artifactType !== 'personal_interest') return [];
-          return [{ kind: e.payload.commitmentKey ? 'commitment' : 'interest',
+          return [{ ...inspiration(e), kind: e.payload.commitmentKey ? 'commitment' : 'interest',
             message: messages.get(e.evidenceMessageIds?.[0]) ?? null }];
         });
         return { stage: 'no_natural_stop', retained, personalRequests: room.scenarioState?.personalTimeRequests?.length ?? 0,

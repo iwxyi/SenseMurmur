@@ -51,7 +51,7 @@ export function decisionSnapshot(room, actor, ops, now) {
         'status','title','evidenceText','kind','reviewAt','startAt']) }];
     if (e.kind !== 'artifact' || e.visibility !== 'role_private' || !selected.has(e.id)
       || !['life_step','personal_interest'].includes(e.payload.artifactType)) return [];
-    return [{ ...base, payload: pick(e.payload, ['artifactType','excerpt','commitmentKey','reviewAt','planId','choice','text','personalTime']) }];
+    return [{ ...base, payload: pick(e.payload, ['artifactType','excerpt','inspirationDigest','commitmentKey','reviewAt','planId','choice','text','personalTime']) }];
   });
   const items = (room.worldState?.conversationContinuity?.items ?? []).filter(item => plan.reviewKind === 'commitment'
     && item.kind === 'commitment' && item.sourceMessageIds.at(-1) === plan.messageId && item.participantIds.length === 1

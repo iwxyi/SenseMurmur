@@ -1,3 +1,4 @@
+import { workflowJsonDigest } from './workflowToolRequest';
 import { isSafeDraftText } from './groupText';
 import { personalReviewAt } from './relativeSchedule';
 import { storedBranchHead } from './storedBranchHead';
@@ -74,9 +75,37 @@ function ownPromise(chat: GroupChat, actor: string, messageId: string) {
     && item.evidenceText.length >= 2 && semanticText(item.evidenceText, 120) === item.evidenceText);
 }
 
+type Inspiration = { id: string; digest: string };
+
+function publicPeer(chat: GroupChat, actor: string, row: Message) {
+  const audience = row.metadata?.memoryAudience;
+  return row.chatId === chat.id && row.type === 'ai' && row.senderId !== actor && chat.memberIds.includes(row.senderId)
+    && !row.isDeleted && !row.isStreaming && !row.isOptimistic && !row.metadata?.withdrawal?.withdrawn
+    && !row.metadata?.eventRetelling && (!row.metadata?.visibility || row.metadata.visibility === 'public')
+    && (!audience || ['user', ...chat.memberIds].every(id => audience.includes(id))) && semanticText(row.content, 200);
+}
+
+function sourceDigest(row: Message) {
+  return workflowJsonDigest([row.chatId, row.id, row.senderId, row.timestamp, row.content]);
+}
+
+// The speaker chooses a passage. Never persist the passage or resolve a tie by proximity.
+export function selectedInspiration(chat: GroupChat, actor: string, rows: Message[], quote: unknown): Inspiration | undefined {
+  if (typeof quote !== 'string' || quote.length < 4 || semanticText(quote, 32) !== quote) return;
+  const matches = rows.slice(-8).filter(row => row.content.includes(quote));
+  if (matches.length !== 1 || !publicPeer(chat, actor, matches[0])) return;
+  return { id: matches[0].id, digest: sourceDigest(matches[0]) };
+}
+
+function verifiedInspiration(chat: GroupChat, own: Message, rows: Message[], source: Inspiration) {
+  return rows.find(row => row.id === source.id && row.timestamp < own.timestamp && own.timestamp - row.timestamp <= 30 * 60000
+    && publicPeer(chat, own.senderId, row) && sourceDigest(row) === source.digest);
+}
+
 // Bind at most one reminder to an actual committed send. Calendar updates
 // already have their own review source and take precedence.
-export function rememberInterest(chat: GroupChat, actor: string, rows: Message[], excerpt?: string) {
+export function rememberInterest(chat: GroupChat, actor: string, rows: Message[], excerpt?: string,
+  source?: Inspiration, current: Message[] = rows) {
   if (!allowsQuietPlans(chat) || !chat.isActive || !chat.memberIds.includes(actor) || actor === 'user'
     || recallScope(chat) !== 'history') return;
   const eligible = rows.filter(m => m.chatId === chat.id && m.type === 'ai' && m.senderId === actor
@@ -91,10 +120,12 @@ export function rememberInterest(chat: GroupChat, actor: string, rows: Message[]
   const row = accepted || (excerpt && excerpt.length >= 2 && excerpt.length <= 32 && soloEvidence(excerpt)
     && semanticText(excerpt, 32) === excerpt && eligible.find(m => m.content.includes(excerpt)));
   if (!row) return;
+  const selected = source && !promise && verifiedInspiration(chat, row, current, source) ? source : undefined;
   const prior = chat.runtimeEventsV2 ?? [];
   const event: RuntimeEventV2 = { id: 'interest-' + row.id, conversationId: chat.id, kind: 'artifact',
-    visibility: 'role_private', actorIds: [actor], evidenceMessageIds: [row.id], createdAt: row.timestamp,
+    visibility: 'role_private', actorIds: [actor], evidenceMessageIds: selected ? [row.id, selected.id] : [row.id], createdAt: row.timestamp,
     summary: promise ? '本人接下的事项' : '角色希望以后再想想', payload: { artifactType: 'personal_interest',
+      ...(selected ? { inspirationDigest: selected.digest } : {}),
       ...(promise ? { commitmentKey: promise.key, excerpt: promise.evidenceText,
         reviewAt: personalReviewAt(promise.evidenceText, row.timestamp) } : { excerpt }) } };
   if (prior.some(e => e.id === event.id)) return;
@@ -495,6 +526,15 @@ export function interestContext(chat: GroupChat, actor: string, plan: Step, rows
   const own = eligible.find(row => row.id === plan.messageId && row.senderId === actor && row.content.includes(plan.quote));
   if (!own) return;
   const original = semanticText(own.content, 200);
+  const reminder = chat.runtimeEventsV2?.find(e => e.id === plan.id && e.conversationId === chat.id
+    && e.visibility === 'role_private' && e.actorIds?.[0] === actor && e.evidenceMessageIds?.[0] === own.id);
+  const sourceId = reminder?.evidenceMessageIds?.[1];
+  if (plan.reviewKind === 'interest' && sourceId && reminder && 'inspirationDigest' in reminder.payload) {
+    const digest = reminder.payload.inspirationDigest;
+    const prior = typeof digest === 'string' ? verifiedInspiration(chat, own, eligible, { id: sourceId, digest }) : undefined;
+    return { original: original || plan.quote, reply: prior && semanticText(prior.content, 200),
+      replyId: prior?.id, sender: prior?.senderId, preceding: true };
+  }
   const replies = eligible.filter(row => row.senderId !== actor && row.timestamp > own.timestamp
     && row.timestamp - own.timestamp <= 30 * 60000 && semanticText(row.content, 200))
     .sort((a, b) => a.timestamp - b.timestamp);
@@ -628,7 +668,7 @@ export function quietOpening(chat: GroupChat, wake: QuietPlanWake, rows: Message
   if (step.reviewKind === 'interest' && life.replyId) {
     const context = interestContext(chat, actor, step, recent);
     const peer = recent.find(row => row.id === life.replyId);
-    if (current.claimStage !== 'opening' || !peer || !context?.reply || context.replyId !== peer.id || !receptive(peer.senderId)
+    if (context?.preceding || current.claimStage !== 'opening' || !peer || !context?.reply || context.replyId !== peer.id || !receptive(peer.senderId)
       || peer.senderName === peer.senderId || !semanticText(peer.senderName, 32)) return;
     const name = recent.find(row => row.id === step.messageId)?.senderName;
     const targets = peer.addressedTargetIds?.length ? peer.addressedTargetIds

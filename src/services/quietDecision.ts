@@ -140,7 +140,7 @@ export async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops:
   const task = plan.previousPlan ? '这是你自己预约的一次跟进。previousPlan 是你上次私下的打算，不能推断已经行动。对照原话和自己的处境，可以改打算、放下，或现在写一小段真正有用的私人草稿。草稿用 draft，text 只放原创正文（最多160字），仅供自己回顾，不会上交或发布。不可复述旧文、虚构进展或修改公开承诺。'
     : personal ? '这是你此前自己留出的时间。没有任务，也没有人等你交代。你可以什么都不做，用 skip。也可以给自己拟个新打算，或用 draft 当场写点仅自己可见的东西，text 只放原创正文，最多160字。不要写成已发生的经历。'
     : plan.reviewKind === 'commitment' ? '你在群里亲自接下了这件事。根据自己的原话和可见反馈考虑下一步，也可以暂时搁置。只允许 plan 或 skip。独处时的决定不能代表已经完成、取消或修改公开承诺，不推断别人已经行动。'
-    : plan.reviewKind === 'interest' ? '你先前想留到以后再考虑的只是一个话题。original 是你在群里的原话或摘录，reply 如有，是另一位群成员后来提到这个话题时说的话。可以受它启发，也可以不同意，不推断对方做过或答应过任何事。现在可以自己决定是否想做点什么。只允许 plan 或 skip，不假设之前做过或答应过任何事。'
+    : plan.reviewKind === 'interest' ? '你先前想留到以后再考虑的只是一个话题。original 是你在群里的原话或摘录，inspiration 如有，是你当时自行标记过的群友先前的原话。reply 如有，是另一位群成员后来提到这个话题时说的话。可以受它启发，也可以不同意，不推断对方做过或答应过任何事。现在可以自己决定是否想做点什么。只允许 plan 或 skip，不假设之前做过或答应过任何事。'
     : goal ? '你曾在不同日子投入过同一兴趣。可以从中长出一个相邻但不同的小目标，只写此刻想尝试的下一件事，choice 只能是 plan 或 skip。不要重复原目标。'
     : missingMaterial ? '材料能否拿到仍不确定，只能改变打算或放下，choice 只能是 plan 或 skip。'
     : '根据自己的性格，选择现在动手做一件小事、改变打算或暂时放下。';
@@ -160,7 +160,7 @@ export async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops:
         earlierDate: new Date(plan.earlierPractice.time).toLocaleDateString('zh-CN') } : {}),
       ...(plan.previousPlan ? { previousPlan: plan.previousPlan } : {}),
       ...(context ? { original: sanitizeUserFacingText(context.original, members),
-        reply: context.reply ? sanitizeUserFacingText(context.reply, members) : undefined } : {}),
+        [context.preceding ? 'inspiration' : 'reply']: context.reply ? sanitizeUserFacingText(context.reply, members) : undefined } : {}),
       ...(personal ? {} : { [plan.reviewKind === 'interest' ? 'subject' : goal ? 'practice' : 'plan']: sanitizeUserFacingText(plan.quote, members) }),
       date: new Date(plan.time).toLocaleDateString('zh-CN'), time: new Date(now).toLocaleString() }) }],
   });
@@ -190,7 +190,7 @@ export async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops:
     if (context) {
       const fresh = contextFor(latest);
       if (!fresh || fresh.original !== context.original || fresh.reply !== context.reply
-        || fresh.replyId !== context.replyId || fresh.sender !== context.sender) return null;
+        || fresh.preceding !== context.preceding || fresh.replyId !== context.replyId || fresh.sender !== context.sender) return null;
     }
     const createdAt = ops.now();
     const reviewAt = choice.choice === 'plan' && typeof days === 'number' && Number.isInteger(days) && days >= 2 && days <= 12

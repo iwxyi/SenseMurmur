@@ -42,7 +42,8 @@ const textAudit = createTextAudit();
 const textRegression = process.env.SOCIETY_SCENARIO === 'text-regression';
 const privateTimeRegression = process.env.SOCIETY_SCENARIO === 'private-time-regression';
 const promiseRegression = process.env.SOCIETY_SCENARIO === 'promise-regression';
-const interestRegression = privateTimeRegression || promiseRegression || process.env.SOCIETY_SCENARIO === 'interest-regression';
+const inspirationRegression = process.env.SOCIETY_SCENARIO === 'inspiration-regression';
+const interestRegression = inspirationRegression || privateTimeRegression || promiseRegression || process.env.SOCIETY_SCENARIO === 'interest-regression';
 const discussionControl = process.env.SOCIETY_SCENARIO === 'discussion-control';
 const discussionRegression = process.env.SOCIETY_SCENARIO === 'discussion-regression';
 const exchangeRegression = discussionRegression || process.env.SOCIETY_SCENARIO === 'exchange-regression';
@@ -56,6 +57,7 @@ let responseAttempts = 0;
 let discussionEvidence;
 let invitationAttempts = 0;
 let offeredInterest = false;
+let offeredAdvice = false;
 const maxCalls = discussionControl ? 10 : process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
 const softLimit = maxCalls - 4;
 const meter = {
@@ -180,11 +182,27 @@ async function transport(prompt, messages, format, onUsage, decision) {
         expect(messages.at(-1).content).toContain('我明早整理录音。');
         return JSON.stringify({ choice: 'plan', text: '我想先整理风声。', discuss: false, returnInDays: 2 });
       }
+      if (inspirationRegression) {
+        const evidence = JSON.parse(messages.at(-1).content);
+        expect(evidence.inspiration).toBe('别离得太近，声音会炸。');
+        expect(evidence).not.toHaveProperty('reply');
+        expect(evidence.original).toBe('那我把手机架远一点。');
+        return JSON.stringify({ choice: 'plan', text: '我想试试不同距离。', discuss: false });
+      }
       return JSON.stringify({ choice: 'plan', text: '我想再试试软铅笔。', discuss: false });
     }
     if (prompt.includes('顶层回答 revisit')) {
+      if (inspirationRegression && !offeredAdvice) {
+        offeredAdvice = true;
+        return JSON.stringify({ delivery: 'send', messages: [{ content: '别离得太近，声音会炸。' }], attention: 'leave' });
+      }
       if (offeredInterest) return JSON.stringify({ delivery: 'no_send', messages: [] });
       offeredInterest = true;
+      if (inspirationRegression) {
+        expect(prompt).toContain('inspiredBy');
+        return JSON.stringify({ delivery: 'send', messages: [{ content: '那我把手机架远一点。' }],
+          attention: 'leave', revisit: '手机架远一点', inspiredBy: '别离得太近' });
+      }
       if (privateTimeRegression) {
         expect(prompt).toContain('private_time');
         expect(prompt).not.toContain('If you have nothing you want to express now, return exactly');
@@ -301,6 +319,7 @@ async function transport(prompt, messages, format, onUsage, decision) {
   console.log('FRAME', JSON.stringify({
     privateOption: prompt.includes('private_time') || undefined,
     requestedTime: prompt.includes('private_time') ? /"delivery"\s*:\s*"private_time"/.test(choices[0].message.content) : undefined,
+    inspiredBy: prompt.includes('顶层 inspiredBy') ? /"inspiredBy"\s*:\s*"[^"]+"/.test(choices[0].message.content) : undefined,
     revisit: prompt.includes('顶层回答 revisit') ? /"revisit"\s*:\s*"[^"]+"/.test(choices[0].message.content) : undefined,
     attention: prompt.includes('发完后你还会') || task.includes('发完后你还会')
       ? choices[0].message.content.match(/"attention"\s*:\s*"(stay|leave)"/)?.[1] || 'missing' : undefined,
@@ -958,6 +977,19 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         { visibility: 'role_private', payload: { choice: 'plan', discuss: false } },
         ...(promiseRegression && follow ? [{ visibility: 'role_private', payload: { choice: 'skip', discuss: false } }] : []),
       ]);
+      if (inspirationRegression) {
+        expect(messages()).toHaveLength(2);
+        expect(audit.report().sources).toEqual([{ kind: 'interest', message: 2, inspiration: 1, slot: 1 }]);
+        const [peer, own] = messages();
+        expect(peer.senderId).not.toBe(own.senderId);
+        expect(JSON.stringify(messages())).not.toMatch(/inspiredBy|inspirationDigest|"inspiration"|"revisit"/);
+        for (const kind of ['personal_interest', 'life_step']) {
+          const event = room.runtimeEventsV2.find(e => e.payload.artifactType === kind);
+          expect(event).toMatchObject({ actorIds: [own.senderId], visibility: 'role_private', evidenceMessageIds: [own.id, peer.id] });
+          expect(JSON.stringify(event)).not.toContain('别离得太近');
+        }
+        return;
+      }
       expect(messages()).toHaveLength(1);
       if (promiseRegression) {
         expect(audit.report().sources).toEqual([{ kind: 'commitment', message: 1, slot: 1 }]);

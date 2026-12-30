@@ -1,4 +1,4 @@
-import { allowsQuietPlans } from './personalActivity';
+import { allowsQuietPlans, selectedInspiration } from './personalActivity';
 import { nextSimulationMinute, simulationTimePrompt } from './simulationClock';
 import { chatImageOptions } from './visualChat';
 import type { ChoicePerspective } from './choicePerspective';
@@ -91,6 +91,7 @@ type GeneratedPartRouting = Pick<Message, 'addressedTargetIds' | 'primaryAddress
 export interface GeneratedRoundMessage extends Omit<Message, 'id' | 'timestamp' | 'isDeleted'> {
   leaveAfterSend?: boolean;
   revisit?: string;
+  inspiration?: ReturnType<typeof selectedInspiration>;
   extraMessages?: string[] | null;
   messageParts?: Array<{ content: string; metadata?: MessageMetadata } & GeneratedPartRouting> | null;
   interactionHint?: InteractionEventPayload | null;
@@ -3277,6 +3278,10 @@ async function generateWithPrompt(params: {
     allowPrivateTime: params.allowPrivateTime,
     onFailure: (failure) => { parseFailure = failure; },
   });
+  // Do not credit a guessed phrase dropped from this particular request.
+  const passage = parsedEnvelope?.inspiredBy;
+  if (parsedEnvelope && passage !== undefined && (typeof passage !== 'string'
+    || !requestMessages.some(message => message.content.includes(passage)))) delete parsedEnvelope.inspiredBy;
   const protocolFailure = <T extends string>(protocolError: T) => ({
     protocolError,
     diagnostic: {
@@ -4768,7 +4773,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     groupWorks && groupTextPrompt(groupWorks),
     params.reading?.prompt(params.chat, params.speaker.id),
     canLeave && '发完后你还会留在群里看后续吗？在 JSON 顶层用 attention 记录自己的选择。还有话想聊或在等答复用 stay，准备去做自己的事或说完就走用 leave。不用向群里告别。离开只影响你本人，之后有人明确找你时仍能回来。若选择 no_send 则不填此项。',
-    canLeave && '发送时也在顶层回答 revisit：这次说到的事里，你自己过两天还想再琢磨哪一件？没有就填 null。有就逐字摘取本次发言里的一个短语（2 至 32 字）。这只给自己看，不表示承诺。不要为此编造话题或发言。'].filter(Boolean).join('\n\n');
+    canLeave && '发送时也在顶层回答 revisit：这次说到的事里，你自己过两天还想再琢磨哪一件？没有就填 null。有就逐字摘取本次发言里的一个短语（2 至 32 字）。这只给自己看，不表示承诺。不要为此编造话题或发言。若这件事受最近几条群聊中某位群友的话启发，可在顶层 inspiredBy 逐字摘录那位群友的一小段原话（4 至 32 字），仅供自己回顾。否则省略。'].filter(Boolean).join('\n\n');
   const promptPrepElapsedMs = Number((nowMs() - promptPrepStartedAt).toFixed(2));
   if (diagnostics) diagnostics.preparation = Math.max(0, Math.round(promptPrepElapsedMs) - diagnostics.recall);
   logDeveloperDiagnostic('chat-run:prompt-prep-ready', {
@@ -5165,7 +5170,10 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
   if (canLeave) {
     const { attention, revisit, activityUpdate } = generated.parsedEnvelope ?? {};
     if (attention === 'leave') visibleMessage.leaveAfterSend = true;
-    if (!activityUpdate && typeof revisit === 'string' && revisit.trim()) visibleMessage.revisit = revisit.trim();
+    if (!activityUpdate && typeof revisit === 'string' && revisit.trim()) {
+      visibleMessage.revisit = revisit.trim();
+      visibleMessage.inspiration = selectedInspiration(params.chat, params.speaker.id, activeMessages, generated.parsedEnvelope?.inspiredBy);
+    }
   }
   return visibleMessage;
 }

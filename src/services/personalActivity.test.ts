@@ -496,3 +496,30 @@ it('lets a witnessed reply invite a conversation without inferring willingness t
   room.scenarioState!.allowQuietPlans = true;
   expect(offer()).toBeUndefined();
 });
+
+it('binds only a unique visible inspiration and never uses it as an invitation', async () => {
+  const { selectedInspiration, rememberInterest, afterGroupSilence, quietOpening } = await import('./personalActivity');
+  const room = createTestChat({ isActive: true, lastMessageAt: start + 1000, memberIds: ['a', 'b', 'c'], scenarioState: { allowQuietPlans: 'follow' } });
+  const peer = { id: 'peer', chatId: room.id, senderId: 'b', senderName: '小陶', type: 'ai', timestamp: start,
+    content: '别离得太近，声音会炸。', addressedTargetIds: ['a'] } as Message;
+  const own = { ...peer, id: 'own', timestamp: start + 1000, senderId: 'a', senderName: '阿远', content: '把手机架远一点。' };
+  const select = (...rows: Message[]) => selectedInspiration(room, 'a', rows, '别离得太近');
+  expect(select(peer, { ...peer, id: 'echo', senderId: 'c' })).toBeUndefined();
+  expect(select({ ...peer, metadata: { memoryAudience: ['a','b'] } })).toBeUndefined();
+  expect(select({ ...peer, senderId: 'a' })).toBeUndefined();
+  expect(select({ ...peer, chatId: 'other' })).toBeUndefined();
+  expect(select(peer, ...Array<Message>(8).fill(own))).toBeUndefined();
+  const source = select(peer);
+  const retain = (row: Message) => rememberInterest(room, 'a', [own], '手机架远一点', source, [row])!.runtimeEventsV2.upserts;
+  expect(retain({ ...peer, content: '别离得太近，改主意了。' })[0].evidenceMessageIds).toEqual(['own']);
+  expect(retain({ ...peer, isDeleted: true })[0].evidenceMessageIds).toEqual(['own']);
+  room.runtimeEventsV2 = retain(peer);
+  expect(room.runtimeEventsV2[0].evidenceMessageIds).toEqual(['own','peer']);
+  Object.assign(room, afterGroupSilence(room, start + 2000));
+  const wake = room.scenarioState!.quietPlanWake!;
+  room.scenarioState!.quietPlanWake = { ...wake, claimed: true, claimStage: 'opening' };
+  room.runtimeEventsV2.push({ id: 'choice', conversationId: room.id, kind: 'artifact', createdAt: wake.at,
+    actorIds: ['a'], evidenceMessageIds: [own.id, peer.id], visibility: 'role_private', summary: '私人选择',
+    payload: { artifactType: 'life_step', planId: wake.planId, choice: 'plan', text: '我想试试距离。', discuss: true } });
+  expect(quietOpening(room, wake, [peer, own], new Set(room.memberIds), wake.at)).toBeUndefined();
+});
