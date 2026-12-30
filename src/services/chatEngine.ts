@@ -4775,6 +4775,8 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
   const groupWorks = !params.opening && !call && acceptsGroupText(params.chat)
     ? currentGroupTexts(params.chat, params.speaker.id) : undefined;
   const systemPrompt = [baseSystemPrompt, recallInstruction, skillPrompt, simulationTimePrompt(simulationMinute),
+    allowNoSend && !call && params.chat.sessionKind?.scenarioId === 'open-chat'
+      && '这是线上群聊。同群不代表在同一地点。可以打趣、想象，但没有共同在场的依据时，别把群友的描述说成自己刚收到、看到或尝到的东西。',
     groupWorks && groupTextPrompt(groupWorks),
     params.reading?.prompt(params.chat, params.speaker.id),
     canLeave && '发完后你还会留在群里看后续吗？在 JSON 顶层用 attention 记录自己的选择。还有话想聊或在等答复用 stay，准备去做自己的事或说完就走用 leave。不用向群里告别。离开只影响你本人，之后有人明确找你时仍能回来。若选择 no_send 则不填此项。',

@@ -284,6 +284,7 @@ async function transport(prompt, messages, format, onUsage, decision) {
       if (offeredInterest) return JSON.stringify({ delivery: 'no_send', messages: [] });
       offeredInterest = true;
       if (inspirationRegression) {
+        expect(prompt).toContain('同群不代表在同一地点');
         expect(prompt).toContain('inspiredBy');
         return JSON.stringify({ delivery: 'send', messages: [{ content: '那我把手机架远一点。' }],
           attention: 'leave', revisit: '手机架远一点', inspiredBy: '别离得太近' });
