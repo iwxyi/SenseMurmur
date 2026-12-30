@@ -803,6 +803,22 @@ describe('chat runtime persistence', () => {
     expect(operation?.patch.messageBranchState).toBeTruthy();
   });
 
+  it('keeps the call preview locally and only queues actual chat edits', async () => {
+    const { useChatStore, __chatRuntimePersistenceForTests } = await import('./useChatStore');
+    const base = chat();
+    useChatStore.setState({ chats: [base], pendingOperations: [] });
+    const latestMessage = message({ content: '我听着呢。', metadata: { avatarCall: { id: 'call', startedAt: 10 } } });
+    const preview = { latestMessage, lastMessageAt: latestMessage.timestamp };
+    await useChatStore.getState().updateChat(base.id, preview);
+    expect(useChatStore.getState().pendingOperations).toEqual([]);
+    expect(useChatStore.getState().chats[0]).toMatchObject(preview);
+
+    await useChatStore.getState().updateChat(base.id, { ...preview, topic: '下雨了' });
+    const persisted = __chatRuntimePersistenceForTests.buildPersistedChatState(useChatStore.getState());
+    expect(persisted.chats[0]).toMatchObject(preview);
+    expect(persisted.pendingOperations.map(op => op.patch)).toEqual([{ topic: '下雨了' }]);
+  });
+
   it('does not let runtime event messages replace chat latest preview', async () => {
     const { useChatStore } = await import('./useChatStore');
     const previousLatest = message({ id: 'message-visible', type: 'ai', content: '真正的最后一句发言', timestamp: 100 });
@@ -828,10 +844,9 @@ describe('chat runtime persistence', () => {
     });
 
     const updated = useChatStore.getState().chats[0];
-    const operation = useChatStore.getState().pendingOperations[0];
     expect(updated?.latestMessage?.id).toBe(previousLatest.id);
     expect(updated?.lastMessageAt).toBe(previousLatest.timestamp);
-    expect((operation?.patch.latestMessage as Message | undefined)?.id).toBe(previousLatest.id);
+    expect(useChatStore.getState().pendingOperations).toEqual([]);
   });
 
   it('queues both materialized runtime delta and non-runtime chat patch fields', async () => {

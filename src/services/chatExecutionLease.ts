@@ -26,9 +26,10 @@ async function confirmFencedWrites(chatId: string, fence: ChatExecutionFence, si
   const [{ useMessageStore }, { useChatStore }] = await Promise.all([
     import('../stores/useMessageStore'), import('../stores/useChatStore'),
   ]);
+  const belongsToChat = (op: { chatId: string } | { entityId: string }) =>
+    ('chatId' in op ? op.chatId : op.entityId) === chatId;
   const readPending = () => [...useMessageStore.getState().pendingOperations, ...useChatStore.getState().pendingOperations]
-    .filter(op => ('chatId' in op ? op.chatId : op.entityId) === chatId &&
-      op.executionFence?.ownerId === fence.ownerId && op.executionFence.generation === fence.generation);
+    .filter(op => belongsToChat(op) && op.executionFence?.ownerId === fence.ownerId && op.executionFence.generation === fence.generation);
   let pending = readPending();
   if (!pending.length) return;
   if (typeof navigator !== 'undefined' && !navigator.onLine) throw new Error('本次会话仍有待同步结果；联网后请核对同步状态');
@@ -43,10 +44,13 @@ async function confirmFencedWrites(chatId: string, fence: ChatExecutionFence, si
   while (pending.length && Date.now() < deadline && rounds < 12) {
     signal?.throwIfAborted();
     if (pending.some(op => op.status === 'pending')) {
-      await useChatStore.getState().flushPendingOperations();
-      await useMessageStore.getState().flushPendingOperations();
-      await useChatStore.getState().flushPendingOperations();
-      signal?.throwIfAborted();
+      // A message can enqueue another chat edit. Recheck each queue without flushing unrelated work.
+      for (const store of [useChatStore, useMessageStore, useChatStore]) {
+        const { pendingOperations, flushPendingOperations } = store.getState();
+        if (!pendingOperations.some(op => op.status === 'pending' && belongsToChat(op))) continue;
+        await flushPendingOperations();
+        signal?.throwIfAborted();
+      }
       pending = readPending();
     }
     if (!pending.length || pending.some(op => op.status === 'failed')) break;

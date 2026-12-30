@@ -470,7 +470,9 @@ function compactChatPatchForCloud(patch: PendingChatOperation['patch'] | Partial
   if (!patch || typeof patch !== 'object') return {};
   const nextPatch: Partial<GroupChat> & Record<string, unknown> = compactChatRuntimeFieldsForPersistence({ ...patch });
   delete nextPatch.updatedAt;
+  // The server derives the preview from saved messages. Keep it in the local chat only.
   delete nextPatch.lastMessageAt;
+  delete nextPatch.latestMessage;
   delete nextPatch.runtimeDetailHydratedAt;
   if (Object.prototype.hasOwnProperty.call(nextPatch, 'groupVisual')) {
     nextPatch.groupVisual = compactGroupVisualForCloud(nextPatch.groupVisual);

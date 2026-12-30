@@ -178,8 +178,11 @@ describe('chat execution lease', () => {
     expect(work).toHaveBeenCalledOnce();
   });
 
-  it('flushes fenced message writes before releasing the lease', async () => {
+  it('confirms the message before release without starting a sync for another chat', async () => {
     const sequence: string[] = [];
+    const flushChats = vi.spyOn(useChatStore.getState(), 'flushPendingOperations').mockResolvedValue();
+    useChatStore.setState({ pendingOperations: [{ id: 'other-edit', entityId: 'other', targetIds: ['other'],
+      status: 'pending', kind: 'patch', patch: { topic: 'other' }, clientTimestamp: 1, attemptCount: 0 }] });
     const flush = vi.spyOn(useMessageStore.getState(), 'flushPendingOperations').mockImplementation(async () => {
       sequence.push('flush');
       useMessageStore.setState({ pendingOperations: [] });
@@ -193,7 +196,34 @@ describe('chat execution lease', () => {
       useMessageStore.setState({ pendingOperations: [{ id: 'message-test', chatId: 'chat-three', executionFence: fence, status: 'pending', attemptCount: 0, createdAt: Date.now(), kind: 'create' }] });
     });
     expect(sequence).toEqual(['flush', 'release']);
+    expect(flushChats).not.toHaveBeenCalled();
+    expect(useChatStore.getState().pendingOperations[0].id).toBe('other-edit');
+    flushChats.mockRestore();
     flush.mockRestore();
+  });
+
+  it('rechecks the chat queue for an edit added while confirming the message', async () => {
+    const sequence: string[] = [];
+    const queue = (id: string) => useChatStore.setState({ pendingOperations: [{ id, entityId: 'call', targetIds: ['call'],
+      status: 'pending', kind: 'patch', patch: { topic: id }, clientTimestamp: 1, attemptCount: 0, executionFence: getChatExecutionFence('call')! }] });
+    const flushChats = vi.spyOn(useChatStore.getState(), 'flushPendingOperations').mockImplementation(async () => {
+      sequence.push(...useChatStore.getState().pendingOperations.map(op => op.id));
+      useChatStore.setState({ pendingOperations: [] });
+    });
+    const flushMessages = vi.spyOn(useMessageStore.getState(), 'flushPendingOperations').mockImplementation(async () => {
+      sequence.push('message');
+      queue('follow-up');
+      useMessageStore.setState({ pendingOperations: [] });
+    });
+    await runWithChatExecutionLease('call', async () => {
+      queue('initial');
+      useMessageStore.setState({ pendingOperations: [{ id: 'line', chatId: 'call', kind: 'create', status: 'pending',
+        attemptCount: 0, createdAt: 1, executionFence: getChatExecutionFence('call')! }] });
+    });
+    expect(sequence).toEqual(['initial', 'message', 'follow-up']);
+    expect(api.releaseChatExecutionLease).toHaveBeenCalledOnce();
+    flushMessages.mockRestore();
+    flushChats.mockRestore();
   });
 
   it('drains more than one sync batch before releasing the lease', async () => {

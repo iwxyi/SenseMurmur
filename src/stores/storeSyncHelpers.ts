@@ -274,10 +274,13 @@ export async function runDueOperation<T extends { id: string; status: 'pending' 
     return { ran: true as const, status: 'success' as const, operation, result };
   } catch (error) {
     const classified = classifySyncError(error);
-    const attemptCount = operation.attemptCount + 1;
+    // Network retries start at the first delay. Keep the longer backoff for server and ownership errors.
+    const delayIndex = parseSyncErrorClassification(classified).kind === 'network'
+      ? operation.attemptCount
+      : operation.attemptCount + 1;
     const status = worker.isTerminalError?.(classified) ? 'failed' as T['status'] : 'pending' as T['status'];
     const retryAt = status === 'pending'
-      ? nextRetryAt(attemptCount, worker.retryDelays, now)
+      ? nextRetryAt(delayIndex, worker.retryDelays, now)
       : 0;
     const retryOperation = markOperationRetry(operation, classified, retryAt, status) as T;
     worker.onFailure(operation, error, { classified, status, retryAt, retryOperation });

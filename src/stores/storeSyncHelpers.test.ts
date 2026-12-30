@@ -41,6 +41,27 @@ describe('storeSyncHelpers', () => {
       .toMatchObject({ kind: 'ownership_wait', terminal: false, retryable: true });
   });
 
+  it.each([
+    [new TypeError('Failed to fetch'), 0, 1000],
+    [new TypeError('Failed to fetch'), 1, 3000],
+    [new TypeError('Failed to fetch'), 2, 10000],
+    [new TypeError('Failed to fetch'), 4, 30000],
+    [Object.assign(new Error('Rate limited'), { status: 429 }), 0, 3000],
+    [new Error('502'), 0, 3000],
+  ] as const)('uses the short first delay only for network failures (%s, prior failures %i)', async (error, attemptCount, delay) => {
+    const operation = { id: 'reply', status: 'pending' as const, attemptCount };
+    const onFailure = vi.fn();
+    await helpers.runDueOperation({
+      getOperations: () => [operation], canRun: () => true, now: () => 100,
+      retryDelays: [1000, 3000, 10000, 30000], isTerminalError: helpers.isTerminalSyncError,
+      markSyncing: vi.fn(), execute: vi.fn().mockRejectedValue(error), onSuccess: vi.fn(), onFailure,
+    });
+    expect(onFailure).toHaveBeenCalledWith(operation, error, expect.objectContaining({
+      status: 'pending', retryAt: 100 + delay,
+      retryOperation: expect.objectContaining({ id: 'reply', attemptCount: attemptCount + 1 }),
+    }));
+  });
+
   it('recovers older unfenced writes without reopening writes from an expired lease', () => {
     const previous = { status: 'failed' as const, retryAt: 1200, lastError: 'ownership_conflict: 当前会话由另一设备运行，消息未提交' };
     const fenced = { ...previous, executionFence: { ownerId: 'old', generation: 1 } };
