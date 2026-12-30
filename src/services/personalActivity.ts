@@ -454,10 +454,11 @@ export function afterGroupSilence(chat: GroupChat, now: number,
       // Explicit choices outrank an opportunity inferred from repeated work.
       const rank = earlier ? 3 : plan.reviewKind === 'interest' ? 2 : 0;
       if (wake && (rank > priority || (rank === priority && at >= wake.at))) continue;
-      // A stale interest must not consume the only slot ahead of another
-      // choice. Once frozen, the wake can never switch to a different source.
-      if (plan.reviewKind === 'interest' && read && !read(chat, actorId, now + 1, false, plan).some(row =>
-        row.id === plan.messageId && row.type === 'ai' && row.senderId === actorId && row.content.includes(plan.quote))) continue;
+      // Apply the same evidence checks as the eventual decision before
+      // displacing another booking. A frozen wake never changes its source.
+      if (practiceByTitle(history).get(plan.title)?.at(-1)?.stage === 'cancelled') continue;
+      if (read && ![plan, earlier].every(step => !step || read(chat, actorId, now + 1, false, step).some(row =>
+        row.id === step.messageId && row.type === 'ai' && row.senderId === actorId && row.content.includes(step.quote)))) continue;
       priority = rank;
       wake = { at, actorId, planId: plan.id, sourceAt: chat.lastMessageAt,
         ...(earlier ? { practiceSourceId: earlier.id } : {}),
@@ -493,6 +494,9 @@ export function quietPlan(chat: GroupChat, actor: string, now: number, read: (so
     if (wake?.followUpId && wake.followUpId === e.id && payload.planId === wake.planId
       && e.conversationId === chat.id && e.visibility === 'role_private' && e.actorIds.length === 1
       && payload.reviewAt === wake.at && payload.choice === 'plan' && (request ? payload.personalTime === true && !e.evidenceMessageIds?.length : e.evidenceMessageIds?.[0])) {
+      if (request && (payload.branchName !== request.branchName || payload.requestedAt !== request.requestedAt
+        || payload.followUpId !== undefined || e.createdAt < request.requestedAt + request.days * day
+        || e.createdAt + 2 * day > wake.at)) return;
       const choice = readLifeChoice(payload);
       if (choice.choice !== 'plan') return;
       previous = { text: choice.text, messageId: e.evidenceMessageIds?.[0] };

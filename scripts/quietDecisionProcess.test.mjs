@@ -64,6 +64,33 @@ it('excludes other queue members, unrelated messages and relationship notes befo
   expect(decisionSnapshot(room, actor, ops, ops.now())).toBeUndefined();
 }, 15000);
 
+it('only brings the matching personal goal back into its own follow-up', async () => {
+  const { room, actor, ops, latest } = setup();
+  const start = room.lastMessageAt;
+  room.isActive = true;
+  room.scenarioState = { allowQuietPlans: 'follow' };
+  Object.assign(room, requestPersonalTime(room, actor.id, 2, start, 'mine'));
+  Object.assign(room, afterGroupSilence(room, start));
+  const now = () => latest().scenarioState.quietPlanWake.at;
+  const text = '我想写一份木刻构图笔记。';
+  await compareQuietDecision(room, { ...ops, now, infer: async () =>
+    JSON.stringify({ choice: 'plan', text, returnInDays: 2 }) }, new AbortController().signal);
+  const snapshot = structuredClone(latest());
+  const wake = snapshot.scenarioState.quietPlanWake;
+  expect(wake.followUpId).toBe('result-id');
+  Object.assign(wake, { claimed: true, claimStage: 'private' });
+  const parent = snapshot.runtimeEventsV2.find(e => e.id === wake.followUpId);
+  const input = decisionSnapshot(snapshot, actor, ops, now());
+  const { prompt } = computeInProcess(input);
+  expect(JSON.parse(prompt.messages[0].content).previousPlan).toBe(text);
+  expect(JSON.stringify(prompt)).not.toMatch(/棉纸|私密同伴|peer-booking/);
+  const original = parent.payload;
+  for (const change of [{ branchName: 'fork' }, { requestedAt: start - 1 }, { followUpId: 'earlier' }]) {
+    parent.payload = { ...original, ...change };
+    expect(decisionSnapshot(snapshot, actor, ops, now())).toBeUndefined();
+  }
+}, 15000);
+
 it('takes a coauthor’s addition through private review and a later draft without copying the discussion', async () => {
   const { room, actor, rows, ops, latest } = setup();
   const title = '晚风';

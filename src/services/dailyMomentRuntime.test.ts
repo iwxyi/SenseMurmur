@@ -246,7 +246,57 @@ describe('daily moments from character memories', () => {
     expect(diary('b')).toEqual([]);
   });
 
-  it.each(['return', 'same day', 'cancelled', 'old permission', 'revoked', 'removed', 'late removal',
+  it.each(['visible', 'deleted', 'edited', 'cancelled', 'late removal'])('keeps an independent booking when a competing plan is no longer usable (%s)', async mode => {
+    const saved = useMessageStore.getState();
+    const room = chats[0];
+    const now = Date.now();
+    room.lastMessageAt = now;
+    room.scenarioState = { allowQuietPlans: 'follow' };
+    actor = createTestCharacter({ id: 'a', generationPreferences: { diaries: 'on', moments: 'off' } });
+    const rows: Message[] = [];
+    function report(id: string, timestamp: number, content: string, status: 'planned' | 'cancelled') {
+      const message: Message = { id, timestamp, chatId: room.id, senderId: 'a', senderName: '甲', type: 'ai',
+        content, emotion: 0, isDeleted: false, metadata: { memoryAudience: ['user','a'],
+          activityUpdate: { kind: 'activity', title: '整理照片', status, evidenceText: content } } };
+      rows.push(message);
+      Object.assign(room, applyPresenceUpdateToTransition({ chat: room, message, characters: [actor], now: timestamp,
+        transition: { chatPatch: {}, characterPatches: [], runtimeEvents: [] } }).chatPatch);
+    }
+    report('plan', now - 1000, '我明天想整理照片。', 'planned');
+    if (mode === 'cancelled') report('stop', now, '我不整理照片了。', 'cancelled');
+    Object.assign(room, requestPersonalTime(room, 'a', 3, now, 'own-time'));
+    try {
+      useMessageStore.setState({ messages: mode === 'edited' ? [{ ...rows[0], content: '晚安。' }]
+        : mode === 'deleted' ? [{ ...rows[0], isDeleted: true }] : rows });
+      Object.assign(room, afterGroupSilence(room, now, currentActivityMessages));
+      const wake = room.scenarioState!.quietPlanWake!;
+      const personal = !['visible', 'late removal'].includes(mode);
+      expect(wake.planId).toBe(personal ? 'own-time' : 'actor-activity-event-plan');
+      if (mode === 'late removal') useMessageStore.setState({ messages: [] });
+      vi.setSystemTime(wake.at);
+      const infer = vi.mocked(generateJsonWithAdapter);
+      infer.mockResolvedValueOnce(JSON.stringify({ choice: 'plan', text: '我想试写一首短诗。', returnInDays: 2 }));
+      const run = () => runQuietGroupPlan(chats[0], ops(), new AbortController().signal);
+      await run();
+      if (mode === 'late removal') {
+        expect(infer).not.toHaveBeenCalled();
+        return;
+      }
+      expect(infer).toHaveBeenCalledOnce();
+      expect(JSON.stringify(infer.mock.calls[0][0].messages).includes('照片')).toBe(!personal);
+      if (!personal) return;
+      const follow = chats[0].scenarioState!.quietPlanWake!;
+      expect(follow.personalTime?.id).toBe('own-time');
+      vi.setSystemTime(follow.at);
+      infer.mockResolvedValueOnce(JSON.stringify({ choice: 'draft', text: '一粒星光落在屋檐。' }));
+      await run();
+      expect(JSON.stringify(infer.mock.calls[1][0].messages)).toContain('我想试写一首短诗。');
+      expect(chats[0].runtimeEventsV2?.at(-1)).toMatchObject({ visibility: 'role_private',
+        payload: { choice: 'draft', text: '一粒星光落在屋檐。' } });
+    } finally { useMessageStore.setState(saved); }
+  });
+
+  it.each(['return', 'same day', 'cancelled', 'old permission', 'revoked', 'removed', 'late removal', 'earlier hidden', 'later hidden',
     'source changed', 'different activity', 'explicit plan', 'shared', 'stale', 'prompt copy'])('reviews repeated solo work without a pending goal (%s)', async mode => {
     const previous = useMessageStore.getState();
     const day = 86400000;
@@ -270,6 +320,18 @@ describe('daily moments from character memories', () => {
     if (mode === 'cancelled') report('stop', now - 60000, '我不种了。', '阳台园艺', 'cancelled');
     report('last', now, '我把小苗移到了窗边。', mode === 'different activity' ? '整理书房' : '阳台园艺', 'completed');
     if (mode === 'explicit plan') report('plan', now, '我明天想整理照片。', '整理照片', 'planned');
+    if (mode === 'earlier hidden' || mode === 'later hidden') {
+      const hidden = mode === 'earlier hidden' ? 'first' : 'last';
+      try {
+        useMessageStore.setState({ messages: rows });
+        expect(afterGroupSilence(room, now, currentActivityMessages).scenarioState?.quietPlanWake?.practiceSourceId)
+          .toBe('actor-activity-event-first');
+        useMessageStore.setState({ messages: rows.map(row => row.id === hidden
+          ? { ...row, metadata: { ...row.metadata, memoryAudience: ['a'] } } : row) });
+        expect(afterGroupSilence(room, now, currentActivityMessages).scenarioState?.quietPlanWake).toBeFalsy();
+      } finally { useMessageStore.setState(previous); }
+      return;
+    }
     Object.assign(room, afterGroupSilence(room, now));
     const wake = room.scenarioState!.quietPlanWake;
     if (mode === 'explicit plan') {
