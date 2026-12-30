@@ -505,6 +505,12 @@ it('lets a witnessed reply invite a conversation without inferring willingness t
   expect(opening?.instruction).toContain('交流看法');
   expect(opening?.instruction).not.toContain('一起试试');
   expect(JSON.stringify(opening)).not.toContain('秘密录音');
+  const verify = (ordinary: Message[], checked: Message[]) =>
+    quietOpening(room, wake, ordinary, new Set(room.memberIds), wake.at, undefined, () => checked);
+  expect(verify([own], rows)?.discussion?.comment).toBe(peer.content);
+  expect(verify([own], [own, { ...peer, content: '我喜欢这个声音。' }])).toBeUndefined();
+  expect(verify([own, { ...peer, id: 'stop', content: '别再聊这个了。' }], rows)).toBeUndefined();
+  expect(verify(rows, [own])).toBeUndefined();
   const echo = { ...peer, content: '那声音挺好听的，我也觉得有人陪着。' };
   expect(offer([own, echo])?.discussion?.comment).toBe(echo.content);
   expect(offer([own, { ...echo, addressedTargetIds: ['c'] }])).toBeUndefined();

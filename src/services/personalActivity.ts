@@ -351,7 +351,7 @@ export function personalActivityCue(chat: GroupChat, actor: string, turn: Messag
 // Diary-only projection. Solo calendar entries retain their stage, while
 // reciprocal exchanges keep the two speakers separate.
 export function diaryActivities(chats: GroupChat[], actor: string, now: number,
-  read: (chat: GroupChat, actor: string, before: number, includePeers?: boolean, kind?: 'text') => Message[]): MemoryItem[] {
+  read: (chat: GroupChat, actor: string, before: number, includePeers?: boolean, kind?: 'text' | 'discussion') => Message[]): MemoryItem[] {
   const result: MemoryItem[] = [];
   for (const chat of chats) {
     if (allowsQuietPlans(chat) && chat.memberIds.includes(actor) && recallScope(chat) === 'history') {
@@ -383,6 +383,7 @@ export function diaryActivities(chats: GroupChat[], actor: string, now: number,
       id !== 'user' && id !== actor && chat.memberIds.includes(id))).map(m => m.id));
     const practice = practiceByTitle(history);
     let works: ReturnType<typeof projectGroupTexts> | undefined;
+    let discussion: Message[] | undefined;
     for (const steps of practice.values()) {
       // At most 24 entries survive the final merge across activities.
       for (const step of steps.filter(s => s.time <= now && (s.reviewKind === 'interest'
@@ -395,10 +396,10 @@ export function diaryActivities(chats: GroupChat[], actor: string, now: number,
           works ??= projectGroupTexts(chat, read(chat, actor, now + 1, true, 'text'));
           const version = textContinuation(works, actor, step);
           if (!version || version.digest !== life.continuationDigest || version.replyId !== life.replyId) continue;
-        } else {
-          if (!visible.get(step.messageId)?.includes(step.quote)) continue;
-          if (life?.replyId && interestContext(chat, actor, step, rows)?.replyId !== life.replyId) continue;
-        }
+        } else if (life?.replyId) {
+          discussion ??= read(chat, actor, now + 1, true, 'discussion');
+          if (interestContext(chat, actor, step, discussion)?.replyId !== life.replyId) continue;
+        } else if (!visible.get(step.messageId)?.includes(step.quote)) continue;
         if (life) result.push({ id: 'life-' + life.id, ownerId: actor, kind: 'artifact', scope: 'character_self',
           layer: 'episodic', sourceTag: life.choice === 'draft' ? 'private_draft'
             : life.choice === 'action' ? 'life_step' : 'private_decision',
@@ -714,8 +715,8 @@ export type OpeningBlock = 'missing_original' | 'missing_reply' | 'peer_unavaila
 
 // A willing reflection can open one conversation on the old public topic.
 // Its private wording is never part of the generation materials.
-export function quietOpening(chat: GroupChat, wake: QuietPlanWake, rows: Message[], available: Set<string>, now: number,
-  onBlocked?: (reason: OpeningBlock) => void) {
+export function quietOpening(chat: GroupChat, wake: QuietPlanWake, historyRows: Message[], available: Set<string>, now: number,
+  onBlocked?: (reason: OpeningBlock) => void, readDiscussion?: () => Message[]) {
   const current = currentQuietWake(chat);
   if (!allowsQuietOpening(chat) || !current?.claimed || wake.personalTime || !sameQuietReview(current, wake)
     || now < quietDueAt(wake) || now - chat.lastMessageAt < 6 * 3600000 || !available.has(wake.actorId)) return;
@@ -724,11 +725,15 @@ export function quietOpening(chat: GroupChat, wake: QuietPlanWake, rows: Message
   const step = history && [...history.values()].map(steps => steps.at(-1)).find(item => item?.id === wake.planId);
   if (!step || (step.stage !== 'planned' && (!history || !wake.practiceSourceId
     || earlierPractice(history, step, now)?.id !== wake.practiceSourceId))) return;
-  const recent = rows.filter(m => m.type === 'ai' && m.chatId === chat.id && !m.isDeleted && !m.isStreaming && !m.isOptimistic
+  const rows = step.reviewKind === 'interest' && readDiscussion ? readDiscussion() : historyRows;
+  const isRecent = (m: Message) => m.type === 'ai' && m.chatId === chat.id && !m.isDeleted && !m.isStreaming && !m.isOptimistic
     && !m.metadata?.withdrawal?.withdrawn && (!m.metadata?.visibility || m.metadata.visibility === 'public')
-    && m.timestamp <= now && now - m.timestamp <= 14 * day && chat.memberIds.includes(m.senderId))
-    .sort((a,b) => b.timestamp - a.timestamp);
-  if (recent.some(m => now - m.timestamp < 6 * 3600000)) return;
+    && m.timestamp <= now && now - m.timestamp <= 14 * day && chat.memberIds.includes(m.senderId);
+  const recent = rows.filter(isRecent).sort((a,b) => b.timestamp - a.timestamp);
+  // An earlier refusal still counts even when its archived outing is
+  // deliberately excluded from discussion evidence.
+  const boundaries = rows === historyRows ? recent : recent.concat(historyRows.filter(isRecent));
+  if (boundaries.some(m => now - m.timestamp < 6 * 3600000)) return;
   const visible = new Map(recent.filter(m => m.senderId === actor).map(m => [m.id, m.content]));
   if (!visible.get(step.messageId)?.includes(step.quote)) {
     onBlocked?.('missing_original');
@@ -736,7 +741,7 @@ export function quietOpening(chat: GroupChat, wake: QuietPlanWake, rows: Message
   }
   const life = lifeAfter(chat, actor, step, now + 1, visible, rows);
   if (!life?.discuss || life.time < wake.at || now - life.time > 60000) return;
-  const receptive = (id: string) => available.has(id) && !recent.some(m =>
+  const receptive = (id: string) => available.has(id) && !boundaries.some(m =>
     m.senderId === id && (m.metadata?.outingReport?.state === 'declined' || m.metadata?.outingReport?.state === 'withdrawn'
       || /别再|不想|不喜欢|没兴趣|别约|想静静|不愿意|不同意|别聊/.test(m.content)));
   // Only reconnect with the author of the actual reply used in this decision.
@@ -767,7 +772,11 @@ export function quietOpening(chat: GroupChat, wake: QuietPlanWake, rows: Message
     // Topic overlap alone is insufficient. The ordinary invitation still
     // requires independent evidence of the peer's interest.
   }
-  const suggestion = commonInterestOpening(actor, step.title, recent, receptive);
+  // Extra verification evidence may justify a response to a specific comment,
+  // never a new invitation to participate in an activity.
+  const permitted = rows === historyRows ? undefined : new Set(historyRows.map(row => row.id));
+  const suggestion = (!permitted || permitted.has(step.messageId))
+    && commonInterestOpening(actor, step.title, permitted ? recent.filter(row => permitted.has(row.id)) : recent, receptive);
   if (!suggestion) {
     onBlocked?.(step.reviewKind === 'interest' && life.replyId ? 'no_direct_reply' : 'no_shared_interest');
     return;

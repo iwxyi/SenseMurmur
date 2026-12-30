@@ -698,9 +698,18 @@ describe('detailed fact recording notifications', () => {
     const read = () => currentActivityMessages(target, message.senderId, 300, true, { messageId: message.id, quote: '青梅' });
     mocks.messages = [message, later];
     expect(read().some(row => row.id === message.id)).toBe(mode === 'valid');
+    const comment = () => currentActivityMessages(target, 'actor-2', 300, true, 'discussion')
+      .find(row => row.id === message.id);
+    expect(comment()).toEqual(mode === 'valid' ? message : undefined);
+    mocks.messages = [{ ...message, content: '已经编辑过的文字' }, later];
+    expect(comment()).toBeUndefined();
+    mocks.messages = [{ ...message, isDeleted: true }, later];
+    expect(comment()).toBeUndefined();
+    mocks.messages = [message, later];
     expect(currentActivityMessages(target, message.senderId, 300, true).some(row => row.id === message.id)).toBe(false);
     if (mode === 'valid') expect(recallLocalFacts(message.senderId, room).map(f => f.id)).toEqual(['later:0']);
     mocks.messages = [];
+    expect(comment()).toBeUndefined();
     expect(read().map(row => row.content)).toEqual(mode === 'valid' ? ['青梅'] : []);
     expect(currentActivityMessages(target, message.senderId, 300, true)).toEqual([]);
   });

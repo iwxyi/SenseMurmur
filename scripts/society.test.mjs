@@ -799,6 +799,23 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       }
       useCharacterStore.setState({ characters: actors });
       useMessageStore.setState({ messages: discussionRegression ? [unrelated, own, ...(aside ? [aside] : []), reply] : [own, reply], activeChatId: room.id });
+      if (discussionRegression && feedback === 'merged') {
+        const later = { ...reply, id: 'later', timestamp: reply.timestamp + 1000, content: '我说的是刻刀声。',
+          metadata: { ...reply.metadata, branching: { nodeId: 'later', parentNodeId: reply.id } } };
+        const { buildBranchStateWithHead } = await import('../src/services/messageBranching');
+        room.messageBranchState = buildBranchStateWithHead(room.messageBranchState, later.id);
+        room.lastMessageAt = later.timestamp;
+        const rows = [...useMessageStore.getState().messages, later];
+        useMessageStore.setState({ messages: rows });
+        const sources = captureFactEvidence(room, rows.slice(0, -1), later);
+        const archive = useFactArchiveStore.getState();
+        archive.save(room.id, { messageId: reply.id, sources,
+          facts: [{ text: '谈到声音的陪伴感', status: 'asserted', sourceIds: [reply.id] }] });
+        archive.save(room.id, { messageId: later.id, sources,
+          facts: [{ text: '谈到刻刀声的陪伴感', status: 'asserted', sourceIds: [reply.id, later.id],
+            mergedFrom: [{ messageId: reply.id, factIndex: 0 }] }] });
+        expect(currentActivityMessages(room, actor.id, later.timestamp + 1, true).some(m => m.id === reply.id)).toBe(false);
+      }
       room.runtimeEventsV2 = rememberInterest(room, actor.id, [own], restatement ? '喇叭' : '声音').runtimeEventsV2.upserts;
       const other = actors[3];
       if (discussionRegression && !interruption) {
@@ -883,7 +900,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         } else expect(steps.map(e => [e.actorIds[0], e.payload.choice, e.visibility])).toEqual([
           [actor.id, 'plan', 'role_private'], [other.id, 'skip', 'role_private'], [actor.id, feedback === 'reject' ? 'skip' : 'draft', 'role_private'],
         ]);
-        if (feedback === 'after') {
+        if (feedback === 'after' || feedback === 'merged') {
           const hasDraft = () => diaryActivities([room], actor.id, Date.now(), currentActivityMessages)
             .some(entry => entry.sourceEventIds?.includes(steps[2].id));
           expect(hasDraft()).toBe(true);

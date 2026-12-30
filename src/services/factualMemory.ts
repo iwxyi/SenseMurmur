@@ -787,7 +787,7 @@ export function currentGroupTexts(chat: GroupChat, viewer: string) {
 }
 
 export function currentActivityMessages(chat: GroupChat, actor: string, before: number, includePeers = false,
-  archiveKind: 'outing' | 'text' | { messageId: string; quote: string } = 'outing'): Message[] {
+  archiveKind: 'outing' | 'text' | 'discussion' | { messageId: string; quote: string } = 'outing'): Message[] {
   if (!chat.memberIds.includes(actor)) return [];
   const branch = chat.messageBranchState;
   const active = branch?.activeBranchName || 'main';
@@ -797,9 +797,19 @@ export function currentActivityMessages(chat: GroupChat, actor: string, before: 
   // A private review checks the source message, not the current summary.
   // Merges inherit every source ID. A withdrawn, deleted or inaccessible
   // successor still reserves those IDs in both the live and archived paths.
-  const facts = currentSourceFacts(chat, actor, typeof archiveKind === 'object');
+  const facts = currentSourceFacts(chat, actor, typeof archiveKind === 'object' || archiveKind === 'discussion');
   const visible = visibleRoomMessages(chat, rows, actor, audience,
     { terms: [], from: 0, before }, facts, chat.type === 'direct', includePeers && chat.type === 'group');
+  // Only verify a discussion against live, unchanged public turns. Never
+  // reconstruct a peer's comment from a fact summary or an evicted message.
+  if (archiveKind === 'discussion') {
+    const nodes = useFactArchiveStore.getState().chats[chat.id]?.nodes;
+    return visible.filter(row => {
+      const node = nodes?.[row.metadata?.branching?.nodeId || row.clientKey || row.id];
+      return !node || (node.id === idOf(row) && node.senderId === row.senderId && (!node.content || node.content === row.content)
+        && audience.every(id => node.audience.includes(id)));
+    });
+  }
   if ((!includePeers && typeof archiveKind !== 'object') || chat.type !== 'group' || chat.deletedAt || recallScope(chat) !== 'history' || cloudMode()) return visible;
   const archive = useFactArchiveStore.getState().chats[chat.id];
   if (!archive) return visible;

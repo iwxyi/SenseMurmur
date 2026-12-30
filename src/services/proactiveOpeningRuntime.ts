@@ -173,19 +173,21 @@ export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake
     if (!available.has(actor.id)) return;
     const rows = currentActivityMessages(chat, actor.id, Date.now() + 1, true)
       .filter(row => row.type === 'ai' || row.type === 'user').sort((a,b) => a.timestamp - b.timestamp);
+    const readDiscussion = () => currentActivityMessages(chat, actor.id, Date.now() + 1, true, 'discussion');
     if (invitation) {
+      const evidence = invitation.discussion ? readDiscussion() : rows;
       const claim = chat.scenarioState?.quietPlanWake;
       const last = rows.at(-1);
       if (!allowsQuietReply(chat) || !claim?.claimed || claim.planId !== wake.planId
         || claim.actorId !== wake.actorId || claim.at !== wake.at || claim.sourceAt !== wake.sourceAt
         || !last?.metadata?.proactiveOpening || last.id !== invitation.message.id || last.senderId !== wake.actorId
         || last.content !== invitation.message.content || Date.now() - last.timestamp > 60000
-        || !rows.some(row => row.id === invitation.peerMessageId && row.senderId === actor.id)
+        || !evidence.some(row => row.id === invitation.peerMessageId && row.senderId === actor.id)
         || !available.has(wake.actorId)) return;
       const discussion = invitation.discussion;
-      if (discussion && (!rows.some(row => row.id === discussion.originalId && row.senderId === wake.actorId
+      if (discussion && (!evidence.some(row => row.id === discussion.originalId && row.senderId === wake.actorId
         && semanticText(row.content, 200) === discussion.original)
-        || !rows.some(row => row.id === invitation.peerMessageId && row.senderId === actor.id
+        || !evidence.some(row => row.id === invitation.peerMessageId && row.senderId === actor.id
           && semanticText(row.content, 200) === discussion.comment))) return;
       return { chat, actor, characters, rows, opening: { key: last.id, peerId: actor.id, peerMessageId: invitation.peerMessageId, discussion,
         instruction: discussion
@@ -193,7 +195,7 @@ export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake
           : '群友刚邀请了你。只决定自己是否感兴趣，可以接受、拒绝、提出不同想法或不发。只说当前意愿，不描述自己做过或没做过什么，不假定有人带领、教学或提供工具，不向用户提问。只发一条简短文字或保持沉默。',
         evidence: discussion ? JSON.stringify({ original: discussion.original, comment: discussion.comment, question: last.content }) : last.content } };
     }
-    const opening = quietOpening(chat, wake, rows, available, Date.now(), onBlocked);
+    const opening = quietOpening(chat, wake, rows, available, Date.now(), onBlocked, readDiscussion);
     if (opening) return { chat, actor, characters, rows, opening };
   };
   let declined = false;
