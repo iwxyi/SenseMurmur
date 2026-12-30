@@ -1,3 +1,4 @@
+import { quietPlanPermission, type QuietPlanPermission } from '../../types/chat';
 import { useState } from 'react';
 import { ChevronDownIcon as ExpandMoreIcon, SparklesIcon as AutoAwesomeIcon } from '../../icons';
 import { Accordion, AccordionDetails, AccordionSummary, Box, Button, Chip, Divider, MenuItem, Stack, TextField, Typography } from '@mui/material';
@@ -45,8 +46,8 @@ interface GameplaySectionProps {
   onAssessmentPolicyChange: (value: string) => void;
   agentGoalLabel: string;
   onAgentGoalLabelChange: (value: string) => void;
-  allowQuietPlans: boolean | 'offer';
-  onAllowQuietPlansChange: (enabled: boolean | 'offer') => void;
+  allowQuietPlans: QuietPlanPermission;
+  onAllowQuietPlansChange: (enabled: QuietPlanPermission) => void;
   simulationStepMinutes: number;
   onSimulationStepChange: (minutes: number) => void;
   boardColumns: number;
@@ -150,7 +151,7 @@ function setFieldValue(field: RoomTemplateFieldDefinition, value: string, props:
     case 'teacherExpertise': props.onTeacherExpertiseChange(value); break;
     case 'assessmentPolicy': props.onAssessmentPolicyChange(value); break;
     case 'agentGoalLabel': props.onAgentGoalLabelChange(value); break;
-    case 'allowQuietPlans': props.onAllowQuietPlansChange(value === 'offer' ? 'offer' : value === 'true'); break;
+    case 'allowQuietPlans': props.onAllowQuietPlansChange(quietPlanPermission(value === 'true' ? true : value)); break;
     case 'simulationStepMinutes': props.onSimulationStepChange(Number(value)); break;
     case 'boardColumns': props.onBoardColumnsChange(Math.max(2, Number(value) || 2)); break;
     case 'boardRows': props.onBoardRowsChange(Math.max(2, Number(value) || 2)); break;

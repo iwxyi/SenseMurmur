@@ -164,7 +164,7 @@ it.skipIf(!interestRegression && process.env.SOCIETY_LIVE !== '1')('observes syn
   let room = createTestChat({
     ...(night ? { mode: 'werewolf', sessionKind: getRoomTemplate('werewolf').sessionKind,
       scenarioState: { phase: 'night' } } : {}),
-    ...(scheduled || autonomous ? { scenarioState: { allowQuietPlans: offers ? 'offer' : true } } : {}),
+    ...(scheduled || autonomous ? { scenarioState: { allowQuietPlans: offers ? 'offer' : autonomous && process.env.SOCIETY_OFFER === 'each' ? 'each' : true } } : {}),
     ...(simulation ? { sessionKind: getRoomTemplate('social_simulation').sessionKind,
       scenarioState: { simulationStepMinutes: 360 } } : {}),
     isActive: true,
@@ -221,16 +221,17 @@ it.skipIf(!interestRegression && process.env.SOCIETY_LIVE !== '1')('observes syn
         console.log('REVIEW', JSON.stringify({
           present: isCharacterAvailableForScheduling(actors.find(a => a.id === pending.actorId)),
           sourceLoaded: messages().some(m => m.id === original),
-          sourceVisible: visible.some(m => m.id === original), eligible: !!quietPlan(claimed, pending.actorId, Date.now(), () => visible, pending),
+          sourceVisible: visible.some(m => m.id === original), eligible: !!quietPlan(claimed, pending.actorId, Date.now(), evidence => currentActivityMessages(source, pending.actorId, Date.now() + 1, false, evidence), pending),
           ownVisible: visible.filter(m => m.senderId === pending.actorId).length,
           ownLoaded: messages().filter(m => m.senderId === pending.actorId).length,
         }));
         await runQuietGroupPlan(source, ops, signal, async wake => {
           useCharacterStore.setState({ characters: actors });
-          await offerQuietGroupMessage(room.id, wake, signal, ops.isCurrentSource);
+          const published = await offerQuietGroupMessage(room.id, wake, signal, ops.isCurrentSource);
           await flushFactRecording();
           room = useChatStore.getState().getChat(room.id);
           console.log('OPENING', messages().filter(m => m.metadata?.proactiveOpening).length);
+          return published;
         });
       },
       onError: error => fail(error), runAutoSocialEventFlow: () => {

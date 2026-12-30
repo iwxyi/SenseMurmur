@@ -1,4 +1,4 @@
-import { currentQuietWake, quietPlan, readLifeChoice, type QuietPlanWake } from './personalActivity';
+import { allowsQuietOpening, currentQuietWake, quietPlan, readLifeChoice, type QuietPlanWake } from './personalActivity';
 import { currentActivityMessages } from './factualMemory';
 import { isCharacterAvailableForScheduling } from './characterPresence';
 import { experienceBoundary, publicationBoundary } from './experienceEvidence';
@@ -213,7 +213,7 @@ export async function runDirectLife(chat: GroupChat, actor: AICharacter, ops: Li
 }
 
 export async function runQuietGroupPlan(chat: GroupChat, ops: LifeOps & Pick<DailyMomentOps, 'loadCharacter'>, signal: AbortSignal,
-  onWilling?: (wake: QuietPlanWake) => Promise<void>) {
+  onWilling?: (wake: QuietPlanWake) => Promise<boolean | undefined>) {
   const wake = currentQuietWake(chat);
   if (!wake || wake.claimed || Date.now() < wake.at || signal.aborted || !ops.isCurrentSource()
     || runningActors.has(wake.actorId)) return;
@@ -231,8 +231,21 @@ export async function runQuietGroupPlan(chat: GroupChat, ops: LifeOps & Pick<Dai
     const latest = ops.getChats().find(item => item.id === chat.id);
     if (claimed && latest && ops.isCurrentSource() && !signal.aborted) {
       const willing = await advanceQuietPlan(latest, actor, ops, Date.now(), signal, wake);
-      if (willing && chat.scenarioState?.allowQuietPlans === 'offer' && latest.scenarioState?.allowQuietPlans === 'offer'
-        && ops.isCurrentSource() && !signal.aborted) await onWilling?.(wake);
+      if (willing && allowsQuietOpening(chat) && allowsQuietOpening(latest)
+        && ops.isCurrentSource() && !signal.aborted && await onWilling?.(wake)) return;
+      // New messages, manual stops and permission edits invalidate the entire batch.
+      if (wake.remaining?.length && ops.isCurrentSource() && !signal.aborted) {
+        await ops.applyChatRuntimePatch(chat.id, room => {
+          const done = currentQuietWake(room);
+          if (room.scenarioState?.allowQuietPlans !== 'each' || !done?.claimed || done.planId !== wake.planId
+            || done.actorId !== actor.id || done.at !== wake.at || done.sourceAt !== wake.sourceAt
+            || !ops.isCurrentSource() || signal.aborted) return null;
+          const [next, ...remaining] = (done.remaining || []).filter(item => room.memberIds.includes(item.actorId)
+            && item.sourceAt === done.sourceAt && item.actorId !== actor.id);
+          if (!next) return null;
+          return { scenarioState: { ...room.scenarioState, quietPlanWake: { ...next, remaining } } };
+        });
+      }
     }
   } finally { runningActors.delete(wake.actorId); }
 }
@@ -246,7 +259,7 @@ async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops: LifeOp
     && other.memberIds.includes(actor.id) && other.runtimeEventsV2?.some(e => e.actorIds?.[0] === actor.id
       && e.kind === 'artifact' && 'artifactType' in e.payload && e.payload.artifactType === 'life_step'
       && Date.now() - e.createdAt < 2 * 86400000)) ? undefined : quietPlan(room, actor.id, Date.now(),
-    () => currentActivityMessages(room, actor.id, Date.now() + 1), wake);
+    source => currentActivityMessages(room, actor.id, Date.now() + 1, false, source), wake);
   const plan = pending(chat);
   if (!plan) return;
   const members = ops.getCharacters().map(c => ({ id: c.id, name: c.name }));
@@ -264,7 +277,7 @@ async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops: LifeOp
     aiUsage: { type: 'character_artifact', label: '角色独处时的选择', scope: 'character', resourceId: actor.id } });
   const decision = readLifeChoice(JSON.parse(raw));
   const choice = (plan.interest || goal || missingMaterial) && (decision.choice === 'action' || decision.text === plan.quote)
-    ? readLifeChoice({ choice: 'skip' }) : decision;
+    ? readLifeChoice({ choice: 'rejected' }) : decision;
   if (!ops.isCurrentSource()) return;
   const committed = await ops.applyChatRuntimePatch(chat.id, latest => {
     const current = ops.getCharacters().find(c => c.id === actor.id);
@@ -273,7 +286,7 @@ async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops: LifeOp
       || pending(latest)?.id !== plan.id) return null;
     const event: RuntimeEventV2 = { id: createRuntimeEventId(), kind: 'artifact', conversationId: chat.id,
       actorIds: [actor.id], visibility: 'role_private', evidenceMessageIds: [plan.messageId], createdAt: Date.now(),
-      summary: goal ? '角色考虑新的个人目标' : '角色对个人计划作出选择', payload: { artifactType: 'life_step', planId: plan.id,
+      summary: choice.choice === 'rejected' ? '未采纳无效的生活决定' : goal ? '角色考虑新的个人目标' : '角色对个人计划作出选择', payload: { artifactType: 'life_step', planId: plan.id,
         ...choice, text: sanitizeUserFacingText(choice.text, members) } };
     return { runtimeEventsV2: retainRuntimeEvents([...(latest.runtimeEventsV2 || []), event], 160) };
   });

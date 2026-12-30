@@ -197,8 +197,8 @@ const ROOM_TEMPLATE_KERNELS: RoomTemplateDefinition[] = [
         label: '互动规则',
         fields: [
           { key: 'allowQuietPlans', label: '群聊安静后的个人计划', kind: 'single_select', advanced: true,
-            helperText: '开启后，角色可以聊完先离开，直到有人找他或开始新一轮。自然停聊后，一位角色可私下重看自己的计划，或想想自己留意过的话题。选择允许发言后，若同伴也感兴趣，角色还可主动发一条群消息，可能产生额外模型费用。需应用运行并开启后台会话和角色日记。手动停止不触发。',
-            options: [{ label: '关闭', value: 'false' }, { label: '仅私下考虑', value: 'true' }, { label: '允许发言一次', value: 'offer' }] },
+            helperText: '开启后，角色可以聊完先离开，直到有人找他或开始新一轮。自然停聊后，默认只让一人回顾计划或话题。选“各自考虑”时，有牵挂的角色每人最多考虑一次。允许发言时，若同伴也感兴趣，全群最多发一条消息，随后停止。按人调用模型会增加费用。需应用运行并开启后台会话和角色日记。手动停止不触发。',
+            options: [{ label: '关闭', value: 'false' }, { label: '仅私下考虑', value: 'true' }, { label: '一人考虑，可发言', value: 'offer' }, { label: '各自考虑，可发言', value: 'each' }] },
           { key: 'allowPrivateThreads', label: '允许角色私聊', kind: 'single_select', advanced: true, options: [{ label: '允许', value: 'true' }, { label: '关闭', value: 'false' }] },
           { key: 'allowCliques', label: '允许小圈子', kind: 'single_select', advanced: true, options: [{ label: '允许', value: 'true' }, { label: '关闭', value: 'false' }] },
           { key: 'allowMockery', label: '允许冲突和嘲讽', kind: 'single_select', advanced: true, options: [{ label: '允许', value: 'true' }, { label: '关闭', value: 'false' }] },

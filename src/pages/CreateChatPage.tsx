@@ -1,3 +1,4 @@
+import { quietPlanPermission, type QuietPlanPermission } from '../types/chat';
 import { simulationStep } from '../services/simulationClock';
 import { lazy, Suspense, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useLayoutHeaderActions } from '../components/layout/AppLayoutContext';
@@ -294,7 +295,7 @@ export default function CreateChatPage() {
   const [teacherExpertise, setTeacherExpertise] = useState('');
   const [assessmentPolicy, setAssessmentPolicy] = useState('evidence_only');
   const [agentGoalLabel, setAgentGoalLabel] = useState('');
-  const [allowQuietPlans, setAllowQuietPlans] = useState<boolean | 'offer'>(false);
+  const [allowQuietPlans, setAllowQuietPlans] = useState<QuietPlanPermission>(false);
   const [simulationStepMinutes, setSimulationStepMinutes] = useState(() => simulationStep(undefined));
   const [boardColumns, setBoardColumns] = useState(8);
   const [boardRows, setBoardRows] = useState(8);
@@ -494,7 +495,7 @@ export default function CreateChatPage() {
         setTeacherExpertise(editingChat.scenarioState?.learning?.teacherExpertise || '');
         setAssessmentPolicy(editingChat.scenarioState?.learning?.assessmentPolicy || 'evidence_only');
         setAgentGoalLabel(editingChat.scenarioState?.goals?.find((item) => item.goalId === 'agent-goal')?.label || '');
-        setAllowQuietPlans(editingChat.scenarioState?.allowQuietPlans === 'offer' ? 'offer' : editingChat.scenarioState?.allowQuietPlans === true);
+        setAllowQuietPlans(quietPlanPermission(editingChat.scenarioState?.allowQuietPlans));
         setSimulationStepMinutes(simulationStep(editingChat.scenarioState?.simulationStepMinutes));
         setBoardColumns(editingChat.scenarioState?.board?.schema?.columns || 8);
         setBoardRows(editingChat.scenarioState?.board?.schema?.rows || 8);
@@ -706,7 +707,7 @@ export default function CreateChatPage() {
       setTeacherExpertise(String(draft.teacherExpertise || ''));
       setAssessmentPolicy(String(draft.assessmentPolicy || 'evidence_only'));
       setAgentGoalLabel(String(draft.agentGoalLabel || ''));
-      setAllowQuietPlans(draft.allowQuietPlans === 'offer' ? 'offer' : draft.allowQuietPlans === true);
+      setAllowQuietPlans(quietPlanPermission(draft.allowQuietPlans));
       setSimulationStepMinutes(simulationStep(draft.simulationStepMinutes));
       setBoardColumns(Number(draft.boardColumns || 8));
       setBoardRows(Number(draft.boardRows || 8));

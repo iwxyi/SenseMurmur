@@ -1,3 +1,4 @@
+import { type QuietPlanPermission } from '../types/chat';
 import { isWorldSimulation, simulationStep } from './simulationClock';
 import type { ChatStyle, DiscussionMode, GroupChat, RuntimeEvolutionIntensity, SessionKind } from '../types/chat';
 import {
@@ -29,7 +30,7 @@ export interface ChatDraftInput {
   teacherExpertise?: string;
   assessmentPolicy?: 'evidence_only' | 'guided_estimate' | 'strict';
   agentGoalLabel?: string;
-  allowQuietPlans?: boolean | 'offer';
+  allowQuietPlans?: QuietPlanPermission;
   simulationStepMinutes?: number;
   boardColumns?: number;
   werewolfRoleConfig?: string;

@@ -214,14 +214,22 @@ export interface StoryChapterState {
   closedAt?: number;
 }
 
+export type QuietPlanPermission = boolean | 'offer' | 'each';
+
+export function quietPlanPermission(value: unknown): QuietPlanPermission {
+  return value === 'offer' || value === 'each' ? value : value === true;
+}
+
+interface PlanReview { at: number; actorId: string; planId: string; sourceAt: number }
+
 export interface ScenarioState {
   eliminatedActorId?: string;
   lastNightTargetId?: string;
   lastInspectionTargetId?: string;
   lastInspection?: { actorId: string; wolf: boolean };
   lastNightWolfIds?: string[];
-  allowQuietPlans?: boolean | 'offer';
-  quietPlanWake?: { at: number; actorId: string; planId: string; sourceAt: number; claimed?: boolean } | null;
+  allowQuietPlans?: QuietPlanPermission;
+  quietPlanWake?: (PlanReview & { claimed?: boolean; remaining?: PlanReview[] }) | null;
   simulationStepMinutes?: number;
   lastSimulationMinute?: number;
   seats?: ScenarioSeat[];

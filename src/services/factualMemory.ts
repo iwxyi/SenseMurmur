@@ -779,14 +779,14 @@ export function currentGroupTexts(chat: GroupChat, viewer: string) {
 }
 
 export function currentActivityMessages(chat: GroupChat, actor: string, before: number, includePeers = false,
-  archiveKind: 'outing' | 'text' = 'outing') {
+  archiveKind: 'outing' | 'text' | { messageId: string; quote: string } = 'outing') {
   if (!chat.memberIds.includes(actor)) return [];
   const rows = currentRoomRows(chat);
   const audience = ['user', ...chat.memberIds];
   const facts = currentSourceFacts(chat, actor);
   const visible = visibleRoomMessages(chat, rows, actor, audience,
     { terms: [], from: 0, before }, facts, chat.type === 'direct', includePeers && chat.type === 'group');
-  if (!includePeers || chat.type !== 'group' || chat.deletedAt || recallScope(chat) !== 'history' || cloudMode()) return visible;
+  if ((!includePeers && typeof archiveKind !== 'object') || chat.type !== 'group' || chat.deletedAt || recallScope(chat) !== 'history' || cloudMode()) return visible;
   const archive = useFactArchiveStore.getState().chats[chat.id];
   if (!archive) return visible;
   // The live window may have rolled forward by months. Walk the captured
@@ -802,6 +802,18 @@ export function currentActivityMessages(chat: GroupChat, actor: string, before: 
         allowed.has(e.messageId + ':' + i) ? [] : f.sourceIds)));
   };
   const append = (node: FactEvidence) => {
+    // Revalidate a single private reminder against its public source. Never
+    // restore the rest of the message or treat a loaded edit as an eviction.
+    if (typeof archiveKind === 'object') {
+      if (node.id !== archiveKind.messageId || node.senderId !== actor || node.invalid || node.timestamp >= before
+        || before - node.timestamp > 14 * 86400000 + 1 || !archiveKind.quote || !node.content.includes(archiveKind.quote)
+        || current.has(node.nodeId) || rows.some(row => idOf(row) === node.id || row.id === node.id)
+        || audience.some(id => !node.audience.includes(id)) || reservedSources().has(node.id)) return;
+      visible.push({ chatId: chat.id, id: node.id, type: 'ai', senderId: actor, senderName: node.senderName,
+        content: archiveKind.quote, timestamp: node.timestamp, emotion: 0, isDeleted: false,
+        metadata: { memoryAudience: node.audience } });
+      return;
+    }
     if (archiveKind === 'text') {
       const part = node.groupText;
       if (!part || node.invalid || current.has(node.nodeId) || node.timestamp >= before
@@ -828,6 +840,7 @@ export function currentActivityMessages(chat: GroupChat, actor: string, before: 
       metadata: { outingReport: report, memoryAudience: node.audience } });
   };
   if (!head) {
+    if (typeof archiveKind === 'object' && (branch?.refs?.[branch.activeBranchName || 'main'] || (branch?.activeBranchName && branch.activeBranchName !== 'main'))) return visible;
     for (const node of Object.values(archive.nodes)) if (!node.parentNodeId) append(node);
   } else {
     let cursor: string | null = head;

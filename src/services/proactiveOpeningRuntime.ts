@@ -1,5 +1,5 @@
 import { isChatMemberMuted } from './scheduler';
-import { quietOpening, type QuietPlanWake } from './personalActivity';
+import { allowsQuietOpening, quietOpening, type QuietPlanWake } from './personalActivity';
 import { isCharacterAvailableForScheduling } from './characterPresence';
 import { useChatStore } from '../stores/useChatStore';
 import { useCharacterStore } from '../stores/useCharacterStore';
@@ -155,7 +155,7 @@ export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake
     const state = useChatStore.getState();
     const chat = state.getChat(chatId);
     if (signal.aborted || !isCurrent() || !chat || state.currentChatId === chatId || chat.isActive
-      || chat.scenarioState?.allowQuietPlans !== 'offer' || chat.runtimeDetailLoaded === false
+      || !allowsQuietOpening(chat) || chat.runtimeDetailLoaded === false
       || useMessageStore.getState().messageWindowsByChatId[chatId]?.remoteNewerExhausted === false) return;
     const characters = useCharacterStore.getState().characters.filter(c => chat.memberIds.includes(c.id) && !c.deletedAt);
     const actor = characters.find(c => c.id === wake.actorId);
@@ -189,14 +189,15 @@ export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake
   const first = reply.messageParts?.[0] ?? reply;
   first.metadata = { ...first.metadata, proactiveOpening: true };
   const ops = directCommitOps();
-  await commitGeneratedMessageTurn({
+  const committed = await commitGeneratedMessageTurn({
     ...ops, chatId, chat, api, aiProfiles: profiles, characters, message: reply, currentMessages: rows,
     onCommit: args => engine.onMessageCommitted(args),
     updateCharacters: patches => ops.updateCharacters(patches.map(p => ({ id: p.id, updates: p.patch }))),
     getCurrentChat: id => useChatStore.getState().getChat(id),
     getCurrentCharacters: () => useCharacterStore.getState().characters,
     shouldContinue: () => !timeout.aborted && isCurrent() && useChatStore.getState().currentChatId !== chatId
-      && useChatStore.getState().getChat(chatId)?.scenarioState?.allowQuietPlans === 'offer'
+      && allowsQuietOpening(useChatStore.getState().getChat(chatId))
       && useChatStore.getState().getChat(chatId)?.scenarioState?.quietPlanWake?.planId === wake.planId,
   });
+  return committed.results.length > 0;
 }

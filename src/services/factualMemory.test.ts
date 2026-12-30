@@ -49,6 +49,32 @@ describe('detailed fact recording notifications', () => {
     mocks.generate.mockResolvedValue(JSON.stringify({ facts }));
   });
 
+  it('rechecks only the requested public excerpt for an evicted private reminder', async () => {
+    const room: GroupChat = { ...chat, type: 'group', memberIds: [message.senderId, 'b'] };
+    captureFactEvidence(room, [], message);
+    mocks.chats = [room];
+    const request = { messageId: message.id, quote: '青梅' };
+    const read = (source = room, who = message.senderId) => currentActivityMessages(source, who, 3 * 86400000, false, request);
+    expect(read()).toEqual([]);
+    scheduleFactRecording({ api: {} as APIConfig, chat: room, messages: [], message, appendEventMessage: vi.fn() });
+    await flushFactRecording();
+    expect(read().map(m => m.content)).toEqual(['青梅']);
+    expect(read(room, 'b')).toEqual([]);
+    expect(read({ ...room, memberIds: [...room.memberIds, 'c'] })).toEqual([]);
+    expect(read({ ...room, messageBranchState: { activeLeafNodeId: 'other' } })).toEqual([]);
+    expect(read({ ...room, messageBranchState: { activeBranchName: 'fork' } })).toEqual([]);
+    mocks.cloud = true;
+    expect(read()).toEqual([]);
+    mocks.cloud = false;
+    mocks.messages = [{ ...message, isDeleted: true }];
+    expect(read()).toEqual([]);
+    mocks.messages = [{ ...message, content: '改了' }];
+    expect(read().some(m => m.content.includes(request.quote))).toBe(false);
+    mocks.messages = [];
+    useFactArchiveStore.getState().invalidate([message.id]);
+    expect(read()).toEqual([]);
+  });
+
   it('preserves cross-day evidence and attribution in compact context rows', async () => {
     const direct: GroupChat = { ...chat, type:'direct' };
     const history = ['旧闲聊','我提议设个暗号','就用青梅煮酒','好的'].map((content,i) =>

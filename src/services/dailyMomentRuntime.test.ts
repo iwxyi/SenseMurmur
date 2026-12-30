@@ -76,6 +76,53 @@ describe('daily moments from character memories', () => {
     expect(simulated.runtimeEventsV2).toEqual([]);
   });
 
+  it.each(['skip', 'published', 'new-message', 'manual', 'revoked', 'single', 'invalid'])('limits independent choices to one per actor until the room changes (%s)', async mode => {
+    const previous = useMessageStore.getState();
+    const room = chats[0];
+    const actors = [actor, { ...actor, id: 'b', name: '乙' }];
+    room.memberIds = ['a', 'b'];
+    room.lastMessageAt = Date.now();
+    room.scenarioState = { allowQuietPlans: mode === 'single' ? 'offer' : 'each' };
+    const rows = actors.map((person, i): Message => {
+      person.generationPreferences = { diaries: 'on', moments: 'off' };
+      const row: Message = { id: 'source' + i, chatId: room.id, senderId: person.id, senderName: person.name,
+        type: 'ai', metadata: { memoryAudience: ['user','a','b'] }, content: i ? '松木' : '棉纸', timestamp: Date.now(), emotion: 0, isDeleted: false };
+      room.runtimeEventsV2!.push(...rememberInterest(room, person.id, [row], row.content)!.runtimeEventsV2.upserts);
+      return row;
+    });
+    Object.assign(room, afterGroupSilence(room, Date.now()));
+    const source = { ...ops(), getCharacters: () => actors, loadCharacter: async (id: string) => actors.find(c => c.id === id)! };
+    const run = (chat: GroupChat) => runQuietGroupPlan(chat, source, new AbortController().signal, async () => {
+      if (mode === 'new-message') chats[0].lastMessageAt++;
+      return mode === 'published';
+    });
+    vi.mocked(generateJsonWithAdapter).mockImplementation(async () => {
+      if (mode === 'manual') Object.assign(chats[0], clearQuietWake(chats[0]));
+      if (mode === 'revoked') chats[0].scenarioState!.allowQuietPlans = false;
+      if (mode === 'invalid') return JSON.stringify({ choice: 'action', text: '我刚做了个花盆。' });
+      return mode === 'published' || mode === 'new-message' ? JSON.stringify({ choice: 'plan', text: '我想试一试。', discuss: true }) : '{"choice":"skip"}';
+    });
+    try {
+      useMessageStore.setState({ messages: rows });
+      vi.setSystemTime(Date.now() + 2 * 86400000);
+      await run(room);
+      await run(room);
+      await run(chats[0]);
+      await run(chats[0]);
+      const count = mode === 'skip' || mode === 'invalid' ? 2 : 1;
+      expect(generateJsonWithAdapter).toHaveBeenCalledTimes(count);
+      const results = chats[0].runtimeEventsV2?.filter(e => 'artifactType' in e.payload && e.payload.artifactType === 'life_step');
+      if (mode === 'manual' || mode === 'revoked') expect(results).toHaveLength(0);
+      else {
+        expect(results?.map(e => e.actorIds?.[0])).toEqual(room.memberIds.slice(0, count));
+        if (count === 2) {
+          expect(results?.[0].payload).toMatchObject({ choice: mode === 'invalid' ? 'rejected' : 'skip' });
+          expect(JSON.stringify(vi.mocked(generateJsonWithAdapter).mock.calls[1][0].messages)).not.toContain('棉纸');
+        }
+      }
+    } finally { useMessageStore.setState(previous); }
+  });
+
   it.each(['interest', 'interest-withdrawn', 'natural', 'willing', 'private-only', 'not-willing', 'disabled', 'manual', 'revoked', 'withdrawn', 'restarted', 'late', 'changed'])
     ('only reconsiders an authorized plan after natural silence (%s)', async mode => {
       const previous = useMessageStore.getState();
