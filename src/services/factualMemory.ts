@@ -315,17 +315,25 @@ export function scheduleFactTurn(params: Omit<FactTask, 'message'> & { turn: Mes
   const previousTask = chatTasks.get(params.chat.id);
   const task = (async () => {
     try {
-      // Serialize turns so later extractions can see newly saved facts.
-      await previousTask;
+      // The new branch head must be traversable at the natural stop, even
+      // while a previous extraction is waiting for a model response.
+      let captured: FactEvidence[];
+      try {
+        if (!useFactArchiveStore.persist.hasHydrated()) await ensureArchiveHydrated();
+        assertWorkspaceActive(signal);
+        const current = useFactArchiveStore.getState().chats[params.chat.id];
+        if (turn.every(m => current?.entries[idOf(m)])) return;
+        captured = captureFactEvidence(params.chat, params.messages.concat(turn.slice(0, -1)), message, anchors);
+      } finally {
+        // Keep extraction and merging in order, including on capture failure.
+        await previousTask;
+      }
       assertWorkspaceActive(signal);
-      await ensureArchiveHydrated();
-      assertWorkspaceActive(signal);
-      // Hydration or a preceding commit may have supplied this entry while queued.
-      const current = useFactArchiveStore.getState().chats[params.chat.id];
-      if (turn.every(m => current?.entries[idOf(m)])) return;
-      const captured = captureFactEvidence(params.chat, params.messages.concat(turn.slice(0, -1)), message, anchors);
+      const latest = useFactArchiveStore.getState().chats[params.chat.id];
+      if (!latest || turn.every(m => latest.entries[idOf(m)])
+        || !captured.every(source => latest.nodes[source.nodeId])) return;
       let left = FACT_CONTEXT_UNITS;
-      const sources = captured.filter(source => !source.invalid).reverse().filter(source => {
+      const sources = captured.filter(source => !source.invalid && !latest.nodes[source.nodeId].invalid).reverse().filter(source => {
         if (anchors.has(source.id)) return true;
         left -= textUnits(source.content) + textUnits(source.id) + textUnits(source.senderName) + 15;
         return left >= 0;

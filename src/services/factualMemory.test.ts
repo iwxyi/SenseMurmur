@@ -75,6 +75,44 @@ describe('detailed fact recording notifications', () => {
     expect(read()).toEqual([]);
   });
 
+  it('keeps a proven interest readable while newer turns queue for fact extraction', async () => {
+    const room: GroupChat = { ...chat, type: 'group', memberIds: [message.senderId, 'b'],
+      messageBranchState: { activeLeafNodeId: 'first' } };
+    const row = (id: string, nodeId: string, parentNodeId: string | null, timestamp: number): Message => ({
+      ...message, id, timestamp, metadata: { branching: { nodeId, parentNodeId }, memoryAudience: ['user', ...room.memberIds] },
+    });
+    const first = row(message.id, 'first', null, 100);
+    const second = row('second-id', 'second', 'first', 200);
+    const third = row('third-id', 'third', 'second', 300);
+    mocks.chats = [room];
+    const commit = (m: Message) => {
+      room.messageBranchState = { activeLeafNodeId: m.metadata!.branching!.nodeId };
+      scheduleFactRecording({ api: {} as APIConfig, chat: room, messages: [...mocks.messages], message: m, appendEventMessage: vi.fn() });
+      mocks.messages.push(m);
+    };
+    const read = () => currentActivityMessages(room, message.senderId, 400, false,
+      { messageId: first.id, quote: '青梅' }).some(m => m.id === first.id);
+    commit(first);
+    await flushFactRecording();
+    expect(read()).toBe(true);
+    let release!: (value: string) => void;
+    mocks.generate.mockReturnValueOnce(new Promise<string>(resolve => { release = resolve; }))
+      .mockResolvedValueOnce('{"facts":[]}');
+    try {
+      commit(second);
+      await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(2));
+      expect(read()).toBe(true);
+      commit(third);
+      expect(read()).toBe(true);
+      expect(mocks.generate).toHaveBeenCalledTimes(2);
+      useFactArchiveStore.getState().invalidate([first.id]);
+      expect(read()).toBe(false);
+    } finally {
+      release('{"facts":[]}');
+      await flushFactRecording();
+    }
+  });
+
   it('preserves cross-day evidence and attribution in compact context rows', async () => {
     const direct: GroupChat = { ...chat, type:'direct' };
     const history = ['旧闲聊','我提议设个暗号','就用青梅煮酒','好的'].map((content,i) =>

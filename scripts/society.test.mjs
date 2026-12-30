@@ -28,6 +28,8 @@ import { useCharacterStore } from '../src/stores/useCharacterStore';
 import { offerQuietGroupMessage } from '../src/services/proactiveOpeningRuntime';
 import { useSettingsStore } from '../src/stores/useSettingsStore';
 import { useChatStore } from '../src/stores/useChatStore';
+import { storedBranchHead } from '../src/services/storedBranchHead';
+import { useFactArchiveStore } from '../src/stores/useFactArchiveStore';
 import { useMessageStore } from '../src/stores/useMessageStore';
 import { DEFAULT_PERSONALITY } from '../src/types/character';
 import { DEFAULT_AI_PROFILE } from '../src/types/settings';
@@ -741,7 +743,6 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       }
       room.runtimeEventsV2 = rememberInterest(room, actors[0].id, [rows[0]], '末班车').runtimeEventsV2.upserts;
       if (interruption) {
-        const { useFactArchiveStore } = await import('../src/stores/useFactArchiveStore');
         useFactArchiveStore.getState().invalidate([rows[1].id]);
       }
       expect(currentGroupTexts(room, actors[0].id)[0].versions).toHaveLength(interruption ? 1 : 2);
@@ -1082,7 +1083,10 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
           const rows = currentActivityMessages(source, actor, before, peers, plan);
           const loaded = messages().findIndex(row => row.id === plan.messageId);
           const visible = rows.find(row => row.id === plan.messageId && row.senderId === actor);
+          const archive = useFactArchiveStore.getState().chats[source.id];
+          const head = storedBranchHead(source.messageBranchState);
           console.log('INTEREST_CHECK', JSON.stringify({ message: loaded < 0 ? null : loaded + 1,
+            headCaptured: Boolean(head && archive?.nodes[head]),
             visible: Boolean(visible), matches: Boolean(visible?.content.includes(plan.quote)) }));
           return rows;
         };
