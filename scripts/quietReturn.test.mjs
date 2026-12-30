@@ -42,14 +42,60 @@ it.runIf(process.env.WORLD_RETURN_TEST === '1')('recovers the private plan and i
     const store = useMessageStore.getState();
     await warmQuietSources(room, new AbortController().signal);
     const loaded = useMessageStore.getState().messageWindowsByChatId[id]?.messages;
-    expect(loaded?.some(m => m.id === 'answer')).toBe(true);
+    const evicted = currentQuietWake(room).branchHead === 'tail-44';
+    expect(loaded?.some(m => m.id === 'answer')).toBe(!evicted);
+    if (evicted) expect(loaded).toHaveLength(40);
     expect(loaded?.some(m => m.metadata?.memoryAudience)).toBe(false);
-    expect(currentActivityMessages(room, 'person', Date.now()).map(m => m.id)).toEqual(['answer']);
+    expect(currentActivityMessages(room, 'person', Date.now()).map(m => m.id)).toEqual(evicted ? [] : ['answer']);
+    if (evicted) {
+      const read = (source, quote = '手机架远一点') => currentActivityMessages(source, 'person', Date.now(), true, { messageId: 'answer', quote });
+      expect(read(room).map(m => m.content)).toEqual(['手机架远一点']);
+      expect(read(room, '手机架')).toEqual([]);
+      expect(read({ ...room, memberIds: [...room.memberIds, 'new'] })).toEqual([]);
+      expect(read({ ...room, messageBranchState: { activeLeafNodeId: 'aside' } })).toEqual([]);
+      expect(currentActivityMessages(room, 'person', Date.now(), true, 'discussion')).toEqual([]);
+    }
     expect(useMessageStore.getState().activeChatId).toBe(store.activeChatId);
     const wake = currentQuietWake(room);
     const claimed = { ...room, scenarioState: { ...room.scenarioState, quietPlanWake: { ...wake, claimed: true, claimStage: 'private' } } };
     expect(quietPlan(claimed, 'person', wake.at, source =>
       currentActivityMessages(room, 'person', wake.at + 1, false, source), wake)?.previousPlan).toBe(plan);
+    if (evicted) {
+      // Run the actual follow-up on a detached copy. The HTTP server
+      // remains read-only and the inference boundary is deterministic.
+      const { compareQuietDecision } = await import('./quietDecisionProcess.mjs');
+      const { createTestCharacter } = await import('../src/test/fixtures');
+      const { quietReviewTime } = await import('../src/services/quietReviewSchedule');
+      const now = quietReviewTime(wake.at);
+      const author = createTestCharacter({ id: 'person', name: '甲' });
+      const peer = createTestCharacter({ id: 'peer', name: '乙' });
+      const draft = '窗边的雨声慢慢退到远处。';
+      let latest = structuredClone(room);
+      const calls = await compareQuietDecision(latest, {
+        now: () => now, getChats: () => [latest], getCharacters: () => [author, peer],
+        loadCharacter: async who => who === author.id ? author : null,
+        diariesEnabled: () => true, isCurrentSource: () => true, read: currentActivityMessages,
+        createEventId: () => 'return-draft',
+        async infer(who, prompt) {
+          expect(who).toBe(author.id);
+          expect(JSON.parse(prompt.messages[0].content)).toMatchObject({ original: '手机架远一点', previousPlan: plan });
+          expect(JSON.stringify(prompt.messages)).not.toMatch(/那我把|后来的消息|声音会炸/);
+          return JSON.stringify({ choice: 'draft', text: draft });
+        },
+        async applyChatRuntimePatch(chatId, build) {
+          expect(chatId).toBe(id);
+          const patch = build(latest);
+          if (!patch) return false;
+          latest = { ...latest, ...patch };
+          return true;
+        },
+      }, new AbortController().signal);
+      expect(calls).toBe(1);
+      expect(latest.runtimeEventsV2.at(-1)).toMatchObject({ visibility: 'role_private', evidenceMessageIds: ['answer'],
+        payload: { choice: 'draft', followUpId: event.id, text: draft } });
+      expect(diaryActivities([latest], 'person', now + 1, currentActivityMessages).map(m => m.text)).toEqual([draft]);
+      expect(diaryActivities([latest], 'peer', now + 1, currentActivityMessages)).toEqual([]);
+    }
   }
   expect(diary('person').map(m => m.text)).toEqual([plan]);
   expect(diary('peer')).toEqual([]);
@@ -59,7 +105,9 @@ it.runIf(process.env.WORLD_RETURN_TEST === '1')('recovers the private plan and i
     const revoked = { ...room, scenarioState: { ...room.scenarioState, allowQuietPlans: false } };
     expect(currentActivityMessages(revoked, 'person', Date.now())).toEqual([]);
     const original = useMessageStore.getState().messageWindowsByChatId[id].messages.find(m => m.id === 'answer');
-    useMessageStore.getState().upsertMessage({ ...original, isDeleted: true });
+    const source = original ?? { chatId: id, id: 'answer', type: 'ai', senderId: 'person', content: '',
+      timestamp: room.runtimeEventsV2.find(e => e.id === event.payload.planId).createdAt };
+    useMessageStore.getState().upsertMessage({ ...source, isDeleted: true });
     expect(diary('person')).toEqual([]);
   }
   await useChatStore.getState().loadWorldRuntime();

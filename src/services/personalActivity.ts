@@ -351,7 +351,7 @@ export function personalActivityCue(chat: GroupChat, actor: string, turn: Messag
 // Diary-only projection. Solo calendar entries retain their stage, while
 // reciprocal exchanges keep the two speakers separate.
 export function diaryActivities(chats: GroupChat[], actor: string, now: number,
-  read: (chat: GroupChat, actor: string, before: number, includePeers?: boolean, kind?: 'text' | 'discussion') => Message[]): MemoryItem[] {
+  read: (chat: GroupChat, actor: string, before: number, includePeers?: boolean, kind?: 'text' | 'discussion' | Pick<Step, 'messageId' | 'quote'>) => Message[]): MemoryItem[] {
   const result: MemoryItem[] = [];
   for (const chat of chats) {
     if (allowsQuietPlans(chat) && chat.memberIds.includes(actor) && recallScope(chat) === 'history') {
@@ -399,7 +399,10 @@ export function diaryActivities(chats: GroupChat[], actor: string, now: number,
         } else if (life?.replyId) {
           discussion ??= read(chat, actor, now + 1, true, 'discussion');
           if (interestContext(chat, actor, step, discussion)?.replyId !== life.replyId) continue;
-        } else if (!visible.get(step.messageId)?.includes(step.quote)) continue;
+        } else if (!visible.get(step.messageId)?.includes(step.quote)) {
+          if (!life || step.reviewKind !== 'interest' || !read(chat, actor, now + 1, false, step).some(row =>
+            row.id === step.messageId && row.senderId === actor && row.type === 'ai' && row.content === step.quote)) continue;
+        }
         if (life) result.push({ id: 'life-' + life.id, ownerId: actor, kind: 'artifact', scope: 'character_self',
           layer: 'episodic', sourceTag: life.choice === 'draft' ? 'private_draft'
             : life.choice === 'action' ? 'life_step' : 'private_decision',
