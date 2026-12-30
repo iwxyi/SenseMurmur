@@ -1207,7 +1207,6 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       }
       let replyVisualStillCurrent: (() => boolean) | undefined;
       if (isUserReply) {
-        const { collectAvatarSceneAssets, selectAvatarCallReplyReference } = await import('../../services/avatarCallScene');
         const epoch = interactionEpoch.current;
         const { references: observedReferences, stillCurrent: referencesStillCurrent } = readAppliedReferences();
         const camera = avatarCallCamera(reference, observedReferences.appearance);
@@ -1242,7 +1241,9 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
             delivery?.stillCurrent() !== false;
           void (async () => {
             try {
-              const { buildAvatarCallSituation } = await import('../../services/avatarCallSituation');
+              const [{ buildAvatarCallSituation }, { collectAvatarSceneAssets, selectAvatarCallReplyReference }] = await Promise.all([
+                import('../../services/avatarCallSituation'), import('../../services/avatarCallScene'),
+              ]);
               if (!canSelect()) return;
               const readSituation = () => {
                 const knownConversations = useChatStore.getState().chats;
