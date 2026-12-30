@@ -199,3 +199,17 @@ it('rejects unsupported experience and assignments even when the answer also exp
   model.mockResolvedValueOnce('{"newFacts":false,"assignedRole":false,"supported":true}');
   expect(await check('我这次先不参加。')).toBe(true);
 });
+
+it.each(['discussion', 'discussionAnswer'] as const)('checks opinions without treating a reply as consent (%s)', async audience => {
+  const check = () => supportedShare(DEFAULT_AI_PROFILE, 'room', '这个声音很特别。', '是有种陪伴感。',
+    new AbortController().signal, audience);
+  const model = vi.mocked(generateJsonResponse);
+  model.mockResolvedValueOnce('{"supported":true,"newFacts":false,"assignedRole":true}');
+  expect(await check()).toBe(false);
+  model.mockResolvedValueOnce('{"supported":true,"newFacts":true,"assignedRole":false}');
+  expect(await check()).toBe(false);
+  model.mockResolvedValueOnce('{"supported":true}');
+  await expect(check()).rejects.toThrow('缺少事实');
+  model.mockResolvedValueOnce('{"supported":true,"newFacts":false,"assignedRole":false}');
+  expect(await check()).toBe(true);
+});

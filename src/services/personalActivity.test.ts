@@ -457,3 +457,42 @@ it('only schedules a still-current promise accepted in its author’s own public
   apply({}, 'replaced');
   expect(pending()).toBeUndefined();
 });
+
+it('lets a witnessed reply invite a conversation without inferring willingness to join an activity', async () => {
+  const { quietOpening, rememberInterest, afterGroupSilence, interestContext, quietPlan } = await import('./personalActivity');
+  const room = createTestChat({ memberIds: ['a','b','c'], isActive: true, lastMessageAt: start + 1000,
+    scenarioState: { allowQuietPlans: 'follow' } });
+  const own: Message = { chatId: room.id, type: 'ai', emotion: 0, isDeleted: false, id: 'own',
+    senderId: 'a', senderName: '阿远', timestamp: start, content: '你们这已经聊到砂纸目数了，我插一句：刻的时候旁边要是有点动静，那声音挺好听的。' };
+  const peer: Message = { ...own, id: 'peer', senderId: 'b', senderName: '小汐', timestamp: start + 1000,
+    content: '阿远这句我懂。刀一下一下走，旁边有点声音，反而像有人在陪着。' };
+  const rows = [own, peer];
+  room.runtimeEventsV2 = rememberInterest(room, 'a', rows, '声音')!.runtimeEventsV2.upserts;
+  Object.assign(room, afterGroupSilence(room, start + 2000));
+  const wake = room.scenarioState!.quietPlanWake!;
+  room.scenarioState!.quietPlanWake = { ...wake, claimed: true, claimStage: 'opening' };
+  const plan = quietPlan(room, 'a', wake.at, () => [own], wake);
+  if (!plan || plan.stage === 'personal') throw Error('missing interest');
+  expect(interestContext(room, 'a', plan, rows)?.replyId).toBe(peer.id);
+  room.runtimeEventsV2!.push({ id: 'choice', conversationId: room.id, kind: 'artifact', createdAt: wake.at,
+    actorIds: ['a'], evidenceMessageIds: [own.id, peer.id], visibility: 'role_private', summary: '私人选择',
+    payload: { artifactType: 'life_step', planId: wake.planId, choice: 'plan', text: '我想整理秘密录音。', discuss: true } });
+  const offer = (messages = rows, peers = ['a','b','c']) => quietOpening(room, wake, messages, new Set(peers), wake.at);
+  const opening = offer();
+  expect(opening?.peerId).toBe('b');
+  expect(opening?.instruction).toContain('交流看法');
+  expect(opening?.instruction).not.toContain('一起试试');
+  expect(JSON.stringify(opening)).not.toContain('秘密录音');
+  const remark = { ...peer, content: '旁边的声音倒像有人在陪着。' };
+  expect(offer([own, remark])).toBeUndefined();
+  expect(offer([own, { ...remark, addressedTargetIds: ['a'] }])?.peerId).toBe('b');
+  expect(offer([own, { ...peer, primaryAddressedTargetId: 'c' }])).toBeUndefined();
+  expect(offer([own])).toBeUndefined();
+  expect(offer(rows, ['a'])).toBeUndefined();
+  expect(offer([own, { ...peer, id: 'replacement', senderId: 'c' }])).toBeUndefined();
+  expect(offer([own, { ...peer, metadata: { visibility: 'role_private' } }])).toBeUndefined();
+  expect(offer([own, { ...peer, isDeleted: true }])).toBeUndefined();
+  expect(offer([...rows, { ...peer, id: 'no', content: '别再提这个了。' }])).toBeUndefined();
+  room.scenarioState!.allowQuietPlans = true;
+  expect(offer()).toBeUndefined();
+});

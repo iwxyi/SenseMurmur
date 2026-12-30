@@ -16,7 +16,7 @@ import { runSessionLoop } from '../src/services/sessionRunner';
 import { privateNightResult } from '../src/services/sessionScenarios/werewolfScenario';
 import { WEREWOLF_ENGINE } from '../src/services/engines/werewolfEngine';
 import { openChatEngine } from '../src/services/engines/openChatEngine';
-import { afterGroupSilence, quietPlan } from '../src/services/personalActivity';
+import { afterGroupSilence, quietPlan, rememberInterest } from '../src/services/personalActivity';
 import { applyPresenceUpdateToTransition, isCharacterAvailableForScheduling } from '../src/services/characterPresence';
 import { setAIGenerationRuntimeConfig } from '../src/services/aiGenerationRuntimeConfig';
 import { compareQuietDecision } from './quietDecisionProcess.mjs';
@@ -37,7 +37,9 @@ let selectedActor;
 const privateTimeRegression = process.env.SOCIETY_SCENARIO === 'private-time-regression';
 const promiseRegression = process.env.SOCIETY_SCENARIO === 'promise-regression';
 const interestRegression = privateTimeRegression || promiseRegression || process.env.SOCIETY_SCENARIO === 'interest-regression';
-const exchangeRegression = process.env.SOCIETY_SCENARIO === 'exchange-regression';
+const discussionControl = process.env.SOCIETY_SCENARIO === 'discussion-control';
+const discussionRegression = process.env.SOCIETY_SCENARIO === 'discussion-regression';
+const exchangeRegression = discussionRegression || process.env.SOCIETY_SCENARIO === 'exchange-regression';
 const offline = exchangeRegression || interestRegression;
 const answerFixture = process.env.SOCIETY_SCENARIO === 'answer-fixture';
 let fixtureSent = false;
@@ -46,7 +48,7 @@ const exchange = follow || answerFixture || process.env.SOCIETY_OFFER === 'excha
 const interruption = process.env.SOCIETY_INTERRUPT;
 let responseAttempts = 0;
 let offeredInterest = false;
-const maxCalls = process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
+const maxCalls = discussionControl ? 10 : process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
 const softLimit = maxCalls - 4;
 const meter = {
   calls: 0,
@@ -73,16 +75,33 @@ async function request(prompt, messages, format, onUsage, decision) {
   // fact extraction. Never count this run as an autonomous sample.
   if (exchangeRegression) {
     const input = JSON.stringify([prompt, messages]);
-    expect(input).not.toContain('秘密印泥');
+    if (discussionRegression && prompt.includes('独处，没人在等回复')) {
+      expect(JSON.parse(messages.at(-1).content).reply).toContain('有人在陪着');
+      return JSON.stringify({ choice: 'plan', text: '我想整理秘密录音。', discuss: true });
+    }
+    expect(input).not.toMatch(/秘密印泥|秘密录音/);
+    if (prompt.includes('核对群聊看法交流')) {
+      expect(discussionRegression).toBe(true);
+      expect(input).toContain('有人在陪着');
+      return JSON.stringify({ supported: true, newFacts: false, assignedRole: interruption === 'unsupported' });
+    }
     if (prompt.includes('核对群聊邀约') || prompt.includes('核对受邀回复')) return '{"supported":true,"newFacts":false,"assignedRole":false}';
     if (messages.some(m => m.content.includes('newMessageId'))) return JSON.stringify({ facts: [] });
-    const answer = input.includes('群友刚邀请了你');
+    const answer = input.includes(discussionRegression ? '群友刚邀请你交流看法' : '群友刚邀请了你');
+    if (discussionRegression) {
+      expect(input).toContain('交流看法');
+      expect(input).not.toMatch(/一起试试|只谈未来的想法和邀请/);
+    }
     if (answer) {
       responseAttempts++;
       if (interruption === 'revoke') {
         const current = useChatStore.getState().chats[0];
         const { revokeQuietPlans } = await import('../src/services/revokeQuietPlans');
         expect(await revokeQuietPlans(current, new AbortController().signal)).toBe(true);
+      } else if (interruption === 'source') {
+        const rows = useMessageStore.getState().messages;
+        expect(rows.some(m => m.id === 'own')).toBe(true);
+        useMessageStore.setState({ messages: rows.map(m => m.id === 'own' ? { ...m, isDeleted: true } : m) });
       } else if (interruption === 'withdraw') {
         const rows = useMessageStore.getState().messages;
         expect(rows.some(m => m.metadata?.proactiveOpening)).toBe(true);
@@ -90,6 +109,11 @@ async function request(prompt, messages, format, onUsage, decision) {
       }
     }
     if (answer && process.env.SOCIETY_DECLINE === '1') return '{"delivery":"no_send","messages":[]}';
+    if (discussionRegression && interruption === 'activity') return JSON.stringify({ delivery: 'send',
+      messages: [{ content: '我明天去录音。' }],
+      activityUpdate: { title: '录音', kind: 'activity', status: 'planned', evidenceText: '我明天去录音。' } });
+    if (discussionRegression) return JSON.stringify({ delivery: 'send', messages: [{
+      content: answer ? '我倒觉得安静也挺好。' : '小汐，你觉得安静的时候也有这种陪伴感吗？' }] });
     return JSON.stringify({ delivery: 'send', messages: [{ content: answer ? '这次我先不参加了。' : '晴禾，想一起试试刻印吗？' }] });
   }
   if (interestRegression) {
@@ -227,6 +251,12 @@ async function request(prompt, messages, format, onUsage, decision) {
   if ((answerFixture || process.env.SOCIETY_SCENARIO === 'offer-control') && /核对群聊邀约|核对受邀回复/.test(prompt)) {
     console.log('SHARE_CHECK', JSON.parse(choices[0].message.content).supported);
   }
+  if (prompt.includes('核对群聊看法交流')) {
+    const result = JSON.parse(choices[0].message.content);
+    const flag = key => typeof result?.[key] === 'boolean' ? result[key] : null;
+    console.log('DISCUSSION_CHECK', JSON.stringify({ supported: flag('supported'), newFacts: flag('newFacts'),
+      assignedRole: flag('assignedRole') }));
+  }
   const task = messages.at(-1)?.content || '';
   console.log('FRAME', JSON.stringify({
     privateOption: prompt.includes('private_time') || undefined,
@@ -244,7 +274,8 @@ async function request(prompt, messages, format, onUsage, decision) {
 }
 
 it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic characters without user messages', async () => {
-  if (!offline && independent && !['quiet-control','autonomous'].includes(process.env.SOCIETY_SCENARIO))
+  if (discussionControl && (!independent || interruption || !follow)) throw Error('看法交流对照需要独立决策及跟进授权，不注入中断');
+  if (!offline && independent && !['quiet-control','discussion-control','autonomous'].includes(process.env.SOCIETY_SCENARIO))
     throw Error('独立决策仅支持私人定向实验和无人群聊');
   if (!offline && !process.env.DEEPSEEK_API_KEY) throw Error('Set DEEPSEEK_API_KEY');
   const elapsedCheck = process.env.SOCIETY_SCENARIO === 'elapsed-check';
@@ -500,7 +531,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
   if (!offline) ledger = openWorldAcceptanceLedger();
   console.log('CONFIG', JSON.stringify({ synthetic: true, cast, independent, model: offline ? 'offline' : model,
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, start, maxCalls, softLimit, inputStop: 400000,
-    quietPlans: quietControl ? (follow ? 'follow' : true) : offer ? (follow ? 'follow' : exchange ? 'exchange' : 'offer') : room.scenarioState?.allowQuietPlans ?? false, ...(offline ? {} : { temperature: 0.35, outputLimit }) }));
+    quietPlans: discussionControl ? 'follow' : quietControl ? (follow ? 'follow' : true) : offer ? (follow ? 'follow' : exchange ? 'exchange' : 'offer') : room.scenarioState?.allowQuietPlans ?? false, ...(offline ? {} : { temperature: 0.35, outputLimit }) }));
   try {
     if (elapsedCheck) {
       const { generateSpeakerMessage } = await import('../src/services/chatEngine');
@@ -555,6 +586,72 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       return;
     }
     sync();
+    if (discussionRegression || discussionControl) {
+      const actor = actors[2], peer = actors[6];
+      setAIGenerationRuntimeConfig({ enableDiaries: true, enableMoments: false });
+      for (const person of [actor, peer]) person.generationPreferences = { diaries: 'on', moments: 'off' };
+      room.scenarioState = { allowQuietPlans: 'follow' };
+      room.lastMessageAt = start + 1000;
+      const own = { id: 'own', chatId: room.id, senderId: actor.id, senderName: actor.name,
+        type: 'ai', timestamp: start, isDeleted: false, emotion: 0, metadata: { memoryAudience: ['user', ...room.memberIds] },
+        content: '你们这已经聊到砂纸目数了，我插一句：刻的时候旁边要是有点动静，那声音挺好听的。' };
+      const reply = { ...own, id: 'peer', senderId: peer.id, senderName: peer.name, timestamp: start + 1000,
+        content: '阿远这句我懂。刀一下一下走，旁边有点声音，反而像有人在陪着。' };
+      if (interruption !== 'unlinked') {
+        const { buildBranchStateWithHead } = await import('../src/services/messageBranching');
+        own.metadata = { ...own.metadata, branching: { nodeId: own.id, parentNodeId: null } };
+        reply.metadata = { ...reply.metadata, branching: { nodeId: reply.id, parentNodeId: own.id } };
+        room.messageBranchState = buildBranchStateWithHead(room.messageBranchState, reply.id);
+      }
+      useCharacterStore.setState({ characters: actors });
+      useMessageStore.setState({ messages: [own, reply], activeChatId: room.id });
+      room.runtimeEventsV2 = rememberInterest(room, actor.id, [own], '声音').runtimeEventsV2.upserts;
+      await patch(room.id, afterGroupSilence(room, room.lastMessageAt));
+      const wake = room.scenarioState.quietPlanWake;
+      vi.setSystemTime(wake.at);
+      const stages = {};
+      const signal = new AbortController().signal;
+      await runReview(room, signal, claimed => offerQuietGroupMessage(room.id, claimed, signal, ops.isCurrentSource,
+        (turn, stage) => { stages[turn] = stage; }));
+      await flushFactRecording();
+      const saved = useChatStore.getState().getChat(room.id);
+      const visible = currentActivityMessages(saved, peer.id, Date.now() + 1, true);
+      console.log('DISCUSSION', stages, { own: visible.some(m => m.id === own.id), peer: visible.some(m => m.id === reply.id),
+        invitation: visible.some(m => m.metadata?.proactiveOpening), claimed: saved.scenarioState.quietPlanWake?.claimed,
+        phase: saved.scenarioState.quietPlanWake?.claimStage, active: saved.isActive });
+      const sent = useMessageStore.getState().messages.filter(m => m.metadata?.proactiveOpening);
+      if (discussionControl) {
+        const decision = saved.runtimeEventsV2.find(e => e.payload?.artifactType === 'life_step' && e.payload.planId === wake.planId);
+        console.log('DISCUSSION_CONTROL', decision?.payload.choice, Boolean(decision?.payload.discuss), sent.length);
+        expect(decision?.visibility).toBe('role_private');
+        expect(decision.evidenceMessageIds).toEqual([own.id, reply.id]);
+        expect(['plan','skip']).toContain(decision.payload.choice);
+        expect(meter.calls).toBeGreaterThan(0);
+        expect(meter.receipts).toBe(meter.calls);
+        expect(sent.length).toBeLessThanOrEqual(2);
+        expect(sent.map(m => m.senderId)).toEqual([actor.id, peer.id].slice(0, sent.length));
+        expect(sent.some(m => m.metadata?.outingReport || m.metadata?.activityUpdate)).toBe(false);
+        expect(saved.isActive).toBe(false);
+        if (decision.payload.discuss) expect(['persisted','no_send']).toContain(stages.invitation);
+        if (stages.invitation === 'persisted') expect(['persisted','no_send']).toContain(stages.response);
+        return;
+      }
+      if (interruption === 'unsupported' || interruption === 'activity') {
+        expect(stages.invitation).toBe(interruption === 'activity' ? 'invalid_message' : 'unsupported');
+        expect(sent).toHaveLength(0);
+        expect(responseAttempts).toBe(0);
+        expect(saved.isActive).toBe(false);
+        return;
+      }
+      expect(stages.invitation).toBe('persisted');
+      expect(responseAttempts).toBe(interruption === 'unlinked' ? 0 : 1);
+      expect(stages.response).toBe(interruption === 'unlinked' ? 'ineligible' : interruption ? 'stale' : process.env.SOCIETY_DECLINE === '1' ? 'no_send' : 'persisted');
+      expect(sent.map(m => m.senderId)).toEqual(stages.response === 'persisted' ? [actor.id, peer.id] : [actor.id]);
+      expect(sent.some(m => m.metadata?.outingReport || m.metadata?.activityUpdate || m.content.includes('秘密录音'))).toBe(false);
+      expect(useChatStore.getState().getChat(room.id)?.isActive).toBe(false);
+      expect(meter.calls).toBe(0);
+      return;
+    }
     if (offer || quietControl) {
       // A directed control for the production deadline, never an autonomous-world sample.
       const actor = actors[1];

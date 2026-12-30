@@ -1,3 +1,4 @@
+import { semanticText } from './memoryHistory';
 import { isChatMemberMuted } from './scheduler';
 import { allowsQuietOpening, allowsQuietReply, quietOpening, type QuietPlanWake } from './personalActivity';
 import { isCharacterAvailableForScheduling } from './characterPresence';
@@ -155,7 +156,8 @@ type OpeningStage = 'ineligible' | 'no_profile' | 'generating' | 'no_send' | 'in
 export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake, signal: AbortSignal, isCurrent: () => boolean,
   observe?: (turn: 'invitation' | 'response', stage: OpeningStage) => void) {
   const profiles = useSettingsStore.getState().aiProfiles;
-  const source = (invitation?: { message: import('../types/message').Message; peerId: string; peerMessageId: string }) => {
+  const source = (invitation?: { message: import('../types/message').Message; peerId: string; peerMessageId: string;
+    discussion?: NonNullable<ReturnType<typeof quietOpening>>['discussion'] }) => {
     const state = useChatStore.getState();
     const chat = state.getChat(chatId);
     if (signal.aborted || !isCurrent() || !chat || state.currentChatId === chatId || chat.isActive
@@ -178,9 +180,16 @@ export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake
         || last.content !== invitation.message.content || Date.now() - last.timestamp > 60000
         || !rows.some(row => row.id === invitation.peerMessageId && row.senderId === actor.id)
         || !available.has(wake.actorId)) return;
-      return { chat, actor, characters, rows, opening: { key: last.id, peerId: actor.id, peerMessageId: invitation.peerMessageId,
-        instruction: '群友刚邀请了你。只决定自己是否感兴趣，可以接受、拒绝、提出不同想法或不发。只说当前意愿，不描述自己做过或没做过什么，不假定有人带领、教学或提供工具，不向用户提问。只发一条简短文字或保持沉默。',
-        evidence: last.content } };
+      const discussion = invitation.discussion;
+      if (discussion && (!rows.some(row => row.id === discussion.originalId && row.senderId === wake.actorId
+        && semanticText(row.content, 200) === discussion.original)
+        || !rows.some(row => row.id === invitation.peerMessageId && row.senderId === actor.id
+          && semanticText(row.content, 200) === discussion.comment))) return;
+      return { chat, actor, characters, rows, opening: { key: last.id, peerId: actor.id, peerMessageId: invitation.peerMessageId, discussion,
+        instruction: discussion
+          ? '群友刚邀请你交流看法。只说自己的感受、看法或疑问，可以不同意、婉拒或保持沉默。不约活动，不假定任何人参加，不向用户提问。只发一条简短文字。'
+          : '群友刚邀请了你。只决定自己是否感兴趣，可以接受、拒绝、提出不同想法或不发。只说当前意愿，不描述自己做过或没做过什么，不假定有人带领、教学或提供工具，不向用户提问。只发一条简短文字或保持沉默。',
+        evidence: discussion ? JSON.stringify({ original: discussion.original, comment: discussion.comment, question: last.content }) : last.content } };
     }
     const opening = quietOpening(chat, wake, rows, available, Date.now());
     if (opening) return { chat, actor, characters, rows, opening };
@@ -198,14 +207,22 @@ export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake
     const reply = await generateSpeakerMessage({
       chat: { ...chat, runtimeEventsV2: chat.runtimeEventsV2?.filter(e => e.visibility === 'public') },
       characters, speaker: actor, messages: rows, apiConfig: profiles, profiles, allowNoSend: true, signal: timeout,
-      opening: { instruction: invitation ? opening.instruction : opening.instruction + '只发一条简短文字或保持沉默。只谈未来的想法和邀请，不谈现在的物品或准备情况。不要续接旧对话，不向用户索取回应。' },
+      opening: { instruction: invitation ? opening.instruction : opening.discussion
+        ? opening.instruction + '只发一条简短文字或保持沉默。' : opening.instruction + '只发一条简短文字或保持沉默。只谈未来的想法和邀请，不谈现在的物品或准备情况。不要续接旧对话，不向用户索取回应。' },
     });
     if (timeout.aborted || !source(invitation)) return record('stale');
     if ('delivery' in reply) return record('no_send');
     const parts = splitGeneratedRoundMessage(reply);
     if (parts.length !== 1 || parts[0].metadata?.attachments?.length || parts[0].metadata?.withdrawal?.withdrawn) return record('invalid_message');
+    // A discussion cannot silently create an activity or an agreement through
+    // structured fields even if the visible sentence passes the text check.
+    if (opening.discussion && [reply, parts[0]].some(part => part.metadata?.activityUpdate
+      || part.metadata?.outingReport || part.metadata?.groupText || part.socialEventHints?.length
+      || part.metadata?.conversationUpdate?.items?.some(item => item.kind === 'commitment' || item.kind === 'decision')))
+      return record('invalid_message');
     record('checking');
-    if (!await supportedShare(api, chatId, opening.evidence, parts[0].content, timeout, invitation ? 'answer' : 'group')) return record('unsupported');
+    const audience = opening.discussion ? (invitation ? 'discussionAnswer' : 'discussion') : (invitation ? 'answer' : 'group');
+    if (!await supportedShare(api, chatId, opening.evidence, parts[0].content, timeout, audience)) return record('unsupported');
     const fresh = source(invitation);
     if (!fresh || fresh.actor !== actor || fresh.chat !== chat || fresh.opening.key !== opening.key || fresh.opening.peerId !== opening.peerId
       || fresh.opening.instruction !== opening.instruction || fresh.opening.evidence !== opening.evidence) return record('stale');
@@ -226,7 +243,7 @@ export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake
     });
     const message = committed.results[0]?.persistedMessage;
     record(message ? 'persisted' : 'not_persisted');
-    if (message) return { message, peerId: opening.peerId, peerMessageId: opening.peerMessageId };
+    if (message) return { message, peerId: opening.peerId, peerMessageId: opening.peerMessageId, discussion: opening.discussion };
   };
   const sent = await send();
   if (!sent) return;
