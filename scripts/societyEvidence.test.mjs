@@ -143,3 +143,16 @@ it('checks the chosen excerpt against one send without exporting it or joining s
   expect(inspect('12345678').revisitProposal).toBe('invalid_excerpt');
   expect(inspectProposals('not JSON').revisitProposal).toBe('unreadable_envelope');
 });
+
+it('distinguishes a later appointment from the last decision and from the scheduler timer', () => {
+  const audit = createReviewAudit();
+  const first = { planId: 'hidden-first', actorId: 'hidden-speaker', at: 110 };
+  const second = { planId: 'hidden-second', actorId: 'hidden-author', at: 120 };
+  audit.freeze({ scenarioState: { quietPlanWake: { ...first, remaining: [second] } } });
+  const later = { ...second, followUpId: 'hidden-parent', exchangeDigest: 'hidden-pair', notBefore: 180 };
+  const pending = audit.pending({ ...first, claimed: true, remaining: [later] }, 100, 185);
+  expect(pending).toEqual({ alarmMs: 85, reviews: [{ slot: 2, dueMs: 80, followUp: true, exchange: true }] });
+  expect(audit.pending(later, 100).reviews).toEqual(pending.reviews);
+  expect(audit.pending({ ...later, claimed: true }, 100)).toEqual({ alarmMs: null, reviews: [] });
+  expect(audit.pending(undefined, 100, 200)).toEqual({ alarmMs: 100, reviews: [] });
+});

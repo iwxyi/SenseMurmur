@@ -1150,6 +1150,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         if (autonomous && stopped && ['all_passed','no_listener','settled'].includes(stopReason)) audit.freeze(room);
         console.log('NEXT_PERSONAL', room.scenarioState?.quietPlanWake?.at ?? null);
         if (autonomous && stopped) await advanceUntil(start + 7 * 86400000);
+        if (autonomous && stopped) console.log('PENDING_REVIEWS', JSON.stringify(audit.pending(currentQuietWake(room), start, alarm?.at)));
         console.log('STOP_REASON', stopReason || 'none', 'PENDING', Boolean(alarm));
         scheduler.dispose();
         await pendingSocial;

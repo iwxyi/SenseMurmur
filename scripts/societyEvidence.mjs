@@ -1,3 +1,4 @@
+import { quietDueAt } from '../src/services/quietReviewSchedule';
 import { validInterestExcerpt } from '../src/services/personalActivity';
 import { invalidStateEvidenceField, parseInlineInteractionEnvelope } from '../src/services/inlineInteractionHint';
 
@@ -74,6 +75,15 @@ export function createReviewAudit() {
       const attempt = attempts.at(-1);
       if (!attempt || attempt.slot !== queue.indexOf(wake.planId) + 1) throw Error('Unexpected review slot');
       (attempt.opening ??= []).push({ turn, stage });
+    },
+    // Compare the persisted queue with the actual timer at the observation boundary.
+    pending(wake, start, alarmAt) {
+      const entries = wake ? [...(wake.claimed ? [] : [wake]), ...wake.remaining || []] : [];
+      return { alarmMs: alarmAt === undefined ? null : alarmAt - start,
+        reviews: entries.map(item => ({
+          slot: queue.indexOf(item.planId) + 1 || null, dueMs: quietDueAt(item) - start,
+          followUp: Boolean(item.followUpId), exchange: Boolean(item.exchangeDigest),
+        })) };
     },
     report(room) {
       // A trial can end while discussion is active. Observe persisted
