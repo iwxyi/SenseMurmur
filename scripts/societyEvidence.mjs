@@ -1,12 +1,21 @@
+import { validInterestExcerpt } from '../src/services/personalActivity';
 import { invalidStateEvidenceField, parseInlineInteractionEnvelope } from '../src/services/inlineInteractionHint';
 
 // An output check, not proof of a committed message or a calendar change.
-export function activityProposal(raw) {
+export function inspectProposals(raw) {
   let failure;
   const reply = parseInlineInteractionEnvelope(raw, {
     allowNoSend: true, allowPrivateTime: true, validateActivityUpdate: true, allowContentSalvage: false,
     onFailure: error => { failure = error.stage; },
   });
+  const excerpt = typeof reply?.revisit === 'string' ? reply.revisit.trim() : '';
+  const revisitProposal = !reply ? 'unreadable_envelope' : reply.revisit == null ? 'none'
+    : reply.activityUpdate ? 'calendar_priority' : !validInterestExcerpt(excerpt) ? 'invalid_excerpt'
+    : (reply.messages ?? [reply]).some(part => part.content.includes(excerpt)) ? 'matched' : 'unmatched_quote';
+  return { activityProposal: activityStatus(reply, failure), revisitProposal };
+}
+
+function activityStatus(reply, failure) {
   if (!reply) return failure === 'activity_update' ? 'invalid_activity' : 'unreadable_envelope';
   if (!reply.activityUpdate) return 'none';
   const { content, messages, extraMessages, activityUpdate } = reply;

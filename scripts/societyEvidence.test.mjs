@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { activityProposal, createTextAudit, createReviewAudit } from './societyEvidence.mjs';
+import { inspectProposals, createTextAudit, createReviewAudit } from './societyEvidence.mjs';
 
 it('distinguishes no source, no wake, interruption and a private decision with public references', () => {
   const audit = createReviewAudit();
@@ -118,6 +118,7 @@ it('separates an unreadable answer from a deliberate omission', () => {
 });
 
 it('distinguishes an omitted activity from an invalid proposal without returning model text', () => {
+  const activityProposal = raw => inspectProposals(raw).activityProposal;
   const content = '明天我去修伞。';
   const proposal = { title: '修伞', kind: 'activity', status: 'planned', evidenceText: content };
   const read = activityUpdate => activityProposal(JSON.stringify({ delivery: 'send', messages: [{ content }], activityUpdate }));
@@ -126,6 +127,19 @@ it('distinguishes an omitted activity from an invalid proposal without returning
   expect(read({ ...proposal, status: 'untrusted' })).toBe('invalid_activity');
   expect(read({ ...proposal, evidenceText: '另一条原话' })).toBe('unmatched_quote');
   expect(read(proposal)).toBe('planned');
+  expect(inspectProposals(JSON.stringify({ delivery: 'send', messages: [{ content }], activityUpdate: proposal,
+    revisit: '修伞' }))).toEqual({ activityProposal: 'planned', revisitProposal: 'calendar_priority' });
   expect(activityProposal('not JSON')).toBe('unreadable_envelope');
   expect(activityProposal('{"delivery":"private_time","privateTimeDays":3,"messages":[]}')).toBe('none');
+});
+
+it('checks the chosen excerpt against one send without exporting it or joining separate messages', () => {
+  const inspect = revisit => inspectProposals(JSON.stringify({ delivery: 'send', revisit,
+    messages: [{ content: '修车铺' }, { content: '气泵的节奏挺稳。' }] }));
+  expect(inspect(null).revisitProposal).toBe('none');
+  expect(inspect('气泵的节奏')).toEqual({ activityProposal: 'none', revisitProposal: 'matched' });
+  expect(inspect('修车铺气泵').revisitProposal).toBe('unmatched_quote');
+  expect(inspect('修车铺的气泵').revisitProposal).toBe('unmatched_quote');
+  expect(inspect('12345678').revisitProposal).toBe('invalid_excerpt');
+  expect(inspectProposals('not JSON').revisitProposal).toBe('unreadable_envelope');
 });

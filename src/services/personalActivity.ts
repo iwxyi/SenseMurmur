@@ -102,6 +102,11 @@ function verifiedInspiration(chat: GroupChat, own: Message, rows: Message[], sou
     && publicPeer(chat, own.senderId, row) && sourceDigest(row) === source.digest);
 }
 
+export function validInterestExcerpt(excerpt: string) {
+  return excerpt.length >= 2 && excerpt.length <= 32 && soloEvidence(excerpt)
+    && semanticText(excerpt, 32) === excerpt;
+}
+
 // Bind at most one reminder to an actual committed send. Calendar updates
 // already have their own review source and take precedence.
 export function rememberInterest(chat: GroupChat, actor: string, rows: Message[], excerpt?: string,
@@ -117,8 +122,7 @@ export function rememberInterest(chat: GroupChat, actor: string, rows: Message[]
     return promise && m.content.includes(promise.evidenceText);
   });
   const promise = accepted && ownPromise(chat, actor, accepted.id);
-  const row = accepted || (excerpt && excerpt.length >= 2 && excerpt.length <= 32 && soloEvidence(excerpt)
-    && semanticText(excerpt, 32) === excerpt && eligible.find(m => m.content.includes(excerpt)));
+  const row = accepted || (excerpt && validInterestExcerpt(excerpt) && eligible.find(m => m.content.includes(excerpt)));
   if (!row) return;
   const selected = source && !promise && verifiedInspiration(chat, row, current, source) ? source : undefined;
   const prior = chat.runtimeEventsV2 ?? [];

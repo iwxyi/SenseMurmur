@@ -37,7 +37,7 @@ import { DEFAULT_AI_PROFILE } from '../src/types/settings';
 
 import { groupTextPrompt, bindContribution } from '../src/services/groupText';
 import { parseInlineInteractionEnvelope } from '../src/services/inlineInteractionHint';
-import { activityProposal, createTextAudit, createReviewAudit } from './societyEvidence.mjs';
+import { inspectProposals, createTextAudit, createReviewAudit } from './societyEvidence.mjs';
 import { model, openWorldAcceptanceLedger, outputLimit } from './societyBudget.mjs';
 let ledger;
 let readingBoundary;
@@ -114,7 +114,7 @@ async function request(prompt, messages, format, onUsage, decision) {
   const capture = works && prompt.includes(groupTextPrompt(works))
     ? textAudit.begin(selectedActor, (textRegression ? fixtureTurns : meter.calls) + 1, works.slice(0, 3), messages) : undefined;
   const answer = await transport(prompt, messages, format, onUsage, decision);
-  if (offline && prompt.includes('顶层回答 revisit')) console.log('ACTIVITY_PROPOSAL', activityProposal(answer));
+  if (offline && prompt.includes('顶层回答 revisit')) console.log('PROPOSALS', JSON.stringify(inspectProposals(answer)));
   if (capture) {
     const envelope = parseInlineInteractionEnvelope(answer, { allowNoSend: true, allowPrivateTime: true });
     capture(envelope?.groupText, bindContribution(envelope?.groupText, works), !!envelope);
@@ -408,7 +408,7 @@ async function transport(prompt, messages, format, onUsage, decision) {
   const task = messages.at(-1)?.content || '';
   console.log('FRAME', JSON.stringify({
     requestNumber,
-    activityProposal: prompt.includes('顶层回答 revisit') ? activityProposal(choices[0].message.content) : undefined,
+    ...(prompt.includes('顶层回答 revisit') ? inspectProposals(choices[0].message.content) : {}),
     privateOption: prompt.includes('private_time') || undefined,
     requestedTime: prompt.includes('private_time') ? /"delivery"\s*:\s*"private_time"/.test(choices[0].message.content) : undefined,
     timeAfterSend: prompt.includes('private_time') && /"delivery"\s*:\s*"send"/.test(choices[0].message.content)
