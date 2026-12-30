@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { DEFAULT_PERSONALITY, DEFAULT_EMOTIONAL_STATE } from '../src/types/character.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { currentQuietWake, sameQuietCheckpoint, visibleExchange } from '../src/services/quietReviewSchedule.ts';
-import { quietPlan, interestContext } from '../src/services/personalActivity.ts';
+import { quietPlan, interestContext, replyTargets } from '../src/services/personalActivity.ts';
 import { processQuietGroupPlan, otherRoomDecisionUntil } from '../src/services/quietDecision.ts';
 import { storedBranchHead } from '../src/services/storedBranchHead.ts';
 
@@ -38,7 +38,15 @@ export function decisionSnapshot(room, actor, ops, now) {
   if (plan.reviewKind && !context) return;
   const continuation = context?.continuation;
   const ids = [plan.messageId, plan.earlierPractice?.messageId, continuation ? undefined : context?.replyId].filter(Boolean);
-  const rows = ids.map(id => pick(visible.get(id), ['id','chatId','type','senderId','timestamp','content']));
+  const rows = ids.map(id => {
+    const source = visible.get(id);
+    const row = pick(source, ['id','chatId','type','senderId','timestamp','content']);
+    if (id === context?.replyId) {
+      const targets = replyTargets(source);
+      if (targets.length === 1 && targets[0] === actor.id) row.primaryAddressedTargetId = actor.id;
+    }
+    return row;
+  });
   if (continuation) rows[0].content = plan.quote;
   if (claim.exchangeDigest) {
     const pair = visibleExchange(room, actor.id, claim.exchangeDigest, read(true, plan));

@@ -2,7 +2,7 @@ import { openTrialLedger } from './societyBudget.mjs';
 import { expect, it, vi } from 'vitest';
 import { createTestCharacter, createTestChat } from '../src/test/fixtures';
 import { bindContribution, projectGroupTexts, textContinuation } from '../src/services/groupText';
-import { afterGroupSilence, rememberInterest, requestPersonalTime } from '../src/services/personalActivity';
+import { afterGroupSilence, diaryActivities, rememberInterest, requestPersonalTime } from '../src/services/personalActivity';
 import { compareQuietDecision, decisionSnapshot, computeInProcess } from './quietDecisionProcess.mjs';
 
 function setup() {
@@ -225,4 +225,47 @@ it('reports an unavailable action without copying the rejected text into the eve
   const event = latest().runtimeEventsV2.find(e => e.id === 'result-id');
   expect(event.payload).toMatchObject({ choice: 'rejected', text: '' });
   expect(JSON.stringify(event)).not.toMatch(/未公开|action_not_allowed/);
+}, 15000);
+
+it('retains a short subject only when the peer explicitly replies to the person who remembered it', async () => {
+  const { room, actor, rows, ops, latest } = setup();
+  const own = rows[0], peer = rows[1];
+  own.content = '摸鱼中。刚把一段街边录音剪到一半，隔壁装修的电钻声居然还挺有节奏。';
+  room.runtimeEventsV2[0].payload.excerpt = '电钻声居然还挺有节奏';
+  peer.content = '电钻当鼓点，这剪辑思路有点东西。';
+  const snapshot = () => {
+    const claimed = structuredClone(room);
+    Object.assign(claimed.scenarioState.quietPlanWake, { claimed: true, claimStage: 'private' });
+    return decisionSnapshot(claimed, actor, ops, ops.now());
+  };
+  expect(snapshot().rows).toHaveLength(1);
+  peer.addressedTargetIds = ['another'];
+  expect(snapshot().rows).toHaveLength(1);
+  peer.addressedTargetIds = [actor.id, 'another'];
+  expect(snapshot().rows).toHaveLength(1);
+  peer.addressedTargetIds = [actor.id];
+  expect(snapshot().rows.map(row => row.content)).toEqual([own.content, peer.content]);
+  const text = '我想把这段录音剪成一小节鼓点。';
+  const infer = vi.fn(async (_, prompt) => {
+    expect(JSON.parse(prompt.messages[0].content).reply).toBe(peer.content);
+    expect(JSON.stringify(prompt.messages)).not.toMatch(/actor-|message-|私密/);
+    return JSON.stringify({ choice: 'plan', text });
+  });
+  await compareQuietDecision(room, { ...ops, infer }, new AbortController().signal);
+  expect(infer).toHaveBeenCalledOnce();
+  expect(latest().runtimeEventsV2.find(e => e.id === 'result-id')).toMatchObject({
+    evidenceMessageIds: [own.id, peer.id], visibility: 'role_private', payload: { choice: 'plan' } });
+  const diary = () => diaryActivities([latest()], actor.id, ops.now() + 1, ops.read).map(item => item.text);
+  expect(diary()).toContain(text);
+  peer.addressedTargetIds = ['another'];
+  expect(diary()).not.toContain(text);
+  peer.addressedTargetIds = [actor.id];
+  for (const unrelated of ['摸鱼就是舒服。', '晚上几点回家？']) {
+    peer.content = unrelated;
+    expect(snapshot().rows).toHaveLength(1);
+  }
+  room.runtimeEventsV2[0].payload.excerpt = '今天想试点新东西';
+  own.content = '今天想试点新东西。';
+  peer.content = '今天下午有雨吗？';
+  expect(snapshot().rows).toHaveLength(1);
 }, 15000);

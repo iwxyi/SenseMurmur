@@ -559,7 +559,7 @@ function containsInOrder(text: string, phrase: string) {
   return true;
 }
 
-function replyTargets(message: Message) {
+export function replyTargets(message: Message) {
   return message.addressedTargetIds?.length ? message.addressedTargetIds
     : message.primaryAddressedTargetId ? [message.primaryAddressedTargetId] : [];
 }
@@ -604,7 +604,14 @@ export function interestContext(chat: GroupChat, actor: string, plan: Step, rows
     const shared = terms.filter(term => row.content.includes(term));
     return shared.length >= 2 || phrases.some(p => row.content.includes(p)) || shared.some(term => term.length >= 3 && plan.quote.includes(term));
   });
-  const reply = related(direct) ?? related(general);
+  // A compound may be split into single characters. A short opening
+  // shared with the reminder only counts with one explicit addressee.
+  const shortSubject = direct.find(row => {
+    const prefix = row.content.match(/^\p{Script=Han}{2}/u)?.[0];
+    return replyTargets(row).length === 1 && prefix && plan.quote.startsWith(prefix)
+      && historyTerms(prefix, false, true).includes(prefix);
+  });
+  const reply = related(direct) ?? shortSubject ?? related(general);
   // Repeating a complete opening phrase can identify the speaker even
   // without a name. Require one source for that phrase in the visible thread.
   const lead = reply?.content.match(/^(\p{Script=Han}{5,})(?=[。！？!?；;，,])/u)?.[1];
