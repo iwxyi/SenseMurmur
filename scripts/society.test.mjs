@@ -56,7 +56,9 @@ const restatement = restatementControl || restatementRegression;
 const replyPhrase = restatement ? '收废品喇叭循环八遍' : '有人在陪着';
 const discussionRegression = restatementRegression || quoteRegression || process.env.SOCIETY_SCENARIO === 'discussion-regression';
 const exchangeRegression = discussionRegression || process.env.SOCIETY_SCENARIO === 'exchange-regression';
-const offline = textRegression || exchangeRegression || interestRegression;
+const returnRegression = process.env.SOCIETY_SCENARIO === 'return-regression';
+let departed;
+const offline = returnRegression || textRegression || exchangeRegression || interestRegression;
 const answerFixture = process.env.SOCIETY_SCENARIO === 'answer-fixture';
 let fixtureSent = false;
 const follow = privateTimeRegression || process.env.SOCIETY_OFFER === 'follow';
@@ -104,6 +106,33 @@ async function request(prompt, messages, format, onUsage, decision) {
 async function transport(prompt, messages, format, onUsage, decision) {
   // Keep the text-only trial on the same JSON input contract as the client.
   const payload = buildOpenAICompatibleMessages(messages.map(({ role, content }) => ({ role, content })), prompt, format === 'json');
+  if (returnRegression) {
+    if (messages.some(m => m.content.includes('newMessageId'))) return '{"facts":[]}';
+    if (!prompt.includes('顶层回答 revisit')) throw Error('Unexpected model task in return control');
+    const turn = fixtureTurns++;
+    if (!turn) {
+      departed = selectedActor;
+      return JSON.stringify({ delivery: 'send', attention: 'leave', messages: [{ content: '那我去称豆子了。' }] });
+    }
+    if (turn === 1) {
+      expect(selectedActor).not.toBe(departed);
+      const target = { targetIds: [departed], primaryTargetId: departed, confidence: 1, reason: '直接询问' };
+      return JSON.stringify({ delivery: 'send', attention: 'stay', messages: [{ content: '豆子称好了没？',
+        addressedTargets: target, replyDebtTargets: interruption === 'aside' ? null : target }] });
+    }
+    if (interruption === 'answer') {
+      if (turn === 2) {
+        expect(selectedActor).toBe(departed);
+        return JSON.stringify({ delivery: 'send', attention: 'leave', messages: [{ content: '还没呢。' }] });
+      }
+      expect(turn).toBe(3);
+      expect(selectedActor).not.toBe(departed);
+    } else {
+      expect(turn).toBe(2);
+      expect(selectedActor).toBe(departed);
+    }
+    return '{"delivery":"no_send","messages":[]}';
+  }
   if (textRegression) {
     if (messages.some(m => m.content.includes('newMessageId'))) return '{"facts":[]}';
     if (!prompt.includes('groupText={')) throw Error('Unexpected model task in text control');
@@ -352,7 +381,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
     throw Error('独立决策仅支持私人定向实验和无人群聊');
   if (!offline && !process.env.DEEPSEEK_API_KEY) throw Error('Set DEEPSEEK_API_KEY');
   const elapsedCheck = process.env.SOCIETY_SCENARIO === 'elapsed-check';
-  const autonomous = interestRegression || process.env.SOCIETY_SCENARIO === 'autonomous';
+  const autonomous = returnRegression || interestRegression || process.env.SOCIETY_SCENARIO === 'autonomous';
   const audit = createReviewAudit();
   const offers = autonomous && process.env.SOCIETY_OFFER === '1';
   const scheduled = process.env.SOCIETY_SCENARIO === 'scheduled';
@@ -386,6 +415,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
   const readingControl = process.env.SOCIETY_SCENARIO === 'reading-control';
   const textControl = textRegression || readingControl || process.env.SOCIETY_SCENARIO === 'text-control';
   const night = process.env.SOCIETY_SCENARIO === 'night-control';
+  if (returnRegression) actors.splice(2);
   if (night) actors.splice(4);
   const engine = night ? WEREWOLF_ENGINE : openChatEngine;
   const simulation = process.env.SOCIETY_SCENARIO === 'simulation';
@@ -919,7 +949,14 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
             committedCount++;
             audit.commit(m);
             textAudit.commit(m);
-            expect(messages().some(x => x.id === m.id)).toBe(true);
+            const stored = messages().find(x => x.id === m.id);
+            expect(stored).toBeDefined();
+            if (autonomous) {
+              const targets = row => [row.addressedTargetIds, row.primaryAddressedTargetId,
+                row.replyDebtTargetIds, row.primaryReplyDebtTargetId];
+              expect(targets(stored)).toEqual(targets(m));
+              console.log('ROUTING', committedCount, stored.addressedTargetIds?.length ?? 0, stored.replyDebtTargetIds?.length ?? 0);
+            }
             expect(m.metadata?.simulationMinute).toBe(expectedMinute);
             if (simulation) console.log('SIMULATION', expectedMinute);
             console.log('SEND', day, i, m.senderName, m.content, m.metadata?.activityUpdate?.status, m.socialEventHints?.length);
@@ -1013,6 +1050,15 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       expect(room.worldState.phase).toBe('debating');
       expect(messages()).toHaveLength(0);
     }
+    if (returnRegression) {
+      expect(meter.calls).toBe(0);
+      expect(messages()).toHaveLength(interruption === 'answer' ? 3 : 2);
+      expect(messages()[1].addressedTargetIds).toEqual([departed]);
+      expect(messages()[1]).toHaveProperty('replyDebtTargetIds');
+      expect(messages()[1].replyDebtTargetIds ?? []).toEqual(interruption === 'aside' ? [] : [departed]);
+      expect(fixtureTurns).toBe(interruption === 'aside' ? 2 : interruption === 'answer' ? 4 : 3);
+      expect(stopReason).toBe(interruption === 'answer' ? 'all_passed' : 'no_listener');
+    }
     if (interestRegression) {
       expect(meter.calls).toBe(0);
       expect(stopReason).toBe('all_passed');
@@ -1056,7 +1102,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       return;
     }
     if (simulation) expect(new Set(messages().map(m => m.metadata?.simulationMinute).filter(Number.isFinite)).size).toBeGreaterThan(1);
-    if (textRegression) expect(meter.calls).toBe(0);
+    if (textRegression || returnRegression) expect(meter.calls).toBe(0);
     else expect(meter.calls).toBeGreaterThan(0);
     expect(meter.receipts).toBe(meter.calls);
     expect(messages().every(m => m.type !== 'user')).toBe(true);

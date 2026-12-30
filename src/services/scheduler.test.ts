@@ -387,6 +387,15 @@ describe('scheduler speaker scoring', () => {
     expect(pending.find((item) => item.characterId === 'b')?.scoreBreakdown?.reasons).toContain('direct_message_address');
   });
 
+  it.each(['withdrawn','streaming'])('does not reopen a speaker for a %s request', mode => {
+    const characters = [buildCharacter('a', '甲'), buildCharacter('b', '乙')];
+    const request = { ...buildMessage({ senderId: 'a' }), replyDebtTargetIds: ['b'],
+      isStreaming: mode === 'streaming', metadata: { withdrawal: { withdrawn: mode === 'withdrawn' } } };
+    expect(resolvePendingReplyContext(characters, [request])).toBeNull();
+    const candidates = calculateWeights(characters, [request], {}, 1, 0, null, buildChat());
+    expect(candidates.some(item => item.scoreBreakdown?.reasons.includes('direct_message_address'))).toBe(false);
+  });
+
   it('keeps an explicit reply debt open when another member interrupts', () => {
     const characters = [buildCharacter('a', '甲'), buildCharacter('b', '乙'), buildCharacter('c', '丙')];
     const addressed = buildMessage({ id: 'm1', senderId: 'a', senderName: '甲', content: '乙，这件事你来答。', timestamp: 1 }) as Message & {

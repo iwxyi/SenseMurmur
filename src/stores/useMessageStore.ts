@@ -32,6 +32,7 @@ import {
   hasRecoverableMediaTask,
   mergeMessages,
   messagesFromWindowChanges,
+  messageRouting,
   normalizeMessage,
   trimActiveMessages,
   trimActiveMessagesForDirection,
@@ -85,6 +86,12 @@ function createLocalMessage(msgData: Omit<Message, 'id' | 'timestamp' | 'isDelet
   };
 }
 
+function cloudMessageMetadata(message: Message) {
+  const metadata = scrubLocalMediaUrlsForCloud(message);
+  const replyRouting = messageRouting(message);
+  return replyRouting ? { ...metadata, replyRouting } : metadata;
+}
+
 async function uploadGuestMessagesToCloud() {
   if (isLocalOnlyMode()) return;
   try {
@@ -100,7 +107,7 @@ async function uploadGuestMessagesToCloud() {
           senderId: message.senderId,
           senderName: message.senderName,
           content: message.content,
-          metadata: scrubLocalMediaUrlsForCloud(message),
+          metadata: cloudMessageMetadata(message),
           emotion: message.emotion,
         }) as unknown as Message;
         if (hasLocalDataUrlMedia(message)) {
@@ -761,7 +768,7 @@ function createPendingMessageOperation(message: Message): PendingMessageOperatio
 
 function messagePayloadForCloud(message: Message, operationId: string, executionFence?: { ownerId: string; generation: number }) {
   const compactedMetadata = compactMessageMetadata(
-    scrubLocalMediaUrlsForCloud(message),
+    cloudMessageMetadata(message),
     { dropContextText: true },
   );
   const metadata = compactedMetadata && typeof compactedMetadata === 'object' && !Array.isArray(compactedMetadata)

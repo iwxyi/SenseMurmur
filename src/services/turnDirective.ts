@@ -10,6 +10,7 @@ import type { TurnPlan } from './turnPlanner';
 import type { UserGuidanceIntent } from './userGuidanceIntent';
 import { deriveCharacterTurnDrive, type CharacterTurnDrive } from './characterTurnDrive';
 import { resolveSessionFamilyKey } from './sessionEngineKeys';
+import { allowsQuietPlans } from './quietReviewSchedule';
 import type { DirectorIntent } from './directorIntent';
 import { sanitizeUserFacingText } from './displayTextSanitizer';
 import { isPendingConversationItem } from './conversationContinuity';
@@ -184,10 +185,13 @@ export function buildTurnDirective(input: BuildTurnDirectiveInput): TurnDirectiv
       useImplicitCounterpart: !targetIsOptionalThread,
     }),
     targetName,
-    addressedNeed: ((input.directorIntent?.source === 'user_message'
-      || input.directorIntent?.source === 'conversation_reply')
+    // An autonomous peer can invite a reply, but cannot require another
+    // character to send one. Explicit human requests retain their contract.
+    addressedNeed: (input.directorIntent?.source === 'user_message'
       && input.directorIntent.targetActorIds.includes(input.speaker.id))
-      || ['pending_direct_address', 'explicit_user_guidance'].includes(input.conversationMovePlan.reason)
+      || (!allowsQuietPlans(input.chat) && (input.conversationMovePlan.reason === 'pending_direct_address'
+        || (input.directorIntent?.source === 'conversation_reply' && input.directorIntent.targetActorIds.includes(input.speaker.id))))
+      || input.conversationMovePlan.reason === 'explicit_user_guidance'
       || input.userGuidance?.kind === 'direct_reply'
       || input.userGuidance?.kind === 'media_request',
     emotionalUndercurrent: input.innerLife.activeAffect && input.innerLife.activeAffect.counterpartId === targetActorId

@@ -17,6 +17,7 @@ import { GenerationCancelledError, isGenerationCancelledError } from './generati
 import { isDeveloperDiagnosticScopeEnabled, logDeveloperDiagnostic } from './developerDiagnostics';
 import { isAutoRunnableSessionAction } from './conversationCapabilities';
 import { applyAnalysisRunPolicy, buildAnalysisRunPolicyEvent, type SessionLoopDecision } from './analysisRunPolicy';
+import { getExplicitReplyTargetIds } from './chatMessageSemantics';
 import { resolvePendingReplyContext } from './scheduler';
 import { getEffectiveCharacterPresence } from './characterPresence';
 import { messagesShareIdentity } from './messageIdentity';
@@ -445,7 +446,10 @@ export async function runSessionLoop(params: {
             console.info('[chat-run:waiting-input]', alone ? '暂无其他成员参与，群聊已安静。' : '当前可发言角色均已离开或跳过。');
             // The next explicit start opens a fresh conversation. Within the
             // current run, each single-turn handoff still preserves departures.
-            if (allowsQuietPlans(waitingChat)) consumedSpeakerIds.clear();
+            if (allowsQuietPlans(waitingChat)) {
+              consumedSpeakerIds.clear();
+              consumedReplyDebtSpeakerIds.clear();
+            }
             await saveContinuation();
             params.onWaitingForInput?.(alone ? 'no_listener' : 'all_passed');
             return;
@@ -850,8 +854,15 @@ export async function runSessionLoop(params: {
                     !m.isDeleted && !m.metadata?.withdrawal?.withdrawn && m.senderId === message.senderId)) {
                     consumedSpeakerIds.add(message.senderId);
                   } else consumedSpeakerIds.delete(message.senderId);
-                } else consumedSpeakerIds.clear();
-                consumedReplyDebtSpeakerIds.clear();
+                  // Only a fresh request reopens a question someone declined.
+                  for (const { persistedMessage: sent } of committedTurn.results) {
+                    if (sent.isDeleted || sent.isStreaming || sent.metadata?.withdrawal?.withdrawn) continue;
+                    for (const target of getExplicitReplyTargetIds(sent)) consumedReplyDebtSpeakerIds.delete(target);
+                  }
+                } else {
+                  consumedSpeakerIds.clear();
+                  consumedReplyDebtSpeakerIds.clear();
+                }
               }
             } catch (error) {
               if (isGenerationCancelledError(error) || !isActiveLoop(params)) return;

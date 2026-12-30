@@ -1,4 +1,4 @@
-import type { Message, MessageAttachment, MessageMetadata } from '../types/message';
+import type { Message, MessageAttachment, MessageMetadata, MessageRouting } from '../types/message';
 import { buildMessageIdentityKeys, getMessageRenderIdentity, isLocalOnlyMessageId, messagesShareIdentity } from '../services/messageIdentity';
 import { compactMessageMetadata } from '../services/messageMetadataCompaction';
 import { isRecoverableMediaAttachment } from '../services/recoverableMediaTask';
@@ -19,6 +19,28 @@ export interface CachedMessageWindow {
   activeLimit?: number;
 }
 
+// Keep only the local routing fields, never the model's reasons or hints.
+// An old message without a debt decision still uses its addressee as before.
+export function messageRouting(message: Message): MessageRouting | undefined {
+  if (message.type !== 'ai') return;
+  const source = 'addressedTargetIds' in message || 'replyDebtTargetIds' in message
+    || 'primaryAddressedTargetId' in message || 'primaryReplyDebtTargetId' in message
+    ? message : message.metadata?.replyRouting;
+  if (!source || typeof source !== 'object') return;
+  const valid = (id: unknown): id is string => typeof id === 'string' && !!id.trim() && id !== message.senderId;
+  const ids = (value: unknown) => Array.isArray(value) ? [...new Set(value.filter(valid))] : null;
+  const routing: MessageRouting = {};
+  if ('addressedTargetIds' in source || 'primaryAddressedTargetId' in source) {
+    routing.addressedTargetIds = ids(source.addressedTargetIds);
+    routing.primaryAddressedTargetId = valid(source.primaryAddressedTargetId) ? source.primaryAddressedTargetId : null;
+  }
+  if ('replyDebtTargetIds' in source || 'primaryReplyDebtTargetId' in source) {
+    routing.replyDebtTargetIds = ids(source.replyDebtTargetIds);
+    routing.primaryReplyDebtTargetId = valid(source.primaryReplyDebtTargetId) ? source.primaryReplyDebtTargetId : null;
+  }
+  return Object.keys(routing).length ? routing : undefined;
+}
+
 export function normalizeMessage(message: Message): Message {
   const rawSync = message.metadata && typeof message.metadata === 'object' && !Array.isArray(message.metadata)
     ? (message.metadata as Record<string, unknown>).sync
@@ -28,6 +50,7 @@ export function normalizeMessage(message: Message): Message {
     ? (rawSync as Record<string, unknown>).clientKey as string
     : undefined;
   return {
+    ...messageRouting(message),
     id: message.id,
     clientKey: message.clientKey || persistedClientKey,
     serverId: message.serverId,

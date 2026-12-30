@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { getExplicitReplyTargetIds } from '../services/chatMessageSemantics';
 import type { Message } from '../types/message';
 import { MAX_CACHED_MESSAGES_PER_CHAT, mergeMessages, trimMessagesWithBranchContext } from './messageStoreMerge';
 
@@ -188,4 +189,15 @@ describe('mergeMessages rich media metadata', () => {
       url: '/api/media/assets/asset-1',
     });
   });
+});
+
+it('keeps legacy addressees but lets a later explicit no-reply decision override them', () => {
+  const legacy = buildMessage({ addressedTargetIds: ['b'] });
+  const saved = mergeMessages([], [legacy])[0];
+  expect(saved).not.toHaveProperty('replyDebtTargetIds');
+  expect(getExplicitReplyTargetIds(saved)).toEqual(['b']);
+  const cloud = buildMessage({ metadata: { replyRouting: { addressedTargetIds: ['b'], replyDebtTargetIds: null } } });
+  const restored = mergeMessages([saved], [cloud])[0];
+  expect(restored.addressedTargetIds).toEqual(['b']);
+  expect(getExplicitReplyTargetIds(restored)).toEqual([]);
 });

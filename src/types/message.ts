@@ -276,7 +276,12 @@ export interface CharacterMention {
   end: number;
 }
 
+export type MessageRouting = Pick<Message, 'addressedTargetIds' | 'primaryAddressedTargetId'
+  | 'replyDebtTargetIds' | 'primaryReplyDebtTargetId'>;
+
 export interface MessageMetadata {
+  /** Per-bubble routing on cloud messages. Omitted debt and explicit null differ. */
+  replyRouting?: MessageRouting;
   groupText?: import('../services/groupText').TextContribution;
   simulationMinute?: number;
   avatarCall?: { id: string; startedAt: number; endedAt?: number; mode?: 'voice' | 'video' };

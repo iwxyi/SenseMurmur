@@ -251,7 +251,8 @@ function getForcedUserGuidanceActorIds(directorIntent?: DirectorIntent | null) {
 }
 
 export function resolvePendingReplyContext(characters: AICharacter[], recentMessages: Message[], chat?: GroupChat): PendingReplyContext | null {
-  const recentAiMessages = recentMessages.filter((message) => message.type === 'ai' && !message.isDeleted);
+  const recentAiMessages = recentMessages.filter(message => message.type === 'ai' && !message.isDeleted
+    && !message.isStreaming && !message.metadata?.withdrawal?.withdrawn);
   if (!recentAiMessages.length) return null;
 
   // Scan backwards so an interruption does not erase an earlier request;
@@ -351,6 +352,7 @@ export function calculateWeights(
   chat?: GroupChat | null,
   directorIntent?: DirectorIntent | null
 ): WeightedCandidate[] {
+  recentMessages = recentMessages.filter(message => !message.isStreaming && !message.metadata?.withdrawal?.withdrawn);
   const now = Date.now();
   const speakableCharacters = characters.filter((char) => (
     !char.deletedAt

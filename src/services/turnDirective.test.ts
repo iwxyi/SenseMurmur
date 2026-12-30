@@ -403,6 +403,19 @@ describe('turnDirective', () => {
     expect(prompt).not.toContain('A current addressed need');
   });
 
+  it.each(['conversation_reply', 'user_message'] as const)('allows only a peer request to be declined in an autonomous group (%s)', source => {
+    const directive = buildTurnDirective({
+      chat: chat({ sessionKind: { family: 'conversation', scenarioId: 'open-chat', topology: 'group', surfaceProfile: 'text' },
+        scenarioState: { allowQuietPlans: 'follow' } }),
+      speaker: character('rui', '瑞瑞'), members: [character('rui', '瑞瑞'), character('chen', '陈越')],
+      messages: [message({ type: source === 'user_message' ? 'user' : 'ai',
+        senderId: source === 'user_message' ? 'user' : 'chen', content: '你怎么看？' })],
+      directorIntent: { source, targetActorIds: ['rui'], beatType: 'answer', pressure: 0.8, reason: '直接提问' },
+      conversationMovePlan: { ...movePlan, reason: 'pending_direct_address' }, intent, innerLife, turnPlan,
+    });
+    expect(directive?.addressedNeed).toBe(source === 'user_message');
+  });
+
   it('keeps a hard pending reply as a real live obligation', () => {
     const directive = buildTurnDirective({
       chat: chat(),

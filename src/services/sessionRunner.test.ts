@@ -728,9 +728,12 @@ describe('runSessionLoop', () => {
     expect(runSessionCommitPipelineMock).toHaveBeenCalledTimes(6);
   });
 
-  it('reopens silent members and their reply opportunities after a successful published turn', async () => {
+  it.each(['ordinary', 'new question', 'aside'] as const)('respects a declined reply across a later send (%s)', async mode => {
     const chat = buildChat({ mode: 'open_chat', sessionKind: { topology: 'group', family: 'conversation', scenarioId: 'open-chat', surfaceProfile: 'text' } });
+    if (mode !== 'ordinary') chat.scenarioState = { allowQuietPlans: 'follow' };
     const params = buildLoopParams(chat);
+    chat.memberIds.push('c');
+    params.characters = [...params.characters, { id: 'c', name: '丙' } as never];
     const messages: Message[] = [{ id: 'request', chatId: chat.id, type: 'ai', senderId: 'a',
       senderName: '甲', content: '乙，你说呢？', timestamp: 1, replyDebtTargetIds: ['b'] } as Message];
     params.getCurrentMessages = () => messages;
@@ -750,15 +753,16 @@ describe('runSessionLoop', () => {
         const speakerId = 'a';
         await hooks.onMessageComplete({ id: `generated-${round}`, chatId: chat.id, type: 'ai', senderId: speakerId,
           senderName: '甲', content: '说完了。', emotion: 0,
-          replyDebtTargetIds: ['b'], primaryReplyDebtTargetId: 'b' } as never);
+          replyDebtTargetIds: mode === 'aside' ? null : ['b'], primaryReplyDebtTargetId: mode === 'aside' ? null : 'b' } as never);
       } else {
-        expect(context.consumedSpeakerIds.size).toBe(0);
-        expect(context.consumedReplyDebtSpeakerIds.size).toBe(0);
         params.pauseLoop();
+        expect([...context.consumedSpeakerIds]).toEqual(mode === 'ordinary' ? [] : ['b']);
+        expect([...context.consumedReplyDebtSpeakerIds]).toEqual(mode === 'aside' ? ['b'] : []);
       }
     });
 
     await runSessionLoop(params as never);
+    expect(params.onLoopError).not.toHaveBeenCalled();
     expect(runOneRoundMock).toHaveBeenCalledTimes(3);
   });
 

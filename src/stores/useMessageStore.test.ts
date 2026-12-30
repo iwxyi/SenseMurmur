@@ -199,6 +199,33 @@ describe('useMessageStore', () => {
     expect(useMessageStore.getState().pendingOperations).toEqual([]);
   });
 
+  it.each([true, false])('keeps addressees and the separate reply decision through a cold cloud window (ask: %s)', async ask => {
+    localStorage.setItem(storageKey('auth-mode'), 'cloud');
+    vi.stubGlobal('window', { setTimeout, clearTimeout, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    vi.stubGlobal('navigator', { onLine: true });
+    const { useAuthStore } = await import('./useAuthStore');
+    const { useMessageStore } = await import('./useMessageStore');
+    const { messagesFromWindowChanges } = await import('./messageStoreMerge');
+    const { getExplicitReplyTargetIds } = await import('../services/chatMessageSemantics');
+    const { api } = await import('../services/api');
+    useAuthStore.setState({ authMode: 'cloud', isLoggedIn: true, token: 'token' });
+    const chatId = 'closed-reply';
+    const message = { ...buildMessage(7, chatId), addressedTargetIds: ['b', 'c'], primaryAddressedTargetId: 'c',
+      replyDebtTargetIds: ask ? ['b'] : null, primaryReplyDebtTargetId: ask ? 'b' : null };
+    const create = vi.mocked(api.createMessage).mockReset().mockResolvedValue({ id: 'saved' });
+    useMessageStore.setState({ messages: [], activeChatId: null,
+      messageWindowsByChatId: { [chatId]: { messages: [message], lastSyncedAt: 0, updatedAt: 7 } },
+      pendingOperations: [{ id: 'reply', kind: 'create', chatId, localMessageId: message.id, messageId: message.id,
+        payload: message, createdAt: Date.now(), attemptCount: 0, status: 'pending' }] });
+    await useMessageStore.getState().flushPendingOperations();
+    expect(create).toHaveBeenCalledOnce();
+    const patch = JSON.parse(JSON.stringify({ ...create.mock.calls[0][1], chatId }));
+    const restored = messagesFromWindowChanges([{ entity: 'message_window_message', id: 'saved', patch }], chatId)![0];
+    expect(restored).toMatchObject({ addressedTargetIds: ['b', 'c'], primaryAddressedTargetId: 'c',
+      replyDebtTargetIds: message.replyDebtTargetIds, primaryReplyDebtTargetId: message.primaryReplyDebtTargetId });
+    expect(getExplicitReplyTargetIds(restored)).toEqual(ask ? ['b'] : []);
+  });
+
   it('keeps the parent edge when syncing after the active page has closed', async () => {
     localStorage.setItem(storageKey('auth-mode'), 'cloud');
     const { useAuthStore } = await import('./useAuthStore');
