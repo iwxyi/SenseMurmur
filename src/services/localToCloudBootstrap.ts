@@ -366,6 +366,7 @@ async function uploadCharacters(plan: BootstrapReconcilePlan, signal: AbortSigna
       speakingStyle: character.speakingStyle,
       background: character.background,
       group: character.group,
+      presence: character.presence,
       personalityDrift: character.personalityDrift,
       emotionalState: character.emotionalState,
       soulState: character.soulState,

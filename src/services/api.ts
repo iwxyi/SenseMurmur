@@ -11,6 +11,15 @@ import { assertWorkspaceActive, getResponseWorkspaceSignal, getWorkspaceSignal, 
 import { readAuthSnapshot, updateAuthSnapshot } from './authSnapshot';
 import { getChatExecutionFence } from './chatExecutionFence';
 
+// Pending operations replay locally with their calendar links intact.
+// Only scheduling information may leave the device, including backup restores.
+function characterForUpload(data: Record<string, unknown>) {
+  const presence = data.presence as AICharacter['presence'];
+  if (!presence) return data;
+  const { status, updatedAt, unavailableUntil, lastAwayAt } = presence;
+  return { ...data, presence: { status, updatedAt, unavailableUntil, lastAwayAt } };
+}
+
 const API_BASE = '/api';
 const AI_BALANCE_CACHE_TTL_MS = 60_000;
 // The server also ends a call after its 25-second heartbeat lease expires.
@@ -1285,6 +1294,7 @@ class ApiClient {
     id?: string;
     operationId?: string;
     name: string; avatar?: string; personality: Record<string, number>;
+    presence?: AICharacter['presence'];
     behavior?: object; expertise: string[]; speakingStyle: string; background: string; group?: string | null; personalityDrift?: object; emotionalState?: object; soulState?: object; coreProfile?: object;
     visualIdentity?: CharacterVisualIdentity | null;
     visualReferenceImages?: CharacterVisualReferenceImage[];
@@ -1292,11 +1302,12 @@ class ApiClient {
     modelProfileId?: string | null; modelProfileIds?: Partial<Record<'text' | 'image' | 'video' | 'call' | 'audio' | 'document', string | null>>; bubbleStyle?: BubbleStyleDefinition | null; bubbleStyleId?: string | null;
     generationPreferences?: { moments?: 'follow_global' | 'on' | 'off'; diaries?: 'follow_global' | 'on' | 'off'; companionship?: 'follow_global' | 'on' | 'off' };
   }) {
-    return this.request<Record<string, unknown>>('POST', '/characters', data);
+    return this.request<Record<string, unknown>>('POST', '/characters', characterForUpload(data));
   }
 
   async createCharactersBatch(items: Array<{
     name: string; avatar?: string; personality: Record<string, number>;
+    presence?: AICharacter['presence'];
     behavior?: object; expertise: string[]; speakingStyle: string; background: string; group?: string | null; personalityDrift?: object; emotionalState?: object; soulState?: object; coreProfile?: object;
     visualIdentity?: CharacterVisualIdentity | null;
     visualReferenceImages?: CharacterVisualReferenceImage[];
@@ -1304,11 +1315,11 @@ class ApiClient {
     modelProfileId?: string | null; modelProfileIds?: Partial<Record<'text' | 'image' | 'video' | 'call' | 'audio' | 'document', string | null>>; bubbleStyleId?: string | null;
     generationPreferences?: { moments?: 'follow_global' | 'on' | 'off'; diaries?: 'follow_global' | 'on' | 'off'; companionship?: 'follow_global' | 'on' | 'off' };
   }>) {
-    return this.request<{ characters: Record<string, unknown>[] }>('POST', '/characters/batch', { items });
+    return this.request<{ characters: Record<string, unknown>[] }>('POST', '/characters/batch', { items: items.map(characterForUpload) });
   }
 
   async updateCharacter(id: string, data: Record<string, unknown>) {
-    return this.request<Record<string, unknown>>('PUT', `/characters/${id}`, data);
+    return this.request<Record<string, unknown>>('PUT', `/characters/${id}`, characterForUpload(data));
   }
 
   async replaceCharacterVisualIdentity(id: string, data: {
@@ -1319,7 +1330,7 @@ class ApiClient {
   }
 
   async syncCharacterPatch(id: string, data: { operationId: string; clientTimestamp: number; patch: Record<string, unknown> }) {
-    return this.request<{ success: boolean; character: Record<string, unknown> }>('PATCH', `/characters/${id}/sync`, data);
+    return this.request<{ success: boolean; character: Record<string, unknown> }>('PATCH', `/characters/${id}/sync`, { ...data, patch: characterForUpload(data.patch) });
   }
 
   async syncChatPatch(id: string, data: { operationId: string; clientTimestamp: number; patch: Record<string, unknown>; executionFence?: { ownerId: string; generation: number } }) {

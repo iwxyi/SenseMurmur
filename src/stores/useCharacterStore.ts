@@ -15,7 +15,7 @@ import { bindSyncTaskCancellation, cancelSyncTasks, filterCancelledSyncTasks } f
 import { createSyncScheduler } from './storeSyncScheduler';
 import { createSyncScopeMetadata, type SyncScopeSnapshot } from './syncScopeMetadata';
 import { CLIENT_STORE_SCHEMA_VERSION, migrateCharacterStoreState } from './storeMigrations';
-import { scopedStorageKey, storageKey } from '../constants/brand';
+import { scopedStorageKey } from '../constants/brand';
 import { getLocalDataUserId } from '../services/authStorageScope';
 import { isReservedNonCharacterActorId } from '../services/actorRefPresentation';
 import { completeLocalOutboxWorkerOperation, markLocalOutboxWorkerOperation, mirrorLocalOutboxWorkerQueue, removeLocalOutboxWorkerOperation } from '../services/localOutboxWorkerBridge';
@@ -130,18 +130,13 @@ function createConflictCopyCharacterName(character: AICharacter, characters: AIC
 }
 
 function createConflictCopyCharacterData(character: AICharacter, characters: AICharacter[]): Omit<AICharacter, 'id' | 'createdAt' | 'updatedAt' | 'isPreset'> {
-  const {
-    id: _id,
-    createdAt: _createdAt,
-    updatedAt: _updatedAt,
-    isPreset: _isPreset,
-    deletedAt: _deletedAt,
-    fieldVersions: _fieldVersions,
-    characterDetailLoaded: _characterDetailLoaded,
-    ...data
-  } = character;
+  // applyLocalCharacterCreate assigns the new identity and timestamps.
+  // A new character has no part in the original's ongoing absence.
   return {
-    ...data,
+    ...character,
+    presence: undefined,
+    fieldVersions: undefined,
+    characterDetailLoaded: undefined,
     name: createConflictCopyCharacterName(character, characters),
     deletedAt: null,
   };
@@ -168,6 +163,7 @@ async function createCharacterRemote(charData: CharacterCreatePayload) {
     speakingStyle: charData.speakingStyle,
     background: charData.background,
     group: normalizeCharacterGroup(charData.group),
+    presence: charData.presence,
     personalityDrift: charData.personalityDrift,
     emotionalState: charData.emotionalState,
     soulState: charData.soulState,
@@ -462,6 +458,10 @@ function mergeCharacterRecord(local: AICharacter | undefined, remote: AICharacte
       characterDetailLoaded: remoteHasDetail,
     };
   }
+  // A summary must not remove a newer local absence or its local calendar link.
+  if (local.presence && (!remote.presence || local.presence.updatedAt >= remote.presence.updatedAt)) {
+    remote = { ...remote, presence: local.presence };
+  }
   if (!remoteHasDetail) {
     if (!localHasDetail) {
       return {
@@ -479,6 +479,7 @@ function mergeCharacterRecord(local: AICharacter | undefined, remote: AICharacte
       visualReferenceImages: visualIdentity?.referenceImages ?? local.visualReferenceImages,
       personality: remote.personality,
       generationPreferences: remote.generationPreferences,
+      presence: remote.presence,
       expertise: remote.expertise,
       group: remote.group,
       bubbleStyleId: remote.bubbleStyleId,
@@ -495,6 +496,7 @@ function mergeCharacterRecord(local: AICharacter | undefined, remote: AICharacte
     if (localHasDetail) {
       return {
         ...local,
+        presence: remote.presence,
         fieldVersions: { ...(remote.fieldVersions || {}), ...(local.fieldVersions || {}) },
         characterDetailLoaded: true,
       };
@@ -646,6 +648,7 @@ function buildPersistedCharacterState(state: PersistedCharacterState): Persisted
       modelProfileIds: character.modelProfileIds,
       generationPreferences: character.generationPreferences,
       personality: character.personality,
+      presence: character.presence,
       personalityDrift: character.personalityDrift,
       emotionalState: character.emotionalState,
       soulState: character.soulState,
@@ -1758,6 +1761,7 @@ export const useCharacterStore = create<CharacterStore>()(
                 name: summary.name,
                 avatar: summary.avatar,
                 personality: summary.personality,
+                presence: summary.presence,
                 expertise: summary.expertise,
                 speakingStyle: summary.speakingStyle,
                 background: summary.background,

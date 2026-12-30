@@ -111,6 +111,35 @@ describe('character runtime persistence', () => {
     }
   });
 
+  it('keeps the full local absence through restart and pending patch replay', async () => {
+    const { __characterRuntimePersistenceForTests: persistence } = await import('./useCharacterStore');
+    const { isCharacterAvailableForScheduling } = await import('../services/characterAvailability');
+    const presence = { status: 'away' as const, updatedAt: 200, unavailableUntil: 800, lastAwayAt: 200,
+      activity: '私下的事', reason: '个人原因', locationHint: '地点', sourceMessageId: 'source', calendarItemId: 'item' };
+    const state = persistence.buildPersistedCharacterState({
+      characters: [character({ presence })], lastSyncedAt: 1, pendingOperations: [],
+    });
+    expect(isCharacterAvailableForScheduling(state.characters[0], 799)).toBe(false);
+    expect(isCharacterAvailableForScheduling(state.characters[0], 800)).toBe(true);
+    const pending = persistence.compactCharacterPatchForCloud({ presence });
+    expect(pending.presence).toEqual(presence);
+  });
+
+  it('retains the local link on a matching summary and accepts an early return from another device', async () => {
+    const { useCharacterStore } = await import('./useCharacterStore');
+    const away = { status: 'away' as const, updatedAt: 10, unavailableUntil: 90 };
+    const original = character({ characterDetailLoaded: true, presence: { ...away, calendarItemId: 'local' } });
+    useCharacterStore.setState({ characters: [original], pendingOperations: [] });
+    const current = () => useCharacterStore.getState().getCharacter(original.id)?.presence;
+    useCharacterStore.getState().hydrateCharacterSummaries([character({ updatedAt: 11, presence: away })]);
+    expect(current()).toEqual(original.presence);
+    const returned = { status: 'online' as const, updatedAt: 12 };
+    useCharacterStore.getState().hydrateCharacterSummaries([character({ updatedAt: 13, presence: returned })]);
+    expect(current()).toEqual(returned);
+    useCharacterStore.getState().hydrateCharacterSummaries([character({ updatedAt: 14, presence: away })]);
+    expect(current()).toEqual(returned);
+  });
+
   it('keeps bounded runtime fields and soul state in cloud patches', async () => {
     const { __characterRuntimePersistenceForTests } = await import('./useCharacterStore');
     const { compactCharacterPatchForCloud, limits } = __characterRuntimePersistenceForTests;

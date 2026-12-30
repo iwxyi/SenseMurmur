@@ -190,7 +190,7 @@ describe('cloud no-op sync', () => {
     stopWorkspace();
     const { flushBufferedPersistenceWrites } = await import('./storePersistenceScope');
     flushBufferedPersistenceWrites();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await vi.dynamicImportSettled();
     vi.unstubAllGlobals();
   });
 
@@ -475,7 +475,6 @@ describe('cloud no-op sync', () => {
       vi.stubGlobal('navigator', { onLine: true });
       localStorage.setItem(storageKey('cloud-sync-enabled'), '1');
     });
-    afterEach(() => vi.unstubAllGlobals());
 
     async function prepare() {
       const { useAuthStore } = await import('./useAuthStore');
@@ -1702,6 +1701,7 @@ describe('cloud no-op sync', () => {
           id: 'character-1',
           name: '小甲新版',
           generationPreferences: { companionship: 'off' },
+          presence: { status: 'away', updatedAt: 2, unavailableUntil: 9000 },
           avatar: '',
           personality: { openness: 70, extroversion: 50, agreeableness: 50, neuroticism: 50, humor: 50, creativity: 50, assertiveness: 50, empathy: 50 },
           expertise: ['测试'],
@@ -1741,6 +1741,7 @@ describe('cloud no-op sync', () => {
     const merged = useCharacterStore.getState().characters[0];
     expect(merged.name).toBe('小甲新版');
     expect(merged.generationPreferences?.companionship).toBe('off');
+    expect(merged.presence).toEqual({ status: 'away', updatedAt: 2, unavailableUntil: 9000 });
     expect(merged.updatedAt).toBe(2);
     expect(merged.characterDetailLoaded).toBe(true);
     expect(merged.background).toBe('完整背景不能被摘要覆盖');
@@ -2112,7 +2113,8 @@ describe('cloud no-op sync', () => {
     expect(useCharacterStore.getState().characters.some((item) => item.id === 'character-2')).toBe(false);
 
     useCharacterStore.setState({
-      characters: [character({ id: 'character-3', name: '本地另存角色', background: '本地背景' })],
+      characters: [character({ id: 'character-3', name: '本地另存角色', background: '本地背景',
+        presence: { status: 'away', updatedAt: 1, calendarItemId: 'old-activity' } })],
       pendingOperations: [{
         id: 'op-character-copy',
         entityId: 'character-3',
@@ -2135,6 +2137,8 @@ describe('cloud no-op sync', () => {
     const copiedCharacter = characterState.characters.find((item) => item.id !== 'character-3' && item.name.includes('本地副本'));
     expect(characterState.characters.some((item) => item.id === 'character-3')).toBe(false);
     expect(copiedCharacter?.name).toContain('本地另存角色');
+    expect(copiedCharacter?.presence).toBeUndefined();
+    expect(copiedCharacter?.isPreset).toBe(false);
     expect(characterState.pendingOperations.some((operation) => operation.entityId === 'character-3')).toBe(false);
     expect(characterState.pendingOperations.some((operation) => operation.kind === 'create' && operation.entityId === copiedCharacter?.id)).toBe(true);
     expect(characterState.remoteDeletedCharacterIds).toEqual(['character-3']);

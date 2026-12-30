@@ -926,6 +926,7 @@ export interface ChatMemberCharacterSummary {
   id: string;
   name: string;
   avatar: string;
+  presence?: AICharacter['presence'];
   personality: AICharacter['personality'];
   expertise: string[];
   speakingStyle: string;

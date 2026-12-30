@@ -36,6 +36,27 @@ function mockJsonFetch(body: Record<string, unknown>) {
   });
 }
 
+describe('character availability uploads', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  it('sends only scheduling fields through restore, batch, edit and sync', async () => {
+    installLocalStorage();
+    const request = mockJsonFetch({});
+    vi.stubGlobal('fetch', request);
+    const timing = { status: 'away' as const, updatedAt: 10, unavailableUntil: 90, lastAwayAt: 10 };
+    const presence = { ...timing, reason: '私事', activity: '写作', locationHint: '家中', sourceMessageId: 'msg', calendarItemId: 'local' };
+    const character = { name: '小林', personality: {}, expertise: [], speakingStyle: '', background: '', presence };
+    await api.createCharacter(character);
+    await api.createCharactersBatch([character]);
+    await api.updateCharacter('person', { presence });
+    await api.syncCharacterPatch('person', { operationId: 'change', clientTimestamp: 10, patch: { presence } });
+    const bodies = request.mock.calls.map(([, options]) => JSON.parse(options.body));
+    expect([bodies[0].presence, bodies[1].items[0].presence, bodies[2].presence, bodies[3].patch.presence])
+      .toEqual([timing, timing, timing, timing]);
+    expect(character.presence.calendarItemId).toBe('local');
+  });
+});
+
 describe('avatar call background errors', () => {
   beforeEach(() => { installLocalStorage(); });
   afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
