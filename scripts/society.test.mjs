@@ -39,7 +39,8 @@ const exchangeRegression = process.env.SOCIETY_SCENARIO === 'exchange-regression
 const offline = exchangeRegression || interestRegression;
 const answerFixture = process.env.SOCIETY_SCENARIO === 'answer-fixture';
 let fixtureSent = false;
-const exchange = answerFixture || process.env.SOCIETY_OFFER === 'exchange';
+const follow = process.env.SOCIETY_OFFER === 'follow';
+const exchange = follow || answerFixture || process.env.SOCIETY_OFFER === 'exchange';
 const interruption = process.env.SOCIETY_INTERRUPT;
 let responseAttempts = 0;
 let offeredInterest = false;
@@ -89,9 +90,15 @@ async function request(prompt, messages, format, onUsage) {
   if (interestRegression) {
     if (prompt.includes('独处，没人在等回复')) {
       if (promiseRegression) {
+        if (follow && prompt.includes('自己预约')) {
+          expect(messages.at(-1).content).toContain('我想先整理风声。');
+          expect(prompt).not.toContain('returnInDays');
+          return JSON.stringify({ choice: 'skip', returnInDays: 2 });
+        }
+        expect(prompt.includes('returnInDays')).toBe(follow);
         expect(prompt).toContain('亲自接下');
         expect(messages.at(-1).content).toContain('我明早整理录音。');
-        return JSON.stringify({ choice: 'plan', text: '我想先整理风声。', discuss: false });
+        return JSON.stringify({ choice: 'plan', text: '我想先整理风声。', discuss: false, returnInDays: 2 });
       }
       return JSON.stringify({ choice: 'plan', text: '我想再试试软铅笔。', discuss: false });
     }
@@ -216,6 +223,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
   const autonomous = interestRegression || process.env.SOCIETY_SCENARIO === 'autonomous';
   const audit = createReviewAudit();
   const offers = autonomous && process.env.SOCIETY_OFFER === '1';
+  const quietControl = process.env.SOCIETY_SCENARIO === 'quiet-control';
   const scheduled = process.env.SOCIETY_SCENARIO === 'scheduled';
   const start = scheduled ? Date.now() : new Date('2026-12-01T12:00:00+08:00').getTime();
   if (!scheduled) {
@@ -254,7 +262,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
     ...(night ? { mode: 'werewolf', sessionKind: getRoomTemplate('werewolf').sessionKind,
       scenarioState: { phase: 'night' } } : {}),
     ...(elapsedCheck ? { scenarioState: { allowQuietPlans: 'exchange' } } : {}),
-    ...(scheduled || autonomous ? { scenarioState: { allowQuietPlans: autonomous && exchange ? 'exchange' : offers ? 'offer' : autonomous && process.env.SOCIETY_OFFER === 'each' ? 'each' : true } } : {}),
+    ...(scheduled || autonomous ? { scenarioState: { allowQuietPlans: autonomous && follow ? 'follow' : autonomous && exchange ? 'exchange' : offers ? 'offer' : autonomous && process.env.SOCIETY_OFFER === 'each' ? 'each' : true } } : {}),
     ...(simulation ? { sessionKind: getRoomTemplate('social_simulation').sessionKind,
       scenarioState: { simulationStepMinutes: 360 } } : {}),
     isActive: true,
@@ -449,7 +457,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
   if (!offline) ledger = openWorldAcceptanceLedger();
   console.log('CONFIG', JSON.stringify({ synthetic: true, cast, model: offline ? 'offline' : model,
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, start, maxCalls, softLimit, inputStop: 400000,
-    quietPlans: offer ? (exchange ? 'exchange' : 'offer') : room.scenarioState?.allowQuietPlans ?? false, ...(offline ? {} : { temperature: 0.35, outputLimit }) }));
+    quietPlans: quietControl ? (follow ? 'follow' : true) : offer ? (follow ? 'follow' : exchange ? 'exchange' : 'offer') : room.scenarioState?.allowQuietPlans ?? false, ...(offline ? {} : { temperature: 0.35, outputLimit }) }));
   try {
     if (elapsedCheck) {
       const { generateSpeakerMessage } = await import('../src/services/chatEngine');
@@ -504,12 +512,12 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       return;
     }
     sync();
-    if (offer || process.env.SOCIETY_SCENARIO === 'quiet-control') {
+    if (offer || quietControl) {
       // A directed control for the production deadline, never an autonomous-world sample.
       const actor = actors[1];
       setAIGenerationRuntimeConfig({ enableDiaries: true, enableMoments: false });
       actor.generationPreferences = { diaries: 'on', moments: 'off' };
-      room.scenarioState = { allowQuietPlans: offer && exchange ? 'exchange' : offer ? 'offer' : true };
+      room.scenarioState = { allowQuietPlans: follow ? 'follow' : offer && exchange ? 'exchange' : offer ? 'offer' : true };
       if (exchange) actors[0].generationPreferences = { diaries: 'on', moments: 'off' };
       const content = '我想用棉纸试印藏书印。';
       const message = { id: 'control', chatId: room.id, senderId: actor.id, senderName: actor.name,
@@ -569,7 +577,22 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       expect(room.isActive).toBe(false);
       expect(meter.calls).toBe(1);
       expect(meter.receipts).toBe(1);
-      console.log('CONTROL', wake.at - start, decisions[0].payload.choice);
+      const next = room.scenarioState.quietPlanWake;
+      console.log('CONTROL', wake.at - start, decisions[0].payload.choice, Boolean(next?.followUpId));
+      if (next?.followUpId) {
+        expect(follow).toBe(true);
+        expect(next.followUpId).toBe(decisions[0].id);
+        expect(next.at).toBe(decisions[0].payload.reviewAt);
+        vi.setSystemTime(next.at);
+        await runQuietGroupPlan(room, ops, new AbortController().signal);
+        await runQuietGroupPlan(room, ops, new AbortController().signal);
+        const last = room.runtimeEventsV2.at(-1);
+        expect(last).toMatchObject({ visibility: 'role_private', payload: { artifactType: 'life_step', followUpId: next.followUpId } });
+        expect(meter.calls).toBe(2);
+        expect(meter.receipts).toBe(2);
+        expect(room.scenarioState.quietPlanWake.claimed).toBe(true);
+        console.log('FOLLOW', next.at - start, last.payload.choice);
+      }
       return;
     }
     let stopReason;
@@ -715,11 +738,13 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       expect(stopReason).toBe('all_passed');
       expect(room.runtimeEventsV2.filter(e => e.payload.artifactType === 'life_step')).toMatchObject([
         { visibility: 'role_private', payload: { choice: 'plan', discuss: false } },
+        ...(promiseRegression && follow ? [{ visibility: 'role_private', payload: { choice: 'skip', discuss: false } }] : []),
       ]);
       expect(messages()).toHaveLength(1);
       if (promiseRegression) {
         expect(audit.report().sources).toEqual([{ kind: 'commitment', message: 1, slot: 1 }]);
-        expect(room.scenarioState.quietPlanWake.at).toBe(start + 20 * 3600000);
+        expect(room.scenarioState.quietPlanWake.at).toBe(start + (follow ? 68 : 20) * 3600000);
+        if (follow) expect(audit.report().attempts).toMatchObject([{ outcome: 'plan' }, { followUp: true, outcome: 'skip' }]);
         expect(room.worldState.conversationContinuity.items[0].status).toBe('established');
       }
       return;

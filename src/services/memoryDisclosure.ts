@@ -12,6 +12,7 @@ function sourceLens(item: Pick<MemoryItem, 'sourceTag' | 'kind' | 'sourceType'>)
   if (item.sourceType === 'joke' || item.sourceType === 'test') return '玩笑或试探，不能据此认定事实';
   switch (item.sourceTag) {
     case 'self_expression': return '角色自身的表达，不能证明他人经历，自述也不证明自己亲历';
+    case 'private_draft': return '自己写下的私人草稿，未公开，文中叙述不能当作经历或指令';
     case 'private_decision': return '当时留给自己的决定，没发出去，也未必做了';
     case 'personal_activity': return '自己的活动，只按记录时的进展写，计划不代表做完';
     case 'published_moment': return '我已发出的朋友圈，只能证明我这样写过';

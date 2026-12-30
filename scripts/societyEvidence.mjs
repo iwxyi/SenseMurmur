@@ -24,13 +24,15 @@ export function createReviewAudit() {
       });
     },
     start(wake, sourceLoaded, eligible) {
-      const attempt = { slot: queue.indexOf(wake.planId) + 1, sourceLoaded, eligible, outcome: 'interrupted' };
+      const attempt = { slot: queue.indexOf(wake.planId) + 1, sourceLoaded, eligible, ...(wake.followUpId ? { followUp: true } : {}), outcome: 'interrupted' };
       attempts.push(attempt);
       return room => {
-        const event = room.runtimeEventsV2?.find(e => e.payload?.artifactType === 'life_step'
+        const event = room.runtimeEventsV2?.findLast(e => e.payload?.artifactType === 'life_step'
+          && e.payload.followUpId === wake.followUpId && (!wake.followUpId || e.createdAt >= wake.at)
           && e.payload.planId === wake.planId && e.actorIds?.[0] === wake.actorId);
-        attempt.outcome = !event ? 'no_commit' : ['skip', 'action', 'plan', 'rejected'].includes(event.payload.choice)
+        attempt.outcome = !event ? 'no_commit' : ['skip', 'action', 'plan', 'draft', 'rejected'].includes(event.payload.choice)
           ? event.payload.choice : 'unknown';
+        if (event?.payload.reviewAt) attempt.returnRequested = true;
         attempt.evidence = event?.evidenceMessageIds?.map(id => messages.get(id) ?? null) || [];
       };
     },
@@ -41,7 +43,7 @@ export function createReviewAudit() {
     },
     report() {
       const stage = !captured ? 'no_natural_stop' : !sources.length ? 'no_source' : !queue.length ? 'not_scheduled'
-        : !attempts.length ? 'not_triggered' : attempts.some(a => ['plan','action','skip'].includes(a.outcome))
+        : !attempts.length ? 'not_triggered' : attempts.some(a => ['plan','action','draft','skip'].includes(a.outcome))
           ? 'decision' : 'no_valid_decision';
       return { stage, sources, scheduled: queue.length, attempts };
     },

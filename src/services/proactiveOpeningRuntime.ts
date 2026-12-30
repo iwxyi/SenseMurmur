@@ -1,5 +1,5 @@
 import { isChatMemberMuted } from './scheduler';
-import { allowsQuietOpening, quietOpening, type QuietPlanWake } from './personalActivity';
+import { allowsQuietOpening, allowsQuietReply, quietOpening, type QuietPlanWake } from './personalActivity';
 import { isCharacterAvailableForScheduling } from './characterPresence';
 import { useChatStore } from '../stores/useChatStore';
 import { useCharacterStore } from '../stores/useCharacterStore';
@@ -172,7 +172,7 @@ export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake
     if (invitation) {
       const claim = chat.scenarioState?.quietPlanWake;
       const last = rows.at(-1);
-      if (chat.scenarioState?.allowQuietPlans !== 'exchange' || !claim?.claimed || claim.planId !== wake.planId
+      if (!allowsQuietReply(chat) || !claim?.claimed || claim.planId !== wake.planId
         || claim.actorId !== wake.actorId || claim.at !== wake.at || claim.sourceAt !== wake.sourceAt
         || !last?.metadata?.proactiveOpening || last.id !== invitation.message.id || last.senderId !== wake.actorId
         || last.content !== invitation.message.content || Date.now() - last.timestamp > 60000
@@ -220,7 +220,7 @@ export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake
       getCurrentChat: id => useChatStore.getState().getChat(id),
       getCurrentCharacters: () => useCharacterStore.getState().characters,
       shouldContinue: () => !timeout.aborted && isCurrent() && useChatStore.getState().currentChatId !== chatId
-        && (invitation ? useChatStore.getState().getChat(chatId)?.scenarioState?.allowQuietPlans === 'exchange'
+        && (invitation ? allowsQuietReply(useChatStore.getState().getChat(chatId))
           : allowsQuietOpening(useChatStore.getState().getChat(chatId)))
         && useChatStore.getState().getChat(chatId)?.scenarioState?.quietPlanWake?.planId === wake.planId,
     });
@@ -230,6 +230,6 @@ export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake
   };
   const sent = await send();
   if (!sent) return;
-  if (useChatStore.getState().getChat(chatId)?.scenarioState?.allowQuietPlans === 'exchange') await send(sent);
+  if (allowsQuietReply(useChatStore.getState().getChat(chatId))) await send(sent);
   return true;
 }

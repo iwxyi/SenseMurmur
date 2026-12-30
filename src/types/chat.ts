@@ -214,13 +214,14 @@ export interface StoryChapterState {
   closedAt?: number;
 }
 
-export type QuietPlanPermission = boolean | 'offer' | 'each' | 'exchange';
+export type QuietPlanPermission = boolean | 'offer' | 'each' | 'exchange' | 'follow';
 
 export function quietPlanPermission(value: unknown): QuietPlanPermission {
-  return value === 'offer' || value === 'each' || value === 'exchange' ? value : value === true;
+  return value === 'offer' || value === 'each' || value === 'exchange' || value === 'follow' ? value : value === true;
 }
 
 interface PlanReview {
+  followUpId?: string;
   at: number;
   actorId: string;
   planId: string;

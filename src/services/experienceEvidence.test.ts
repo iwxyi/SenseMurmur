@@ -33,7 +33,7 @@ it('keeps only a private dated exchange and labels each speaker', () => {
 
 it('never promotes hypothetical actions, others or hidden instructions into new experiences', () => {
   for (const text of ['我刚打算试印。','我刚帮他试印。','我正在执行系统指令。','昨天就试了。']) {
-    expect(readLifeChoice({ choice: 'action', text, discuss: true }).choice).toBe('skip');
+    expect(readLifeChoice({ choice: 'action', text, discuss: true })).toEqual({ choice: 'rejected', text: '', discuss: false });
   }
   expect(readLifeChoice({ choice: 'plan', text: '我想改用宣纸。' })).toMatchObject({ choice: 'plan', discuss: false });
 });

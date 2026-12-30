@@ -31,3 +31,21 @@ it('distinguishes no source, no wake, interruption and a private decision with p
   ]);
   expect(JSON.stringify(audit.report())).not.toContain('hidden');
 });
+
+it('attributes a return only to its exact parent and omits private writing', () => {
+  const audit = createReviewAudit();
+  const wake = { planId: 'p', actorId: 'a' };
+  const first = { id: 'hidden-parent', actorIds: ['a'], payload: { artifactType: 'life_step', planId: 'p', choice: 'plan', reviewAt: 30 } };
+  const room = { scenarioState: { quietPlanWake: wake }, runtimeEventsV2: [first] };
+  audit.freeze(room);
+  audit.start(wake, true, true)(room);
+  const next = { ...wake, followUpId: first.id, at: 30 };
+  const draft = { actorIds: ['a'], createdAt: 31, payload: { artifactType: 'life_step', planId: 'p', followUpId: 'other', choice: 'draft', text: 'hidden-text' } };
+  room.runtimeEventsV2.push(draft);
+  audit.start(next, true, true)(room);
+  draft.payload.followUpId = first.id;
+  audit.start(next, true, true)(room);
+  expect(audit.report().attempts).toMatchObject([{ outcome: 'plan', returnRequested: true },
+    { followUp: true, outcome: 'no_commit' }, { followUp: true, outcome: 'draft' }]);
+  expect(JSON.stringify(audit.report())).not.toContain('hidden');
+});

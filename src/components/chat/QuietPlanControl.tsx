@@ -30,6 +30,7 @@ export default function QuietPlanControl({ chat }: { chat: GroupChat }) {
     <Stack spacing={1} sx={{ alignItems: 'flex-start' }}>
       <Typography variant="body2">
         {permission === true ? '自然停聊后，一位角色可以私下考虑自己的计划，不会因此发言。'
+          : permission === 'follow' ? '自然停聊后，角色可各自考虑一次，有新计划时可自行预约一次私下跟进，也可以在跟进时写私人草稿。全群最多一条邀约和一条自愿回复。跟进会额外调用模型。'
           : permission === 'exchange' ? '自然停聊后，角色可各自考虑一次。全群最多发一条邀约，受邀者可自愿回复一条。'
           : permission === 'each' ? '自然停聊后，有计划或留意过话题的角色可各自考虑一次，全群最多发一条消息。'
             : '自然停聊后，一位角色可以考虑自己的计划，最多发一条消息。'}

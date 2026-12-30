@@ -19,7 +19,7 @@ export function acceptsGroupText(chat: GroupChat) {
     && chat.sessionKind?.family === 'conversation' && chat.sessionKind.scenarioId === 'open-chat';
 }
 
-function clean(text: string, limit: number) {
+export function isSafeDraftText(text: string, limit: number) {
   return text.length <= limit && semanticText(text, limit) && !/[{}]|https?:|file:|sk-[\w-]{8,}|(?:^|\s)\/(?:home|Users|tmp)\//i.test(text)
     && sanitizeUserFacingText(text, [], { preserveLineBreaks: true }) === text;
 }
@@ -28,8 +28,8 @@ function clean(text: string, limit: number) {
 export function bindContribution(input: unknown, works: GroupText[]): TextContribution | undefined {
   if (!input || typeof input !== 'object' || !('title' in input) || !('evidenceText' in input) || !('baseVersion' in input)) return;
   const { title, evidenceText, baseVersion } = input;
-  if (typeof title !== 'string' || typeof evidenceText !== 'string' || !clean(title, 48)
-    || !clean(evidenceText, 800) || !title.trim() || !evidenceText.trim()) return;
+  if (typeof title !== 'string' || typeof evidenceText !== 'string' || !isSafeDraftText(title, 48)
+    || !isSafeDraftText(evidenceText, 800) || !title.trim() || !evidenceText.trim()) return;
   const versions = works.find(work => work.title === title)?.versions ?? [];
   if (baseVersion !== versions.length || versions.length >= 32) return;
   const latest = versions.at(-1);

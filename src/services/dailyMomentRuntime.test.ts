@@ -1,3 +1,4 @@
+import { buildCharacterDailyDiaryContext } from './characterExperienceArtifacts';
 import { createApplicationSocialScheduler } from '../hooks/useApplicationSocialFlow';
 import { useMessageStore } from '../stores/useMessageStore';
 import { applyPresenceUpdateToTransition } from './characterPresence';
@@ -118,13 +119,87 @@ describe('daily moments from character memories', () => {
     } finally { useMessageStore.setState(previous); }
   });
 
-  it.each(['skip', 'trimmed', 'unavailable', 'published', 'new-message', 'manual', 'revoked', 'single', 'invalid'])('limits independent choices to one per actor until the room changes (%s)', async mode => {
+  it.each(['return', 'old permission', 'not requested', 'invalid', 'skip', 'withdrawn', 'revoked', 'peer withdrawn',
+    'changed plan', 'public reply', 'room changed', 'replayed', 'draft', 'copied', 'unsafe'])('only follows the author’s chosen date once (%s)', async mode => {
+    const previous = useMessageStore.getState();
+    const room = chats[0];
+    room.memberIds = ['a','b'];
+    room.scenarioState = { allowQuietPlans: mode === 'old permission' ? 'exchange' : 'follow' };
+    actor = createTestCharacter({ id: 'a', generationPreferences: { diaries: 'on', moments: 'off' } });
+    const row: Message = { id: 'topic', chatId: room.id, senderId: 'a', senderName: '甲', type: 'ai', timestamp: Date.now(),
+      content: '我喜欢棉纸。', metadata: { memoryAudience: ['user','a','b'] }, emotion: 0, isDeleted: false };
+    const peer = { ...row, id: 'peer', senderId: 'b', senderName: '乙', content: '棉纸适合干印。', timestamp: row.timestamp + 1 };
+    room.lastMessageAt = peer.timestamp;
+    room.runtimeEventsV2 = rememberInterest(room, 'a', [row], '棉纸')!.runtimeEventsV2.upserts;
+    Object.assign(room, afterGroupSilence(room, room.lastMessageAt));
+    const source = ops();
+    const run = (current: GroupChat) => runQuietGroupPlan(current, source, new AbortController().signal,
+      async () => mode === 'public reply');
+    const text = '我想试试棉纸干印。';
+    const draft = '留白像一扇未关的窗，纸纹是风。';
+    vi.mocked(generateJsonWithAdapter).mockImplementation(async () => {
+      if (vi.mocked(generateJsonWithAdapter).mock.calls.length === 1) return JSON.stringify({
+        choice: mode === 'skip' ? 'skip' : 'plan', text, discuss: mode === 'public reply',
+        returnInDays: mode === 'not requested' ? undefined : mode === 'invalid' ? 1.5 : 3 });
+      if (['draft','copied','unsafe'].includes(mode)) return JSON.stringify({ choice: 'draft',
+        text: mode === 'copied' ? peer.content : mode === 'unsafe' ? '/tmp/raw' : draft, discuss: true, returnInDays: 3 });
+      return JSON.stringify({ choice: 'plan', text: mode === 'replayed' ? text : '我想改用薄一点的纸。', returnInDays: 3 });
+    });
+    try {
+      useMessageStore.setState({ messages: [row, peer] });
+      vi.setSystemTime(row.timestamp + 2 * 86400000);
+      await run(room);
+      const wake = chats[0].scenarioState!.quietPlanWake!;
+      expect(vi.mocked(generateJsonWithAdapter).mock.calls[0][0].systemPrompt.includes('returnInDays')).toBe(mode !== 'old permission');
+      if (['old permission', 'not requested', 'invalid', 'skip', 'public reply'].includes(mode)) {
+        expect(wake.followUpId).toBeUndefined();
+        expect(wake.claimed).toBe(true);
+        return;
+      }
+      expect(wake.at).toBe(row.timestamp + 5 * 86400000);
+      expect(wake.followUpId).toBeTruthy();
+      expect(JSON.stringify(wake)).not.toContain(text);
+      chats[0] = structuredClone(chats[0]);
+      vi.setSystemTime(wake.at - 1);
+      await run(chats[0]);
+      expect(generateJsonWithAdapter).toHaveBeenCalledTimes(1);
+      if (mode === 'withdrawn') useMessageStore.setState({ messages: [peer] });
+      if (mode === 'peer withdrawn') useMessageStore.setState({ messages: [row] });
+      if (mode === 'revoked') chats[0].scenarioState!.allowQuietPlans = true;
+      if (mode === 'room changed') chats[0].lastMessageAt++;
+      if (mode === 'changed plan') chats[0].runtimeEventsV2 = chats[0].runtimeEventsV2?.filter(e => e.id !== wake.followUpId);
+      vi.setSystemTime(wake.at);
+      const restored = chats[0];
+      await run(restored);
+      await run(restored);
+      vi.setSystemTime(wake.at + 3 * 86400000);
+      await run(chats[0]);
+      const returns = ['return','replayed','draft','copied','unsafe'].includes(mode);
+      expect(generateJsonWithAdapter).toHaveBeenCalledTimes(returns ? 2 : 1);
+      if (returns) {
+        const follow = vi.mocked(generateJsonWithAdapter).mock.calls[1][0];
+        expect(JSON.stringify(follow.messages)).toContain(text);
+        expect(follow.systemPrompt).not.toContain('returnInDays');
+        expect(chats[0].runtimeEventsV2?.at(-1)?.payload).toMatchObject({ choice: mode === 'return' ? 'plan' : mode === 'draft' ? 'draft' : 'rejected' });
+        if (mode === 'draft') {
+          expect(chats[0].runtimeEventsV2?.at(-1)).toMatchObject({ visibility: 'role_private',
+            payload: { text: draft, discuss: false, followUpId: wake.followUpId } });
+          const diary = (id: string) => diaryActivities(chats, id, Date.now(), () => [row, peer]);
+          expect(diary('a')).toContainEqual(expect.objectContaining({ text: draft, visibility: 'private', sourceTag: 'private_draft' }));
+          expect(JSON.stringify(diary('b'))).not.toContain(draft);
+        }
+        expect(chats[0].scenarioState!.quietPlanWake?.claimed).toBe(true);
+      }
+    } finally { useMessageStore.setState(previous); }
+  });
+
+  it.each(['order', 'skip', 'trimmed', 'unavailable', 'published', 'new-message', 'manual', 'revoked', 'single', 'invalid'])('limits independent choices to one per actor until the room changes (%s)', async mode => {
     const previous = useMessageStore.getState();
     const room = chats[0];
     const actors = [actor, { ...actor, id: 'b', name: '乙' }];
     room.memberIds = ['a', 'b'];
     room.lastMessageAt = Date.now();
-    room.scenarioState = { allowQuietPlans: mode === 'single' ? 'offer' : 'each' };
+    room.scenarioState = { allowQuietPlans: mode === 'single' ? 'offer' : mode === 'order' ? 'follow' : 'each' };
     const rows = actors.map((person, i): Message => {
       person.generationPreferences = { diaries: 'on', moments: 'off' };
       const row: Message = { id: 'source' + i, chatId: room.id, senderId: person.id, senderName: person.name,
@@ -141,6 +216,10 @@ describe('daily moments from character memories', () => {
       return mode === 'published';
     });
     vi.mocked(generateJsonWithAdapter).mockImplementation(async () => {
+      if (mode === 'order') {
+        const call = vi.mocked(generateJsonWithAdapter).mock.calls.length;
+        if (call <= 2) return JSON.stringify({ choice: 'plan', text: call === 1 ? '我想刻个小印。' : '我想做个书架。', returnInDays: 4 - call });
+      }
       if (mode === 'manual') Object.assign(chats[0], clearQuietWake(chats[0]));
       if (mode === 'revoked') chats[0].scenarioState!.allowQuietPlans = false;
       if (mode === 'invalid') return JSON.stringify({ choice: 'action', text: '我刚做了个花盆。' });
@@ -153,6 +232,20 @@ describe('daily moments from character memories', () => {
       await run(room);
       await run(chats[0]);
       await run(chats[0]);
+      if (mode === 'order') {
+        for (const id of ['b', 'a']) {
+          const wake = chats[0].scenarioState!.quietPlanWake!;
+          expect(wake.actorId).toBe(id);
+          expect(wake.followUpId).toBeTruthy();
+          vi.setSystemTime(wake.at);
+          await run(chats[0]);
+          const prompt = JSON.stringify(vi.mocked(generateJsonWithAdapter).mock.calls.at(-1)![0].messages);
+          expect(prompt).toContain(id === 'b' ? '书架' : '小印');
+          expect(prompt).not.toContain(id === 'a' ? '书架' : '小印');
+        }
+        expect(generateJsonWithAdapter).toHaveBeenCalledTimes(4);
+        return;
+      }
       const count = mode === 'skip' || mode === 'trimmed' || mode === 'invalid' ? 2 : 1;
       expect(generateJsonWithAdapter).toHaveBeenCalledTimes(count);
       const results = chats[0].runtimeEventsV2?.filter(e => 'artifactType' in e.payload && e.payload.artifactType === 'life_step');

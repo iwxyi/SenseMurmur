@@ -14,6 +14,9 @@ describe('quiet plan permissions in the group sidebar', () => {
     const markup = renderToStaticMarkup(<QuietPlanControl chat={room} />);
     expect(markup).toContain('全群最多发一条消息');
     expect(markup).not.toMatch(/private-actor|hidden-plan/);
+    const follow = renderToStaticMarkup(<QuietPlanControl chat={{ ...room, scenarioState: { ...room.scenarioState, allowQuietPlans: 'follow' } }} />);
+    expect(follow).toContain('预约一次私下跟进');
+    expect(follow).not.toMatch(/private-actor|hidden-plan/);
     expect(renderToStaticMarkup(<QuietPlanControl chat={{ ...room, scenarioState: {} }} />)).toBe('');
   });
 

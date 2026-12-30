@@ -1,3 +1,4 @@
+import { isSafeDraftText } from './groupText';
 import { personalReviewAt } from './relativeSchedule';
 import { storedBranchHead } from './messageBranching';
 import { retainRuntimeEvents } from './runtimeEventRetention';
@@ -11,7 +12,7 @@ import { historyTerms, semanticText } from './memoryHistory';
 import { recallScope } from './recallScope';
 
 const stages = { planned: '打算做', in_progress: '当时在做', completed: '明确做完了', cancelled: '已取消' };
-type Step = { messageId: string; id: string; title: string; stage: keyof typeof stages; time: number; quote: string; reviewAt?: number; reviewKind?: 'interest' | 'commitment' };
+type Step = { messageId: string; id: string; title: string; stage: keyof typeof stages; time: number; quote: string; reviewAt?: number; reviewKind?: 'interest' | 'commitment'; previousPlan?: string };
 const cache = new WeakMap<RuntimeEventV2[], Map<string, Map<string, Step[]>>>();
 
 // Use committed first-person calendar updates, never a calendar's estimated
@@ -316,7 +317,8 @@ export function diaryActivities(chats: GroupChat[], actor: string, now: number,
         if (/你|用户|他人|朋友|同事|家人/.test(step.title)) continue;
         const life = lifeAfter(chat, actor, step, now + 1, visible);
         if (life) result.push({ id: 'life-' + life.id, ownerId: actor, kind: 'artifact', scope: 'character_self',
-          layer: 'episodic', sourceTag: life.choice === 'action' ? 'life_step' : 'private_decision',
+          layer: 'episodic', sourceTag: life.choice === 'draft' ? 'private_draft'
+            : life.choice === 'action' ? 'life_step' : 'private_decision',
           sourceEventIds: [step.id, life.id], text: life.text, visibility: 'private', salience: 0.6,
           confidence: 1, recency: 1, reinforcementCount: 1, createdAt: life.time, updatedAt: life.time });
         if (step.reviewKind) continue;
@@ -337,9 +339,13 @@ export function diaryActivities(chats: GroupChat[], actor: string, now: number,
 // never becomes a calendar patch and therefore cannot schedule itself.
 export type QuietPlanWake = NonNullable<NonNullable<GroupChat['scenarioState']>['quietPlanWake']>;
 
+export function allowsQuietReply(chat?: GroupChat) {
+  const mode = chat?.scenarioState?.allowQuietPlans;
+  return mode === 'exchange' || mode === 'follow';
+}
+
 export function allowsIndividualReviews(chat: GroupChat) {
-  const mode = chat.scenarioState?.allowQuietPlans;
-  return mode === 'each' || mode === 'exchange';
+  return chat.scenarioState?.allowQuietPlans === 'each' || allowsQuietReply(chat);
 }
 
 export function allowsQuietOpening(chat: GroupChat | undefined) {
@@ -354,7 +360,7 @@ export function allowsQuietPlans(chat: GroupChat) {
 
 export function currentQuietWake(chat: GroupChat) {
   const wake = chat.scenarioState?.quietPlanWake;
-  if (!wake || !allowsQuietPlans(chat) || chat.isActive || !chat.memberIds.includes(wake.actorId)
+  if (!wake || !allowsQuietPlans(chat) || (wake.followUpId && chat.scenarioState?.allowQuietPlans !== 'follow') || chat.isActive || !chat.memberIds.includes(wake.actorId)
     || (wake.branchName ?? 'main') !== (chat.messageBranchState?.activeBranchName || 'main')
     || (wake.branchHead ?? null) !== storedBranchHead(chat.messageBranchState)
     || !Number.isSafeInteger(wake.at) || chat.lastMessageAt !== wake.sourceAt) return;
@@ -416,18 +422,27 @@ export function quietPlan(chat: GroupChat, actor: string, now: number, read: (so
   if (wake) {
     const current = currentQuietWake(chat);
     if (!current?.claimed || current.at !== wake.at || current.planId !== wake.planId || current.actorId !== actor
-      || current.sourceAt !== wake.sourceAt || now < current.at) return;
+      || current.followUpId !== wake.followUpId || current.sourceAt !== wake.sourceAt || now < current.at) return;
   } else if (chat.type === 'group' ? !chat.isActive : chat.type !== 'direct' || chat.memberIds.length !== 1 || chat.isActive) return;
   if (now - chat.lastMessageAt < 18 * 60000) return;
   const history = quietActivities(chat, actor);
   if (!history?.size) return;
+  let previous: { text: string; messageId: string } | undefined;
   const used = new Set<unknown>();
   for (const e of chat.runtimeEventsV2 ?? []) {
     if (e.kind !== 'artifact' || e.actorIds?.[0] !== actor || !('artifactType' in e.payload)
       || e.payload.artifactType !== 'life_step') continue;
     if (now - e.createdAt < 2 * day) return;
-    used.add((e.payload as Record<string, unknown>).planId);
+    const payload = e.payload as Record<string, unknown>;
+    if (wake?.followUpId && wake.followUpId === e.id && payload.planId === wake.planId
+      && e.conversationId === chat.id && e.visibility === 'role_private' && e.actorIds.length === 1
+      && payload.reviewAt === wake.at && payload.choice === 'plan' && e.evidenceMessageIds?.[0]) {
+      const choice = readLifeChoice(payload);
+      if (choice.choice !== 'plan') return;
+      previous = { text: choice.text, messageId: e.evidenceMessageIds[0] };
+    } else used.add(payload.planId);
   }
+  if (wake?.followUpId && !previous) return;
   const candidates = [...history.values()].map(steps => steps.at(-1)!)
     .filter(s => (!s.reviewKind || wake) && (!wake || wake.planId === s.id) && s.stage !== 'cancelled' && now - s.time <= 14 * day
       && (s.stage === 'planned' ? now >= Math.max(wake ? s.time : s.time + 2 * day, planReviewTime(s)) : now - s.time >= 2 * day)
@@ -440,7 +455,8 @@ export function quietPlan(chat: GroupChat, actor: string, now: number, read: (so
     if (!visible.get(step.messageId)?.includes(step.quote)) continue;
     const attempts = practice.get(step.title)!;
     if (attempts.at(-1)?.stage === 'cancelled') continue;
-    if (step.stage === 'planned') return step;
+    if (previous && previous.messageId !== step.messageId) continue;
+    if (step.stage === 'planned') return previous ? { ...step, previousPlan: previous.text } : step;
     if (attempts.at(-1) !== step || effortDays(attempts, now, visible) < 2) continue;
     return step;
   }
@@ -473,8 +489,14 @@ export function interestContext(chat: GroupChat, actor: string, plan: Step, rows
     replyId: reply?.id, sender: reply?.senderId };
 }
 
-export function readLifeChoice(raw: unknown) {
+export function readLifeChoice(raw: unknown, allowDraft = false) {
   if (!raw || typeof raw !== 'object' || !('choice' in raw)) throw new Error('生活决定缺少选择');
+  if (raw.choice === 'draft') {
+    const text = 'text' in raw && typeof raw.text === 'string' ? raw.text.trim() : '';
+    return allowDraft && isSafeDraftText(text, 160)
+      ? { choice: 'draft' as const, text, discuss: false }
+      : { choice: 'rejected' as const, text: '', discuss: false };
+  }
   if (raw.choice === 'rejected') return { choice: 'rejected' as const, text: '', discuss: false };
   if (raw.choice === 'skip') return { choice: 'skip' as const, text: '', discuss: false };
   if ((raw.choice !== 'action' && raw.choice !== 'plan') || !('text' in raw) || typeof raw.text !== 'string')
@@ -489,7 +511,7 @@ export function readLifeChoice(raw: unknown) {
 }
 
 function lifeAfter(chat: GroupChat, actor: string, step: Step, before: number, visible: Map<string, string>) {
-  const event = chat.runtimeEventsV2?.find(e => e.kind === 'artifact' && e.conversationId === chat.id
+  const event = chat.runtimeEventsV2?.findLast(e => e.kind === 'artifact' && e.conversationId === chat.id
     && e.visibility === 'role_private' && e.actorIds?.length === 1 && e.actorIds[0] === actor
     && e.createdAt > step.time && e.createdAt < before && e.evidenceMessageIds?.includes(step.messageId)
     && 'artifactType' in e.payload && e.payload.artifactType === 'life_step'
@@ -500,7 +522,7 @@ function lifeAfter(chat: GroupChat, actor: string, step: Step, before: number, v
     const attempts = history && practiceByTitle(history).get(step.title);
     if (!attempts || effortDays(attempts, event.createdAt, visible) < 2) return;
   }
-  const data = readLifeChoice(event.payload);
+  const data = readLifeChoice(event.payload, 'followUpId' in event.payload && typeof event.payload.followUpId === 'string');
   if (!data.text) return;
   return { ...data, id: event.id, time: event.createdAt };
 }
