@@ -1198,6 +1198,7 @@ function buildRecentEchoProfile(messages: Message[]) {
 }
 
 function isExplicitRepeatOrAnswerRequest(text: string) {
+  if (/(?:^|[\s，。！？,.!?]|请|你|能|可以|给我|帮我)再[说讲念读]一[遍次]/.test(text)) return true;
   return /(复读|重复|原话|照着说|照读|引用|引述|背|默写|接龙|下一句|下句|上一句|上句|补全|填空|标准答案|正确答案|答案是|口令|暗号|古诗|诗词|诗句|成语|台词|歌词|对联|上联|下联|一起说|一起喊|跟着说|跟着喊|齐声|应和)/i.test(text);
 }
 

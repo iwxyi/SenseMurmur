@@ -3572,6 +3572,21 @@ describe('chatEngine streaming preview', () => {
     }
   });
 
+  it('allows a requested replay of a call line without disabling the usual echo check', () => {
+    const line = '我也有点想你。';
+    const previous = buildAiMessage('mei', '小梅', line);
+    previous.metadata = { avatarCall: { id: 'call', startedAt: 1 } };
+    const check = (text: string) => __chatEngineTestUtils.evaluateHiddenEchoDraft(
+      line, [previous, buildUserMessage(text, 2)], 'mei',
+    );
+
+    expect(check('你刚才在电话里说的最后一句，能再说一次吗？')).toBeNull();
+    expect(check('再讲一遍吧。')).toBeNull();
+    expect(check('刚才电话里那件事，后来呢？')).toBeTruthy();
+    expect(check('别再说一遍了。')).toBeTruthy();
+    expect(check('我再说一次，我要走了。')).toBeTruthy();
+  });
+
   it('retries a draft that exactly repeats a recent room line', async () => {
     generateResponseMock.mockReset();
     generateResponseMock.mockResolvedValueOnce(JSON.stringify({
