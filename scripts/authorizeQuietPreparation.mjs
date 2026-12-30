@@ -1,14 +1,14 @@
 // One-shot laboratory opt-in. Keep the session in the caller, never in the schedule.
 import { readFileSync, writeFileSync } from 'node:fs';
 
-export async function authorizeQuietPreparation({ port, token, chatId, action, revision, planId, timeZone }) {
+export async function authorizeQuietPreparation({ port, token, chatId, action, revision, planId, followUpId, timeZone }) {
   if (!Number.isInteger(port) || port < 1 || port > 65535 || typeof token !== 'string' || !token
     || typeof chatId !== 'string' || !/^[a-zA-Z0-9_-]{1,160}$/.test(chatId)
     || !['prepare','decide-once','revoke'].includes(action)) throw Error('input');
   const response = await fetch('http://127.0.0.1:' + port + '/api/chats/' + chatId + '/quiet-preparation', {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
     headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
-    body: JSON.stringify(action === 'revoke' ? { action } : { action, revision, planId,
+    body: JSON.stringify(action === 'revoke' ? { action } : { action, revision, planId, followUpId,
       timeZone: timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone }),
   });
   const result = await response.json();
