@@ -1,4 +1,5 @@
 import { useVoicePreview } from './useVoicePreview';
+import CallOutlinedIcon from '@mui/icons-material/CallOutlined';
 import VoicePlayIcon from '@mui/icons-material/PlayArrowRounded';
 import VoicePauseIcon from '@mui/icons-material/PauseRounded';
 import SvgIcon from '@mui/material/SvgIcon';
@@ -1138,15 +1139,16 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const [contactAction, setContactAction] = useState<'message' | 'call' | null>(null);
   const [contactNotice, setContactNotice] = useState<string | null>(null);
 
-  const canVideoCall = Boolean(initial?.id && avatarCallProfile(
-    characters.find((item) => item.id === initial.id), settings.aiProfiles,
+  const callLabel = isZh ? '打电话' : 'Call';
+  const canCall = Boolean(initial?.id && avatarCallProfile(
+    characters.find((item) => item.id === initial.id), settings.aiProfiles, 'tts',
   ));
 
   const openContact = async (action: 'message' | 'call') => {
     if (!initial?.id || contactAction) return;
     if (action === 'call') {
       const auth = useAuthStore.getState();
-      if (!canVideoCall) return;
+      if (!canCall) return;
       if (auth.authMode !== 'cloud' || !auth.isLoggedIn) {
         setContactNotice(isZh ? '请先登录生息' : 'Sign in to Sense Murmur first.');
         return;
@@ -1579,17 +1581,14 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                   </SvgIcon>
                 </IconButton>
               </Tooltip>
-              <Tooltip title={canVideoCall
-                ? (isZh ? '视频通话' : 'Video call')
-                : (isZh ? '请先设置通话模型' : 'Set up a call model first.')}>
+              <Tooltip title={canCall
+                ? callLabel
+                : (isZh ? '请先设置语音合成模型' : 'Set up a text-to-speech model first.')}>
                 <span style={{ display: 'inline-flex' }}>
-                  <IconButton size="large" sx={{ width: 48, height: 48 }} aria-label={isZh ? '视频通话' : 'Video call'}
-                    loading={contactAction === 'call'} disabled={!canVideoCall || Boolean(contactAction) || isSaving}
+                  <IconButton size="large" sx={{ width: 48, height: 48 }} aria-label={callLabel}
+                    loading={contactAction === 'call'} disabled={!canCall || Boolean(contactAction) || isSaving}
                     onClick={() => void openContact('call')}>
-                    <SvgIcon fontSize="small" {...contactIconProps}>
-                      <rect x="2" y="5" width="14" height="14" rx="2" />
-                      <path d="M16 10 22 6v12l-6-4" />
-                    </SvgIcon>
+                    <CallOutlinedIcon fontSize="small" />
                   </IconButton>
                 </span>
               </Tooltip>
@@ -1606,7 +1605,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       <Card variant="outlined" sx={{ ...buildEditorCardSx(), width: '100%' }}>
         <CardContent sx={{ display: 'grid', gap: 1.5, '&:last-child': { pb: 2 } }}>
           <Typography variant="body2" sx={{ fontWeight: 700 }}>{i18n.language.startsWith('zh') ? '基本信息' : 'Basic info'}</Typography>
-          <TextField label={t('character.background')} placeholder={t('character.backgroundPlaceholder')} value={background} onChange={(e) => setBackground(e.target.value)} multiline rows={3} fullWidth />
+          <TextField label={t('character.background')} placeholder={t('character.backgroundPlaceholder')} value={background} onChange={(e) => setBackground(e.target.value)} multiline minRows={5} maxRows={10} fullWidth />
           <TextField label={t('character.speakingStyle')} placeholder={t('character.speakingStylePlaceholder')} value={speakingStyle} onChange={(e) => setSpeakingStyle(e.target.value)} multiline rows={2} fullWidth />
           <Box
             sx={{
@@ -2141,7 +2140,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
               </Typography>
               <TextField
                 id={modelLabelPrefix + '-request'}
-                placeholder={isZh ? '输入名字，或描述性格、经历和你们的关系。' : 'Enter a name or describe their personality, background or relationship to you.'}
+                placeholder={isZh ? '输入名字或角色设定，例如身份、性格、经历和你们的关系。' : 'Enter a name or define their identity, personality, history and relationship to you.'}
                 multiline fullWidth disabled={generating} value={description}
                 sx={{ flex: '1 0 auto', '& .MuiInputBase-root': { flex: '1 0 auto', alignItems: 'stretch' } }}
                 slotProps={{ input: { inputComponent: 'textarea' }, htmlInput: { rows: 5 } }}

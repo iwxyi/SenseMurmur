@@ -287,7 +287,7 @@ function CharacterPreview({ character, onEdit }: { character: AICharacter; onEdi
           <InfoRow label="当前状态" value={naturalState} />
           <InfoRow part="expertise" label="专业领域" value={expertise.join('、')} />
           <ExpandableInfoRow part="speakingStyle" label="说话风格" value={character.speakingStyle} />
-          <ExpandableInfoRow part="background" label="背景" value={character.background} />
+          <ExpandableInfoRow part="background" label="角色设定" value={character.background} />
         </Stack>
       </Stack>
     </>

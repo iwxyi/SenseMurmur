@@ -287,7 +287,7 @@ function formatCharacterForAgent(character: AICharacter) {
     `性格参数：开放性 ${character.personality.openness}，外向性 ${character.personality.extroversion}，宜人性 ${character.personality.agreeableness}，神经质 ${character.personality.neuroticism}，幽默 ${character.personality.humor}，创造力 ${character.personality.creativity}，主见 ${character.personality.assertiveness}，共情 ${character.personality.empathy}`,
     `行为参数：主动性 ${character.behavior.proactivity}，攻击性 ${character.behavior.aggressiveness}，幽默强度 ${character.behavior.humorIntensity}，共情强度 ${character.behavior.empathyLevel}，总结倾向 ${character.behavior.summarizing}，跑题倾向 ${character.behavior.offTopic}`,
     `说话风格：${character.speakingStyle || '未设置'}`,
-    `背景：${character.background || '未设置'}`,
+    `角色设定：${character.background || '未设置'}`,
     character.coreProfile ? `核心画像：${JSON.stringify(character.coreProfile)}` : '',
   ].filter(Boolean).join('\n');
 }

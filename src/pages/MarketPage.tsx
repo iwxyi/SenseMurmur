@@ -294,7 +294,7 @@ function MarketItemDetail({ item }: { item: MarketItem }) {
           {(compactText(character.speakingStyle) || compactText(character.background || item.summary)) ? (
             <DetailPanel title="表达">
               {renderTextBlock('说话风格', character.speakingStyle, 280)}
-              {renderTextBlock('背景', character.background || item.summary, 420)}
+              {renderTextBlock('角色设定', character.background || item.summary, 420)}
             </DetailPanel>
           ) : null}
           {Object.keys(personality).length ? (

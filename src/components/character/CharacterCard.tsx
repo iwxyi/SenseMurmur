@@ -1,3 +1,4 @@
+import CharacterPortraitTile from './CharacterPortraitTile';
 import CharacterAvatar from './CharacterAvatar';
 import { Card, CardContent, CardActionArea, Box, Typography, Chip, IconButton, Menu, MenuItem } from '@mui/material';
 import MoreIcon from '@mui/icons-material/MoreVert';
@@ -11,6 +12,7 @@ import { buildInteractiveSurfaceSx, buildSelectionRailSx } from '../../styles/in
 import { buildCardAvatarHoverMotionSx } from '../../styles/avatarHoverMotion';
 
 interface CharacterCardProps {
+  portrait?: boolean;
   character: AICharacter;
   onEdit?: () => void;
   onDelete?: () => void;
@@ -24,7 +26,7 @@ interface CharacterCardProps {
   selectionMode?: boolean;
 }
 
-export default function CharacterCard({ character, onEdit, onDelete, onStartDirectChat, onStartCall, callDisabled, onClick, onLongPress, selected, selectable, selectionMode }: CharacterCardProps) {
+export default function CharacterCard({ portrait, character, onEdit, onDelete, onStartDirectChat, onStartCall, callDisabled, onClick, onLongPress, selected, selectable, selectionMode }: CharacterCardProps) {
   const pressTimerRef = useRef<number | null>(null);
   const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
   const { t, i18n } = useTranslation();
@@ -95,10 +97,23 @@ export default function CharacterCard({ character, onEdit, onDelete, onStartDire
     action?.();
   };
 
+  const actions = {
+    onClick: handleClick,
+    onPointerDown: startLongPress,
+    onPointerUp: handlePointerEnd,
+    onPointerLeave: handlePointerLeave,
+    onPointerCancel: handlePointerCancel,
+    onContextMenu: handleContextMenu,
+    disabled: !onClick && !selectable,
+  };
+
   return (
     <Card
       variant="outlined"
-      sx={{
+      sx={portrait ? {
+        position: 'relative', border: 0, borderRadius: '16px', bgcolor: 'transparent',
+        ...(selected && { outline: '3px solid', outlineColor: 'primary.main' }),
+      } : {
         ...buildInteractiveSurfaceSx({ selected: Boolean(selected) }),
         height: '100%',
         containerType: 'inline-size',
@@ -132,6 +147,7 @@ export default function CharacterCard({ character, onEdit, onDelete, onStartDire
         {(onEdit || onDelete) && (
           <IconButton
             size="small"
+            aria-label={i18n.language.startsWith('zh') ? `${character.name} 的菜单` : `Menu for ${character.name}`}
             onClick={handleMenuOpen}
             sx={{
               position: 'absolute',
@@ -139,10 +155,11 @@ export default function CharacterCard({ character, onEdit, onDelete, onStartDire
               right: 8,
               zIndex: 1,
               borderRadius: 1,
-              bgcolor: 'transparent',
+              bgcolor: portrait ? 'rgba(0,0,0,0.42)' : 'transparent',
+              ...(portrait && { color: 'common.white', borderRadius: '50%' }),
               transition: transition(['background-color', 'transform'], motion.durations.fast, motion.softOut),
               '&:hover': {
-                bgcolor: 'action.hover',
+                bgcolor: portrait ? 'rgba(0,0,0,0.65)' : 'action.hover',
                 transform: 'scale(1.04)',
               },
               '&:active': {
@@ -157,18 +174,8 @@ export default function CharacterCard({ character, onEdit, onDelete, onStartDire
             <MoreIcon fontSize="small" />
           </IconButton>
         )}
-        <CardActionArea
-          onClick={handleClick}
-          onPointerDown={startLongPress}
-          onPointerUp={handlePointerEnd}
-          onPointerLeave={handlePointerLeave}
-          onPointerCancel={handlePointerCancel}
-          onContextMenu={handleContextMenu}
-          disabled={!onClick && !selectable}
-          sx={{
-            height: '100%',
-          }}
-        >
+        {portrait ? <CharacterPortraitTile character={character} {...actions} /> : (
+        <CardActionArea {...actions} sx={{ height: '100%' }}>
           <CardContent sx={{
             p: 2,
             height: '100%',
@@ -215,6 +222,7 @@ export default function CharacterCard({ character, onEdit, onDelete, onStartDire
             ) : null}
           </CardContent>
         </CardActionArea>
+        )}
       </Box>
 
       {anchorEl ? (

@@ -221,7 +221,7 @@ export default function MomentsPage() {
             role: 'user',
             content: [
               `角色：${actor.name}`,
-              `背景：${actor.background || '未设置'}`,
+              `角色设定：${actor.background || '未设置'}`,
               `说话风格：${actor.speakingStyle || '未设置'}`,
               `专长/标签：${(actor.expertise || []).join('、') || '无'}`,
               `人格参数：${JSON.stringify(actor.personality || {})}`,

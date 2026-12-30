@@ -45,7 +45,7 @@ import { clearCharacterData, type CharacterCompletionField } from '../services/b
 
 type CharacterSortField = 'name' | 'createdAt';
 type CharacterSortDirection = 'asc' | 'desc';
-type CharacterLibraryView = 'list' | 'card';
+type CharacterLibraryView = 'list' | 'card' | 'portrait';
 const CHARACTER_LIBRARY_GROUP_KEY = 'character-library-group';
 const CHARACTER_LIBRARY_SORT_FIELD_KEY = 'character-library-sort-field';
 const CHARACTER_LIBRARY_SORT_DIRECTION_KEY = 'character-library-sort-direction';
@@ -57,7 +57,7 @@ const CHARACTER_LIBRARY_PAGE_SIZE = 24;
 const CHARACTER_COMPLETION_FIELDS_KEY = 'character-library-completion-fields';
 const CHARACTER_COMPLETION_MODE_KEY = 'character-library-completion-mode';
 type CharacterCompletionMode = 'empty' | 'complete' | 'regenerate' | 'clear';
-const completionFieldLabels: Record<CharacterCompletionField, string> = { base: '基础设定', avatar: '头像图', visual: '形象图', bubble: '消息气泡', voice: '语音音色', profile: '角色画像', personality: '人物性格' };
+const completionFieldLabels: Record<CharacterCompletionField, string> = { base: '基础资料（角色设定、说话风格、专长）', avatar: '头像图', visual: '形象图', bubble: '消息气泡', voice: '语音音色', profile: '角色画像', personality: '人物性格' };
 const completionFields: CharacterCompletionField[] = ['base', 'avatar', 'visual', 'bubble', 'voice', 'profile', 'personality'];
 const isCompletionMode = (value: unknown): value is CharacterCompletionMode => value === 'empty' || value === 'complete' || value === 'regenerate' || value === 'clear';
 const isCompletionField = (value: unknown): value is CharacterCompletionField => completionFields.includes(value as CharacterCompletionField);
@@ -65,7 +65,7 @@ const isCompletionFieldList = (value: unknown): value is CharacterCompletionFiel
 const isCharacterLibraryGroup = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
 const isCharacterSortField = (value: unknown): value is CharacterSortField => value === 'name' || value === 'createdAt';
 const isCharacterSortDirection = (value: unknown): value is CharacterSortDirection => value === 'asc' || value === 'desc';
-const isCharacterLibraryView = (value: unknown): value is CharacterLibraryView => value === 'list' || value === 'card';
+const isCharacterLibraryView = (value: unknown): value is CharacterLibraryView => value === 'list' || value === 'card' || value === 'portrait';
 const isBoolean = (value: unknown): value is boolean => typeof value === 'boolean';
 
 function getActiveCharacterId(pathname: string) {
@@ -203,13 +203,13 @@ function CharacterLibraryHeaderActions({
         label={`${sortFieldLabel} · ${sortDirectionLabel}${sortGroupFirst ? ` · ${isZh ? '分组优先' : 'Group first'}` : ''}`}
         sx={{ display: { xs: 'none', md: 'inline-flex' } }}
       /> : null}
-      {!selectionMode ? <Tooltip title={isZh ? '排序' : 'Sort'}>
+      {!selectionMode ? <Tooltip title={isZh ? '排序与视图' : 'Sort and view'}>
         <IconButton
           onClick={(event) => {
             setSortMenuAnchorEl(event.currentTarget);
             setMenuAnchorEl(null);
           }}
-          aria-label={isZh ? '排序' : 'Sort'}
+          aria-label={isZh ? '排序与视图' : 'Sort and view'}
           sx={{
             width: 40,
             height: 40,
@@ -261,6 +261,9 @@ function CharacterLibraryHeaderActions({
         </MenuItem>
         <MenuItem selected={view === 'card'} onClick={() => { onViewChange('card'); setSortMenuAnchorEl(null); }}>
           <MenuCheck selected={view === 'card'} />{isZh ? '卡片视图' : 'Card view'}
+        </MenuItem>
+        <MenuItem selected={view === 'portrait'} onClick={() => { onViewChange('portrait'); setSortMenuAnchorEl(null); }}>
+          <MenuCheck selected={view === 'portrait'} />{isZh ? '形象视图' : 'Portrait view'}
         </MenuItem>
       </Menu> : null}
       <Tooltip title={isZh ? '更多' : 'More'}>
@@ -364,7 +367,7 @@ export default function CharacterLibraryPage() {
   const [sortField, setSortField] = useState<CharacterSortField>(() => readPersistentUiValue(CHARACTER_LIBRARY_SORT_FIELD_KEY, 'name', isCharacterSortField));
   const [sortDirection, setSortDirection] = useState<CharacterSortDirection>(() => readPersistentUiValue(CHARACTER_LIBRARY_SORT_DIRECTION_KEY, 'asc', isCharacterSortDirection));
   const [sortGroupFirst, setSortGroupFirst] = useState(() => readPersistentUiValue(CHARACTER_LIBRARY_SORT_GROUP_FIRST_KEY, false, isBoolean));
-  const [view, setView] = useState<CharacterLibraryView>(() => readPersistentUiValue(CHARACTER_LIBRARY_VIEW_KEY, 'list', isCharacterLibraryView));
+  const [view, setView] = useState<CharacterLibraryView>(() => readPersistentUiValue(CHARACTER_LIBRARY_VIEW_KEY, 'portrait', isCharacterLibraryView));
   const [visibleCharacterCount, setVisibleCharacterCount] = useState(CHARACTER_LIBRARY_INITIAL_RENDER_COUNT);
   const [libraryItems, setLibraryItems] = useState<AICharacter[]>([]);
   const [libraryTotal, setLibraryTotal] = useState(0);
@@ -508,13 +511,13 @@ export default function CharacterLibraryPage() {
   ), [custom, selectedGroup]);
   const sortedCustom = useMemo(() => sortCharactersForLibrary(filteredCustom, sortField, sortDirection, sortGroupFirst),
     [filteredCustom, sortDirection, sortField, sortGroupFirst]);
-  const displayChars = view === 'card' && isCloudLibrary ? libraryItems : sortedCustom;
+  const displayChars = view !== 'list' && isCloudLibrary ? libraryItems : sortedCustom;
   const visibleDisplayChars = useMemo(
     () => view === 'list' ? displayChars.slice(0, visibleCharacterCount)
       : isCloudLibrary ? displayChars : displayChars.slice(0, libraryPage * CHARACTER_LIBRARY_PAGE_SIZE),
     [displayChars, isCloudLibrary, libraryPage, view, visibleCharacterCount],
   );
-  const hasMoreCharacters = view === 'card' && isCloudLibrary ? libraryItems.length < libraryTotal : visibleDisplayChars.length < displayChars.length;
+  const hasMoreCharacters = view !== 'list' && isCloudLibrary ? libraryItems.length < libraryTotal : visibleDisplayChars.length < displayChars.length;
   const characterLoadMoreRef = useRef<HTMLDivElement | null>(null);
   const libraryLoadQueuedRef = useRef(false);
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
@@ -524,11 +527,11 @@ export default function CharacterLibraryPage() {
       .map((character) => libraryItems.find((item) => item.id === character.id) || character),
     [custom, libraryItems, selectedIdSet],
   );
-  const characterRevision = useMemo(() => isCloudLibrary && view === 'card'
+  const characterRevision = useMemo(() => isCloudLibrary && view !== 'list'
     ? JSON.stringify(filteredCustom.map(({ id, updatedAt }) => [id, updatedAt])) : '', [filteredCustom, isCloudLibrary, view]);
 
   useEffect(() => {
-    if (view !== 'card' || !isCloudLibrary) {
+    if (view === 'list' || !isCloudLibrary) {
       if (requestedLibraryPage.current !== null) {
         requestedLibraryPage.current = null;
         libraryRequestIdRef.current += 1;
@@ -580,7 +583,7 @@ export default function CharacterLibraryPage() {
     const scrollRoot = characterLoadMoreRef.current.closest<HTMLElement>('[data-pneumata-scroll-region]');
     const observer = new IntersectionObserver((entries) => {
       if (!entries[0]?.isIntersecting) return;
-      if (view === 'card') {
+      if (view !== 'list') {
         // IntersectionObserver may fire repeatedly before the async request
         // flips libraryLoading; gate it so one viewport crossing queues only
         // one page instead of rapidly loading the entire library into memory.
@@ -651,8 +654,8 @@ export default function CharacterLibraryPage() {
   };
 
   const handleSelectAllCharacters = () => {
-    // 全选只作用于当前筛选结果；卡片模式还受分页影响，只选择已加载的卡片。
-    const selectableCharacters = view === 'card' ? displayChars : filteredCustom;
+    // 全选只作用于当前筛选结果；卡片和形象视图还受分页影响，只选择已加载的卡片。
+    const selectableCharacters = view !== 'list' ? displayChars : filteredCustom;
     setSelectedIds(selectableCharacters.map((character) => character.id));
     setSelectionMode(true);
   };
@@ -1017,10 +1020,10 @@ export default function CharacterLibraryPage() {
           {i18n.language.startsWith('zh') ? `角色数量已达当前会员上限（${custom.length}/${maxCharacters}），升级会员后可创建更多角色。` : `Character limit reached (${custom.length}/${maxCharacters}). Upgrade membership to create more characters.`}
         </Alert>
       ) : null}
-      {(isLoading && characters.length === 0) || (view === 'card' && libraryLoading && libraryItems.length === 0) ? (
+      {(isLoading && characters.length === 0) || (view !== 'list' && libraryLoading && libraryItems.length === 0) ? (
         <ListSkeletonGrid sx={{
-          gridTemplateColumns: view === 'card' ? 'repeat(2, minmax(0, 1fr))' : { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' },
-          ...(view === 'card' ? { '@container (min-width: 640px)': { gridTemplateColumns: 'repeat(auto-fill, minmax(196px, 1fr))' } } : {}),
+          gridTemplateColumns: view !== 'list' ? 'repeat(2, minmax(0, 1fr))' : { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' },
+          ...(view !== 'list' ? { '@container (min-width: 640px)': { gridTemplateColumns: 'repeat(auto-fill, minmax(196px, 1fr))' } } : {}),
           gap: { xs: 1, sm: 1.5 },
         }} />
       ) : displayChars.length === 0 ? (
@@ -1071,7 +1074,7 @@ export default function CharacterLibraryPage() {
             };
             return view === 'card'
               ? <CharacterShowcaseCard key={char.id} {...cardProps} />
-              : <CharacterCard key={char.id} {...cardProps} />;
+              : <CharacterCard portrait={view === 'portrait'} key={char.id} {...cardProps} />;
           })}
         </Box>
       )}

@@ -204,6 +204,7 @@ describe('characterGenerator', () => {
     expect(profile.speakingStyle).toContain('自嘲');
     expect(request).toHaveBeenCalledTimes(2);
     expect(request.mock.calls[1][2][0].content).toContain('上次基本信息不合格');
+    expect(request.mock.calls[1][2][0].content).toContain('角色设定（background）');
   });
 
   it('exposes invalid basic output after one retry instead of saving it', async () => {

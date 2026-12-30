@@ -62,7 +62,7 @@ export function buildAgentCharacterContext(params: {
   const recalledLines = recalled.map((item) => `- [${sourceById.get(item.id) || '相关记忆'}] ${formatMemoryPerspectiveText(item)}`);
   return [
     `协作者角色：${character.name}`,
-    `角色背景：${character.background || '未设置'}`,
+    `角色设定：${character.background || '未设置'}`,
     `专长：${character.expertise.join('、') || '未设置'}`,
     `表达风格：${character.speakingStyle || '未设置'}`,
     `创作偏好：${character.coreProfile?.coreDesire || '遵循用户配置的人设与偏好'}`,

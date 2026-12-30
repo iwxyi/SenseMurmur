@@ -41,7 +41,7 @@ function buildSpeakerProfile(message: Message, characters: AICharacter[]) {
   return [
     `发送者：${character.name}`,
     `消息类型：${message.type}`,
-    `背景：${character.background || '无'}`,
+    `角色设定：${character.background || '无'}`,
     `表达风格：${character.speakingStyle || '无'}`,
     `擅长领域：${character.expertise.join('、') || '无'}`,
     character.coreProfile?.coreDesire ? `核心诉求：${character.coreProfile.coreDesire}` : '',

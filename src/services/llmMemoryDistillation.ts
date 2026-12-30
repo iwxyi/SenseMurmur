@@ -173,7 +173,7 @@ function buildCharacterAnalysisContext(character: AICharacter) {
   return [
     `角色：${character.name}`,
     character.group ? `身份/分组：${character.group}` : '',
-    character.background ? `背景：${character.background}` : '',
+    character.background ? `角色设定：${character.background}` : '',
     character.speakingStyle ? `说话风格：${character.speakingStyle}` : '',
     character.expertise?.length ? `专长/兴趣：${character.expertise.join('、')}` : '',
     `人格参数：${personality}`,

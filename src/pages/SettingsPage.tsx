@@ -1237,7 +1237,7 @@ const BACKUP_TREE: BackupTreeNode[] = [
     descriptionZh: '角色相关数据',
     descriptionEn: 'Character-related data',
     children: [
-      { key: 'characters.core', labelZh: '基础资料', labelEn: 'Core profile', descriptionZh: '名称、头像、人格、专长、背景、创建时间等', descriptionEn: 'Name, avatar, personality, expertise, background, timestamps' },
+      { key: 'characters.core', labelZh: '基础资料', labelEn: 'Core profile', descriptionZh: '名称、头像、人格、专长、角色设定、创建时间等', descriptionEn: 'Name, avatar, personality, expertise, character definition, timestamps' },
       { key: 'characters.relationships', labelZh: '关系数据', labelEn: 'Relationships', descriptionZh: '角色关系账本与关系条目', descriptionEn: 'Relationship ledgers and entries' },
       { key: 'characters.memory', labelZh: '记忆数据', labelEn: 'Memories', descriptionZh: '长期记忆、分层记忆、记忆摘要等', descriptionEn: 'Long-term memories, layered memories, summaries' },
       { key: 'characters.visual', labelZh: '视觉与表达', labelEn: 'Visual & expression', descriptionZh: '视觉设定、参考图、气泡、语音与说话档案', descriptionEn: 'Visual identity, references, bubbles, voice, speech profile' },

@@ -90,7 +90,7 @@ export function buildFallbackCharacterVisualImagePrompt(input: CharacterVisualSh
     portrait?.framing,
     language === 'zh' ? `为聊天角色“${input.name.trim() || '未命名角色'}”生成一张标志性形象图。` : `Generate an iconic character image for the chat character "${input.name.trim() || 'Unnamed character'}".`,
     visual.description?.trim() ? (language === 'zh' ? `视觉形象：${visual.description.trim()}` : `Visual identity: ${visual.description.trim()}`) : '',
-    input.background?.trim() ? (language === 'zh' ? `角色背景：${input.background.trim()}` : `Background: ${input.background.trim()}`) : '',
+    input.background?.trim() ? (language === 'zh' ? `角色设定：${input.background.trim()}` : `Character definition: ${input.background.trim()}`) : '',
     input.speakingStyle?.trim() ? (language === 'zh' ? `表达气质：${input.speakingStyle.trim()}` : `Speaking vibe: ${input.speakingStyle.trim()}`) : '',
     visual.styleHint?.trim() ? (language === 'zh' ? `风格：${visual.styleHint.trim()}` : `Style: ${visual.styleHint.trim()}`) : '',
     portrait?.direction ?? (language === 'zh'
@@ -112,7 +112,7 @@ function visualDirectorSource(input: CharacterVisualIdentityDraftInput, language
     visual.description?.trim() ? (language === 'zh' ? `稳定视觉档案：${visual.description.trim()}` : `Stable visual identity: ${visual.description.trim()}`) : '',
     visual.styleHint?.trim() ? (language === 'zh' ? `长期艺术方向：${visual.styleHint.trim()}` : `Long-term art direction: ${visual.styleHint.trim()}`) : '',
     input.group?.trim() ? (language === 'zh' ? `世界/主题：${input.group.trim()}` : `World/theme: ${input.group.trim()}`) : '',
-    input.background?.trim() ? (language === 'zh' ? `角色经历：${input.background.trim()}` : `Background: ${input.background.trim()}`) : '',
+    input.background?.trim() ? (language === 'zh' ? `角色设定：${input.background.trim()}` : `Character definition: ${input.background.trim()}`) : '',
     input.speakingStyle?.trim() ? (language === 'zh' ? `表达气质：${input.speakingStyle.trim()}` : `Speaking vibe: ${input.speakingStyle.trim()}`) : '',
     expertise ? (language === 'zh' ? `专长：${expertise}` : `Expertise: ${expertise}`) : '',
     values ? (language === 'zh' ? `价值取向：${values}` : `Values: ${values}`) : '',
@@ -201,7 +201,7 @@ const VISUAL_IDENTITY_RULES = `For visualIdentity.description, write a concise, 
 export const CHARACTER_GENERATOR_SYSTEM_PROMPT = `You generate structured AI role profiles for a group chat app.
 Keep profile fields semantically distinct:
 - speakingStyle describes HOW the character talks: rhythm, word choice, tone, humor, verbal habits, and how these change under pressure. A job title or identity summary is not a speaking style.
-- background describes WHO they are and WHY: setting, identity, formative experiences, important relationships, and current circumstances. Expand short identity hints into a coherent background; do not simply repeat them.
+- background is the character definition (角色设定). Begin with one short, distinctive sentence suitable for a profile card. Describe their identity, personality, formative experiences, key relationships, current goals and motivations. Preserve the user's explicit facts and constraints when expanding a partial definition.
 - expertise lists concrete skills or knowledge domains.
 Never copy the same text into speakingStyle and background. For established fictional characters, use the requested work/group to identify the character and preserve their recognizable traits; do not invent unsupported canonical events.
 Return strict JSON only, with this shape:
@@ -227,7 +227,7 @@ Return strict JSON only, with this shape:
   },
   "expertise": ["short domain", "short domain", "short domain", "short domain"],
   "speakingStyle": "1-2 concise sentences",
-  "background": "2-4 concise sentences",
+  "background": "Character definition in 3-5 concise sentences",
   "speechProfile": {
     "catchphrases": ["0-3 short catchphrases"],
     "fillers": ["0-4 short filler words or spoken tics"],
@@ -469,7 +469,7 @@ export function buildGeneratePrompt(name: string, language: 'zh' | 'en', context
   const { theme, description } = normalizeGenerationContext(context);
   if (language === 'zh') {
     return theme || description
-      ? `请基于以下用户需求生成一个适合多人群聊讨论的 AI 角色档案。\n主题/分组：${theme || '未指定'}\n描述：${description || '未指定'}\n目标角色：${name}\n必须同时遵守主题和描述，描述里的数量、身份结构、时代、题材和关系约束优先；不要因为角色名或括号内身份而偏离用户需求。如果描述中包含候选角色设定摘要，必须把目标角色与其他角色的关系、秘密、冲突、亲近/敌意/信任/威胁差异写入 background 和 coreProfile，不要抹平成普通朋友或默认中立关系。输出字段必须完整，语气自然，专业领域用简洁短语。visualIdentity 简明写出跨场景可辨认的外貌特征。另请生成适合长期演化的 coreProfile 心理画像。`
+      ? `请基于以下用户需求生成一个适合多人群聊讨论的 AI 角色档案。\n主题/分组：${theme || '未指定'}\n描述：${description || '未指定'}\n目标角色：${name}\n必须同时遵守主题和描述，描述里的数量、身份结构、时代、题材和关系约束优先；不要因为角色名或括号内身份而偏离用户需求。如果描述中包含候选角色设定摘要，必须把目标角色与其他角色的关系、秘密、冲突、亲近/敌意/信任/威胁差异写入角色设定（background）和 coreProfile，不要抹平成普通朋友或默认中立关系。输出字段必须完整，语气自然，专业领域用简洁短语。visualIdentity 简明写出跨场景可辨认的外貌特征。另请生成适合长期演化的 coreProfile 心理画像。`
       : `请基于名字“${name}”生成一个适合多人群聊讨论的 AI 角色档案。输出字段必须完整，语气自然，专业领域用简洁短语。visualIdentity 简明写出跨场景可辨认的外貌特征。另请生成适合长期演化的 coreProfile 心理画像。`;
   }
   return theme || description
@@ -521,7 +521,7 @@ function buildBatchGeneratePrompt(names: string[], language: 'zh' | 'en', contex
   const { theme, description } = normalizeGenerationContext(context);
   if (language === 'zh') {
     return theme || description
-      ? `请基于以下用户需求为角色批量生成档案。\n主题/分组：${theme || '未指定'}\n描述：${description || '未指定'}\n角色名单：${normalizedNames.join('、')}\n每个角色都必须同时贴合主题和描述，描述里的数量、身份结构、时代、题材和关系约束优先；不要因为角色名或括号内身份而带偏整体设定。如果描述中包含候选角色设定摘要，必须把每个角色与其他角色的关系、秘密、冲突、亲近/敌意/信任/威胁差异写入 background 和 coreProfile，不要抹平成普通朋友或默认中立关系。visualIdentity 简明写出跨场景可辨认的外貌特征。返回严格 JSON 数组，每项都包含 name、avatar、personality、behavior、expertise、speakingStyle、background、speechProfile、voiceProfile、coreProfile、bubbleStyle、visualIdentity。voiceProfile 只描述期望声音，不填写供应商音色 ID；性别不明确时必须用 unknown。personality 和 behavior 要按角色差异给出有区分度的 0-100 数值，不要全部填 50。每个名字都必须返回一项，name 必须与输入完全一致，只返回合法 JSON。字符串里的换行请写成 \n，不要输出原始换行。`
+      ? `请基于以下用户需求为角色批量生成档案。\n主题/分组：${theme || '未指定'}\n描述：${description || '未指定'}\n角色名单：${normalizedNames.join('、')}\n每个角色都必须同时贴合主题和描述，描述里的数量、身份结构、时代、题材和关系约束优先；不要因为角色名或括号内身份而带偏整体设定。如果描述中包含候选角色设定摘要，必须把每个角色与其他角色的关系、秘密、冲突、亲近/敌意/信任/威胁差异写入角色设定（background）和 coreProfile，不要抹平成普通朋友或默认中立关系。visualIdentity 简明写出跨场景可辨认的外貌特征。返回严格 JSON 数组，每项都包含 name、avatar、personality、behavior、expertise、speakingStyle、background、speechProfile、voiceProfile、coreProfile、bubbleStyle、visualIdentity。voiceProfile 只描述期望声音，不填写供应商音色 ID；性别不明确时必须用 unknown。personality 和 behavior 要按角色差异给出有区分度的 0-100 数值，不要全部填 50。每个名字都必须返回一项，name 必须与输入完全一致，只返回合法 JSON。字符串里的换行请写成 \n，不要输出原始换行。`
       : `请为以下名字批量生成角色档案：${normalizedNames.join('、')}。visualIdentity 简明写出跨场景可辨认的外貌特征。返回严格 JSON 数组，每项都包含 name、avatar、personality、behavior、expertise、speakingStyle、background、speechProfile、voiceProfile、coreProfile、bubbleStyle、visualIdentity。voiceProfile 只描述期望声音，不填写供应商音色 ID；性别不明确时必须用 unknown。personality 和 behavior 要按角色差异给出有区分度的 0-100 数值，不要全部填 50。每个名字都必须返回一项，name 必须与输入完全一致，只返回合法 JSON。字符串里的换行请写成 \n，不要输出原始换行。`;
   }
   return theme || description
@@ -680,8 +680,8 @@ export async function generateCharacterBasicProfileDraft(config: APIConfig, name
     const profile = await generateCharacterProfileBase(config, name, language, attempt === 0 ? context : {
       ...normalizedContext,
       description: `${normalizedContext.description}\n${language === 'zh'
-        ? '上次基本信息不合格：说话风格与背景必须均有内容且不能相同。说话风格写语气、措辞、节奏和语言习惯，背景写身份、经历和人物关系；不能只重复职业标签。speechProfile 必须提供贴合角色的口头习惯或表达偏好，不能省略或全部使用默认值。'
-        : 'The previous basic profile was invalid. Provide distinct, nonempty speakingStyle (tone, diction, rhythm, verbal habits) and background (identity, history, relationships), not repeated job labels. Include character-specific speechProfile habits or preferences instead of omitting them or using only defaults.'}`,
+        ? '上次基本信息不合格：说话风格与角色设定必须分别填写。说话风格写语气、措辞、节奏和语言习惯。角色设定（background）用一句话概括人物，再写身份、性格、经历、重要关系和当前目标，保留用户给定的设定。speechProfile 必须提供贴合角色的口头习惯或表达偏好，不能省略或全部使用默认值。'
+        : 'The previous basic profile was invalid. Provide distinct, nonempty speakingStyle (tone, diction, rhythm, verbal habits) and background (character definition including identity, personality, history, relationships and goals), not repeated job labels. Include character-specific speechProfile habits or preferences instead of omitting them or using only defaults.'}`,
     });
     const hasSpeechProfile = Object.entries(DEFAULT_SPEECH_PROFILE).some(([key, fallback]) => {
       const value = profile.speechProfile[key as keyof CharacterSpeechProfile];
@@ -690,8 +690,8 @@ export async function generateCharacterBasicProfileDraft(config: APIConfig, name
     if (profile.background && profile.speakingStyle && profile.background !== profile.speakingStyle && profile.expertise.length && hasSpeechProfile) return profile;
   }
   throw new Error(language === 'zh'
-    ? 'AI 未生成有效的基本信息：背景、说话风格必须分别描述，专业领域和说话习惯不能为空。请重试。'
-    : 'AI returned an invalid basic profile. Provide distinct background and speaking style, expertise, and character-specific speech habits. Please retry.');
+    ? 'AI 未生成有效的基本信息：角色设定、说话风格必须分别描述，专业领域和说话习惯不能为空。请重试。'
+    : 'AI returned an invalid basic profile. Provide a distinct character definition and speaking style, expertise, and character-specific speech habits. Please retry.');
 }
 
 export async function generateCharacterVisualIdentityDraft(config: APIConfig, input: CharacterVisualIdentityDraftInput, language: 'zh' | 'en') {
@@ -731,7 +731,7 @@ export async function generateCharacterVoiceProfileDraft(config: APIConfig, inpu
         `请为聊天角色“${input.name.trim() || '未命名角色'}”生成语音形象。根据角色设定填写声音性别、年龄感、语言、能量及音色特征。`,
         input.appearance?.trim() ? `外貌与年龄感：${input.appearance.trim()}` : '',
         input.group?.trim() ? `分组/主题：${input.group.trim()}` : '',
-        input.background?.trim() ? `背景：${input.background.trim()}` : '',
+        input.background?.trim() ? `角色设定：${input.background.trim()}` : '',
         input.speakingStyle?.trim() ? `说话气质：${input.speakingStyle.trim()}` : '',
         expertise ? `兴趣/专长：${expertise}` : '',
         values ? `价值倾向：${values}` : '',
@@ -744,7 +744,7 @@ export async function generateCharacterVoiceProfileDraft(config: APIConfig, inpu
         `Generate a voice identity for the chat character "${input.name.trim() || 'Unnamed character'}".`,
         input.appearance?.trim() ? `Appearance and apparent age: ${input.appearance.trim()}` : '',
         input.group?.trim() ? `Group/theme: ${input.group.trim()}` : '',
-        input.background?.trim() ? `Background: ${input.background.trim()}` : '',
+        input.background?.trim() ? `Character definition: ${input.background.trim()}` : '',
         input.speakingStyle?.trim() ? `Speaking vibe: ${input.speakingStyle.trim()}` : '',
         expertise ? `Interests/expertise: ${expertise}` : '',
         values ? `Values: ${values}` : '',

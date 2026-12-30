@@ -214,7 +214,7 @@ function EntryStructuredPreview({ entry }: { entry: PreviewEntry }) {
             ))}
           </Stack>
         ) : null}
-        {renderTextBlock('背景', value.background, 520)}
+        {renderTextBlock('角色设定', value.background, 520)}
         {renderTextBlock('行为参数', Object.keys(asRecord(value.behavior)).length ? stringifyStable(value.behavior) : '', 420)}
       </Stack>
     );
