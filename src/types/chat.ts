@@ -234,6 +234,7 @@ interface PlanReview {
   personalTime?: PersonalTimeRequest;
   practiceSourceId?: string;
   followUpId?: string;
+  exchangeDigest?: string;
   at: number;
   actorId: string;
   planId: string;

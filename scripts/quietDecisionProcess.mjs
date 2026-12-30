@@ -3,7 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import { DEFAULT_PERSONALITY, DEFAULT_EMOTIONAL_STATE } from '../src/types/character.ts';
 import { isDeepStrictEqual } from 'node:util';
-import { currentQuietWake, sameQuietCheckpoint } from '../src/services/quietReviewSchedule.ts';
+import { currentQuietWake, sameQuietCheckpoint, visibleExchange } from '../src/services/quietReviewSchedule.ts';
 import { quietPlan, interestContext } from '../src/services/personalActivity.ts';
 import { processQuietGroupPlan, otherRoomDecisionUntil } from '../src/services/quietDecision.ts';
 import { storedBranchHead } from '../src/services/storedBranchHead.ts';
@@ -12,7 +12,7 @@ const pick = (object, keys) => Object.fromEntries(keys.filter(key => object?.[ke
 function actorWake(wake) {
   if (!wake) return;
   const fields = pick(wake, ['actorId','planId','sourceAt','at','branchName','branchHead','notBefore','practiceSourceId',
-    'followUpId','claimed','claimStage']);
+    'followUpId','exchangeDigest','claimed','claimStage']);
   if (wake.personalTime) fields.personalTime = pick(wake.personalTime, ['actorId','id','days','requestedAt','branchName']);
   return fields;
 }
@@ -40,6 +40,14 @@ export function decisionSnapshot(room, actor, ops, now) {
   const ids = [plan.messageId, plan.earlierPractice?.messageId, continuation ? undefined : context?.replyId].filter(Boolean);
   const rows = ids.map(id => pick(visible.get(id), ['id','chatId','type','senderId','timestamp','content']));
   if (continuation) rows[0].content = plan.quote;
+  if (claim.exchangeDigest) {
+    const pair = visibleExchange(room, actor.id, claim.exchangeDigest, read(true, plan));
+    if (!pair) return;
+    for (const message of pair) rows.push({
+      ...pick(message, ['id','chatId','type','senderId','timestamp','content']),
+      metadata: { proactiveOpening: true, branching: pick(message.metadata.branching, ['nodeId','parentNodeId']) },
+    });
+  }
   const selected = new Set([claim.planId, claim.followUpId, claim.practiceSourceId].filter(Boolean));
   const events = room.runtimeEventsV2 ?? [];
   const calendar = new Set(events.filter(e => e.kind === 'calendar_item_patch' && selected.has(e.id))

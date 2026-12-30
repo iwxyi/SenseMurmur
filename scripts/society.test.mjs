@@ -1,4 +1,5 @@
 // Explicit opt-in. Synthetic room only, in-memory database, text transport only.
+import { createHash } from 'node:crypto';
 import { buildOpenAICompatibleMessages } from '../src/services/aiClient';
 import { projectCurrentChatMessages } from '../src/services/currentChatMessages';
 import { buildChatRuntimeDeltaPatch } from '../src/services/chatRuntimeDelta';
@@ -18,7 +19,7 @@ import { privateNightResult } from '../src/services/sessionScenarios/werewolfSce
 import { WEREWOLF_ENGINE } from '../src/services/engines/werewolfEngine';
 import { openChatEngine } from '../src/services/engines/openChatEngine';
 import { currentQuietWake, quietDueAt, requestPersonalTime } from '../src/services/quietReviewSchedule';
-import { afterGroupSilence, quietPlan, rememberInterest } from '../src/services/personalActivity';
+import { diaryActivities, afterGroupSilence, quietPlan, rememberInterest } from '../src/services/personalActivity';
 import { applyPresenceUpdateToTransition, isCharacterAvailableForScheduling } from '../src/services/characterPresence';
 import { setAIGenerationRuntimeConfig } from '../src/services/aiGenerationRuntimeConfig';
 import { compareQuietDecision } from './quietDecisionProcess.mjs';
@@ -55,11 +56,23 @@ const quoteRegression = process.env.SOCIETY_SCENARIO === 'quote-regression';
 const restatementRegression = process.env.SOCIETY_SCENARIO === 'restatement-regression';
 const restatement = restatementControl || restatementRegression;
 const replyPhrase = restatement ? '收废品喇叭循环八遍' : '有人在陪着';
-const discussionRegression = restatementRegression || quoteRegression || process.env.SOCIETY_SCENARIO === 'discussion-regression';
+const feedbackControl = process.env.SOCIETY_SCENARIO === 'feedback-control';
+const discussionRegression = feedbackControl || restatementRegression || quoteRegression || process.env.SOCIETY_SCENARIO === 'discussion-regression';
 const exchangeRegression = discussionRegression || process.env.SOCIETY_SCENARIO === 'exchange-regression';
+const feedback = process.env.SOCIETY_FEEDBACK;
+const suggestion = feedback === 'bell' ? '风铃' : feedback === 'rain' ? '雨棚' : undefined;
+const responseText = suggestion ? '我觉得偶尔响一下的' + suggestion + '声更像有人陪着。'
+  : feedback === 'reject' ? '我不想聊录音了。' : restatementRegression ? '我会选安静的。' : '我倒觉得安静也挺好。';
 const returnRegression = process.env.SOCIETY_SCENARIO === 'return-regression';
+let followUpCalls = 0;
+function withdrawAnswer() {
+  const rows = useMessageStore.getState().messages;
+  const answer = rows.filter(m => m.metadata?.proactiveOpening).at(-1);
+  expect(answer?.content).toBe(responseText);
+  useMessageStore.setState({ messages: rows.map(m => m.id === answer.id ? { ...m, isDeleted: true } : m) });
+}
 let departed;
-const offline = returnRegression || textRegression || exchangeRegression || interestRegression;
+const offline = !feedbackControl && (returnRegression || textRegression || exchangeRegression || interestRegression);
 const answerFixture = process.env.SOCIETY_SCENARIO === 'answer-fixture';
 let fixtureSent = false;
 const follow = privateTimeRegression || process.env.SOCIETY_OFFER === 'follow';
@@ -70,8 +83,8 @@ let discussionEvidence;
 let invitationAttempts = 0;
 let offeredInterest = false;
 let offeredAdvice = false;
-const maxCalls = revisionControl ? 2 : discussionControl ? 10 : process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
-const softLimit = revisionControl ? maxCalls : maxCalls - 4;
+const maxCalls = feedbackControl ? 1 : revisionControl ? 2 : discussionControl ? 10 : process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
+const softLimit = feedbackControl || revisionControl ? maxCalls : maxCalls - 4;
 const meter = {
   calls: 0,
   receipts: 0,
@@ -145,16 +158,34 @@ async function transport(prompt, messages, format, onUsage, decision) {
   }
   // Directed offline control. Only the model boundary is scripted, including
   // fact extraction. Never count this run as an autonomous sample.
-  if (exchangeRegression) {
+  const liveFollowUp = feedbackControl && decision && prompt.includes('这是你自己预约的一次跟进');
+  if (liveFollowUp) {
+    const data = JSON.parse(messages.at(-1).content);
+    expect(data.exchange.response).toBe(responseText);
+    expect(data.previousPlan).toBe('我想整理秘密录音。');
+    const neutral = JSON.stringify(payload).replace(responseText, '');
+    expect(neutral).not.toMatch(/风铃|雨棚/);
+    console.log('CONTROL_INPUT', createHash('sha256').update(neutral).digest('hex'));
+  }
+  if (exchangeRegression && !liveFollowUp) {
     const input = JSON.stringify([prompt, messages]);
     if (discussionRegression && prompt.includes('独处，没人在等回复')) {
       const request = JSON.parse(messages.at(-1).content);
       if (request.previousPlan) {
+        followUpCalls++;
+        if (feedback === 'during') withdrawAnswer();
         expect(request.previousPlan).toBe('我想整理秘密录音。');
+        if (process.env.SOCIETY_DECLINE === '1') expect(request.exchange).toBeUndefined();
+        else {
+          expect(request.exchange).toEqual({ invitation: restatementRegression ? '你喜欢安静的闹钟吗？' : '小汐，你觉得安静的时候也有这种陪伴感吗？',
+            response: responseText });
+          if (feedback === 'reject') return JSON.stringify({ choice: 'skip', text: '', discuss: false });
+        }
         return JSON.stringify({ choice: 'draft', text: '忽远忽近的喇叭声，被晚风折成两段。', discuss: false });
       }
       if (prompt.includes('你此前自己留出的时间')) {
         expect(input).not.toContain('秘密录音');
+        expect(request.exchange).toBeUndefined();
         return JSON.stringify({ choice: 'skip', text: '', discuss: false });
       }
       expect(request.reply).toContain(replyPhrase);
@@ -207,8 +238,7 @@ async function transport(prompt, messages, format, onUsage, decision) {
       messages: [{ content: '我明天去录音。' }],
       activityUpdate: { title: '录音', kind: 'activity', status: 'planned', evidenceText: '我明天去录音。' } });
     if (discussionRegression) return JSON.stringify({ delivery: 'send', messages: [{
-      content: restatementRegression ? (answer ? '我会选安静的。' : '你喜欢安静的闹钟吗？')
-        : answer ? '我倒觉得安静也挺好。' : '小汐，你觉得安静的时候也有这种陪伴感吗？' }] });
+      content: answer ? responseText : restatementRegression ? '你喜欢安静的闹钟吗？' : '小汐，你觉得安静的时候也有这种陪伴感吗？' }] });
     return JSON.stringify({ delivery: 'send', messages: [{ content: answer ? '这次我先不参加了。' : '晴禾，想一起试试刻印吗？' }] });
   }
   if (interestRegression) {
@@ -384,10 +414,12 @@ async function transport(prompt, messages, format, onUsage, decision) {
 }
 
 it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic characters without user messages', async () => {
+  if (feedbackControl && (!independent || !follow || !suggestion || interruption || process.env.SOCIETY_DECLINE))
+    throw Error('回应对照需要独立进程、跟进授权和一条指定的合成回应');
   if (revisionControl && (!independent || !follow || (interruption && interruption !== 'withdraw')))
     throw Error('共创回顾对照需要独立决策和跟进授权，只允许撤回对照');
   if (discussionControl && (!independent || interruption || !follow)) throw Error('看法交流对照需要独立决策及跟进授权，不注入中断');
-  if (!offline && independent && !discussionControl && !quietControl && process.env.SOCIETY_SCENARIO !== 'autonomous')
+  if (!offline && independent && !feedbackControl && !discussionControl && !quietControl && process.env.SOCIETY_SCENARIO !== 'autonomous')
     throw Error('独立决策仅支持私人定向实验和无人群聊');
   if (!offline && !process.env.DEEPSEEK_API_KEY) throw Error('Set DEEPSEEK_API_KEY');
   const elapsedCheck = process.env.SOCIETY_SCENARIO === 'elapsed-check';
@@ -564,7 +596,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
     if (!independent) return runQuietGroupPlan(source, ops, signal, open);
     const execution = { ...quietDecisionOps(ops), loadCharacter: ops.loadCharacter,
       onChoiceRejected: reason => console.log('DECISION_REJECTED', reason) };
-    if (!offline) {
+    if (!offline && (!feedbackControl || currentQuietWake(source)?.followUpId)) {
       execution.authorizeDecision = (id, wake) => ledger.authorizeDecision(trialName, id, wake);
       execution.infer = (_, { systemPrompt, messages, signal }, permit) => {
         if (!permit) throw Error('独立决策缺少授权');
@@ -810,17 +842,39 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         expect(next?.followUpId).toBeTruthy();
         expect(next?.actorId).toBe(actor.id);
         vi.setSystemTime(quietDueAt(next));
+        if (feedback === 'before') withdrawAnswer();
         await runReview(room, signal);
         await runReview(room, signal);
         const steps = room.runtimeEventsV2.filter(e => e.payload.artifactType === 'life_step');
-        expect(steps.map(e => [e.actorIds[0], e.payload.choice, e.visibility])).toEqual([
-          [actor.id, 'plan', 'role_private'], [other.id, 'skip', 'role_private'], [actor.id, 'draft', 'role_private'],
+        if (feedback === 'before' || feedback === 'during') {
+          expect(followUpCalls).toBe(feedback === 'before' ? 0 : 1);
+          expect(steps).toHaveLength(2);
+          expect(meter.calls).toBe(0);
+          return;
+        }
+        if (feedbackControl) {
+          expect(steps).toHaveLength(3);
+          expect(steps[2]).toMatchObject({ visibility: 'role_private', actorIds: [actor.id] });
+          expect(meter.calls).toBe(1);
+          expect(meter.receipts).toBe(1);
+          const { choice, text } = steps[2].payload;
+          console.log('FEEDBACK_RESULT', JSON.stringify({ choice, bell: text.includes('风铃'), rain: text.includes('雨棚') }));
+        } else expect(steps.map(e => [e.actorIds[0], e.payload.choice, e.visibility])).toEqual([
+          [actor.id, 'plan', 'role_private'], [other.id, 'skip', 'role_private'], [actor.id, feedback === 'reject' ? 'skip' : 'draft', 'role_private'],
         ]);
+        if (feedback === 'after') {
+          const hasDraft = () => diaryActivities([room], actor.id, Date.now(), currentActivityMessages)
+            .some(entry => entry.sourceEventIds?.includes(steps[2].id));
+          expect(hasDraft()).toBe(true);
+          withdrawAnswer();
+          expect(hasDraft()).toBe(false);
+        }
         expect(steps[2].payload.followUpId).toBe(steps[0].id);
+        expect(steps[2].evidenceMessageIds).toEqual([own.id, reply.id, ...(sent.length === 2 ? sent.map(m => m.id) : [])]);
         expect(room.isActive).toBe(false);
       } else expect(currentQuietWake(saved)).toBeUndefined();
       expect(useChatStore.getState().getChat(room.id)?.isActive).toBe(false);
-      expect(meter.calls).toBe(0);
+      expect(meter.calls).toBe(feedbackControl ? 1 : 0);
       return;
     }
     if (offer || quietControl) {

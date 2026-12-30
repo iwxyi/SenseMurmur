@@ -1,3 +1,4 @@
+import { workflowJsonDigest } from './workflowToolRequest';
 import type { GroupChat, PersonalTimeRequest } from '../types/chat';
 import type { Message } from '../types/message';
 import { storedBranchHead } from './storedBranchHead';
@@ -47,7 +48,7 @@ export function requestPersonalTime(chat: GroupChat, actorId: string, days: numb
 
 export function sameQuietReview(a: QuietPlanWake, b: QuietPlanWake) {
   return a.notBefore === b.notBefore && a.planId === b.planId && a.actorId === b.actorId && a.sourceAt === b.sourceAt && a.at === b.at
-    && a.followUpId === b.followUpId && a.practiceSourceId === b.practiceSourceId
+    && a.followUpId === b.followUpId && a.exchangeDigest === b.exchangeDigest && a.practiceSourceId === b.practiceSourceId
     && a.personalTime?.id === b.personalTime?.id && a.personalTime?.days === b.personalTime?.days
     && a.personalTime?.requestedAt === b.personalTime?.requestedAt && a.personalTime?.actorId === b.personalTime?.actorId
     && a.personalTime?.branchName === b.personalTime?.branchName
@@ -128,6 +129,25 @@ function sameQueue(room: GroupChat, saved: GroupChat, a: QuietPlanWake, b: Quiet
     && (a.remaining?.length ?? 0) === tail.length && tail.every((item, i) => sameQuietReview(item, a.remaining![i]));
 }
 
+// The two texts stay in the message store. Bind the exact public versions to
+// the author's existing follow-up, including when both share a timestamp.
+function exchangeDigest(pair: Message[]) {
+  return workflowJsonDigest(pair.map(m => [m.chatId, m.metadata?.branching?.nodeId, m.senderId, m.timestamp, m.content]));
+}
+
+export function visibleExchange(room: GroupChat, actor: string, digest: string, rows: Message[]) {
+  const eligible = rows.filter(m => m.chatId === room.id && m.type === 'ai' && m.metadata?.proactiveOpening
+    && m.metadata.branching?.nodeId && !m.isDeleted && !m.isStreaming && !m.isOptimistic && !m.metadata.withdrawal?.withdrawn
+    && (!m.metadata.visibility || m.metadata.visibility === 'public') && room.memberIds.includes(m.senderId)
+    && (!m.metadata.memoryAudience || ['user', ...room.memberIds].every(id => m.metadata?.memoryAudience?.includes(id))));
+  const own = new Map(eligible.filter(m => m.senderId === actor).map(m => [m.metadata!.branching!.nodeId, m]));
+  for (const answer of eligible) {
+    const invitation = own.get(answer.metadata?.branching?.parentNodeId ?? '');
+    if (invitation && answer.senderId !== actor && exchangeDigest([invitation, answer]) === digest)
+      return [invitation, answer] as const;
+  }
+}
+
 // Only the live publisher can prove which nodes it appended. A restart or
 // unrelated send must never move an old appointment onto a new conversation.
 export function afterQuietExchange(before: GroupChat, room: GroupChat, wake: QuietPlanWake, sent: Message[]) {
@@ -150,6 +170,8 @@ export function afterQuietExchange(before: GroupChat, room: GroupChat, wake: Qui
   const earliest = quietReviewTime(room.lastMessageAt + quietPeriod);
   const [pending, ...rest] = [first, ...remaining].map(item => ({
     ...item, branchHead: head, sourceAt: room.lastMessageAt,
+    ...(sent.length === 2 && item.actorId === wake.actorId && item.followUpId
+      ? { exchangeDigest: exchangeDigest(sent) } : {}),
     ...(quietDueAt(item) < earliest ? { notBefore: earliest } : {}),
   }));
   return { scenarioState: { ...room.scenarioState, quietPlanWake: { ...pending, remaining: rest } } };

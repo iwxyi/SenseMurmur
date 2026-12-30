@@ -6,7 +6,7 @@ import { retainRuntimeEvents } from './runtimeEventRetention';
 import { commonInterestOpening, sharedDiary } from './sharedOuting';
 import { diaryExchanges, experienceBoundary, type ActivitySource } from './experienceEvidence';
 import { quietDueAt, allowsIndividualReviews, allowsQuietOpening, allowsQuietPlans, clearQuietWake, currentQuietWake,
-  quietPeriod, quietReviewTime, sameQuietReview, validPersonalTime, type QuietPlanWake } from './quietReviewSchedule';
+  visibleExchange, quietPeriod, quietReviewTime, sameQuietReview, validPersonalTime, type QuietPlanWake } from './quietReviewSchedule';
 export { allowsIndividualReviews, allowsQuietOpening, allowsQuietPlans, allowsQuietReply, clearQuietWake, currentQuietWake,
   quietReviewTime, sameQuietReview, canResumeQuietQueue, nextQuietReview, requestPersonalTime, type QuietPlanWake } from './quietReviewSchedule';
 import type { GroupChat } from '../types/chat';
@@ -384,7 +384,7 @@ export function diaryActivities(chats: GroupChat[], actor: string, now: number,
       for (const step of steps.filter(s => s.time <= now && (s.reviewKind === 'interest'
         || visible.get(s.messageId)?.includes(s.quote))).slice(-24)) {
         if (/你|用户|他人|朋友|同事|家人/.test(step.title)) continue;
-        const life = lifeAfter(chat, actor, step, now + 1, visible);
+        const life = lifeAfter(chat, actor, step, now + 1, visible, rows);
         if (life?.continuationDigest !== undefined) {
           // The same pair of contributions must still be readable. Never
           // import the public work into the actor's diary as an experience.
@@ -631,13 +631,15 @@ export function readLifeChoice(raw: unknown, allowDraft = false, onReject?: (rea
   return { choice: raw.choice, text, discuss: 'discuss' in raw && raw.discuss === true };
 }
 
-function lifeAfter(chat: GroupChat, actor: string, step: Step, before: number, visible: Map<string, string>) {
+function lifeAfter(chat: GroupChat, actor: string, step: Step, before: number, visible: Map<string, string>, rows?: Message[]) {
   const event = chat.runtimeEventsV2?.findLast(e => e.kind === 'artifact' && e.conversationId === chat.id
     && e.visibility === 'role_private' && e.actorIds?.length === 1 && e.actorIds[0] === actor
     && e.createdAt > step.time && e.createdAt < before && e.evidenceMessageIds?.includes(step.messageId)
     && 'artifactType' in e.payload && e.payload.artifactType === 'life_step'
     && (e.payload as Record<string, unknown>).planId === step.id);
   if (!event) return;
+  if ('exchangeDigest' in event.payload && (!rows || typeof event.payload.exchangeDigest !== 'string'
+    || !visibleExchange(chat, actor, event.payload.exchangeDigest, rows))) return;
   if (didWork(step)) {
     const history = activities(chat, actor);
     const attempts = history && practiceByTitle(history).get(step.title);
@@ -714,7 +716,7 @@ export function quietOpening(chat: GroupChat, wake: QuietPlanWake, rows: Message
     onBlocked?.('missing_original');
     return;
   }
-  const life = lifeAfter(chat, actor, step, now + 1, visible);
+  const life = lifeAfter(chat, actor, step, now + 1, visible, rows);
   if (!life?.discuss || life.time < wake.at || now - life.time > 60000) return;
   const receptive = (id: string) => available.has(id) && !recent.some(m =>
     m.senderId === id && (m.metadata?.outingReport?.state === 'declined' || m.metadata?.outingReport?.state === 'withdrawn'
