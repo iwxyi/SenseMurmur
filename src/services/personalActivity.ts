@@ -388,14 +388,17 @@ export function diaryActivities(chats: GroupChat[], actor: string, now: number,
       for (const step of steps.filter(s => s.time <= now && (s.reviewKind === 'interest'
         || visible.get(s.messageId)?.includes(s.quote))).slice(-24)) {
         if (/你|用户|他人|朋友|同事|家人/.test(step.title)) continue;
-        const life = lifeAfter(chat, actor, step, now + 1, visible, rows);
+        const life = lifeAfter(chat, actor, step, now + 1, visible, rows, 'diary');
         if (life?.continuationDigest !== undefined) {
           // The same pair of contributions must still be readable. Never
           // import the public work into the actor's diary as an experience.
           works ??= projectGroupTexts(chat, read(chat, actor, now + 1, true, 'text'));
           const version = textContinuation(works, actor, step);
           if (!version || version.digest !== life.continuationDigest || version.replyId !== life.replyId) continue;
-        } else if (!visible.get(step.messageId)?.includes(step.quote)) continue;
+        } else {
+          if (!visible.get(step.messageId)?.includes(step.quote)) continue;
+          if (life?.replyId && interestContext(chat, actor, step, rows)?.replyId !== life.replyId) continue;
+        }
         if (life) result.push({ id: 'life-' + life.id, ownerId: actor, kind: 'artifact', scope: 'character_self',
           layer: 'episodic', sourceTag: life.choice === 'draft' ? 'private_draft'
             : life.choice === 'action' ? 'life_step' : 'private_decision',
@@ -639,11 +642,15 @@ export function readLifeChoice(raw: unknown, allowDraft = false, onReject?: (rea
   return { choice: raw.choice, text, discuss: 'discuss' in raw && raw.discuss === true };
 }
 
-function lifeAfter(chat: GroupChat, actor: string, step: Step, before: number, visible: Map<string, string>, rows?: Message[]) {
+function lifeAfter(chat: GroupChat, actor: string, step: Step, before: number, visible: Map<string, string>, rows?: Message[],
+  purpose: 'current' | 'diary' = 'current') {
+  // A rejected follow-up is not a change of mind. Only the diary may recall
+  // the earlier decision. It cannot reopen a conversation or renew a booking.
   const event = chat.runtimeEventsV2?.findLast(e => e.kind === 'artifact' && e.conversationId === chat.id
     && e.visibility === 'role_private' && e.actorIds?.length === 1 && e.actorIds[0] === actor
     && e.createdAt > step.time && e.createdAt < before && e.evidenceMessageIds?.includes(step.messageId)
     && 'artifactType' in e.payload && e.payload.artifactType === 'life_step'
+    && !(purpose === 'diary' && 'followUpId' in e.payload && e.payload.choice === 'rejected')
     && (e.payload as Record<string, unknown>).planId === step.id);
   if (!event) return;
   if ('exchangeDigest' in event.payload && (!rows || typeof event.payload.exchangeDigest !== 'string'
@@ -659,7 +666,10 @@ function lifeAfter(chat: GroupChat, actor: string, step: Step, before: number, v
   }
   const data = readLifeChoice(event.payload, 'followUpId' in event.payload && typeof event.payload.followUpId === 'string');
   if (!data.text) return;
-  return { ...data, id: event.id, time: event.createdAt, replyId: step.reviewKind && event.evidenceMessageIds?.[1],
+  // The later invitation and answer follow the original evidence. Neither
+  // can stand in for the optional comment that prompted the first decision.
+  const sources = 'exchangeDigest' in event.payload ? event.evidenceMessageIds?.slice(0, -2) : event.evidenceMessageIds;
+  return { ...data, id: event.id, time: event.createdAt, replyId: step.reviewKind && sources?.[1],
     continuationDigest: 'continuationDigest' in event.payload ? event.payload.continuationDigest : undefined };
 }
 

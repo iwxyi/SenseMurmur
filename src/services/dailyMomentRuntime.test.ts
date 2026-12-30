@@ -375,7 +375,7 @@ describe('daily moments from character memories', () => {
   });
 
   it.each(['return', 'old permission', 'not requested', 'invalid', 'skip', 'withdrawn', 'revoked', 'peer withdrawn',
-    'changed plan', 'public reply', 'room changed', 'replayed', 'draft', 'copied', 'unsafe'])('only follows the author’s chosen date once (%s)', async mode => {
+    'changed plan', 'public reply', 'room changed', 'replayed', 'draft', 'copied', 'unsafe', 'later skip'])('only follows the author’s chosen date once (%s)', async mode => {
     const previous = useMessageStore.getState();
     const room = chats[0];
     room.memberIds = ['a','b'];
@@ -396,6 +396,7 @@ describe('daily moments from character memories', () => {
       if (vi.mocked(generateJsonWithAdapter).mock.calls.length === 1) return JSON.stringify({
         choice: mode === 'skip' ? 'skip' : 'plan', text, discuss: mode === 'public reply',
         returnInDays: mode === 'not requested' ? undefined : mode === 'invalid' ? 1.5 : 3 });
+      if (mode === 'later skip') return JSON.stringify({ choice: 'skip' });
       if (['draft','copied','unsafe'].includes(mode)) return JSON.stringify({ choice: 'draft',
         text: mode === 'copied' ? peer.content : mode === 'unsafe' ? '/tmp/raw' : draft, discuss: true, returnInDays: 3 });
       return JSON.stringify({ choice: 'plan', text: mode === 'replayed' ? text : '我想改用薄一点的纸。', returnInDays: 3 });
@@ -429,13 +430,22 @@ describe('daily moments from character memories', () => {
       await run(restored);
       vi.setSystemTime(wake.at + 3 * 86400000);
       await run(chats[0]);
-      const returns = ['return','replayed','draft','copied','unsafe'].includes(mode);
+      const returns = ['return','replayed','draft','copied','unsafe','later skip'].includes(mode);
       expect(generateJsonWithAdapter).toHaveBeenCalledTimes(returns ? 2 : 1);
       if (returns) {
         const follow = vi.mocked(generateJsonWithAdapter).mock.calls[1][0];
         expect(JSON.stringify(follow.messages)).toContain(text);
         expect(follow.systemPrompt).not.toContain('returnInDays');
-        expect(chats[0].runtimeEventsV2?.at(-1)?.payload).toMatchObject({ choice: mode === 'return' ? 'plan' : mode === 'draft' ? 'draft' : 'rejected' });
+        expect(chats[0].runtimeEventsV2?.at(-1)?.payload).toMatchObject({ choice: mode === 'return' ? 'plan' : mode === 'draft' ? 'draft' : mode === 'later skip' ? 'skip' : 'rejected' });
+        const original = (id: string, visible = [row, peer]) => diaryActivities(chats, id, Date.now(), () => visible)
+          .filter(item => item.sourceTag === 'private_decision' && item.text === text);
+        if (['replayed', 'copied', 'unsafe'].includes(mode)) {
+          expect(original('a')).toEqual([expect.objectContaining({ createdAt: row.timestamp + 2 * 86400000,
+            visibility: 'private', sourceEventIds: [wake.planId, wake.followUpId] })]);
+        } else expect(original('a')).toEqual([]);
+        expect(original('b')).toEqual([]);
+        expect(original('a', [row])).toEqual([]);
+        expect(original('a', [peer])).toEqual([]);
         if (mode === 'draft') {
           expect(chats[0].runtimeEventsV2?.at(-1)).toMatchObject({ visibility: 'role_private',
             payload: { text: draft, discuss: false, followUpId: wake.followUpId } });
