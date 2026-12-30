@@ -521,6 +521,11 @@ export function quietPlan(chat: GroupChat, actor: string, now: number, read: (so
   }
 }
 
+function replyTargets(message: Message) {
+  return message.addressedTargetIds?.length ? message.addressedTargetIds
+    : message.primaryAddressedTargetId ? [message.primaryAddressedTargetId] : [];
+}
+
 // Include the immediate public context of a remembered phrase, never a
 // transcript. A matching reply is evidence of something said, not an outcome.
 export function interestContext(chat: GroupChat, actor: string, plan: Step, rows: Message[]) {
@@ -543,16 +548,21 @@ export function interestContext(chat: GroupChat, actor: string, plan: Step, rows
   const replies = eligible.filter(row => row.senderId !== actor && row.timestamp > own.timestamp
     && row.timestamp - own.timestamp <= 30 * 60000 && semanticText(row.content, 200))
     .sort((a, b) => a.timestamp - b.timestamp);
+  // An aside to someone else is visible but is not a reply to this actor.
+  // Prefer a relevant direct response to an unaddressed echo.
+  const direct = replies.filter(row => replyTargets(row).includes(actor));
+  const general = replies.filter(row => !replyTargets(row).length);
   // Prefer a verbatim reference. For paraphrases require shared vocabulary
   // from the relevant clause. Group replies often echo an unrelated opening.
   const clause = original.split(/[。！？!?；;，,\n]/u).find(s => s.includes(plan.quote)) || plan.quote;
   const terms = historyTerms(clause, false, true);
   // Segmenter may split an entire compound into single Han characters.
   const phrases = Array.from(clause.matchAll(/(?=(\p{Script=Han}{5}))/gu), m => m[1]);
-  const reply = replies.find(row => row.content.includes(plan.quote)) ?? replies.find(row => {
+  const related = (candidates: Message[]) => candidates.find(row => row.content.includes(plan.quote)) ?? candidates.find(row => {
     const shared = terms.filter(term => row.content.includes(term));
     return shared.length >= 2 || phrases.some(p => row.content.includes(p)) || shared.some(term => term.length >= 3 && plan.quote.includes(term));
   });
+  const reply = related(direct) ?? related(general);
   // Repeating a complete opening phrase can identify the speaker even
   // without a name. Require one source for that phrase in the visible thread.
   const lead = reply?.content.match(/^(\p{Script=Han}{5,})(?=[。！？!?；;，,])/u)?.[1];
@@ -650,9 +660,12 @@ export function directLifeShare(chat: GroupChat, actor: string, now: number, row
 }
 
 
+export type OpeningBlock = 'missing_original' | 'missing_reply' | 'peer_unavailable' | 'no_direct_reply' | 'no_shared_interest';
+
 // A willing reflection can open one conversation on the old public topic.
 // Its private wording is never part of the generation materials.
-export function quietOpening(chat: GroupChat, wake: QuietPlanWake, rows: Message[], available: Set<string>, now: number) {
+export function quietOpening(chat: GroupChat, wake: QuietPlanWake, rows: Message[], available: Set<string>, now: number,
+  onBlocked?: (reason: OpeningBlock) => void) {
   const current = currentQuietWake(chat);
   if (!allowsQuietOpening(chat) || !current?.claimed || wake.personalTime || !sameQuietReview(current, wake)
     || now < quietDueAt(wake) || now - chat.lastMessageAt < 6 * 3600000 || !available.has(wake.actorId)) return;
@@ -667,7 +680,10 @@ export function quietOpening(chat: GroupChat, wake: QuietPlanWake, rows: Message
     .sort((a,b) => b.timestamp - a.timestamp);
   if (recent.some(m => now - m.timestamp < 6 * 3600000)) return;
   const visible = new Map(recent.filter(m => m.senderId === actor).map(m => [m.id, m.content]));
-  if (!visible.get(step.messageId)?.includes(step.quote)) return;
+  if (!visible.get(step.messageId)?.includes(step.quote)) {
+    onBlocked?.('missing_original');
+    return;
+  }
   const life = lifeAfter(chat, actor, step, now + 1, visible);
   if (!life?.discuss || life.time < wake.at || now - life.time > 60000) return;
   const receptive = (id: string) => available.has(id) && !recent.some(m =>
@@ -678,11 +694,17 @@ export function quietOpening(chat: GroupChat, wake: QuietPlanWake, rows: Message
   if (step.reviewKind === 'interest' && life.replyId) {
     const context = interestContext(chat, actor, step, recent);
     const peer = recent.find(row => row.id === life.replyId);
-    if (context?.preceding || current.claimStage !== 'opening' || !peer || !context?.reply || context.replyId !== peer.id || !receptive(peer.senderId)
-      || peer.senderName === peer.senderId || !semanticText(peer.senderName, 32)) return;
+    if (context?.preceding || current.claimStage !== 'opening' || !peer || !context?.reply || context.replyId !== peer.id
+      || peer.senderName === peer.senderId || !semanticText(peer.senderName, 32)) {
+      onBlocked?.('missing_reply');
+      return;
+    }
+    if (!receptive(peer.senderId)) {
+      onBlocked?.('peer_unavailable');
+      return;
+    }
     const name = recent.find(row => row.id === step.messageId)?.senderName;
-    const targets = peer.addressedTargetIds?.length ? peer.addressedTargetIds
-      : peer.primaryAddressedTargetId ? [peer.primaryAddressedTargetId] : [];
+    const targets = replyTargets(peer);
     const addressed = targets.length ? targets.includes(actor) : name && name !== actor && semanticText(name, 32)
       && context.reply.replace(/^[@＠]/, '').startsWith(name);
     if (addressed || (!targets.length && context.quoted)) {
@@ -695,7 +717,10 @@ export function quietOpening(chat: GroupChat, wake: QuietPlanWake, rows: Message
     // requires independent evidence of the peer's interest.
   }
   const suggestion = commonInterestOpening(actor, step.title, recent, receptive);
-  if (!suggestion) return;
+  if (!suggestion) {
+    onBlocked?.(step.reviewKind === 'interest' && life.replyId ? 'no_direct_reply' : 'no_shared_interest');
+    return;
+  }
   const comment = semanticText(suggestion.peer.content, 300);
   if (!comment) return;
   return { key: life.id, peerId: suggestion.peer.senderId, peerMessageId: suggestion.peer.id, instruction: suggestion.instruction,

@@ -399,6 +399,24 @@ it('recalls a related public paraphrase without borrowing another topic or a wit
   expect(context({ ...peer, senderId: 'outsider' })?.reply).toBeUndefined();
 });
 
+it('keeps a third party’s exchange out of a personal reply and prefers a relevant direct response', async () => {
+  const { interestContext } = await import('./personalActivity');
+  const room = createTestChat({ memberIds: ['a','b','c'], scenarioState: { allowQuietPlans: 'follow' } });
+  const own = { id: 'root', chatId: room.id, type: 'ai', senderId: 'a', timestamp: start,
+    content: '龟背竹根须缠得有点密，过两天理一下。' } as Message;
+  const plan = { id: 'p', messageId: own.id, reviewKind: 'interest', time: start, title: '理根', stage: 'planned',
+    quote: '根须缠得有点密' } as const;
+  const aside = { ...own, id: 'aside', senderId: 'c', timestamp: start + 1, content: '你那盆也根须缠得有点密？' };
+  const direct = { ...own, id: 'answer', senderId: 'b', timestamp: start + 2,
+    addressedTargetIds: ['a'], content: '龟背竹根须缠密了，换水时可以修剪老根。' };
+  const select = (...rows: Message[]) => interestContext(room, 'a', plan, [own, ...rows])?.replyId;
+  expect(select({ ...aside, primaryAddressedTargetId: 'b' })).toBeUndefined();
+  expect(select({ ...aside, addressedTargetIds: ['b'] }, direct)).toBe(direct.id);
+  expect(select(aside, direct)).toBe(direct.id);
+  expect(select(aside, { ...direct, content: '晚上几点回家？' })).toBe(aside.id);
+  expect(select(aside, { ...direct, isDeleted: true })).toBe(aside.id);
+});
+
 it('ignores a repeated lead-in when the remembered idea is later in the same sentence', async () => {
   const { interestContext } = await import('./personalActivity');
   const room = createTestChat({ memberIds: ['a', 'b'], scenarioState: { allowQuietPlans: true } });
@@ -491,6 +509,11 @@ it('lets a witnessed reply invite a conversation without inferring willingness t
   expect(offer([own, { ...echo, content: '那声音挺好听的，但别再聊这个了。' }])).toBeUndefined();
   const remark = { ...peer, content: '旁边的声音倒像有人在陪着。' };
   expect(offer([own, remark])).toBeUndefined();
+  const blocked: string[] = [];
+  for (const sample of [[own, remark], [own], [peer], rows]) {
+    quietOpening(room, wake, sample, new Set(sample === rows ? ['a'] : room.memberIds), wake.at, reason => blocked.push(reason));
+  }
+  expect(blocked).toEqual(['no_direct_reply', 'missing_reply', 'missing_original', 'peer_unavailable']);
   expect(offer([own, { ...remark, addressedTargetIds: ['a'] }])?.peerId).toBe('b');
   expect(offer([own, { ...peer, primaryAddressedTargetId: 'c' }])).toBeUndefined();
   expect(offer([own])).toBeUndefined();

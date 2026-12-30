@@ -1,7 +1,7 @@
 import { characterVoice } from './personalityDrift';
 import { semanticText } from './memoryHistory';
 import { isChatMemberMuted } from './scheduler';
-import { allowsQuietOpening, allowsQuietReply, quietOpening, type QuietPlanWake } from './personalActivity';
+import { allowsQuietOpening, allowsQuietReply, quietOpening, type OpeningBlock, type QuietPlanWake } from './personalActivity';
 import { isCharacterAvailableForScheduling } from './characterPresence';
 import { useChatStore } from '../stores/useChatStore';
 import { useCharacterStore } from '../stores/useCharacterStore';
@@ -149,7 +149,7 @@ export async function runDirectLifeTick(signal: AbortSignal) {
   }
 }
 
-type OpeningStage = 'ineligible' | 'no_profile' | 'generating' | 'no_send' | 'invalid_message'
+type OpeningStage = OpeningBlock | 'ineligible' | 'no_profile' | 'generating' | 'no_send' | 'invalid_message'
   | 'stale' | 'checking' | 'unsupported' | 'committing' | 'not_persisted' | 'persisted';
 
 // Called once by the worker that claimed a private plan, inside its existing
@@ -158,7 +158,7 @@ export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake
   observe?: (turn: 'invitation' | 'response', stage: OpeningStage) => void) {
   const profiles = useSettingsStore.getState().aiProfiles;
   const source = (invitation?: { message: import('../types/message').Message; peerId: string; peerMessageId: string;
-    discussion?: NonNullable<ReturnType<typeof quietOpening>>['discussion'] }) => {
+    discussion?: NonNullable<ReturnType<typeof quietOpening>>['discussion'] }, onBlocked?: (reason: OpeningBlock) => void) => {
     const state = useChatStore.getState();
     const chat = state.getChat(chatId);
     if (signal.aborted || !isCurrent() || !chat || state.currentChatId === chatId || chat.isActive
@@ -192,13 +192,14 @@ export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake
           : '群友刚邀请了你。只决定自己是否感兴趣，可以接受、拒绝、提出不同想法或不发。只说当前意愿，不描述自己做过或没做过什么，不假定有人带领、教学或提供工具，不向用户提问。只发一条简短文字或保持沉默。',
         evidence: discussion ? JSON.stringify({ original: discussion.original, comment: discussion.comment, question: last.content }) : last.content } };
     }
-    const opening = quietOpening(chat, wake, rows, available, Date.now());
+    const opening = quietOpening(chat, wake, rows, available, Date.now(), onBlocked);
     if (opening) return { chat, actor, characters, rows, opening };
   };
   const send = async (invitation?: Parameters<typeof source>[0]) => {
     const record = (stage: OpeningStage) => { observe?.(invitation ? 'response' : 'invitation', stage); };
-    const ready = source(invitation);
-    if (!ready) return record('ineligible');
+    let blocked: OpeningStage = 'ineligible';
+    const ready = source(invitation, reason => { blocked = reason; });
+    if (!ready) return record(blocked);
     const { chat, actor, characters, rows, opening } = ready;
     const api = resolveTextProfileForCharacter(actor, profiles);
     if (!isAIProfileUsable(api)) return record('no_profile');

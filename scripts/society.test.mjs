@@ -657,14 +657,19 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         content: quoteRegression || quoteControl ? '那声音挺好听的，像有人在陪着。' : '阿远这句我懂。刀一下一下走，旁边有点声音，反而像有人在陪着。' };
       const unrelated = { ...own, id: 'unrelated', timestamp: start - 1000, content: '无关的雨伞票根',
         metadata: { ...own.metadata, branching: { nodeId: 'unrelated', parentNodeId: null } } };
+      const aside = discussionRegression && !quoteRegression ? {
+        ...own, id: 'aside', timestamp: start + 500, senderId: actors[0].id, senderName: actors[0].name,
+        addressedTargetIds: [actors[1].id], content: '你说的那种声音，能录下来吗？',
+        metadata: { ...own.metadata, branching: { nodeId: 'aside', parentNodeId: own.id } },
+      } : undefined;
       if (interruption !== 'unlinked') {
         const { buildBranchStateWithHead } = await import('../src/services/messageBranching');
         own.metadata = { ...own.metadata, branching: { nodeId: own.id, parentNodeId: discussionRegression ? unrelated.id : null } };
-        reply.metadata = { ...reply.metadata, branching: { nodeId: reply.id, parentNodeId: own.id } };
+        reply.metadata = { ...reply.metadata, branching: { nodeId: reply.id, parentNodeId: aside?.id ?? own.id } };
         room.messageBranchState = buildBranchStateWithHead(room.messageBranchState, reply.id);
       }
       useCharacterStore.setState({ characters: actors });
-      useMessageStore.setState({ messages: discussionRegression ? [unrelated, own, reply] : [own, reply], activeChatId: room.id });
+      useMessageStore.setState({ messages: discussionRegression ? [unrelated, own, ...(aside ? [aside] : []), reply] : [own, reply], activeChatId: room.id });
       room.runtimeEventsV2 = rememberInterest(room, actor.id, [own], '声音').runtimeEventsV2.upserts;
       await patch(room.id, afterGroupSilence(room, room.lastMessageAt, currentActivityMessages));
       const wake = room.scenarioState.quietPlanWake;
