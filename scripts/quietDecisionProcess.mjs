@@ -89,9 +89,14 @@ export async function compareQuietDecision(source, ops, signal, onWilling) {
   const now = ops.now();
   const eventId = ops.createEventId();
   let proposal;
+  let permit;
+  const current = () => !signal.aborted && ops.isCurrentSource() && (!permit || permit.active());
   let calls = 0;
+  const revoke = () => permit?.revoke();
+  signal.addEventListener('abort', revoke, { once: true });
   await processQuietGroupPlan(source, {
     ...ops,
+    isCurrentSource: current,
     now: () => now,
     createEventId: () => eventId,
     infer: async (actorId, request) => {
@@ -99,14 +104,24 @@ export async function compareQuietDecision(source, ops, signal, onWilling) {
       const actor = ops.getCharacters().find(c => c.id === actorId);
       const input = room && actor && decisionSnapshot(room, actor, ops, now);
       if (!input || calls) throw Error('独处证据缺失或重复请求');
-      calls++;
+      permit = ops.authorizeDecision?.(room.id, input.room.scenarioState.quietPlanWake);
       const prompt = wire({ systemPrompt: request.systemPrompt, messages: request.messages });
-      if (!isDeepStrictEqual(computeInProcess(input).prompt, prompt)) throw Error('独处决策输入不一致');
-      if (signal.aborted || !ops.isCurrentSource()) return;
-      const answer = await ops.infer(actorId, request);
-      if (answer === undefined || signal.aborted || !ops.isCurrentSource()) return;
+      const independent = computeInProcess(input).prompt;
+      if (!isDeepStrictEqual(independent, prompt)) throw Error('独处决策输入不一致');
+      if (!current() || request.signal.aborted) return;
+      // Snapshot creation and process startup may straddle a change of authority
+      // or evidence. Check again immediately before handing off to the transport.
+      const live = ops.getChats().find(c => c.id === source.id);
+      const person = ops.getCharacters().find(c => c.id === actorId);
+      if (!live || !person || !isDeepStrictEqual(input, decisionSnapshot(live, person, ops, now)))
+        throw Error('独处决策材料已变化');
+      calls++;
+      const answer = await ops.infer(actorId, { ...independent, signal: request.signal }, permit);
+      if (answer === undefined || !current() || request.signal.aborted) return;
+      if (permit && !permit.settled()) throw Error('独处决策缺少有效费用回执');
       const computed = computeInProcess({ ...input, eventId, answer });
       if (!isDeepStrictEqual(computed.prompt, prompt) || !computed.result?.event) throw Error('独处决定无法重放');
+      if (!current() || request.signal.aborted) return;
       proposal = { room, result: computed.result };
       return answer;
     },
@@ -124,6 +139,6 @@ export async function compareQuietDecision(source, ops, signal, onWilling) {
         throw Error('独处决定与应用结果不一致');
       return patch;
     }),
-  }, signal, onWilling);
+  }, signal, onWilling).finally(() => signal.removeEventListener('abort', revoke));
   return calls;
 }

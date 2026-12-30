@@ -1,3 +1,4 @@
+import { openTrialLedger } from './societyBudget.mjs';
 import { expect, it, vi } from 'vitest';
 import { createTestCharacter, createTestChat } from '../src/test/fixtures';
 import { afterGroupSilence, rememberInterest, requestPersonalTime } from '../src/services/personalActivity';
@@ -115,4 +116,46 @@ it('refuses inference if the visible reply changed before the worker read it', a
     .rejects.toThrow('独处决策输入不一致');
   expect(infer).not.toHaveBeenCalled();
   expect(latest().scenarioState.quietPlanWake).toMatchObject({ actorId: 'actor-a', claimed: true, claimStage: 'private' });
+}, 15000);
+
+it.each(['success','cancelled','in flight','aborted','no receipt'])('gates the independent prompt and result on one authorized charge (%s)', async mode => {
+  const { room, ops, latest } = setup();
+  const ledger = openTrialLedger(':memory:');
+  const controller = new AbortController();
+  const authorizeDecision = (id, wake) => {
+    const permit = ledger.authorizeDecision('synthetic', id, wake);
+    if (mode === 'cancelled') permit.revoke();
+    return permit;
+  };
+  const infer = vi.fn(async (_, request, permit) => {
+    expect(request.signal.aborted).toBe(false);
+    const id = permit.reserve();
+    if (mode === 'in flight') permit.revoke();
+    if (mode === 'aborted') {
+      controller.abort();
+      expect(permit.active()).toBe(false);
+    }
+    if (mode !== 'no receipt') ledger.settle(id, { prompt_tokens: 100, completion_tokens: 2 }, 'deepseek-flash');
+    return JSON.stringify({ choice: 'plan', text: '我想压平纸角。' });
+  });
+  try {
+    const run = compareQuietDecision(room, { ...ops, authorizeDecision, infer }, controller.signal);
+    if (mode === 'no receipt') await expect(run).rejects.toThrow('费用回执');
+    else await run;
+    expect(infer).toHaveBeenCalledTimes(mode === 'cancelled' ? 0 : 1);
+    expect(ledger.total()).toBe(mode === 'cancelled' ? 0 : mode === 'no receipt' ? 2_106_752 : 216);
+    expect(latest().runtimeEventsV2.some(e => e.id === 'result-id')).toBe(mode === 'success');
+    if (mode !== 'success') expect(latest().scenarioState.quietPlanWake.actorId).toBe('actor-a');
+  } finally { ledger.close(); }
+}, 15000);
+
+it('reports an unavailable action without copying the rejected text into the event or audit', async () => {
+  const { room, ops, latest } = setup();
+  const onChoiceRejected = vi.fn();
+  const infer = async () => JSON.stringify({ choice: 'action', text: '我刚写了未公开的内容。' });
+  await compareQuietDecision(room, { ...ops, infer, onChoiceRejected }, new AbortController().signal);
+  expect(onChoiceRejected.mock.calls).toEqual([['action_not_allowed']]);
+  const event = latest().runtimeEventsV2.find(e => e.id === 'result-id');
+  expect(event.payload).toMatchObject({ choice: 'rejected', text: '' });
+  expect(JSON.stringify(event)).not.toMatch(/未公开|action_not_allowed/);
 }, 15000);

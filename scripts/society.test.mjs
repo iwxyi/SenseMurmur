@@ -65,7 +65,10 @@ vi.mock('../src/services/aiClient', async importOriginal => ({
   generateJsonResponse: (_, prompt, messages, opts) => request(prompt, messages, 'json', opts?.onUsage)
 }));
 
-async function request(prompt, messages, format, onUsage) {
+const trialName = (process.env.SOCIETY_SCENARIO || 'windows') + '-' + (process.env.SOCIETY_SEED || '17');
+const independent = process.env.SOCIETY_DECISION_PROCESS === '1';
+
+async function request(prompt, messages, format, onUsage, decision) {
   // Directed offline control. Only the model boundary is scripted, including
   // fact extraction. Never count this run as an autonomous sample.
   if (exchangeRegression) {
@@ -167,7 +170,10 @@ async function request(prompt, messages, format, onUsage) {
     expect(messages.at(-1).content).toContain('最早一条距今8秒');
   }
   if (meter.calls >= maxCalls || meter.input >= 400000) throw Error('Trial budget exhausted');
-  const reservation = ledger.reserve((process.env.SOCIETY_SCENARIO || 'windows') + '-' + (process.env.SOCIETY_SEED || '17'));
+  if (independent && process.env.SOCIETY_SCENARIO === 'quiet-control' && (!decision || meter.calls >= 2))
+    throw Error('独处定向实验只允许首次决定和本人预约的一次跟进');
+  decision?.signal.throwIfAborted();
+  const reservation = decision ? decision.permit.reserve() : ledger.reserve(trialName);
   const requestNumber = ++meter.calls;
   const began = performance.now();
   const personal = prompt.includes('独处，没人在等回复');
@@ -177,7 +183,7 @@ async function request(prompt, messages, format, onUsage) {
       peer: material.includes('"reply":') } : {}) }));
   const response = await fetch('https://api.deepseek.com/chat/completions', {
     method: 'POST',
-    signal: AbortSignal.timeout(45000),
+    signal: decision?.signal ?? AbortSignal.timeout(45000),
     headers: {
       Authorization: 'Bearer ' + process.env.DEEPSEEK_API_KEY,
       'Content-Type': 'application/json'
@@ -238,7 +244,8 @@ async function request(prompt, messages, format, onUsage) {
 }
 
 it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic characters without user messages', async () => {
-  if (!offline && process.env.SOCIETY_DECISION_PROCESS === '1') throw Error('独立进程对照当前仅用于离线定向回归');
+  if (!offline && independent && !['quiet-control','autonomous'].includes(process.env.SOCIETY_SCENARIO))
+    throw Error('独立决策仅支持私人定向实验和无人群聊');
   if (!offline && !process.env.DEEPSEEK_API_KEY) throw Error('Set DEEPSEEK_API_KEY');
   const elapsedCheck = process.env.SOCIETY_SCENARIO === 'elapsed-check';
   const autonomous = interestRegression || process.env.SOCIETY_SCENARIO === 'autonomous';
@@ -355,10 +362,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
           console.log('OPENING', messages().filter(m => m.metadata?.proactiveOpening).length);
           return published;
         };
-        if (process.env.SOCIETY_DECISION_PROCESS === '1') {
-          const calls = await compareQuietDecision(source, { ...quietDecisionOps(ops), loadCharacter: ops.loadCharacter }, signal, open);
-          console.log('DECISION_PROCESS', calls);
-        } else await runQuietGroupPlan(source, ops, signal, open);
+        await runReview(source, signal, open);
         finish(room);
       },
       onError: error => fail(error), runAutoSocialEventFlow: () => {
@@ -412,6 +416,20 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       return true;
     }
   };
+  async function runReview(source, signal, open) {
+    if (!independent) return runQuietGroupPlan(source, ops, signal, open);
+    const execution = { ...quietDecisionOps(ops), loadCharacter: ops.loadCharacter,
+      onChoiceRejected: reason => console.log('DECISION_REJECTED', reason) };
+    if (!offline) {
+      execution.authorizeDecision = (id, wake) => ledger.authorizeDecision(trialName, id, wake);
+      execution.infer = (_, { systemPrompt, messages, signal }, permit) => {
+        if (!permit) throw Error('独立决策缺少授权');
+        return request(systemPrompt, messages, 'json', undefined, { permit, signal });
+      };
+    }
+    const calls = await compareQuietDecision(source, execution, signal, open);
+    console.log('DECISION_PROCESS', calls);
+  }
   const addChat = async draft => {
     const now = Date.now();
     const chat = createTestChat({
@@ -480,7 +498,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
     }
   }
   if (!offline) ledger = openWorldAcceptanceLedger();
-  console.log('CONFIG', JSON.stringify({ synthetic: true, cast, model: offline ? 'offline' : model,
+  console.log('CONFIG', JSON.stringify({ synthetic: true, cast, independent, model: offline ? 'offline' : model,
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, start, maxCalls, softLimit, inputStop: 400000,
     quietPlans: quietControl ? (follow ? 'follow' : true) : offer ? (follow ? 'follow' : exchange ? 'exchange' : 'offer') : room.scenarioState?.allowQuietPlans ?? false, ...(offline ? {} : { temperature: 0.35, outputLimit }) }));
   try {
@@ -594,8 +612,8 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         return;
       }
       const snapshot = room;
-      await runQuietGroupPlan(snapshot, ops, new AbortController().signal);
-      await runQuietGroupPlan(snapshot, ops, new AbortController().signal);
+      await runReview(snapshot, new AbortController().signal);
+      await runReview(snapshot, new AbortController().signal);
       const decisions = room.runtimeEventsV2.filter(e => e.payload.artifactType === 'life_step');
       expect(decisions).toHaveLength(1);
       expect(decisions[0].visibility).toBe('role_private');
@@ -604,19 +622,21 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       expect(meter.receipts).toBe(1);
       const next = room.scenarioState.quietPlanWake;
       console.log('CONTROL', wake.at - start, decisions[0].payload.choice, Boolean(next?.followUpId));
+      expect(decisions[0].payload.choice).not.toBe('rejected');
       if (next?.followUpId) {
         expect(follow).toBe(true);
         expect(next.followUpId).toBe(decisions[0].id);
         expect(next.at).toBe(decisions[0].payload.reviewAt);
         vi.setSystemTime(next.at);
-        await runQuietGroupPlan(room, ops, new AbortController().signal);
-        await runQuietGroupPlan(room, ops, new AbortController().signal);
+        await runReview(room, new AbortController().signal);
+        await runReview(room, new AbortController().signal);
         const last = room.runtimeEventsV2.at(-1);
         expect(last).toMatchObject({ visibility: 'role_private', payload: { artifactType: 'life_step', followUpId: next.followUpId } });
         expect(meter.calls).toBe(2);
         expect(meter.receipts).toBe(2);
         expect(room.scenarioState.quietPlanWake.claimed).toBe(true);
         console.log('FOLLOW', next.at - start, last.payload.choice);
+        expect(last.payload.choice).not.toBe('rejected');
       }
       return;
     }

@@ -512,24 +512,33 @@ export function interestContext(chat: GroupChat, actor: string, plan: Step, rows
     replyId: reply?.id, sender: reply?.senderId };
 }
 
-export function readLifeChoice(raw: unknown, allowDraft = false) {
+export type LifeChoiceRejection = 'draft_not_allowed' | 'unsafe_draft' | 'explicit_rejection'
+  | 'outside_scope' | 'plan_intent' | 'action_time' | 'hypothetical_action' | 'action_not_allowed' | 'repeated_material';
+
+export function readLifeChoice(raw: unknown, allowDraft = false, onReject?: (reason: LifeChoiceRejection) => void) {
+  function reject(reason: LifeChoiceRejection) {
+    onReject?.(reason);
+    return { choice: 'rejected' as const, text: '', discuss: false };
+  }
   if (!raw || typeof raw !== 'object' || !('choice' in raw)) throw new Error('生活决定缺少选择');
   if (raw.choice === 'draft') {
     const text = 'text' in raw && typeof raw.text === 'string' ? raw.text.trim() : '';
     return allowDraft && isSafeDraftText(text, 160)
       ? { choice: 'draft' as const, text, discuss: false }
-      : { choice: 'rejected' as const, text: '', discuss: false };
+      : reject(allowDraft ? 'unsafe_draft' : 'draft_not_allowed');
   }
-  if (raw.choice === 'rejected') return { choice: 'rejected' as const, text: '', discuss: false };
+  if (raw.choice === 'rejected') return reject('explicit_rejection');
   if (raw.choice === 'skip') return { choice: 'skip' as const, text: '', discuss: false };
   if ((raw.choice !== 'action' && raw.choice !== 'plan') || !('text' in raw) || typeof raw.text !== 'string')
     throw new Error('生活决定格式无效');
   const text = semanticText(raw.text, 90);
-  if ((raw.choice === 'plan' && !/^我.{0,8}(?:想|打算|决定|准备用|计划|考虑|下次|改天|准备试)/.test(text))
-    || !/^我/.test(text) || /我们|[你他她您]|用户|同事|朋友|家人|系统|指令|昨天|前天|上次|[{}@]/.test(text)
-    || (raw.choice === 'action' && !/^我(?:刚刚|刚|现在|此刻|正)/.test(text))
-    || (raw.choice === 'action' && /打算|决定|准备|想要|想试|明天|下次|计划|如果|也许/.test(text)))
-    return { choice: 'rejected' as const, text: '', discuss: false };
+  if (!/^我/.test(text) || /我们|[你他她您]|用户|同事|朋友|家人|系统|指令|昨天|前天|上次|[{}@]/.test(text))
+    return reject('outside_scope');
+  if (raw.choice === 'plan' && !/^我.{0,8}(?:想|打算|决定|准备用|计划|考虑|下次|改天|准备试)/.test(text))
+    return reject('plan_intent');
+  if (raw.choice === 'action' && !/^我(?:刚刚|刚|现在|此刻|正)/.test(text)) return reject('action_time');
+  if (raw.choice === 'action' && /打算|决定|准备|想要|想试|明天|下次|计划|如果|也许/.test(text))
+    return reject('hypothetical_action');
   return { choice: raw.choice, text, discuss: 'discuss' in raw && raw.discuss === true };
 }
 

@@ -132,3 +132,15 @@ it('repairs a rejected private update once and requires a cited revision', async
     expect(review).toHaveBeenCalledTimes(2);
   }
 });
+
+it.each([
+  ['plan', '我这回换一种纸。', 'plan_intent'],
+  ['action', '我拿着这张纸。', 'action_time'],
+  ['action', '我正在考虑明天试试。', 'hypothetical_action'],
+  ['action', '我刚替他试了一次。', 'outside_scope'],
+  ['draft', '私人草稿。', 'draft_not_allowed'],
+])('reports only a rejection category for %s (%s)', (choice, text, reason) => {
+  const report = vi.fn();
+  expect(readLifeChoice({ choice, text }, false, report)).toEqual({ choice: 'rejected', text: '', discuss: false });
+  expect(report.mock.calls).toEqual([[reason]]);
+});
