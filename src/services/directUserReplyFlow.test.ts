@@ -490,7 +490,7 @@ describe('runDirectUserReplyFlow', () => {
     generateJsonResponseMock.mockImplementationOnce(async () => {
       changeNote('今天不想和对方细说排练');
       return '{"verdict":"keep","history":false,"activityClaims":[]}';
-    }).mockImplementationOnce(async () => {
+    }).mockResolvedValueOnce('{"actionGrounded":true,"actionActivityClaims":[]}').mockImplementationOnce(async () => {
       if (changesAgain) changeNote('等两人见面再聊排练');
       return '{"verdict":"revise","history":false,"line":"晚点再聊吧。","activityClaims":[]}';
     });
@@ -498,9 +498,9 @@ describe('runDirectUserReplyFlow', () => {
       generation.onAvatarPerformance?.({ action: '笑起来' });
       const isCurrent = onPerformance.mock.calls[0]?.[1];
       expect(isCurrent?.()).toBe(true);
-      const review = generation.reviewAvatarSpeech?.({ draft: '有段没拉好。', api: DEFAULT_API_CONFIG, reactionOnly: true });
+      const review = generation.reviewAvatarSpeech?.({ draft: '有段没拉好。', api: DEFAULT_API_CONFIG, action: '笑起来', reactionOnly: true });
       if (changesAgain) await review;
-      else expect(await review).toEqual({ line: '晚点再聊吧。' });
+      else expect(await review).toEqual({ line: '晚点再聊吧。', actionAllowed: false });
       expect(isCurrent?.()).toBe(false);
     });
     try {
@@ -514,8 +514,12 @@ describe('runDirectUserReplyFlow', () => {
       });
       if (changesAgain) await expect(reply).rejects.toThrow('角色处境在回复前再次发生变化');
       else await expect(reply).resolves.toBeUndefined();
-      expect(generateJsonResponseMock.mock.calls.slice(0, 2).map(([, , messages]) => JSON.parse(messages[0].content).callerRelationshipNote))
-        .toEqual(['愿意和对方说排练的细节', '今天不想和对方细说排练']);
+      const [first, gesture, second] = generateJsonResponseMock.mock.calls;
+      expect(JSON.parse(first[2][0].content)).toMatchObject({ callerRelationshipNote: '愿意和对方说排练的细节', actionCandidate: '笑起来' });
+      expect(gesture[3]?.aiUsage?.label).toBe('通话回复动作校验');
+      expect(gesture[3]?.signal?.aborted).toBe(true);
+      expect(JSON.parse(second[2][0].content).callerRelationshipNote).toBe('今天不想和对方细说排练');
+      expect(JSON.parse(second[2][0].content)).not.toHaveProperty('actionCandidate');
     } finally {
       useCharacterStore.setState({ characters: previousCharacters });
       useChatStore.setState({ chats: previousChats });

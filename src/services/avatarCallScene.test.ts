@@ -285,6 +285,12 @@ describe('avatar call reactions', () => {
     expect(proofInput).toMatchObject({ line, activityEvidence: { ongoing: ['收工具'] } });
     expect(proofInput).not.toHaveProperty('draft');
     expect(proofInput).not.toHaveProperty('actionCandidate');
+    generate.mockResolvedValueOnce(JSON.stringify({ ...JSON.parse(revision), actionGrounded: true, actionActivityClaims: [] }))
+      .mockResolvedValueOnce(JSON.stringify({ grounded: true, history: false, activityClaims: [{ ...oldClaim, text: '还在收工具' }] }))
+      .mockResolvedValueOnce('{"actionGrounded":false}');
+    const stale = await reviewAvatarCallReply({ ...options, action: '轻轻点头' });
+    expect(stale?.takeReviewedAction?.()).toBe(false);
+    expect(JSON.parse(generate.mock.lastCall![2][0].content).finalLine).toBe(line);
     generate.mockResolvedValueOnce(revision).mockResolvedValueOnce(JSON.stringify({
       grounded: true, history: false, activityClaims: [oldClaim],
     }));
@@ -337,8 +343,10 @@ describe('avatar call reactions', () => {
     generate.mockResolvedValueOnce('{"verdict":"keep","history":false,"activityClaims":[]}');
     const approved = await reviewAvatarCallReply({ api: DEFAULT_API_CONFIG, situation: cannotLeave, draft: '我暂时走不开。' });
     expect(approved?.line).toBeUndefined();
+    const rebuildContext = vi.spyOn(cannotLeave, 'openingContext');
     expect(approved?.currentActivityStillSupported?.(cannotLeave)).toBe(true);
     expect(approved?.currentActivityStillSupported?.(busyOnly)).toBe(false);
+    expect(rebuildContext).not.toHaveBeenCalled();
 
     for (const expression of ['我还在忙，先等我一会儿。', '我一时走不开？', '我又不是走不开。']) {
       generate.mockResolvedValueOnce('{"verdict":"keep","history":false,"activityClaims":[]}');
@@ -476,16 +484,38 @@ describe('avatar call reactions', () => {
     await expect(reviewAvatarCallReply(options)).rejects.toThrow('未能完成事实校验');
   });
 
+  it('uses the action verdict for the final line without requesting a second review', async () => {
+    const actor = createTestCharacter();
+    const chat = createTestChat({ type: 'direct', memberIds: [actor.id] });
+    const situation = buildAvatarCallSituation({ chat, character: actor, characters: [actor], messages: [], knownConversations: [] });
+    const options = { api: DEFAULT_API_CONFIG, situation, draft: '收拾完了，慢慢讲。', action: '抬眼看向镜头', renderContext: '正面半身' };
+    const line = '慢慢讲，我听着。';
+    const revision = { verdict: 'revise', history: false, line, activityClaims: [], actionActivityClaims: [] };
+    const generate = vi.mocked(generateJsonResponse).mockClear();
+    generate.mockResolvedValueOnce(JSON.stringify({ ...revision, actionGrounded: true }));
+    await expect(reviewAvatarCallReply(options)).resolves.toEqual({ line, actionAllowed: true });
+    expect(generate).toHaveBeenCalledOnce();
+    generate.mockResolvedValueOnce(JSON.stringify({ ...revision, actionGrounded: false }));
+    await expect(reviewAvatarCallReply(options)).resolves.toEqual({ line });
+    expect(generate).toHaveBeenCalledTimes(2);
+    generate.mockResolvedValueOnce(JSON.stringify({ ...revision, actionGrounded: true,
+      actionActivityClaims: [{ text: '已收好', status: 'completed', source: 'ongoing', quote: '收工具' }] }));
+    await expect(reviewAvatarCallReply({ ...options, action: '看看已收好的工具' })).resolves.toEqual({ line, actionAllowed: false });
+    expect(generate).toHaveBeenCalledTimes(3);
+  });
+
   it('releases a reaction while its gesture is being checked and never plays a late gesture', async () => {
     const actor = createTestCharacter();
     const chat = createTestChat({ type: 'direct', memberIds: [actor.id] });
     const situation = buildAvatarCallSituation({ chat, character: actor, characters: [actor], messages: [], knownConversations: [] });
     const options = { api: DEFAULT_API_CONFIG, situation, draft: '嗯，你接着说。', action: '眉梢轻轻一抬', reactionOnly: true };
+    const buildContext = vi.spyOn(situation, 'openingContext');
     const generate = vi.mocked(generateJsonResponse).mockClear();
     let finish!: (decision: string) => void;
     const approved = '{"actionGrounded":true,"actionActivityClaims":[]}';
     generate.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     const pending = await reviewAvatarCallReply(options);
+    expect(buildContext).not.toHaveBeenCalled();
     expect(generate).toHaveBeenCalledOnce();
     expect(generate.mock.lastCall?.[3]?.aiUsage?.label).toBe('通话回复动作校验');
     expect(pending?.takeReviewedAction?.()).toBe(false);

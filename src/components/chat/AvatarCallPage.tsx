@@ -1301,9 +1301,15 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         return Boolean(lastAction?.branchName === branchName && lastAction.text === expression.action && replyStartedAt - lastAction.at < 5_000);
       };
       const listening = isUserReply && expression.actionTiming === 'listening';
-      if (!playbackSuppressed.current && !planned && !existingReply && !listening && !takeReviewedAction && expression.action && !expression.actionRequiresScene &&
+      const readyToStartAction = () => {
+        if (takeReviewedAction?.('if-ready') === false) return false;
+        takeReviewedAction = undefined;
+        return true;
+      };
+      if (isUserReply && !playbackSuppressed.current && !listening && expression.action && !expression.actionRequiresScene &&
         !expression.scene && !isRepeatingAction() && !changingBackground.current &&
-        !pendingBackground.current && !poseRestoration.current && audioEnabled.current && !autoplayBlocked.current && audio.current && actionStillCurrent()) {
+        !pendingBackground.current && !poseRestoration.current && audioEnabled.current && !autoplayBlocked.current && audio.current &&
+        actionStillCurrent() && readyToStartAction()) {
         earlyAction = true;
         const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(2_000)]);
         void sendQuietAction(active, expression.action, signal, 'user-reply', actionStillCurrent, turnId).catch((failure: unknown) => {
@@ -1540,9 +1546,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         playout = avatarCallReplyPlayout(now, acknowledgedAt, duration, firstAudibleAt, lastAudibleAt, outputStoppedAt);
         if (playout !== 'pending') break;
         if (listeningPending && !expression.actionRequiresScene && !poseRestoration.current && !changingBackground.current &&
-          avatarCallListeningCueDue(now, duration, firstAudibleAt, lastAudibleAt, outputStoppedAt) &&
-          (takeReviewedAction?.('if-ready') ?? true)) {
-          takeReviewedAction = undefined;
+          avatarCallListeningCueDue(now, duration, firstAudibleAt, lastAudibleAt, outputStoppedAt) && readyToStartAction()) {
           startListening();
         }
         await new Promise<void>((resolve) => window.setTimeout(resolve, AVATAR_PLAYING_PROBE_MS));

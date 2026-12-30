@@ -44,9 +44,8 @@ interface UnverifiedCallClaim {
 }
 
 type CallSituation = ReturnType<typeof buildAvatarCallSituation>;
-type CallDialogue = ReturnType<CallSituation['openingContext']>['recentDialogue'];
 
-function collectActivityEvidence(scene: CallSituation['scene'], dialogue: ReturnType<CallSituation['openingContext']>['recentDialogue']): ActivityEvidence {
+function collectActivityEvidence({ scene, recentDialogue: dialogue }: CallSituation): ActivityEvidence {
   const activity = scene.latestRecordedActivity;
   const since = scene.currentActivityEvidenceAt;
   const presence = scene.currentPresence;
@@ -159,12 +158,12 @@ function hasGroundedAvatarAction(action: string | undefined, decision: unknown, 
 
 async function findAvatarCallSpokenRecall(
   api: APIConfig,
-  dialogue: CallDialogue,
   situation: CallSituation,
   language: string,
   callerTurn: Pick<Message, 'content' | 'timestamp'> | undefined,
   requestOptions: Parameters<typeof generateJsonResponse>[3],
 ) {
+  const dialogue = situation.recentDialogue;
   const callerIndex = dialogue.findLastIndex(({ who, text, timestamp }) => who === '来电者' &&
     (!callerTurn || (callerTurn.timestamp === timestamp && callerTurn.content.slice(0, 600) === text)));
   if (callerIndex < 1) return;
@@ -211,9 +210,8 @@ async function findAvatarCallSpokenRecall(
 async function verifyAvatarCallHistory(
   api: APIConfig,
   line: string,
-  dialogue: CallDialogue,
   activityEvidence: ActivityEvidence,
-  situation: Pick<CallSituation, 'memoryEvidence' | 'callerRelationshipNote'>,
+  { recentDialogue: dialogue, memoryEvidence, callerRelationshipNote }: CallSituation,
   requestOptions: Parameters<typeof generateJsonResponse>[3],
 ) {
   const raw = await generateJsonResponse(api, [
@@ -228,7 +226,7 @@ async function verifyAvatarCallHistory(
     '只返回 JSON {"supported":true,"quotes":[],"memoryQuotes":[]} 或 {"supported":false,"quotes":[],"memoryQuotes":[]}。quotes 只引用 dialogue 或 completed，memoryQuotes 只引用 memoryEvidence。若有历史事实，必须引用直接对应的证据。自然承认未知时可返回空数组。',
   ].join('\n'), [{ role: 'user', content: JSON.stringify({
     line, dialogue, completed: activityEvidence.completed, ongoing: activityEvidence.ongoing,
-    memoryEvidence: situation.memoryEvidence, callerRelationshipNote: situation.callerRelationshipNote || undefined,
+    memoryEvidence, callerRelationshipNote: callerRelationshipNote || undefined,
   }) }], {
     ...requestOptions,
     maxTokens: 2048,
@@ -249,7 +247,7 @@ async function verifyAvatarCallHistory(
   if (!result || typeof result !== 'object' || !('supported' in result) || result.supported !== true ||
     !('quotes' in result) || !validQuotes(result.quotes, sources)) return;
   const memoryQuotes = 'memoryQuotes' in result ? result.memoryQuotes : [];
-  if (validQuotes(memoryQuotes, situation.memoryEvidence)) return memoryQuotes;
+  if (validQuotes(memoryQuotes, memoryEvidence)) return memoryQuotes;
 }
 
 async function verifyAvatarCallRevision(
@@ -333,8 +331,8 @@ export async function reviewAvatarCallReply(options: AvatarCallReplyDraft & {
   language?: string;
   callerTurn?: Pick<Message, 'content' | 'timestamp'>;
 }): ReturnType<AvatarCallReplyReviewer> {
-  const context = options.situation.openingContext();
-  const activityEvidence = collectActivityEvidence(options.situation.scene, context.recentDialogue);
+  const { scene, recentDialogue, callerRelationshipNote } = options.situation;
+  const activityEvidence = collectActivityEvidence(options.situation);
   const proposedActivity = options.activityUpdate;
   const activityUpdateCandidate = proposedActivity ? {
     title: proposedActivity.title, kind: proposedActivity.kind, status: proposedActivity.status,
@@ -356,14 +354,16 @@ export async function reviewAvatarCallReply(options: AvatarCallReplyDraft & {
     activityClaimEvidencePrompt,
     'history 表示来电者在问以前说过或做过的事，或者最终台词转述了过去的原话、经过或完成情况。无论保留还是改写，都要据来电者的问题和最终台词填写。早些时候正在做某事和后来已经完成是两个不同的事实。',
   ];
-  const evidence = { ...context, scene: options.situation.scene, activityEvidence, renderContext: options.renderContext,
-    memoryEvidence: options.situation.memoryEvidence };
   const requestOptions = {
     signal: options.signal,
     maxTokens: 4096,
     aiUsage: { type: 'direct_chat' as const, label: '通话回复事实校验', scope: 'chat' as const, resourceId: options.situation.generationInputs.chat.id },
   };
-  const reviewActionForLine = (action: string, finalLine: string): Pick<AvatarCallPerformance, 'takeReviewedAction'> => {
+  const reviewActionForLine = (action: string, finalLine: string, decision?: object) => {
+    if (decision && 'actionGrounded' in decision && (decision.actionGrounded === false ||
+      (decision.actionGrounded === true && 'actionActivityClaims' in decision && Array.isArray(decision.actionActivityClaims)))) {
+      return { actionAllowed: hasGroundedAvatarAction(action, decision, activityEvidence) };
+    }
     const controller = new AbortController();
     const timeout = AbortSignal.timeout(9000);
     const signal = AbortSignal.any([controller.signal, timeout, ...(options.signal ? [options.signal] : [])]);
@@ -373,7 +373,7 @@ export async function reviewAvatarCallReply(options: AvatarCallReplyDraft & {
       avatarActionReviewInstructions,
       '以当前处境、来电者关系与 renderContext 的取景信息为准。只返回 JSON {"actionGrounded":false,"actionActivityClaims":[]}，允许时将 actionGrounded 改为 true。',
     ].join('\n'), [{ role: 'user', content: JSON.stringify({
-      finalLine, scene: evidence.scene, recentDialogue: context.recentDialogue, callerRelationshipNote: context.callerRelationshipNote,
+      finalLine, scene, recentDialogue, callerRelationshipNote: callerRelationshipNote || undefined,
       actionCandidate: action, renderContext: options.renderContext, activityEvidence,
     }) }], {
       ...requestOptions, signal, maxTokens: 2048,
@@ -387,14 +387,17 @@ export async function reviewAvatarCallReply(options: AvatarCallReplyDraft & {
         errorType: failure instanceof Error ? failure.name : 'unknown',
       }, 'debug', 'avatar-call');
     });
-    return { takeReviewedAction: (mode) => {
+    const takeReviewedAction: AvatarCallPerformance['takeReviewedAction'] = (mode) => {
       // The deadline limits the request, not how long a reviewed gesture may wait for speech to finish.
       const ready = approved && !controller.signal.aborted && !options.signal?.aborted;
       if (ready || mode !== 'if-ready') controller.abort();
       return ready;
-    } };
+    };
+    return { takeReviewedAction };
   };
   if (options.reactionOnly && options.action) return reviewActionForLine(options.action, options.draft);
+  const evidence = { ...options.situation.openingContext(), scene, activityEvidence, renderContext: options.renderContext,
+    memoryEvidence: options.situation.memoryEvidence };
   let rejectedAction = false;
   const retainActivityEvidence = (line: string, claims: unknown[]) => {
     const ongoing = claims.filter((claim) => claim && typeof claim === 'object' && 'status' in claim && claim.status === 'ongoing');
@@ -412,18 +415,18 @@ export async function reviewAvatarCallReply(options: AvatarCallReplyDraft & {
     return { currentActivityStillSupported: (current: CallSituation) => {
       const locations = currentLocations(current.scene);
       return namedLocations.every((location) => locations.includes(location)) &&
-        hasGroundedActivityClaims(line, ongoing, collectActivityEvidence(current.scene, current.openingContext().recentDialogue));
+        hasGroundedActivityClaims(line, ongoing, collectActivityEvidence(current));
     } };
   };
   const retainCitedMemory = (memoryQuotes: string[]) => memoryQuotes.length ? {
     citedMemoryStillSupported: (current: CallSituation) =>
       memoryQuotes.every((quote) => current.memoryEvidence.some((source) => source.includes(quote))),
   } : undefined;
-  const revisedReply = (line: string, activityClaims: unknown[], memoryQuotes: string[]) => ({
+  const revisedReply = (line: string, activityClaims: unknown[], memoryQuotes: string[], decision?: object) => ({
     line,
     ...retainActivityEvidence(line, activityClaims),
     ...retainCitedMemory(memoryQuotes),
-    ...(options.action && !rejectedAction ? reviewActionForLine(options.action, line) : {}),
+    ...(options.action && !rejectedAction ? reviewActionForLine(options.action, line, decision) : {}),
   });
   let rejected: { line: string; unsupportedParts?: string[]; historyUnsupported?: true } | undefined;
   let lookedUpSpokenRecall = false;
@@ -445,8 +448,7 @@ export async function reviewAvatarCallReply(options: AvatarCallReplyDraft & {
       ] : []),
       ...(actionCandidate ? [
         avatarActionReviewInstructions,
-        '用 renderContext 核对当前取景。拒绝动作本身不需要改写正确的台词。',
-        '允许动作时 actionGrounded 为 true，有进度断言时填写 actionActivityClaims。',
+        '按最终台词和 renderContext 核对动作。keep 用 draft，revise 只用改好的 line。动作与最终台词及取景相符时 actionGrounded 填 true，依赖已删去的细节时填 false。拒绝动作不影响正确的台词。',
       ] : []),
       `原样保留示例 ${JSON.stringify(reviewExample)}。需要修改时，verdict 填 revise，必须在同一份 JSON 的 line 中写出改好的完整台词，activityClaims 只引用改后的台词。`,
       ...(attempt === 0 ? [] : [
@@ -479,7 +481,7 @@ export async function reviewAvatarCallReply(options: AvatarCallReplyDraft & {
     if (recallRequested && !lookedUpSpokenRecall) {
       lookedUpSpokenRecall = true;
       const recall = await findAvatarCallSpokenRecall(
-        options.api, context.recentDialogue, options.situation, options.language || 'zh', options.callerTurn, requestOptions,
+        options.api, options.situation, options.language || 'zh', options.callerTurn, requestOptions,
       );
       if (recall) return { line: recall };
     }
@@ -513,12 +515,13 @@ export async function reviewAvatarCallReply(options: AvatarCallReplyDraft & {
     }
     needsHistoryReview ||= activityClaims.some((claim) => claim.status === 'completed' && claim.source === 'dialogue');
     const memoryQuotes = needsHistoryReview
-      ? await verifyAvatarCallHistory(options.api, line, context.recentDialogue, activityEvidence, options.situation, requestOptions) : [];
+      ? await verifyAvatarCallHistory(options.api, line, activityEvidence, options.situation, requestOptions) : [];
     if (!memoryQuotes) {
       rejected = { line, historyUnsupported: true };
       continue;
     }
-    if (adjusted) return revisedReply(adjusted, activityClaims, memoryQuotes);
+    // A review that cited the discarded draft cannot approve a gesture for the new line.
+    if (adjusted) return revisedReply(adjusted, activityClaims, memoryQuotes, actionCandidate && !verifiedRevision ? result : undefined);
     const activity = retainActivityEvidence(line, activityClaims);
     const memory = retainCitedMemory(memoryQuotes);
     const activityUpdateApproval = options.activityUpdate ? {
@@ -528,18 +531,14 @@ export async function reviewAvatarCallReply(options: AvatarCallReplyDraft & {
     const evidenceGuard = memory || activityUpdateApproval ? { ...activity, ...memory, ...activityUpdateApproval } : activity;
     if (!options.action) return evidenceGuard;
     if (!actionCandidate) return { ...evidenceGuard, actionAllowed: false };
-    if ('actionGrounded' in result && (result.actionGrounded === false || (result.actionGrounded === true &&
-      'actionActivityClaims' in result && Array.isArray(result.actionActivityClaims)))) {
-      return { ...evidenceGuard, actionAllowed: hasGroundedAvatarAction(options.action, result, activityEvidence) };
-    }
-    return { ...evidenceGuard, ...reviewActionForLine(options.action, line) };
+    return { ...evidenceGuard, ...reviewActionForLine(options.action, line, result) };
   }
   if (rejected) {
     // A second edit can still inherit a false premise from the original draft.
     // Generate from the scoped evidence alone, then check the exact new line.
     const checkedLines = new Set([rejected.line.trim(), options.draft.trim()]);
     let unverifiedClaim: UnverifiedCallClaim | undefined;
-    const hasCaller = context.recentDialogue.some(({ who }) => who === '来电者');
+    const hasCaller = recentDialogue.some(({ who }) => who === '来电者');
     for (let pass = 0; pass < 2; pass++) {
       const lines = await rewriteAvatarCallReplyFromEvidence(options.api, evidence, requestOptions, unverifiedClaim);
       for (const line of lines) {
@@ -559,7 +558,7 @@ export async function reviewAvatarCallReply(options: AvatarCallReplyDraft & {
           continue;
         }
         const memoryQuotes = needsHistoryReview || proof.history || completions.length > 0
-          ? await verifyAvatarCallHistory(options.api, line, context.recentDialogue, activityEvidence, options.situation, requestOptions) : [];
+          ? await verifyAvatarCallHistory(options.api, line, activityEvidence, options.situation, requestOptions) : [];
         if (!memoryQuotes) continue;
         return revisedReply(line, proof.activityClaims, memoryQuotes);
       }
@@ -817,7 +816,7 @@ export async function planAvatarScene(options: {
     ...performance,
     utterance,
     reviewPerformance: utterance || performance.action ? async (signal, visual, isCurrent) => {
-      const activityEvidence = collectActivityEvidence(situation.scene, context.recentDialogue);
+      const activityEvidence = collectActivityEvidence(situation);
       const reviewPrompt = [
         audioOnly ? '审核语音通话中的候选台词。依据环境、聊天、关系和共同记忆判断原句是否有据、时机是否自然。双方均无画面，台词不能给自己作证。' :
           '审核视频通话的候选台词和可见动作。以提供的环境、聊天、关系和共同记忆为证据，分别判断台词是否有据、时机是否自然，以及动作能否在已知环境和当前取景中执行。候选台词和动作都不能给自己或彼此作证。grounded 和 timely 仅针对传入的原句。',

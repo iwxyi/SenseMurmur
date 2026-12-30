@@ -234,6 +234,7 @@ export function buildAvatarCallSituation(params: {
   }));
   return {
     sceneKey,
+    recentDialogue,
     dialogueKey: JSON.stringify(recentDialogue),
     reactionKey: reactionKeyForEmotionalState(character.emotionalState),
     reactionKeyForEmotionalState,

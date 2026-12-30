@@ -271,19 +271,23 @@ export async function runDirectUserReplyFlow(params: {
     onAvatarPerformance: onAvatarPerformance ? (value) => onAvatarPerformance(value, sceneStillCurrent) : undefined,
     reviewAvatarSpeech: callSituation && readCurrentCallSituation ? async ({ recalled, reactionOnly, ...reply }) => {
       readRecalled = recalled;
-      const readSpeechSituation = () => {
+      const readSpeechSituation = (pending?: typeof reviewedEvidence) => {
         const current = readCurrentCallSituation();
-        if (!current) throw new GenerationCancelledError('当前用户发言已不在通话分支');
+        if (!current) {
+          pending?.takeReviewedAction?.();
+          throw new GenerationCancelledError('当前用户发言已不在通话分支');
+        }
         return withHistory(current);
       };
-      const situation = readSpeechSituation();
+      let situation = readSpeechSituation();
       const { currentPresence, latestRecordedActivity } = situation.scene;
       // A greeting can still name a place or refer to the task in shorthand.
       const line = reply.draft.toLowerCase();
       const mentionsScene = reactionOnly && [currentPresence.location, latestRecordedActivity?.location,
         currentPresence.activity, latestRecordedActivity?.title].some(text => text &&
           (line.includes(text.toLowerCase()) || historyTerms(text, false, true).some(term => line.includes(term))));
-      const canUseDraft = !mentionsScene && !situation.callerRelationshipNote && sceneStillCurrent?.(situation);
+      const sameScene = sceneStillCurrent?.(situation);
+      const canUseDraft = sameScene && !mentionsScene && !situation.callerRelationshipNote;
       const legacyFirstExchange = reactionOnly === undefined && !situation.memoryEvidence.length && !latestRecordedActivity &&
         !currentPresence.activity && !currentPresence.location &&
         !situation.generationInputs.messages.some((message) => message.type === 'ai');
@@ -291,27 +295,24 @@ export async function runDirectUserReplyFlow(params: {
       const { reviewAvatarCallReply } = await import('./avatarCallScene');
       const reviewOptions = { ...reply, renderContext: params.avatarSceneContext,
         language: useSettingsStore.getState().language, callerTurn: params.userMessage };
-      const revised = await reviewAvatarCallReply({ ...reviewOptions, situation, reactionOnly: canUseDraft && reactionOnly });
-      const latest = readSpeechSituation();
-      if (latest.activityKey === situation.activityKey && latest.reactionKey === situation.reactionKey &&
-        latest.dialogueKey === situation.dialogueKey && revised?.citedMemoryStillSupported?.(latest) !== false) {
-        reviewedDialogueKey = latest.dialogueKey;
-        reviewedSharingBoundary = latest.callerRelationshipNote;
-        reviewedEvidence = revised;
-        return revised;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        // A changed context needs a fresh line check. The old gesture has already missed its turn.
+        const action = attempt === 0 && sameScene ? reply.action : undefined;
+        const reviewed = await reviewAvatarCallReply({ ...reviewOptions, situation, action,
+          reactionOnly: attempt === 0 && canUseDraft && reactionOnly });
+        const latest = readSpeechSituation(reviewed);
+        if (latest.activityKey === situation.activityKey && latest.reactionKey === situation.reactionKey &&
+          latest.dialogueKey === situation.dialogueKey && reviewed?.citedMemoryStillSupported?.(latest) !== false) {
+          reviewedDialogueKey = latest.dialogueKey;
+          reviewedSharingBoundary = latest.callerRelationshipNote;
+          reviewedEvidence = reviewed;
+          return reply.action && !action ? { ...reviewed, actionAllowed: false } : reviewed;
+        }
+        reviewed?.takeReviewedAction?.();
+        logDeveloperDiagnostic('avatar-call:reply-review-context-changed', {}, 'debug', 'avatar-call');
+        situation = latest;
       }
-      revised?.takeReviewedAction?.();
-      logDeveloperDiagnostic('avatar-call:reply-review-context-changed', {}, 'debug', 'avatar-call');
-      const reviewed = await reviewAvatarCallReply({ ...reviewOptions, situation: latest });
-      const verified = readSpeechSituation();
-      if (verified.activityKey !== latest.activityKey || verified.reactionKey !== latest.reactionKey ||
-        verified.dialogueKey !== latest.dialogueKey || reviewed?.citedMemoryStillSupported?.(verified) === false) {
-        throw new Error('角色处境在回复前再次发生变化，请再试一次。');
-      }
-      reviewedDialogueKey = verified.dialogueKey;
-      reviewedSharingBoundary = verified.callerRelationshipNote;
-      reviewedEvidence = reviewed;
-      return reviewed;
+      throw new Error('角色处境在回复前再次发生变化，请再试一次。');
     } : undefined,
     api: textApiConfig,
     aiProfiles: params.aiProfiles,
@@ -384,9 +385,8 @@ export async function runDirectUserReplyFlow(params: {
       ),
   });
   ensureDirectReplyStillCurrent(params);
-  const committedReplyId = committedTurn?.results?.at(-1)?.persistedMessage.id;
-  if (params.onVoiceReply && committedTurn?.results?.length) {
-    const committedMessages = committedTurn.results.map(({ persistedMessage }) => persistedMessage);
+  const committedMessages = committedTurn?.results?.map(({ persistedMessage }) => persistedMessage) ?? [];
+  if (params.onVoiceReply && committedMessages.length) {
     const delivery = readCurrentCallSituation && reviewedDialogueKey !== undefined ? {
       stillCurrent: () => {
         const current = readCurrentCallSituation();
@@ -408,8 +408,7 @@ export async function runDirectUserReplyFlow(params: {
     characterId: directCharacter.id,
     totalElapsedMs: elapsed(),
   }, 'info', 'chat-run');
-  const committedMessages = committedTurn?.results?.map(({ persistedMessage }) => persistedMessage) ?? [];
   scheduleDirectRuntimeAssessment(callSituation?.generationInputs.chat ?? chatForEvidence,
     [...projectedMessagesForGeneration, ...committedMessages], committedMessages);
-  return committedReplyId;
+  return committedMessages.at(-1)?.id;
 }
