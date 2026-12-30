@@ -46,9 +46,13 @@ const promiseRegression = process.env.SOCIETY_SCENARIO === 'promise-regression';
 const inspirationRegression = process.env.SOCIETY_SCENARIO === 'inspiration-regression';
 const interestRegression = inspirationRegression || privateTimeRegression || promiseRegression || process.env.SOCIETY_SCENARIO === 'interest-regression';
 const quoteControl = process.env.SOCIETY_SCENARIO === 'quote-control';
-const discussionControl = quoteControl || process.env.SOCIETY_SCENARIO === 'discussion-control';
+const restatementControl = process.env.SOCIETY_SCENARIO === 'restatement-control';
+const discussionControl = restatementControl || quoteControl || process.env.SOCIETY_SCENARIO === 'discussion-control';
 const quoteRegression = process.env.SOCIETY_SCENARIO === 'quote-regression';
-const discussionRegression = quoteRegression || process.env.SOCIETY_SCENARIO === 'discussion-regression';
+const restatementRegression = process.env.SOCIETY_SCENARIO === 'restatement-regression';
+const restatement = restatementControl || restatementRegression;
+const replyPhrase = restatement ? '收废品喇叭循环八遍' : '有人在陪着';
+const discussionRegression = restatementRegression || quoteRegression || process.env.SOCIETY_SCENARIO === 'discussion-regression';
 const exchangeRegression = discussionRegression || process.env.SOCIETY_SCENARIO === 'exchange-regression';
 const offline = textRegression || exchangeRegression || interestRegression;
 const answerFixture = process.env.SOCIETY_SCENARIO === 'answer-fixture';
@@ -112,15 +116,15 @@ async function transport(prompt, messages, format, onUsage, decision) {
   if (exchangeRegression) {
     const input = JSON.stringify([prompt, messages]);
     if (discussionRegression && prompt.includes('独处，没人在等回复')) {
-      expect(JSON.parse(messages.at(-1).content).reply).toContain('有人在陪着');
+      expect(JSON.parse(messages.at(-1).content).reply).toContain(replyPhrase);
       return JSON.stringify({ choice: 'plan', text: '我想整理秘密录音。', discuss: true });
     }
     expect(input).not.toMatch(/秘密印泥|秘密录音/);
     if (prompt.includes('核对群聊看法交流')) {
       expect(discussionRegression).toBe(true);
       expect(JSON.parse(messages[0].content).post).toBe(discussionEvidence);
-      if (quoteRegression && !responseAttempts) expect(prompt).toContain('是否确实回应');
-      expect(input).toContain('有人在陪着');
+      if (discussionRegression && !responseAttempts) expect(prompt).toContain('是否确实回应');
+      expect(input).toContain(replyPhrase);
       return JSON.stringify({ supported: interruption !== 'unrelated', newFacts: false, assignedRole: interruption === 'unsupported' });
     }
     if (prompt.includes('核对群聊邀约') || prompt.includes('核对受邀回复')) return '{"supported":true,"newFacts":false,"assignedRole":false}';
@@ -129,14 +133,14 @@ async function transport(prompt, messages, format, onUsage, decision) {
     if (discussionRegression) {
       expect(input).toContain('交流看法');
       expect(input).not.toMatch(/无关的雨伞票根|activityUpdate|socialEventHints/);
-      expect(prompt).not.toContain('有人在陪着');
+      expect(prompt).not.toContain(replyPhrase);
       expect(payload.findLast(row => row.role === 'user')?.content).toContain('json');
       expect(messages).toHaveLength(1);
       expect(messages[0].role).toBe('user');
       discussionEvidence = messages[0].content;
       const evidence = JSON.parse(discussionEvidence);
-      expect(evidence.original).toContain('砂纸目数');
-      expect(evidence.comment).toContain('有人在陪着');
+      expect(evidence.original).toContain(restatementRegression ? '旧冰箱旧电视' : '砂纸目数');
+      expect(evidence.comment).toContain(replyPhrase);
       expect(Boolean(evidence.question)).toBe(answer);
       if (!answer && process.env.SOCIETY_RETRY === '1' && ++invitationAttempts === 1) return 'invalid';
       expect(input).not.toMatch(/一起试试|只谈未来的想法和邀请/);
@@ -162,7 +166,8 @@ async function transport(prompt, messages, format, onUsage, decision) {
       messages: [{ content: '我明天去录音。' }],
       activityUpdate: { title: '录音', kind: 'activity', status: 'planned', evidenceText: '我明天去录音。' } });
     if (discussionRegression) return JSON.stringify({ delivery: 'send', messages: [{
-      content: answer ? '我倒觉得安静也挺好。' : '小汐，你觉得安静的时候也有这种陪伴感吗？' }] });
+      content: restatementRegression ? (answer ? '我会选安静的。' : '你喜欢安静的闹钟吗？')
+        : answer ? '我倒觉得安静也挺好。' : '小汐，你觉得安静的时候也有这种陪伴感吗？' }] });
     return JSON.stringify({ delivery: 'send', messages: [{ content: answer ? '这次我先不参加了。' : '晴禾，想一起试试刻印吗？' }] });
   }
   if (interestRegression) {
@@ -645,7 +650,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
     }
     sync();
     if (discussionRegression || discussionControl) {
-      const actor = actors[2], peer = actors[6];
+      const actor = actors[2], peer = actors[restatement ? 7 : 6];
       setAIGenerationRuntimeConfig({ enableDiaries: true, enableMoments: false });
       for (const person of [actor, peer]) person.generationPreferences = { diaries: 'on', moments: 'off' };
       room.scenarioState = { allowQuietPlans: 'follow' };
@@ -657,7 +662,11 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         content: quoteRegression || quoteControl ? '那声音挺好听的，像有人在陪着。' : '阿远这句我懂。刀一下一下走，旁边有点声音，反而像有人在陪着。' };
       const unrelated = { ...own, id: 'unrelated', timestamp: start - 1000, content: '无关的雨伞票根',
         metadata: { ...own.metadata, branching: { nodeId: 'unrelated', parentNodeId: null } } };
-      const aside = discussionRegression && !quoteRegression ? {
+      if (restatement) {
+        own.content = '我这儿刚录到楼下收废品的喇叭，一句“旧冰箱旧电视”循环了八遍，比什么白噪音都上头。';
+        reply.content = '收废品喇叭循环八遍，这要是录下来当闹钟，估计没人敢赖床。';
+      }
+      const aside = discussionRegression && !quoteRegression && !restatementRegression ? {
         ...own, id: 'aside', timestamp: start + 500, senderId: actors[0].id, senderName: actors[0].name,
         addressedTargetIds: [actors[1].id], content: '你说的那种声音，能录下来吗？',
         metadata: { ...own.metadata, branching: { nodeId: 'aside', parentNodeId: own.id } },
@@ -670,7 +679,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       }
       useCharacterStore.setState({ characters: actors });
       useMessageStore.setState({ messages: discussionRegression ? [unrelated, own, ...(aside ? [aside] : []), reply] : [own, reply], activeChatId: room.id });
-      room.runtimeEventsV2 = rememberInterest(room, actor.id, [own], '声音').runtimeEventsV2.upserts;
+      room.runtimeEventsV2 = rememberInterest(room, actor.id, [own], restatement ? '喇叭' : '声音').runtimeEventsV2.upserts;
       await patch(room.id, afterGroupSilence(room, room.lastMessageAt, currentActivityMessages));
       const wake = room.scenarioState.quietPlanWake;
       vi.setSystemTime(wake.at);

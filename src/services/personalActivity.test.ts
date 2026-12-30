@@ -539,6 +539,39 @@ it('recognizes a quoted response from group 414 without assuming its routing or 
   expect(interestContext(room, 'a', plan, [own, { ...peer, content: '白噪音卖不了几个钱。' }])?.quoted).toBe(false);
 });
 
+it('offers group 415’s adjacent paraphrase for checking only when the lead has one public source', async () => {
+  const { quietOpening, rememberInterest, afterGroupSilence } = await import('./personalActivity');
+  const room = createTestChat({ memberIds: ['a','b','c'], isActive: true, lastMessageAt: start + 1000,
+    scenarioState: { allowQuietPlans: 'follow' } });
+  const own: Message = { chatId: room.id, type: 'ai', emotion: 0, isDeleted: false, id: 'own',
+    senderId: 'a', senderName: '阿远', timestamp: start,
+    content: '我这儿刚录到楼下收废品的喇叭，一句“旧冰箱旧电视”循环了八遍，比什么白噪音都上头。' };
+  const peer = { ...own, id: 'peer', senderId: 'b', senderName: '陶然', timestamp: start + 1000,
+    content: '收废品喇叭循环八遍，这要是录下来当闹钟，估计没人敢赖床。' };
+  room.runtimeEventsV2 = rememberInterest(room, 'a', [own, peer], '喇叭')!.runtimeEventsV2.upserts;
+  Object.assign(room, afterGroupSilence(room, start + 2000));
+  const wake = room.scenarioState!.quietPlanWake!;
+  room.scenarioState!.quietPlanWake = { ...wake, claimed: true, claimStage: 'opening' };
+  room.runtimeEventsV2!.push({ id: 'choice', conversationId: room.id, kind: 'artifact', createdAt: wake.at,
+    actorIds: ['a'], evidenceMessageIds: [own.id, peer.id], visibility: 'role_private', summary: '私人选择',
+    payload: { artifactType: 'life_step', planId: wake.planId, choice: 'plan', text: '我想整理声音。', discuss: true } });
+  const offer = (reply: Message, ...extra: Message[]) =>
+    quietOpening(room, wake, [reply, ...extra, own], new Set(room.memberIds), wake.at);
+  expect(offer(peer)?.discussion?.comment).toBe(peer.content);
+  const other = { ...own, senderId: 'c', id: 'other', timestamp: start - 1000 };
+  expect(offer(peer, other)).toBeUndefined();
+  expect(offer(peer, { ...other, timestamp: start + 500, content: '等等。' })).toBeUndefined();
+  expect(offer(peer, { ...other, type: 'user', senderId: 'user', timestamp: start + 500, content: '等等。' })).toBeUndefined();
+  expect(offer({ ...peer, content: '喇叭收废品循环八遍，这可真绕。' })).toBeUndefined();
+  // Independent interest can still qualify for an ordinary invitation.
+  const suggestion = offer({ ...peer, content: '喇叭收废品循环八遍，我有点好奇。' });
+  expect(suggestion?.peerId).toBe('b');
+  expect(suggestion?.discussion).toBeUndefined();
+  expect(offer({ ...peer, addressedTargetIds: ['c'] })).toBeUndefined();
+  expect(offer({ ...peer, content: '收废品喇叭突然坏了，我也不知道怎么办。' })).toBeUndefined();
+  expect(offer({ ...peer, content: '喇叭循环播放，跟我昨天遇到的一样。' })).toBeUndefined();
+});
+
 it('binds only a unique visible inspiration and never uses it as an invitation', async () => {
   const { selectedInspiration, rememberInterest, afterGroupSilence, quietOpening } = await import('./personalActivity');
   const room = createTestChat({ isActive: true, lastMessageAt: start + 1000, memberIds: ['a', 'b', 'c'], scenarioState: { allowQuietPlans: 'follow' } });

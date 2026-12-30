@@ -521,6 +521,18 @@ export function quietPlan(chat: GroupChat, actor: string, now: number, read: (so
   }
 }
 
+// A short restatement may omit words but must preserve the order of
+// every character in its opening clause. This only nominates a fact check.
+function containsInOrder(text: string, phrase: string) {
+  let from = 0;
+  for (const char of phrase) {
+    const index = text.indexOf(char, from);
+    if (index < 0) return false;
+    from = index + char.length;
+  }
+  return true;
+}
+
 function replyTargets(message: Message) {
   return message.addressedTargetIds?.length ? message.addressedTargetIds
     : message.primaryAddressedTargetId ? [message.primaryAddressedTargetId] : [];
@@ -568,7 +580,11 @@ export function interestContext(chat: GroupChat, actor: string, plan: Step, rows
   const lead = reply?.content.match(/^(\p{Script=Han}{5,})(?=[。！？!?；;，,])/u)?.[1];
   const quoted = Boolean(reply && lead && clause.includes(lead) && !eligible.some(row =>
     row.id !== own.id && row.timestamp < reply.timestamp && row.content.includes(lead)));
-  return { original: original || plan.quote, quoted, reply: reply && semanticText(reply.content, 200),
+  const restated = Boolean(!quoted && reply && lead && !replyTargets(reply).length
+    && terms.filter(term => lead.includes(term)).length >= 2 && containsInOrder(original, lead)
+    && !rows.some(row => row.id !== own.id && row.id !== reply.id && row.timestamp >= own.timestamp && row.timestamp <= reply.timestamp)
+    && !eligible.some(row => row.id !== own.id && row.timestamp < reply.timestamp && containsInOrder(row.content, lead)));
+  return { original: original || plan.quote, quoted, restated, reply: reply && semanticText(reply.content, 200),
     replyId: reply?.id, sender: reply?.senderId };
 }
 
@@ -692,7 +708,8 @@ export function quietOpening(chat: GroupChat, wake: QuietPlanWake, rows: Message
   // Only reconnect with the author of the actual reply used in this decision.
   // A response is not an offer to take part in an activity.
   if (step.reviewKind === 'interest' && life.replyId) {
-    const context = interestContext(chat, actor, step, recent);
+    // Keep intervening human turns when checking whether a reply was adjacent.
+    const context = interestContext(chat, actor, step, rows);
     const peer = recent.find(row => row.id === life.replyId);
     if (context?.preceding || current.claimStage !== 'opening' || !peer || !context?.reply || context.replyId !== peer.id
       || peer.senderName === peer.senderId || !semanticText(peer.senderName, 32)) {
@@ -707,7 +724,7 @@ export function quietOpening(chat: GroupChat, wake: QuietPlanWake, rows: Message
     const targets = replyTargets(peer);
     const addressed = targets.length ? targets.includes(actor) : name && name !== actor && semanticText(name, 32)
       && context.reply.replace(/^[@＠]/, '').startsWith(name);
-    if (addressed || (!targets.length && context.quoted)) {
+    if (addressed || (!targets.length && (context.quoted || context.restated))) {
       const evidence = JSON.stringify({ original: context.original, peer: peer.senderName, comment: context.reply });
       return { key: life.id, peerId: peer.senderId, peerMessageId: peer.id, evidence,
         discussion: { originalId: step.messageId, original: context.original, comment: context.reply },
