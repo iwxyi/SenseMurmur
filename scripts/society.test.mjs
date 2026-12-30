@@ -47,7 +47,8 @@ const textAudit = createTextAudit();
 const revisionControl = process.env.SOCIETY_SCENARIO === 'revision-control';
 const quietControl = revisionControl || process.env.SOCIETY_SCENARIO === 'quiet-control';
 const textRegression = process.env.SOCIETY_SCENARIO === 'text-regression';
-const privateTimeRegression = process.env.SOCIETY_SCENARIO === 'private-time-regression';
+const leaveWithTime = process.env.SOCIETY_SCENARIO === 'leave-time-regression';
+const privateTimeRegression = leaveWithTime || process.env.SOCIETY_SCENARIO === 'private-time-regression';
 const promiseRegression = process.env.SOCIETY_SCENARIO === 'promise-regression';
 const inspirationRegression = process.env.SOCIETY_SCENARIO === 'inspiration-regression';
 const interestRegression = inspirationRegression || privateTimeRegression || promiseRegression || process.env.SOCIETY_SCENARIO === 'interest-regression';
@@ -292,6 +293,8 @@ async function transport(prompt, messages, format, onUsage, decision) {
       if (privateTimeRegression) {
         expect(prompt).toContain('private_time');
         expect(prompt).not.toContain('If you have nothing you want to express now, return exactly');
+        if (leaveWithTime) return JSON.stringify({ delivery: 'send', messages: [{ content: '我也喜欢这条街。' }],
+          attention: 'leave', privateTimeDays: 3 });
         return JSON.stringify({ delivery: 'private_time', messages: [], privateTimeDays: 3 });
       }
       if (promiseRegression) {
@@ -403,6 +406,8 @@ async function transport(prompt, messages, format, onUsage, decision) {
   console.log('FRAME', JSON.stringify({
     privateOption: prompt.includes('private_time') || undefined,
     requestedTime: prompt.includes('private_time') ? /"delivery"\s*:\s*"private_time"/.test(choices[0].message.content) : undefined,
+    timeAfterSend: prompt.includes('private_time') && /"delivery"\s*:\s*"send"/.test(choices[0].message.content)
+      ? /"privateTimeDays"\s*:\s*\d+/.test(choices[0].message.content) : undefined,
     inspiredBy: prompt.includes('顶层 inspiredBy') ? /"inspiredBy"\s*:\s*"[^"]+"/.test(choices[0].message.content) : undefined,
     revisit: prompt.includes('顶层回答 revisit') ? /"revisit"\s*:\s*"[^"]+"/.test(choices[0].message.content) : undefined,
     attention: prompt.includes('发完后你还会') || task.includes('发完后你还会')
@@ -1169,7 +1174,13 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       expect(meter.calls).toBe(0);
       expect(stopReason).toBe('all_passed');
       if (privateTimeRegression) {
-        expect(messages()).toHaveLength(0);
+        expect(messages()).toHaveLength(leaveWithTime ? 1 : 0);
+        if (leaveWithTime) {
+          expect(messages()[0].content).toBe('我也喜欢这条街。');
+          expect(JSON.stringify(messages())).not.toMatch(/privateTimeDays|personalTimeRequests|leaveAfterSend|雨水/);
+          expect(room.runtimeEventsV2.filter(e => e.payload.artifactType === 'life_step')
+            .every(e => e.actorIds[0] === messages()[0].senderId)).toBe(true);
+        }
         expect(room.scenarioState.personalTimeRequests).toBeUndefined();
         expect(room.scenarioState.quietPlanWake.at).toBe(start + 5 * 86400000);
         expect(room.runtimeEventsV2.filter(e => e.payload.artifactType === 'life_step')).toMatchObject([

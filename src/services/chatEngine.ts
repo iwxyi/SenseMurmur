@@ -90,6 +90,7 @@ type GeneratedPartRouting = Pick<Message, 'addressedTargetIds' | 'primaryAddress
 
 export interface GeneratedRoundMessage extends Omit<Message, 'id' | 'timestamp' | 'isDeleted'> {
   leaveAfterSend?: boolean;
+  privateTimeDays?: number;
   revisit?: string;
   inspiration?: ReturnType<typeof selectedInspiration>;
   extraMessages?: string[] | null;
@@ -3729,7 +3730,7 @@ async function generateNonDuplicateResponse(params: {
                     : invalidActivityUpdate ? 'an invalid activityUpdate field in the JSON object'
             : 'no valid JSON envelope';
         const deliveryRule = params.allowPrivateTime
-          ? 'Use send for a visible message, no_send for no action, or private_time only to reserve time for yourself. Follow the original contract for that one choice. The following content and state rules apply only to send.'
+          ? 'Use send for a visible message, no_send for no action, or private_time only to reserve time for yourself. A send with attention=leave may also include privateTimeDays. The following content and state rules apply only to send.'
           : params.allowNoSend ? 'You may still return exactly {"delivery":"no_send","messages":[]} when you have nothing to express; no other fields are needed then. For delivery=send, follow these rules.'
           : 'This turn requires delivery=send with visible character speech.';
         const memberErrors = 'memberReferenceErrors' in generated.diagnostic ? generated.diagnostic.memberReferenceErrors : undefined;
@@ -5177,7 +5178,12 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
   finishReplyTrace(diagnostics, visibleMessage);
   if (canLeave) {
     const { attention, revisit, activityUpdate } = generated.parsedEnvelope ?? {};
-    if (attention === 'leave') visibleMessage.leaveAfterSend = true;
+    if (attention === 'leave') {
+      visibleMessage.leaveAfterSend = true;
+      if (allowPrivateTime && generated.parsedEnvelope?.privateTimeDays) {
+        visibleMessage.privateTimeDays = generated.parsedEnvelope.privateTimeDays;
+      }
+    }
     if (!activityUpdate && typeof revisit === 'string' && revisit.trim()) {
       visibleMessage.revisit = revisit.trim();
       visibleMessage.inspiration = selectedInspiration(params.chat, params.speaker.id, activeMessages, generated.parsedEnvelope?.inspiredBy);

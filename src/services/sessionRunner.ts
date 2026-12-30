@@ -522,6 +522,14 @@ export async function runSessionLoop(params: {
         return;
       }
       const roundContextKey = getAutonomousContextKey(currentChat, currentMessages);
+      const reservePersonalTime = async (speakerId: string, days: number, afterSend: boolean) => {
+        if (!isActiveLoop(params) || params.signal?.aborted || currentChat.scenarioState?.allowQuietPlans !== 'follow') return;
+        const room = params.getCurrentChat ? params.getCurrentChat() : currentChat;
+        if (!room || room.id !== currentChat.id || (!afterSend && room.lastMessageAt !== currentChat.lastMessageAt)
+          || getAutonomousContextKey(room, params.getCurrentMessages()) !== roundContextKey) return;
+        const patch = requestPersonalTime(room, speakerId, days, Date.now(), uuid());
+        if (patch) await params.updateChat(room.id, patch);
+      };
       if (roundContextKey !== noSendContextKey) {
         consumedSpeakerIds.clear();
         consumedReplyDebtSpeakerIds.clear();
@@ -763,11 +771,7 @@ export async function runSessionLoop(params: {
               consumedSpeakerCount: consumedSpeakerIds.size,
             }, 'info', 'chat-run');
             params.onDiscardStreamingMessage();
-            if (privateTimeDays && latestKey === roundContextKey && currentChat.scenarioState?.allowQuietPlans === 'follow'
-              && latestChat.lastMessageAt === currentChat.lastMessageAt && isActiveLoop(params) && !params.signal?.aborted) {
-              const patch = requestPersonalTime(latestChat, speakerId, privateTimeDays, Date.now(), uuid());
-              if (patch) await params.updateChat(latestChat.id, patch);
-            }
+            if (privateTimeDays) await reservePersonalTime(speakerId, privateTimeDays, false);
           },
           onMessageComplete: async (message) => {
             if (reading && !reading.current()) throw new GenerationCancelledError();
@@ -853,6 +857,7 @@ export async function runSessionLoop(params: {
                   if (message.leaveAfterSend && committedTurn.results.some(({ persistedMessage: m }) =>
                     !m.isDeleted && !m.metadata?.withdrawal?.withdrawn && m.senderId === message.senderId)) {
                     consumedSpeakerIds.add(message.senderId);
+                    if (message.privateTimeDays) await reservePersonalTime(message.senderId, message.privateTimeDays, true);
                   } else consumedSpeakerIds.delete(message.senderId);
                   // Only a fresh request reopens a question someone declined.
                   for (const { persistedMessage: sent } of committedTurn.results) {

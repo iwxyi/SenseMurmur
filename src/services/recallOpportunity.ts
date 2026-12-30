@@ -170,7 +170,7 @@ export function directReplyReminder(turn: Message | undefined, explicit: boolean
 
 export function groupReplyReminder(canPass: boolean | undefined, canSplit: boolean | undefined, followingPeer: boolean, quietGroup = false, allowPrivateTime = false) {
   const silentChoice = allowPrivateTime
-    ? '不发消息也可以。什么都不安排用 no_send，想给自己留时间才用 private_time。'
+    ? '不发消息时，什么都不安排用 no_send，只想给自己留时间用 private_time。'
     : '返回 {"delivery":"no_send","messages":[]}。';
   if (canPass && followingPeer && quietGroup) {
     return '群里已经安静了至少六小时。上次的话留作背景，没人等你回复。此刻是你自己打开群聊。有什么你本来就想做、愿意让群友知道或想找人一起试的事吗？有就从这件事说起。没什么想说，或只是顺着上一句接话，' + silentChoice + '不编造这段时间的经历、进展或他人的意愿。';

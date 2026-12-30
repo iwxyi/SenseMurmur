@@ -1044,3 +1044,16 @@ it('only accepts an isolated, explicitly enabled private time request', () => {
   expect(read({ toolRequest: { type: 'web_search' } })).toBeNull();
   expect(read({ activityUpdate: {} })).toBeNull();
 });
+
+it('accepts a private booking with an explicit voluntary departure only', () => {
+  const read = (extra: Record<string, unknown>, allowNoSend = true, allowPrivateTime = true) =>
+    parseInlineInteractionEnvelope(JSON.stringify({ delivery: 'send', messages: [{ content: '好呀。' }],
+      attention: 'leave', privateTimeDays: 3, ...extra }), { allowNoSend, allowPrivateTime });
+  expect(read({})).toMatchObject({ content: '好呀。', privateTimeDays: 3 });
+  expect(read({}, false)).toBeNull();
+  expect(read({}, true, false)).toBeNull();
+  for (const extra of [{ attention: 'stay' }, { attention: undefined }, { delivery: undefined },
+    { privateTimeDays: 1 }, { privateTimeDays: 13 }, { privateTimeDays: 3.5 }, { privateTimeDays: '3' }]) {
+    expect(read(extra)).toBeNull();
+  }
+});

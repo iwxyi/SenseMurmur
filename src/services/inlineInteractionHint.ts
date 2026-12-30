@@ -834,7 +834,7 @@ Return exactly one JSON object. It must be parseable. messages is the ordered li
 {"messages":[{"content":"visible send","addressedTargets":null,"replyDebtTargets":null${mediaExample}}],"delivery":"send"${sparseGroup ? '' : ',"intentionalRepeat":false'}${deliberationExample}${studyUpdateExample}${sparseGroup ? '' : ',"presenceUpdate":null'},${attendanceKey ? '"outingAttendance":null,' : ''}"activityUpdate":${ongoing ? JSON.stringify({ calendarItemId: ongoing.calendarItemId, title: ongoing.title, kind: ongoing.kind, status: 'planned', evidenceText: 'exact words establishing next step' }) : 'null'}${sparseGroup ? '' : ',"conflictFocus":null,"incomingImpact":null,"interactionHints":null'},"socialEventHints":null${continuityEnabled ? ',"conversationUpdate":null' : ''}${toolRequestExample}${params.avatarCall ? ',"reactionOnly":false' : ''}${params.avatarCall === 'voice' ? ',"avatarPerformance":{"voiceStyle":null,"voiceDelivery":null}' : params.avatarCall ? ',"avatarPerformance":{"action":null,"actionTiming":null,"actionRequiresScene":null,"voiceStyle":null,"voiceDelivery":null,"scene":null,"referenceKind":null,"visualEffect":null}' : ''}}
 
 ${params.allowNoSend && params.allowPrivateTime
-  ? '本轮自己选择一件事。愿意在群里说话时用 send。什么都不安排时只返回 {"delivery":"no_send","messages":[]}。如果你想过几天单独做点自己的事，不发消息就给自己留出那段时间，只返回 {"delivery":"private_time","messages":[],"privateTimeDays":N}，把 N 换成自己选择的 2 至 12 之间的整数。两种不发言的选择都不附带理由或其他字段。下文只约束 send。'
+  ? '愿意发言用 send。说完就离开（attention 为 leave）时，如果另有自己想做的事，可以在顶层附 privateTimeDays 给自己留时间，不用告诉群友。只离开就省略它。不发消息也不安排时只返回 {"delivery":"no_send","messages":[]}。不发消息但想给自己留时间时只返回 {"delivery":"private_time","messages":[],"privateTimeDays":N}，两种留时间的方式都用自己选择的天数（2 至 12 之间的整数）替换 N 或填写 privateTimeDays。两种不发言的选择都不附带理由或其他字段。下文只约束 send。'
   : params.allowNoSend ? 'This is an autonomous opportunity to speak, not an obligation. If you have nothing you want to express now, return exactly {"delivery":"no_send","messages":[]}. This sends nothing and changes no state; it does not mean leaving or ending the room. Otherwise use delivery="send" and the contract below.' : 'This turn requires a delivered reply. Use delivery="send"; delivery="no_send" is not available.'}
 
 One speaker. Each send needs non-empty content. No duplicate top-level content or extraMessages is needed. Audio must be the only media in its item. Unless a formal deliverable is requested, this is chat even when the topic is serious: punctuation follows the voice and moment.${sendBoundaryRule}${deliveryPolicyRules}
@@ -933,16 +933,23 @@ export function parseInlineInteractionEnvelope(raw: string, options: {
     receivedKeys = Object.keys(parsed);
     stage = 'delivery';
     const delivery: unknown = parsed.delivery;
-    if (delivery === 'private_time') {
-      const days = parsed.privateTimeDays;
-      if (!options.allowNoSend || !options.allowPrivateTime
-        || !Array.isArray(parsed.messages) || parsed.messages.length || typeof days !== 'number' || !Number.isInteger(days)
-        || days < 2 || days > 12 || receivedKeys.some(key => !['delivery', 'messages', 'privateTimeDays'].includes(key))) {
-        return reject({ stage, field: 'delivery', message: 'Invalid private time request.' });
+    const days = parsed.privateTimeDays;
+    if (delivery === 'private_time' || days != null) {
+      if (!options.allowNoSend || !options.allowPrivateTime || typeof days !== 'number'
+        || !Number.isInteger(days) || days < 2 || days > 12) {
+        return reject({ stage, field: 'privateTimeDays', message: 'Invalid private time request.' });
       }
-      return { delivery: 'no_send', messages: [], content: '', privateTimeDays: days };
+      if (delivery === 'private_time') {
+        if (!Array.isArray(parsed.messages) || parsed.messages.length
+          || receivedKeys.some(key => !['delivery', 'messages', 'privateTimeDays'].includes(key))) {
+          return reject({ stage, field: 'delivery', message: 'Private time alone requires an empty message list and no other changes.' });
+        }
+        return { delivery: 'no_send', messages: [], content: '', privateTimeDays: days };
+      }
+      if (delivery !== 'send' || parsed.attention !== 'leave') {
+        return reject({ stage, field: 'privateTimeDays', message: 'A visible send can reserve time only when leaving.' });
+      }
     }
-    if (parsed.privateTimeDays != null) return reject({ stage, field: 'privateTimeDays', message: 'Private time is a separate choice.' });
     if (Object.hasOwn(parsed, 'delivery') && parsed.delivery !== 'send' && parsed.delivery !== 'no_send') {
       return reject({ stage, field: 'delivery', message: 'Expected delivery=send|no_send, or a legacy reply with delivery omitted.' });
     }

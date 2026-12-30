@@ -197,7 +197,7 @@ const ROOM_TEMPLATE_KERNELS: RoomTemplateDefinition[] = [
         label: '互动规则',
         fields: [
           { key: 'allowQuietPlans', label: '群聊安静后的个人计划', kind: 'single_select', advanced: true,
-            helperText: '开启后，角色可以聊完先离开，直到有人找他或开始新一轮。自然停聊后，默认只让一人回顾计划或话题。选“各自考虑”时，每人最多考虑一次。若允许发言，全群最多发一条邀约，可以请曾回应自己的同伴交流看法，或邀请明确感兴趣的同伴参与活动。选“一问一答”或“自主跟进”时，受邀者还能自愿回一条。自主跟进允许角色不发言就为自己留出时间，也可回顾自己在不同日子做过的同一件事。每人可在拟定计划时预约一次私下复查，届时可以写私人草稿。按人调用模型会增加费用。需应用运行并开启后台会话和角色日记。手动停止不触发。',
+            helperText: '开启后，角色可以聊完先离开，直到有人找他或开始新一轮。自然停聊后，默认只让一人回顾计划或话题。选“各自考虑”时，每人最多考虑一次。若允许发言，全群最多发一条邀约，可以请曾回应自己的同伴交流看法，或邀请明确感兴趣的同伴参与活动。选“一问一答”或“自主跟进”时，受邀者还能自愿回一条。自主跟进允许角色在沉默或说完离开时给自己留出时间，也可回顾自己在不同日子做过的同一件事。每人可在拟定计划时预约一次私下复查，届时可以写私人草稿。按人调用模型会增加费用。需应用运行并开启后台会话和角色日记。手动停止不触发。',
             options: [{ label: '关闭', value: 'false' }, { label: '仅私下考虑', value: 'true' }, { label: '一人考虑，可发言', value: 'offer' }, { label: '各自考虑，可发言', value: 'each' }, { label: '各自考虑，可一问一答', value: 'exchange' }, { label: '自主跟进，可一问一答', value: 'follow' }] },
           { key: 'allowPrivateThreads', label: '允许角色私聊', kind: 'single_select', advanced: true, options: [{ label: '允许', value: 'true' }, { label: '关闭', value: 'false' }] },
           { key: 'allowCliques', label: '允许小圈子', kind: 'single_select', advanced: true, options: [{ label: '允许', value: 'true' }, { label: '关闭', value: 'false' }] },

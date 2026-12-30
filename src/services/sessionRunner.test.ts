@@ -640,6 +640,42 @@ describe('runSessionLoop', () => {
     expect(runOneRoundMock).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['sent', 'stay', 'ordinary leave', 'withdrawn', 'revoked', 'removed', 'branch', 'duplicate'])(
+    'only keeps the departing author’s explicit private booking after commit (%s)', async mode => {
+      const chat = buildChat({ mode: 'open_chat', sessionKind: { topology: 'group', family: 'conversation',
+        scenarioId: 'open-chat', surfaceProfile: 'text' }, scenarioState: { allowQuietPlans: 'follow' } });
+      const params = buildLoopParams(chat);
+      let latest: GroupChat | undefined = chat;
+      params.getCurrentChat = () => latest;
+      const messages: Message[] = [];
+      params.getCurrentMessages = () => messages;
+      const update = vi.fn(async (_id: string, patch: Partial<GroupChat>) => {
+        expect(messages).toHaveLength(1);
+        latest = { ...chat, ...patch };
+      });
+      runSessionCommitPipelineMock.mockImplementation(async (args: Parameters<typeof buildCommitPipelineResult>[0]) => {
+        const result = buildCommitPipelineResult(args);
+        messages.push(result.persistedMessage);
+        if (mode === 'withdrawn') result.persistedMessage.isDeleted = true;
+        if (mode === 'removed') latest = undefined;
+        if (mode === 'revoked') latest = { ...chat, scenarioState: { allowQuietPlans: false } };
+        if (mode === 'branch') latest = { ...chat, messageBranchState: { ...chat.messageBranchState!, activeBranchName: 'other' } };
+        if (mode === 'duplicate') latest = { ...chat, scenarioState: { ...chat.scenarioState,
+          personalTimeRequests: [{ id: 'existing', actorId: 'a', requestedAt: Date.now(), days: 2, branchName: 'main' }] } };
+        return result;
+      });
+      runOneRoundMock.mockImplementation(async (_chat, _actors, _rows, _api, hooks) => {
+        await hooks.onMessageComplete({ chatId: chat.id, type: 'ai', senderId: 'a', senderName: '甲',
+          content: '风挺大的。', emotion: 0, leaveAfterSend: mode !== 'stay', privateTimeDays: mode === 'ordinary leave' ? undefined : 3 });
+      });
+      await runSessionLoop({ ...params, executionMode: 'single_turn', updateChat: update } as never);
+      expect(params.onLoopError).not.toHaveBeenCalled();
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).not.toHaveProperty('privateTimeDays');
+      expect(update).toHaveBeenCalledTimes(mode === 'sent' ? 1 : 0);
+      if (mode === 'sent') expect(latest?.scenarioState?.personalTimeRequests).toMatchObject([{ actorId: 'a', days: 3 }]);
+    });
+
   it.each([true, false])('ends the conversation without a monologue or publishing departures (last speaker leaves: %s)', async (leaves) => {
     const chat = buildChat({ mode: 'open_chat', sessionKind: { topology: 'group', family: 'conversation',
       scenarioId: 'open-chat', surfaceProfile: 'text' }, scenarioState: { allowQuietPlans: true } });
