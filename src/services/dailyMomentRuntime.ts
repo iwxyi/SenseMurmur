@@ -1,4 +1,4 @@
-import { allowsIndividualReviews, allowsQuietOpening, currentQuietWake, interestContext, quietPlan, readLifeChoice, type QuietPlanWake } from './personalActivity';
+import { canResumeQuietQueue, nextQuietReview, quietReviewTime, allowsQuietOpening, currentQuietWake, interestContext, quietPlan, readLifeChoice, type QuietPlanWake } from './personalActivity';
 import { buildCharacterRelationshipStance } from './characterMindProjection';
 import { getDominantEmotionLabel, formatLocalizedDriftSummary } from './personalityDrift';
 import { semanticText } from './memoryHistory';
@@ -218,11 +218,20 @@ export async function runDirectLife(chat: GroupChat, actor: AICharacter, ops: Li
 export async function runQuietGroupPlan(chat: GroupChat, ops: LifeOps & Pick<DailyMomentOps, 'loadCharacter'>, signal: AbortSignal,
   onWilling?: (wake: QuietPlanWake) => Promise<boolean | undefined>) {
   const wake = currentQuietWake(chat);
-  if (!wake || wake.claimed || Date.now() < wake.at || signal.aborted || !ops.isCurrentSource()
+  if (!wake || Date.now() < wake.at || signal.aborted || !ops.isCurrentSource()
     || runningActors.has(wake.actorId)) return;
   runningActors.add(wake.actorId);
   try {
+    // The host has reacquired the conversation lock. A crashed worker may
+    // have been billed already. Advance only the untouched tail, never replay.
+    if (wake.claimed) {
+      if (canResumeQuietQueue(wake)) await ops.applyChatRuntimePatch(chat.id, room =>
+        ops.isCurrentSource() && !signal.aborted ? nextQuietReview(room, wake) : null);
+      return;
+    }
     const actor = await ops.loadCharacter(wake.actorId);
+    const now = Date.now();
+    if (quietReviewTime(now) !== now) return;
     if (signal.aborted || !ops.isCurrentSource()) return;
     if (actor && actor.id !== wake.actorId) throw new Error('独处计划的角色与预约不匹配');
     // Persist the claim before inference. Never retry a possibly billed request after a crash.
@@ -230,7 +239,7 @@ export async function runQuietGroupPlan(chat: GroupChat, ops: LifeOps & Pick<Dai
       const current = currentQuietWake(latest);
       if (!current || current.claimed || current.planId !== wake.planId || current.actorId !== wake.actorId
         || current.at !== wake.at || current.followUpId !== wake.followUpId || current.sourceAt !== wake.sourceAt || !ops.isCurrentSource() || signal.aborted) return null;
-      return { scenarioState: { ...latest.scenarioState, quietPlanWake: { ...current, claimed: true } } };
+      return { scenarioState: { ...latest.scenarioState, quietPlanWake: { ...current, claimed: true, claimStage: 'private' } } };
     });
     const latest = ops.getChats().find(item => item.id === chat.id);
     if (claimed && latest && ops.isCurrentSource() && !signal.aborted) {
@@ -240,17 +249,8 @@ export async function runQuietGroupPlan(chat: GroupChat, ops: LifeOps & Pick<Dai
         && ops.isCurrentSource() && !signal.aborted && await onWilling?.(wake)) return;
       // New messages, manual stops and permission edits invalidate the entire batch.
       if ((wake.remaining?.length || latest.scenarioState?.allowQuietPlans === 'follow') && ops.isCurrentSource() && !signal.aborted) {
-        await ops.applyChatRuntimePatch(chat.id, room => {
-          const done = currentQuietWake(room);
-          if (!allowsIndividualReviews(room) || !done?.claimed || done.planId !== wake.planId
-            || done.actorId !== wake.actorId || done.at !== wake.at || done.sourceAt !== wake.sourceAt
-            || !ops.isCurrentSource() || signal.aborted) return null;
-          const [next, ...remaining] = (done.remaining || []).filter(item => room.memberIds.includes(item.actorId)
-            && item.sourceAt === done.sourceAt && (item.actorId !== wake.actorId
-              || (item.followUpId && !wake.followUpId && item.planId === wake.planId)));
-          if (!next) return null;
-          return { scenarioState: { ...room.scenarioState, quietPlanWake: { ...next, remaining } } };
-        });
+        await ops.applyChatRuntimePatch(chat.id, room =>
+          ops.isCurrentSource() && !signal.aborted ? nextQuietReview(room, wake) : null);
       }
     }
   } finally { runningActors.delete(wake.actorId); }
@@ -258,7 +258,7 @@ export async function runQuietGroupPlan(chat: GroupChat, ops: LifeOps & Pick<Dai
 
 async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops: LifeOps, now: number, signal?: AbortSignal, wake?: QuietPlanWake) {
   if (!isCharacterFeatureEnabled(actor, 'diaries') || !isCharacterAvailableForScheduling(actor, now)
-    || new Date(now).getHours() < 8 || new Date(now).getHours() >= 22) return;
+    || quietReviewTime(now) !== now) return;
   const profile = getUsablePreferredAIProfile(ops.getProfiles(), 'text');
   if (!profile) return;
   const pending = (room: GroupChat) => ops.getChats().some(other => !other.deletedAt && other.id !== room.id
@@ -341,25 +341,28 @@ async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops: LifeOp
     }
     const createdAt = Date.now();
     const reviewAt = choice.choice === 'plan' && typeof days === 'number' && Number.isInteger(days) && days >= 2 && days <= 12
-      ? createdAt + days * 86400000 : undefined;
+      ? quietReviewTime(createdAt + days * 86400000) : undefined;
     const event: RuntimeEventV2 = { id: createRuntimeEventId(), kind: 'artifact', conversationId: chat.id,
       actorIds: [actor.id], visibility: 'role_private', evidenceMessageIds: context?.replyId ? [plan.messageId, context.replyId] : [plan.messageId], createdAt,
       summary: choice.choice === 'draft' ? '本人留下私人草稿' : choice.choice === 'rejected' ? '未采纳无效的生活决定' : goal ? '角色考虑新的个人目标' : '角色对个人计划作出选择', payload: { artifactType: 'life_step', planId: plan.id,
         ...choice, ...(wake?.followUpId ? { followUpId: wake.followUpId } : {}), text: sanitizeUserFacingText(choice.text, members) } };
-    const claim = currentQuietWake(latest);
+    const claim = wake && currentQuietWake(latest);
+    const opening = claim?.claimed && choice.discuss && allowsQuietOpening(latest);
+    const checkpoint = opening ? { ...claim, claimStage: 'opening' as const } : claim;
     // Persist the decision and its one optional return together. Only the existing
     // worker can advance this queue after the public opening opportunity ends.
     const schedule = reviewAt && reviewAt <= plan.time + 14 * 86400000 && claim?.claimed
       && latest.scenarioState?.allowQuietPlans === 'follow' && !claim.followUpId;
-    if (schedule) {
+    if (schedule && checkpoint) {
       event.payload = { ...event.payload, reviewAt };
       const follow = { at: reviewAt, actorId: actor.id, planId: plan.id, sourceAt: claim.sourceAt,
         branchName: claim.branchName, branchHead: claim.branchHead, followUpId: event.id };
       const remaining = [...(claim.remaining || []), follow].sort((a,b) => a.at - b.at);
       return { runtimeEventsV2: retainRuntimeEvents([...(latest.runtimeEventsV2 || []), event], 160),
-        scenarioState: { ...latest.scenarioState, quietPlanWake: { ...claim, remaining } } };
+        scenarioState: { ...latest.scenarioState, quietPlanWake: { ...checkpoint, remaining } } };
     }
-    return { runtimeEventsV2: retainRuntimeEvents([...(latest.runtimeEventsV2 || []), event], 160) };
+    return { runtimeEventsV2: retainRuntimeEvents([...(latest.runtimeEventsV2 || []), event], 160),
+      ...(opening ? { scenarioState: { ...latest.scenarioState, quietPlanWake: checkpoint } } : {}) };
   });
   return committed && choice.discuss;
 }

@@ -193,7 +193,7 @@ describe('daily moments from character memories', () => {
     } finally { useMessageStore.setState(previous); }
   });
 
-  it.each(['order', 'skip', 'trimmed', 'unavailable', 'published', 'new-message', 'manual', 'revoked', 'single', 'invalid'])('limits independent choices to one per actor until the room changes (%s)', async mode => {
+  it.each(['crash', 'opening unknown', 'legacy claim', 'order', 'skip', 'trimmed', 'unavailable', 'published', 'new-message', 'manual', 'revoked', 'single', 'invalid'])('limits independent choices to one per actor until the room changes (%s)', async mode => {
     const previous = useMessageStore.getState();
     const room = chats[0];
     const actors = [actor, { ...actor, id: 'b', name: '乙' }];
@@ -212,10 +212,15 @@ describe('daily moments from character memories', () => {
     const source = { ...ops(), getCharacters: () => actors,
       loadCharacter: async (id: string) => mode === 'unavailable' && id === 'a' ? null : actors.find(c => c.id === id)! };
     const run = (chat: GroupChat) => runQuietGroupPlan(chat, source, new AbortController().signal, async () => {
+      if (mode === 'opening unknown') throw new Error('unknown publication');
       if (mode === 'new-message') chats[0].lastMessageAt++;
       return mode === 'published';
     });
     vi.mocked(generateJsonWithAdapter).mockImplementation(async () => {
+      if ((mode === 'crash' || mode === 'legacy claim') && vi.mocked(generateJsonWithAdapter).mock.calls.length === 1) {
+        throw new Error('unknown invoice');
+      }
+      if (mode === 'opening unknown') return JSON.stringify({ choice: 'plan', text: '我想再试一次。', discuss: true });
       if (mode === 'order') {
         const call = vi.mocked(generateJsonWithAdapter).mock.calls.length;
         if (call <= 2) return JSON.stringify({ choice: 'plan', text: call === 1 ? '我想刻个小印。' : '我想做个书架。', returnInDays: 4 - call });
@@ -228,6 +233,29 @@ describe('daily moments from character memories', () => {
     try {
       useMessageStore.setState({ messages: rows });
       vi.setSystemTime(Date.now() + 2 * 86400000);
+      if (['crash', 'opening unknown', 'legacy claim'].includes(mode)) {
+        await expect(run(room)).rejects.toThrow(mode === 'opening unknown' ? 'unknown publication' : 'unknown invoice');
+        const restored = structuredClone(chats[0]);
+        const claim = restored.scenarioState!.quietPlanWake!;
+        expect(claim.claimStage).toBe(mode === 'opening unknown' ? 'opening' : 'private');
+        if (mode === 'legacy claim') delete claim.claimStage;
+        chats[0] = restored;
+        const host = createApplicationSocialScheduler();
+        const onError = vi.fn();
+        try {
+          const resume = async (chat: GroupChat) => {
+            await run(chat);
+            host.update(chats, vi.fn(), onError, resume);
+          };
+          host.update(chats, vi.fn(), onError, resume);
+          await vi.advanceTimersByTimeAsync(100);
+          expect(onError).not.toHaveBeenCalled();
+          expect(generateJsonWithAdapter).toHaveBeenCalledTimes(mode === 'crash' ? 2 : 1);
+          expect(chats[0].scenarioState!.quietPlanWake?.actorId).toBe(mode === 'crash' ? 'b' : 'a');
+          if (mode === 'crash') expect(chats[0].runtimeEventsV2?.at(-1)?.actorIds).toEqual(['b']);
+        } finally { host.dispose(); }
+        return;
+      }
       await run(room);
       await run(room);
       await run(chats[0]);

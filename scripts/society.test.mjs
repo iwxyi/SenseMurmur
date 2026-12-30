@@ -8,7 +8,7 @@ import { persistLocalFirstMessage } from '../src/services/chatCommitMessage';
 import { currentActivityMessages, currentGroupTexts, flushFactRecording } from '../src/services/factualMemory';
 import { it, vi, expect } from 'vitest';
 import { createTestChat, createTestCharacter } from '../src/test/fixtures';
-import { createChatAutoSocialScheduler } from '../src/hooks/useChatAutoSocialFlow';
+import { createChatAutoSocialScheduler } from '../src/services/worldSocialScheduler';
 import { backgroundConversationDelayMs } from '../src/services/groupBackgroundConversation';
 import { getRoomTemplate } from '../src/services/roomTemplates';
 import { nextSimulationMinute } from '../src/services/simulationClock';

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createTestChat } from '../test/fixtures';
 import type { GroupChat } from '../types/chat';
 import { createApplicationSocialScheduler, getDailyMomentImageErrorMessage } from './useApplicationSocialFlow';
 
@@ -31,6 +32,26 @@ describe('application social execution host', () => {
     host.update([chat('a'), chat('b')], run, vi.fn());
     await vi.advanceTimersByTimeAsync(8000);
     expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['restart', 'suspend', 'revoked'])('does not consume an overdue private review at night (%s)', async mode => {
+    const at = new Date(2026, 9, 14, 14).getTime();
+    const night = new Date(2026, 9, 14, 23).getTime();
+    const room = createTestChat({ type: 'group', mode: 'open_chat', memberIds: ['a'], isActive: false,
+      lastMessageAt: at - 1000, scenarioState: { allowQuietPlans: true,
+        quietPlanWake: { at, actorId: 'a', planId: 'plan', sourceAt: at - 1000 } } });
+    const run = vi.fn();
+    vi.setSystemTime(mode === 'suspend' ? at - 1 : night);
+    host.update([room], vi.fn(), vi.fn(), run);
+    if (mode === 'suspend') vi.setSystemTime(night);
+    await vi.advanceTimersByTimeAsync(9 * 3600000 - 1);
+    expect(run).not.toHaveBeenCalled();
+    if (mode === 'revoked') {
+      room.scenarioState!.allowQuietPlans = false;
+      host.update([room], vi.fn(), vi.fn(), run);
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    expect(run).toHaveBeenCalledTimes(mode === 'revoked' ? 0 : 1);
   });
 
   it('stops removed, deleted and private rooms and clears timers on disposal', async () => {

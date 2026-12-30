@@ -1,3 +1,6 @@
+import { commitBufferedPersistenceWrites } from '../stores/storePersistenceScope';
+import { scopedStorageKey } from '../constants/brand';
+import { getLocalDataUserId } from './authStorageScope';
 import { v4 as createLeaseOwnerId } from 'uuid';
 import { readAuthSnapshot } from './authSnapshot';
 import { isCloudSyncEnabled } from './cloudSyncPreference';
@@ -107,6 +110,35 @@ export async function refreshChatExecutionLeaseBeforeWrite(chatId: string) {
   const active = activeLeaseRefreshers.get(chatId);
   if (active) await active.refresh();
   assertChatExecutionLease(chatId);
+}
+
+// A paid action must not race the buffered local snapshot or the cloud
+// acknowledgement of its claim. The caller holds the conversation lock.
+export async function commitChatExecutionCheckpoint(chatId: string, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const user = getLocalDataUserId();
+  const session = readAuthSnapshot();
+  const fence = getChatExecutionFence(chatId);
+  const check = () => {
+    signal.throwIfAborted();
+    const current = getChatExecutionFence(chatId);
+    const auth = readAuthSnapshot();
+    if (user !== getLocalDataUserId() || auth.generation !== session.generation || auth.mode !== session.mode
+      || Boolean(auth.token) !== Boolean(session.token) || current?.ownerId !== fence?.ownerId || current?.generation !== fence?.generation
+      || (!fence && auth.mode === 'cloud' && auth.token && isCloudSyncEnabled())) {
+      throw new Error('会话执行环境已变更，请核对当前进度');
+    }
+    assertChatExecutionLease(chatId);
+  };
+  check();
+  await commitBufferedPersistenceWrites([scopedStorageKey(`chats-${user}`)]);
+  check();
+  if (fence) {
+    await confirmFencedWrites(chatId, fence, signal);
+    check();
+    await refreshChatExecutionLeaseBeforeWrite(chatId);
+    check();
+  }
 }
 
 export class ChatExecutionLeaseOwnedError extends Error {

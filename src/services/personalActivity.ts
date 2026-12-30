@@ -367,6 +367,24 @@ export function currentQuietWake(chat: GroupChat) {
   return wake;
 }
 
+// Only the private stage is known not to have attempted a public send.
+// Older claims and interrupted openings stay closed until the outcome is known.
+export function canResumeQuietQueue(wake: QuietPlanWake) {
+  return wake.claimed && wake.claimStage === 'private' && !!wake.remaining?.length;
+}
+
+export function nextQuietReview(room: GroupChat, wake: QuietPlanWake): Partial<GroupChat> | null {
+  const done = currentQuietWake(room);
+  if (!allowsIndividualReviews(room) || !done?.claimed || done.planId !== wake.planId
+    || done.actorId !== wake.actorId || done.at !== wake.at || done.sourceAt !== wake.sourceAt
+    || done.followUpId !== wake.followUpId || (wake.claimed && !canResumeQuietQueue(done))) return null;
+  const [next, ...remaining] = (done.remaining || []).filter(item => room.memberIds.includes(item.actorId)
+    && item.sourceAt === done.sourceAt && (item.actorId !== wake.actorId
+      || (item.followUpId && !wake.followUpId && item.planId === wake.planId)));
+  if (!next) return null;
+  return { scenarioState: { ...room.scenarioState, quietPlanWake: { ...next, remaining } } };
+}
+
 export function clearQuietWake(chat: GroupChat | undefined): Partial<GroupChat> {
   return chat?.scenarioState?.quietPlanWake ? { scenarioState: { ...chat.scenarioState, quietPlanWake: null } } : {};
 }
@@ -377,6 +395,14 @@ function soloEvidence(text: string) {
 
 function planReviewTime(step: Step) {
   return step.reviewAt ?? step.time + 2 * day;
+}
+
+// The same local daylight rule applies both when booking and after sleep.
+export function quietReviewTime(timestamp: number) {
+  const due = new Date(timestamp);
+  if (due.getHours() >= 22) due.setDate(due.getDate() + 1);
+  if (due.getHours() < 8 || due.getHours() >= 22) due.setHours(8, 0, 0, 0);
+  return due.getTime();
 }
 
 // Freeze eligible plans at a natural stop. Never infer authorization from inactivity.
@@ -395,11 +421,8 @@ export function afterGroupSilence(chat: GroupChat, now: number): Partial<GroupCh
     for (const steps of history.values()) {
       const plan = steps.at(-1);
       if (!plan || plan.stage !== 'planned' || !soloEvidence(plan.quote + plan.title) || prior.some(e => 'planId' in e.payload && e.payload.planId === plan.id)) continue;
-      const due = new Date(Math.max(now, chat.lastMessageAt + 18 * 60000, planReviewTime(plan),
+      const at = quietReviewTime(Math.max(now, chat.lastMessageAt + 18 * 60000, planReviewTime(plan),
         ...prior.map(e => e.createdAt + 2 * day)));
-      if (due.getHours() >= 22) due.setDate(due.getDate() + 1);
-      if (due.getHours() < 8 || due.getHours() >= 22) due.setHours(8, 0, 0, 0);
-      const at = due.getTime();
       if (!Number.isSafeInteger(at) || at > plan.time + 14 * day) continue;
       // A prior commitment takes priority over revisiting a topic.
       const interest = plan.reviewKind === 'interest';

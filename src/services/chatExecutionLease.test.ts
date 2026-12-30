@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { scopedStorageKey } from '../constants/brand';
+import { createBufferedJsonStorage } from '../stores/storePersistenceScope';
 import { AUTH_SNAPSHOT_KEY } from './authSnapshot';
 import { api, ApiError } from './api';
 import { getChatExecutionFence } from './chatExecutionFence';
-import { assertChatExecutionLease, refreshChatExecutionLeaseBeforeWrite, runWithChatExecutionLease, runWithChatExecutionLeaseWhenAvailable } from './chatExecutionLease';
+import { commitChatExecutionCheckpoint, assertChatExecutionLease, refreshChatExecutionLeaseBeforeWrite, runWithChatExecutionLease, runWithChatExecutionLeaseWhenAvailable } from './chatExecutionLease';
 import { useMessageStore } from '../stores/useMessageStore';
 import { useChatStore } from '../stores/useChatStore';
 
@@ -38,7 +40,7 @@ beforeEach(() => {
   vi.stubGlobal('localStorage', local);
   vi.stubGlobal('sessionStorage', storage());
   vi.stubGlobal('navigator', { onLine: true });
-  vi.stubGlobal('window', { setInterval, clearInterval });
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { setInterval, clearInterval }));
   vi.mocked(api.acquireChatExecutionLease).mockResolvedValue({ generation: 1, expiresAt: Date.now() + 45_000 });
   vi.mocked(api.renewChatExecutionLease).mockResolvedValue({ generation: 1, expiresAt: Date.now() + 45_000 });
   vi.mocked(api.releaseChatExecutionLease).mockResolvedValue({ released: true });
@@ -261,6 +263,58 @@ describe('chat execution lease', () => {
     });
     expect(flushCount).toBe(2);
     flush.mockRestore();
+  });
+
+  it.each(['ack', 'relogin', 'abort'])('waits for the account snapshot and rejects a retired session (%s)', async mode => {
+    const session = { version: 1, generation: 'first', token: null, refreshToken: null, user: { id: 'local-owner' }, mode: 'local' };
+    localStorage.setItem(AUTH_SNAPSHOT_KEY, JSON.stringify(session));
+    const controller = new AbortController();
+    const write = vi.fn(() => new Promise<void>(resolve => { setTimeout(resolve, 400); }));
+    const store = createBufferedJsonStorage({ ...storage(), setItem: write });
+    store.setItem(scopedStorageKey('chats-local-owner'), { state: { claimed: true } });
+    const infer = vi.fn();
+    const result = commitChatExecutionCheckpoint('quiet', controller.signal).then(infer);
+    expect(write).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(399);
+    expect(infer).not.toHaveBeenCalled();
+    if (mode === 'relogin') localStorage.setItem(AUTH_SNAPSHOT_KEY, JSON.stringify({ ...session, generation: 'next' }));
+    if (mode === 'abort') controller.abort();
+    const checked = mode === 'ack' ? result : expect(result).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(1);
+    await checked;
+    expect(infer).toHaveBeenCalledTimes(mode === 'ack' ? 1 : 0);
+    expect(api.acquireChatExecutionLease).not.toHaveBeenCalled();
+  });
+
+  it('blocks the next paid action until the current checkpoint is acknowledged', async () => {
+    const infer = vi.fn();
+    const running = runWithChatExecutionLease('quiet', async signal => {
+      const fence = getChatExecutionFence('quiet')!;
+      useChatStore.setState({ pendingOperations: [{ id: 'patch', entityId: 'quiet', executionFence: fence,
+        status: 'syncing', attemptCount: 0, clientTimestamp: Date.now(), kind: 'patch', patch: { isActive: false }, targetIds: [] }] });
+      setTimeout(() => useChatStore.setState({ pendingOperations: [] }), 400);
+      await commitChatExecutionCheckpoint('quiet', signal);
+      infer();
+    });
+    await vi.advanceTimersByTimeAsync(399);
+    expect(infer).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await running;
+    expect(infer).toHaveBeenCalledOnce();
+  });
+
+  it('will not use a missing cloud lease or proceed past a rejected checkpoint', async () => {
+    const infer = vi.fn();
+    await expect(commitChatExecutionCheckpoint('quiet', new AbortController().signal)).rejects.toThrow('执行环境');
+    await expect(runWithChatExecutionLease('quiet', async signal => {
+      const fence = getChatExecutionFence('quiet')!;
+      useChatStore.setState({ pendingOperations: [{ id: 'patch', entityId: 'quiet', executionFence: fence,
+        status: 'failed', lastError: 'conflict', attemptCount: 1, clientTimestamp: Date.now(),
+        kind: 'patch', patch: { isActive: false }, targetIds: [] }] });
+      await commitChatExecutionCheckpoint('quiet', signal);
+      infer();
+    })).rejects.toThrow('conflict');
+    expect(infer).not.toHaveBeenCalled();
   });
 
   it('keeps an unsynced fenced write visible and reports incomplete delivery', async () => {

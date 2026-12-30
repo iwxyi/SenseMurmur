@@ -237,7 +237,7 @@ export interface ScenarioState {
   lastInspection?: { actorId: string; wolf: boolean };
   lastNightWolfIds?: string[];
   allowQuietPlans?: QuietPlanPermission;
-  quietPlanWake?: (PlanReview & { claimed?: boolean; remaining?: PlanReview[] }) | null;
+  quietPlanWake?: (PlanReview & { claimed?: boolean; claimStage?: 'private' | 'opening'; remaining?: PlanReview[] }) | null;
   simulationStepMinutes?: number;
   lastSimulationMinute?: number;
   seats?: ScenarioSeat[];

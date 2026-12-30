@@ -2,6 +2,7 @@ import { isOrdinarySocialGroup } from '../services/recallScope';
 import { currentQuietWake } from '../services/personalActivity';
 import { canContinueConversationsInBackground } from '../services/backgroundExecutionPreferences';
 import { scheduleBackgroundExecution } from '../services/backgroundExecutionScheduler';
+import { commitChatExecutionCheckpoint } from '../services/chatExecutionLease';
 import { runWithConversationExecutionLock } from '../services/conversationExecutionLock';
 import { currentWorkflowScope } from '../services/workflowRunRuntime';
 import { getWorkspaceSignal } from '../services/workspaceLifecycle';
@@ -9,7 +10,8 @@ import { useEffect, useRef } from 'react';
 import { useChatStore } from '../stores/useChatStore';
 import { useCharacterStore } from '../stores/useCharacterStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
-import { createChatAutoSocialScheduler } from './useChatAutoSocialFlow';
+import { createApplicationSocialScheduler } from '../services/worldSocialScheduler';
+export { createApplicationSocialScheduler } from '../services/worldSocialScheduler';
 import type { AutoSocialEventFlowContext } from '../services/chatSurfaceActions';
 import { buildPrivateSessionEvent } from '../services/directSessionHelpers';
 import { buildRuntimeEventMessageContent, normalizeRuntimeEvent } from '../services/runtimeEventFactory';
@@ -31,34 +33,6 @@ export function getDailyMomentImageErrorMessage(error: unknown) {
     return '朋友圈配图服务无权访问，本次发布文字动态。';
   }
   return '朋友圈配图生成失败，本次发布文字动态。';
-}
-
-export function createApplicationSocialScheduler() {
-  const schedulers = new Map<string, ReturnType<typeof createChatAutoSocialScheduler>>();
-  return {
-    update(chats: GroupChat[], run: (chat: GroupChat) => Promise<unknown>, onError: (error: unknown) => void, runQuietPlan?: (chat: GroupChat) => Promise<void>) {
-      const available = chats.filter((chat) => isOrdinarySocialGroup(chat) && chat.deletedAt == null);
-      const ids = new Set(available.map((chat) => chat.id));
-      for (const [id, scheduler] of schedulers) {
-        if (!ids.has(id)) {
-          scheduler.dispose();
-          schedulers.delete(id);
-        }
-      }
-      for (const chat of available) {
-        let scheduler = schedulers.get(chat.id);
-        if (!scheduler) {
-          scheduler = createChatAutoSocialScheduler();
-          schedulers.set(chat.id, scheduler);
-        }
-        scheduler.update({ chat, runAutoSocialEventFlow: run, onError, runQuietPlan });
-      }
-    },
-    dispose() {
-      schedulers.forEach((scheduler) => scheduler.dispose());
-      schedulers.clear();
-    },
-  };
 }
 
 const appendEventMessage: AutoSocialEventFlowContext['appendEventMessage'] = async (chatId, payload) => {
@@ -93,7 +67,13 @@ async function runScheduledQuietPlan(chat: GroupChat) {
       getCharacters: () => useCharacterStore.getState().characters,
       getProfiles: () => useSettingsStore.getState().aiProfiles,
       loadCharacter: useCharacterStore.getState().loadCharacter,
-      applyChatRuntimePatch: useChatStore.getState().applyChatRuntimePatch,
+      applyChatRuntimePatch: async (id, build) => {
+        if (signal.aborted || !isCurrentSource()) return false;
+        const changed = await useChatStore.getState().applyChatRuntimePatch(id, build);
+        if (!changed || !isCurrentSource()) return false;
+        await commitChatExecutionCheckpoint(id, signal);
+        return isCurrentSource() && !signal.aborted;
+      },
     }, signal, async claimed => {
       const { offerQuietGroupMessage } = await import('../services/proactiveOpeningRuntime');
       return offerQuietGroupMessage(chat.id, claimed, signal, isCurrentSource);
