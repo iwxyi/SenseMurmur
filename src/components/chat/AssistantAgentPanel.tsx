@@ -1,4 +1,7 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
+import BoardDialog from './BoardDialog';
+import { ReplyContext } from './replyContext';
+import { Fragment, useContext, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogContent, DialogTitle, IconButton, MenuItem, Select, Stack, Tooltip, Typography } from '@mui/material';
 import ArticleOutlinedIcon from '@mui/icons-material/ArticleOutlined';
 import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined';
@@ -25,6 +28,7 @@ import ViewListOutlinedIcon from '@mui/icons-material/ViewListOutlined';
 import ZoomInIcon from '@mui/icons-material/ZoomIn';
 import ZoomOutIcon from '@mui/icons-material/ZoomOut';
 import { TransformComponent, TransformWrapper, type ReactZoomPanPinchRef } from 'react-zoom-pan-pinch';
+import { previewWheel } from '../common/previewZoom';
 import FloatingSegmentedTabs from '../common/FloatingSegmentedTabs';
 import MarkdownText from '../common/MarkdownText';
 import MermaidDiagram from '../common/MermaidDiagram';
@@ -646,6 +650,9 @@ function AssistantArtifactList({
   const [fullscreenVersionId, setFullscreenVersionId] = useState<string | null>(null);
   const [pendingFullscreenVersionId, setPendingFullscreenVersionId] = useState<string | null>(null);
   const [copyFallback, setCopyFallback] = useState<{ label: string; value: string } | null>(null);
+  const replies = useContext(ReplyContext);
+  const preview = useRef<HTMLDivElement>(null);
+  const [annotation, setAnnotation] = useState<string[]>();
   const fullscreenZoomRef = useRef<ReactZoomPanPinchRef | null>(null);
 
   useEffect(() => {
@@ -698,17 +705,27 @@ function AssistantArtifactList({
     : -1;
   const fullscreenContent = getArtifactVersionContent(fullscreenVersion);
   const fullscreenZoomable = Boolean(fullscreenItem && isRenderableMermaid(fullscreenItem, fullscreenContent));
+  function editPreview() {
+    if (fullscreenZoomable) {
+      const svg = preview.current?.querySelector('[data-mermaid] > svg');
+      setAnnotation(svg ? ['data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg))] : []);
+    } else {
+      const images = preview.current?.querySelectorAll('img');
+      setAnnotation(Array.from(images ?? [], image => image.currentSrc || image.src).filter(Boolean));
+    }
+  }
   const openFullscreen = (item: AssistantArtifactItem) => {
     setFullscreenId(item.id);
     setFullscreenVersionId(getArtifactCurrentVersion(item)?.id || null);
     setPendingFullscreenVersionId(null);
   };
   const closeFullscreen = useCallback(() => {
+    setAnnotation(undefined);
     setFullscreenId(null);
     setPendingFullscreenVersionId(null);
   }, []);
   useEffect(() => {
-    if (!fullscreenItem) return undefined;
+    if (!fullscreenItem || annotation) return undefined;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (!fullscreenZoomable) return;
       if (event.key === '+' || event.key === '=') {
@@ -724,7 +741,7 @@ function AssistantArtifactList({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [fullscreenItem, fullscreenZoomable]);
+  }, [annotation, fullscreenItem, fullscreenZoomable]);
   useEffect(() => {
     fullscreenZoomRef.current?.resetTransform(0);
   }, [fullscreenId, fullscreenVersionId]);
@@ -1019,8 +1036,9 @@ function AssistantArtifactList({
                 direction="row"
                 spacing={0.25}
                 sx={{
-                  flexShrink: 0,
+                  flexShrink: 0, maxWidth: '100%', overflowX: 'auto',
                   '& .MuiIconButton-root': {
+                    p: { xs: 0.5, sm: 1 },
                     bgcolor: 'transparent',
                     '&:hover': {
                       bgcolor: (theme) => theme.palette.mode === 'light' ? 'rgba(15,23,42,0.06)' : 'rgba(148,163,184,0.14)',
@@ -1053,6 +1071,11 @@ function AssistantArtifactList({
                     </IconButton>
                   </>
                 ) : null}
+                {(fullscreenZoomable || fullscreenItem.kind === 'image') && (!replies || replies.enabled('board')) && (
+                  <IconButton aria-label="编辑图片" title="编辑图片" disabled={isFullscreenVersionRendering} onClick={editPreview}>
+                    <EditOutlinedIcon />
+                  </IconButton>
+                )}
                 <IconButton onClick={async () => { const value = getArtifactVersionContent(fullscreenVersion); if (!(await copyTextToClipboard(value))) setCopyFallback({ label: fullscreenItem?.title || '产物内容', value }); }}>
                   <ContentCopyOutlinedIcon />
                 </IconButton>
@@ -1064,7 +1087,7 @@ function AssistantArtifactList({
                 </IconButton>
               </Stack>
             </DialogTitle>
-            <DialogContent
+            <DialogContent ref={preview}
               sx={{
                 borderTop: 0,
                 pt: { xs: 1, sm: 1.25 },
@@ -1111,7 +1134,7 @@ function AssistantArtifactList({
                       centerZoomedOut
                       limitToBounds
                       doubleClick={{ mode: 'toggle', step: 1.5, animationTime: 180 }}
-                      wheel={{ step: 0.18 }}
+                      wheel={previewWheel}
                       pinch={{ step: 5 }}
                       panning={{ velocityDisabled: false, allowLeftClickPan: true }}
                       onInit={(ref) => {
@@ -1186,6 +1209,17 @@ function AssistantArtifactList({
                 )}
               </Box>
             </DialogContent>
+            {annotation && (annotation.length === 1
+              ? <BoardDialog source={annotation[0]} close={() => setAnnotation(undefined)} onAdded={closeFullscreen} />
+              : <Dialog open onClose={() => setAnnotation(undefined)}>
+                  <DialogTitle>{annotation.length ? '选择要编辑的图片' : '图片暂不可用，请加载完成后重试'}</DialogTitle>
+                  <DialogContent>
+                    {annotation.map((src, index) => <Button key={index} onClick={() => setAnnotation([src])}>
+                      <Box component="img" src={src} alt={`图片 ${index + 1}`} sx={{ width: 120, height: 100, objectFit: 'contain' }} />
+                    </Button>)}
+                    <Button onClick={() => setAnnotation(undefined)}>取消</Button>
+                  </DialogContent>
+                </Dialog>)}
           </>
         ) : null}
       </Dialog>

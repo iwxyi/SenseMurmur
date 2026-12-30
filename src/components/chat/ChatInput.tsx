@@ -4,7 +4,8 @@ import { FlowEditor } from './ReplyFlow';
 import { flowFeedback } from '../../services/replyFlow';
 import OfficeDialog from './OfficeDialog';
 import { ReplyContext } from './replyContext';
-import { lazy, Suspense, useContext, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ChangeEvent, type DragEvent, type ReactNode, type Ref } from 'react';
+import BoardDialog from './BoardDialog';
+import { useContext, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ChangeEvent, type DragEvent, type ReactNode, type Ref } from 'react';
 import { Button, Menu, MenuItem, Box, ButtonBase, IconButton, Chip, CircularProgress, Tooltip, Alert, Paper, Typography } from '@mui/material';
 import SendIcon from '@mui/icons-material/Send';
 import StopRoundedIcon from '@mui/icons-material/StopRounded';
@@ -33,12 +34,6 @@ import { prefersReducedMotion } from '../../styles/motion';
 import { captureComposerSendOrigin, type ComposerSendOrigin } from './outgoingMessageMotion';
 import { prepareJellyComposer, type JellyComposerLaunch } from './jellySendMotion';
 import { shouldUseRichMarkdown } from '../common/MarkdownText';
-
-const ReplyBoard = lazy(() => import('./ReplyBoard').catch(() => ({
-  default: function BoardLoadFailure({ close }: { close: () => void }) {
-    return <Alert severity="error" onClose={close}>白板加载失败，请检查网络并刷新页面。</Alert>;
-  },
-})));
 
 type Feedback = string | { kind: 'board' | 'snapshot'; url: string; size: number };
 
@@ -880,9 +875,7 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
               <MenuItem onClick={() => { setImageMenu(null); fileInputRef.current?.click(); }}>添加图片</MenuItem>
               <MenuItem onClick={() => { setImageMenu(null); setBoardOpen(true); }}>白板与标注</MenuItem>
             </Menu>}
-            {boardEnabled && boardOpen && <Suspense fallback={<CircularProgress size={20} aria-label="加载白板" />}>
-              <ReplyBoard key={draftKey || chatId} scope={draftKey || chatId || mode} close={() => setBoardOpen(false)} />
-            </Suspense>}
+            {boardEnabled && boardOpen && <BoardDialog key={draftKey || chatId} scope={draftKey || chatId || mode} close={() => setBoardOpen(false)} />}
             <Tooltip disableTouchListener title={boardEnabled ? '添加图片（长按打开菜单）' : '添加图片'}>
               <span>
                 <IconButton

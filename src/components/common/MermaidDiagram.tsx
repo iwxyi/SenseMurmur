@@ -166,6 +166,7 @@ function MermaidDiagram({ source, hideLoading = false, displayMode = 'inline', o
               display: 'block',
             },
           }}
+          data-mermaid
           role={onOpenFullscreen ? 'button' : undefined}
           tabIndex={onOpenFullscreen ? 0 : undefined}
           onClick={openFullscreen}

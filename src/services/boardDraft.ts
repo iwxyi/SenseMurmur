@@ -61,8 +61,9 @@ export function boardDraft(owner: string, chat: string) {
       const data = record!.result;
       if (!data) return;
       if (data.hasImage) {
-        const ctx = surface();
-        ctx.putImageData(image!.result, 0, 0);
+        const pixels = image!.result;
+        const ctx = surface(pixels.width, pixels.height);
+        ctx.putImageData(pixels, 0, 0);
         previous = ctx.canvas;
       }
       loaded = true;

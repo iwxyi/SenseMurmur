@@ -1,6 +1,9 @@
 import type { MessageAttachment } from '../../types/message';
 import ImagePointActions, { type PictureActions } from './ImagePointActions';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
+import BoardDialog from '../chat/BoardDialog';
+import { ReplyContext } from '../chat/replyContext';
+import { useContext, useCallback, useEffect, useRef, useState } from 'react';
 import { Box, CircularProgress, Dialog, Fade, IconButton, Typography, Zoom } from '@mui/material';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
@@ -9,6 +12,7 @@ import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import ZoomInIcon from '@mui/icons-material/ZoomIn';
 import ZoomOutIcon from '@mui/icons-material/ZoomOut';
 import { TransformComponent, TransformWrapper, type ReactZoomPanPinchRef } from 'react-zoom-pan-pinch';
+import { previewWheel } from './previewZoom';
 
 export interface LightboxImageItem {
   key?: string;
@@ -96,6 +100,8 @@ function animateFromThumbnail(node: HTMLElement, rect: { x: number; y: number; w
 }
 
 export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imageAttachment, pictureActions, open, images, index, onIndexChange, resolveImageSrc, onReachStart, reachStartVersion, maxReachStartAttempts = 20, onClose, onExited, sourceRect }: ImageLightboxProps) {
+  const replies = useContext(ReplyContext);
+  const [annotation, setAnnotation] = useState('');
   const imageRef = useRef<HTMLImageElement | null>(null);
   const [dragOffset, setDragOffset] = useState(0);
   const [zoomScale, setZoomScale] = useState(1);
@@ -138,6 +144,7 @@ export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imag
   }, [canGoNext, canUseGalleryNavigation, onIndexChange, safeIndex]);
 
   const handleKeyDown = useCallback((event: KeyboardEvent | React.KeyboardEvent<HTMLElement>) => {
+    if (annotation) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       onClose();
@@ -167,7 +174,7 @@ export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imag
       event.preventDefault();
       goNext();
     }
-  }, [goNext, goPrev, onClose]);
+  }, [annotation, goNext, goPrev, onClose]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -429,7 +436,7 @@ export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imag
               centerZoomedOut
               limitToBounds
               doubleClick={{ mode: 'toggle', step: 1.5, animationTime: 180 }}
-              wheel={{ step: 0.18 }}
+              wheel={previewWheel}
               pinch={{ step: 5 }}
               panning={{ disabled: canUseGalleryNavigation, velocityDisabled: false, allowLeftClickPan: true }}
               onTransform={(ref) => setZoomScale(ref.state.scale)}
@@ -493,7 +500,8 @@ export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imag
                         boxShadow: (theme) => fitSvg ? 'none' : theme.palette.mode === 'light' ? '0 28px 80px rgba(15,23,42,0.18)' : '0 28px 80px rgba(0,0,0,0.34)',
                         transform: `translateX(${dragOffset}px) scale(${dragOffset ? 0.985 : 1})`,
                         transition: dragOffset ? 'none' : 'transform 180ms cubic-bezier(0.2, 0, 0, 1), opacity 180ms ease',
-                        willChange: 'transform',
+                        // SVG 放大时需要按新倍率重绘，避免复用初始尺寸的合成图层。
+                        willChange: fitSvg ? 'auto' : 'transform',
                       }}
                     />
                   </Box>
@@ -576,12 +584,16 @@ export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imag
             { label: '放大', icon: <ZoomInIcon />, action: 'zoomIn' },
             { label: '缩小', icon: <ZoomOutIcon />, action: 'zoomOut' },
             { label: '还原', icon: <RestartAltIcon />, action: 'reset' },
+            ...(activeSrc && activeImage?.kind !== 'video' && (!replies || replies.enabled('board'))
+              ? [{ label: '编辑图片', icon: <EditOutlinedIcon />, action: 'edit' }] : []),
           ].map((item) => (
             <IconButton
               key={item.label}
               aria-label={item.label}
+              title={item.label}
               onClick={(event) => {
                 event.stopPropagation();
+                if (item.action === 'edit') setAnnotation(activeSrc);
                 if (item.action === 'zoomIn') transformRef.current?.zoomIn(0.32, 180);
                 if (item.action === 'zoomOut') transformRef.current?.zoomOut(0.32, 180);
                 if (item.action === 'reset') transformRef.current?.resetTransform(180);
@@ -623,6 +635,8 @@ export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imag
           </Typography>
         ) : null}
       </Box>
+      {open && annotation && <BoardDialog source={annotation} close={() => setAnnotation('')}
+        onAdded={() => { setAnnotation(''); onClose(); }} />}
     </Dialog>
   );
 }

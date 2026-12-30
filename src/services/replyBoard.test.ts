@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { contentRect, initialView, transformView, fitContent, constrain, emptyScene, newLayer, resizeShape, toHex, toHsv, updateHistory, type BoardHistory, bounds, hitShape, moveShape, type Drawing } from './replyBoard';
+import { outputSize, contentRect, initialView, transformView, fitContent, constrain, emptyScene, newLayer, resizeShape, toHex, toHsv, updateHistory, type BoardHistory, bounds, hitShape, moveShape, type Drawing } from './replyBoard';
 
 const rect: Drawing = { tool: 'rect', points: [[220, 100], [20, 20]], color: '#000' };
 
@@ -98,4 +98,29 @@ it('fits far apart marks and ignores hidden layers and isolated eraser strokes',
   scene.layers.push({ ...newLayer(2), hidden: true, shapes: [moveShape(rect, [0, 0], [90000, 90000])] });
   scene.layers[0].shapes.push({ tool: 'eraser', color: '#000', points: [[-80000, -80000]] });
   expect(contentRect(scene)).toEqual(b);
+});
+
+it('keeps the original photo size and expands only the annotated edges', () => {
+  const scene = { ...emptyScene(), image: { width: 480, height: 720 } };
+  const photo = { x: 0, y: 0, w: 480, h: 720 };
+  scene.layers[0].shapes.push(rect);
+  expect(contentRect(scene)).toEqual(photo);
+  scene.layers[0].shapes.push(moveShape(rect, [0, 0], [-100, 700]));
+  const expanded = contentRect(scene);
+  expect(expanded.x).toBeLessThan(-80);
+  expect(expanded.y).toBe(0);
+  expect(expanded.x + expanded.w).toBe(480);
+  expect(expanded.h).toBeGreaterThan(800);
+  scene.layers[0].hidden = true;
+  expect(contentRect(scene)).toEqual(photo);
+});
+
+it('limits image exports by both pixels and edge length', () => {
+  expect(outputSize(480, 720)).toEqual({ width: 480, height: 720, scale: 1 });
+  for (const [w, h] of [[24000, 16000], [500, 90000], [100000000, 1]]) {
+    const { width, height } = outputSize(w, h);
+    expect(Math.max(width, height)).toBeLessThanOrEqual(8192);
+    expect(Math.min(width, height)).toBeGreaterThanOrEqual(1);
+    expect(width * height).toBeLessThanOrEqual(12_000_000);
+  }
 });

@@ -11,8 +11,8 @@ type Drag = { id: number; start: Point; index: number; shape: Drawing; resize: b
 const distance = (a: Point, b: Point) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const middle = (a: Point, b: Point): Point => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
 
-export default function BoardCanvas({ scene, canvas, tool, brush, selection, select, commit, crop, setCrop, snap, smoothing, node, setNode, history, pick, text, view, setView, grid, busy, warn }: {
-  scene: Scene; canvas: RefObject<HTMLCanvasElement | null>; tool: Tool; brush: Brush;
+export default function BoardCanvas({ frame: exportFrame, scene, canvas, tool, brush, selection, select, commit, crop, setCrop, snap, smoothing, node, setNode, history, pick, text, view, setView, grid, busy, warn }: {
+  frame?: Rect; scene: Scene; canvas: RefObject<HTMLCanvasElement | null>; tool: Tool; brush: Brush;
   selection: number[]; select: (index: number | number[]) => void; commit: (shapes: Drawing[], index: number | number[]) => void;
   crop?: Rect; setCrop: (value?: Rect) => void; snap: boolean; smoothing: number;
   node: number; setNode: (value: number) => void; history: (op: 'undo' | 'redo') => void;
@@ -366,6 +366,9 @@ export default function BoardCanvas({ scene, canvas, tool, brush, selection, sel
       {grid && <Box sx={{ position: 'absolute', inset: 0, pointerEvents: 'none', backgroundSize: step + 'px ' + step + 'px',
         backgroundPosition: (dx % step) + 'px ' + (dy % step) + 'px',
         backgroundImage: 'linear-gradient(#6580a933 1px,transparent 1px),linear-gradient(90deg,#6580a933 1px,transparent 1px)' }} />}
+      {exportFrame && !crop && <Box aria-label="自动导出范围" sx={{ position: 'absolute', pointerEvents: 'none',
+        left: dx + exportFrame.x * scale, top: dy + exportFrame.y * scale, width: exportFrame.w * scale, height: exportFrame.h * scale,
+        outline: '1px solid #6882a966', boxShadow: '0 0 0 100vmax #52647f1f' }} />}
       {regionBox && <Box sx={{ position: 'absolute', pointerEvents: 'none', left: dx + regionBox.x * scale, top: dy + regionBox.y * scale,
         width: regionBox.w * scale, height: regionBox.h * scale, outline: '1.5px dashed #2874ef',
         bgcolor: tool === 'crop' ? undefined : '#2874ef18', boxShadow: tool === 'crop' ? '0 0 0 100vmax #15213966' : undefined }} />}

@@ -291,7 +291,7 @@ function remainingInk(shape: Drawing, erasers: Drawing[], b: Rect): Rect | undef
     w: (right - left + 3) / scale, h: (bottom - top + 3) / scale };
 }
 
-export function contentRect(scene: Scene): Rect {
+export function contentRect(scene: { layers: Layer[]; image?: { width: number; height: number } }): Rect {
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
   for (const layer of scene.layers) {
     if (layer.hidden || !layer.opacity) continue;
@@ -308,7 +308,11 @@ export function contentRect(scene: Scene): Rect {
       bottom = Math.max(bottom, b.y + b.h);
     }
   }
-  if (scene.image || left === Infinity || (left >= 0 && top >= 0 && right <= WIDTH && bottom <= HEIGHT)) {
+  if (scene.image) {
+    const x = Math.min(0, Math.floor(left)), y = Math.min(0, Math.floor(top));
+    return { x, y, w: Math.max(scene.image.width, Math.ceil(right)) - x, h: Math.max(scene.image.height, Math.ceil(bottom)) - y };
+  }
+  if (left === Infinity || (left >= 0 && top >= 0 && right <= WIDTH && bottom <= HEIGHT)) {
     left = Math.min(left, 0);
     top = Math.min(top, 0);
     right = Math.max(right, WIDTH);
@@ -322,7 +326,7 @@ export function contentRect(scene: Scene): Rect {
 export function fitContent(scene: Scene, width: number, height: number): BoardView {
   const { x, y, w, h } = contentRect(scene);
   const zoom = Math.min((width - 36) / w, (height - 36) / h) / fitScale(width, height);
-  return { x: x + w / 2, y: y + h / 2, zoom: clamp(zoom, minZoom, 1) };
+  return { x: x + w / 2, y: y + h / 2, zoom: clamp(zoom, minZoom, scene.image ? maxZoom : 1) };
 }
 
 export function surface(width = WIDTH, height = HEIGHT) {
@@ -352,7 +356,7 @@ export function boardRenderer() {
       ctx.fillStyle = scene.paper;
       ctx.fillRect(0, 0, width, height);
     }
-    if (scene.image) ctx.drawImage(scene.image, dx, dy, WIDTH * scale, HEIGHT * scale);
+    if (scene.image) ctx.drawImage(scene.image, dx, dy, scene.image.width * scale, scene.image.height * scale);
     function draw(raster: CanvasRenderingContext2D, shape: Drawing) {
       const b = inkBounds(shape);
       if ((b.x + b.w) * scale + dx < 0 || (b.y + b.h) * scale + dy < 0 ||
@@ -389,14 +393,50 @@ export function boardRenderer() {
   };
 }
 
-export async function exportBoard(scene: Scene, region?: Rect) {
-  const { x, y, w, h } = region ?? contentRect(scene);
-  const scale = Math.min(1, 8192 / Math.max(w, h), Math.sqrt(12_000_000 / (w * h)));
-  const ctx = surface(Math.ceil(w * scale), Math.ceil(h * scale));
-  if (region) {
-    ctx.rect(0, 0, w * scale, h * scale);
-    ctx.clip();
+export function outputSize(w: number, h: number, maxScale = 1) {
+  const scale = Math.min(maxScale, 8192 / Math.max(w, h), Math.sqrt(12_000_000 / (w * h)));
+  return { scale, width: Math.max(1, Math.floor(w * scale)), height: Math.max(1, Math.floor(h * scale)) };
+}
+
+export function boardImage(image: HTMLImageElement | ImageBitmap) {
+  const w = 'naturalWidth' in image ? image.naturalWidth : image.width;
+  const h = 'naturalHeight' in image ? image.naturalHeight : image.height;
+  if (!w || !h) throw new Error('图片没有可用尺寸');
+  const { width, height } = outputSize(w, h);
+  const ctx = surface(width, height);
+  ctx.drawImage(image, 0, 0, width, height);
+  // Reject a cross-origin canvas before it can taint the editor and its exports.
+  ctx.getImageData(0, 0, 1, 1);
+  return ctx.canvas;
+}
+
+export async function loadBoardImage(src: string) {
+  const image = new Image();
+  image.crossOrigin = 'anonymous';
+  // Mermaid uses percentage dimensions. Resolve its viewBox before rasterizing.
+  if (/^data:image\/svg\+xml[^,]*,/i.test(src)) {
+    const svg = new DOMParser().parseFromString(await (await fetch(src)).text(), 'image/svg+xml').documentElement;
+    if (svg instanceof SVGSVGElement && svg.hasAttribute('viewBox')) {
+      const { width, height } = svg.viewBox.baseVal;
+      if (width > 0 && height > 0) {
+        const ratio = Math.max(1, 1600 / Math.max(width, height));
+        const size = outputSize(width * ratio, height * ratio);
+        svg.style.maxWidth = 'none';
+        svg.setAttribute('width', String(size.width));
+        svg.setAttribute('height', String(size.height));
+        src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+      }
+    }
   }
+  image.src = src;
+  await image.decode();
+  return boardImage(image);
+}
+
+async function encodeBoard(scene: Scene, region: Rect, maxScale: number) {
+  const { x, y, w, h } = region;
+  const { width, height, scale } = outputSize(w, h, maxScale);
+  const ctx = surface(width, height);
   boardRenderer()(ctx, scene, { scale, dx: -x * scale, dy: -y * scale });
   return new Promise<Blob>((resolve, reject) => {
     ctx.canvas.toBlob(blob => {
@@ -405,6 +445,17 @@ export async function exportBoard(scene: Scene, region?: Rect) {
       else reject(new Error('无法生成白板图片'));
     }, 'image/png');
   });
+}
+
+export async function exportBoard(scene: Scene, region = contentRect(scene), forDraft = false) {
+  const limit = 8 * 1024 * 1024;
+  let { scale } = outputSize(region.w, region.h);
+  let blob = await encodeBoard(scene, region, scale);
+  while (forDraft && blob.size > limit) {
+    scale *= 0.9 * Math.sqrt(limit / blob.size);
+    blob = await encodeBoard(scene, region, scale);
+  }
+  return blob;
 }
 
 export function toHsv(hex: string, fallbackHue = 0) {

@@ -1,6 +1,6 @@
-import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, IconButton,
-  Slider, Stack, SvgIcon, Switch, TextField, Tooltip, Typography, useMediaQuery } from '@mui/material';
+  LinearProgress, Slider, Stack, SvgIcon, Switch, TextField, Tooltip, Typography, useMediaQuery } from '@mui/material';
 import Crop from '@mui/icons-material/Crop';
 import Nodes from '@mui/icons-material/Polyline';
 import { boardDraft } from '../../services/boardDraft';
@@ -36,7 +36,7 @@ import Undo from '@mui/icons-material/Undo';
 import Unlock from '@mui/icons-material/LockOpen';
 import Up from '@mui/icons-material/KeyboardArrowUp';
 import Visible from '@mui/icons-material/Visibility';
-import { clamp, emptyScene, exportBoard, fitContent, initialView, minZoom, maxZoom, HEIGHT, moveShape, newLayer, surface, updateHistory, WIDTH,
+import { clamp, emptyScene, exportBoard, fitContent, initialView, minZoom, maxZoom, boardImage, contentRect, loadBoardImage, moveShape, newLayer, outputSize, updateHistory,
   type BoardHistory, type Drawing, type Layer, type Point, type Rect, type Scene, type Tool } from '../../services/replyBoard';
 import { ReplyContext } from './replyContext';
 import BoardColor from './BoardColor';
@@ -97,7 +97,12 @@ function Control({ label, value, unit, max, min = 1, change }: {
   </Box>;
 }
 
-export default function ReplyBoard({ close, scope }: { close: () => void; scope: string }) {
+type BoardProps = { close: () => void } & (
+  | { scope: string; source?: never; onAdded?: never }
+  | { source: string; onAdded: () => void; scope?: never }
+);
+
+export default function ReplyBoard({ close, scope, source, onAdded }: BoardProps) {
   const context = useContext(ReplyContext);
   const canvas = useRef<HTMLCanvasElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -131,8 +136,25 @@ export default function ReplyBoard({ close, scope }: { close: () => void; scope:
   const [saveError, setSaveError] = useState(false);
   const savedScene = useRef<Scene | null>(null);
   const mounted = useRef(false);
+  const [error, warn] = useState('');
+  function showImage(image: HTMLCanvasElement, base: Scene) {
+    const next = { ...base, image };
+    const el = canvas.current;
+    if (el) setView(fitContent(next, el.clientWidth, el.clientHeight));
+    return next;
+  }
   useEffect(() => {
     mounted.current = true;
+    // Preview annotations must never read or overwrite the chat's freehand draft.
+    if (scope === undefined) {
+      let active = true;
+      loadBoardImage(source).then(image => {
+        if (active) setHistory({ scene: showImage(image, emptyScene()), past: [], future: [] });
+      }).catch(() => {
+        if (active) warn('无法读取底图，请下载图片后从本机添加。');
+      }).finally(() => { if (active) setReady(true); });
+      return () => { active = false; mounted.current = false; };
+    }
     const store = boardDraft(getLocalDataUserId(), scope);
     draft.current = store;
     store.read().then(data => {
@@ -149,9 +171,9 @@ export default function ReplyBoard({ close, scope }: { close: () => void; scope:
       draft.current = null;
       store.close();
     };
-  }, [scope]);
+  }, [scope, source]);
   useEffect(() => {
-    if (!ready || savedScene.current === scene || (!savedScene.current && !past.length && !future.length)) return;
+    if (!draft.current || !ready || savedScene.current === scene || (!savedScene.current && !past.length && !future.length)) return;
     savedScene.current = scene;
     const content = scene.image || scene.layers.some(l => l.shapes.length);
     void draft.current?.write(content ? { scene, view } : undefined)
@@ -163,13 +185,15 @@ export default function ReplyBoard({ close, scope }: { close: () => void; scope:
     return true;
   }
   const busy = working || !ready;
-  const [error, warn] = useState('');
   const [panel, setPanel] = useState<'brush' | 'layers'>();
   const [writing, setWriting] = useState<{ at: Point; value: string }>();
   const [discard, setDiscard] = useState(false);
   const narrow = useMediaQuery('(max-width: 459px)');
   const compact = useMediaQuery('(max-width: 870px), (max-height: 530px)');
   const hasContent = !!scene.image || scene.layers.some(l => l.shapes.length && !l.hidden);
+  const frame = useMemo(() => scene.image ? contentRect(scene) : undefined, [scene]);
+  const region = crop ?? frame;
+  const size = region && outputSize(region.w, region.h);
   const canExport = hasContent && !busy && (tool !== 'crop' || !!crop);
   const kind = current?.tool ?? tool;
   const brush: Brush = {
@@ -241,7 +265,9 @@ export default function ReplyBoard({ close, scope }: { close: () => void; scope:
     commit({ ...scene, layers });
   }
   function requestClose() {
-    if (busy) return;
+    if (working) return;
+    if (onAdded && !past.length) { close(); return; }
+    if (!ready) return;
     if (hasContent || scene.layers.some(l => l.shapes.length)) setDiscard(true);
     else close();
   }
@@ -251,12 +277,7 @@ export default function ReplyBoard({ close, scope }: { close: () => void; scope:
     try {
       const bitmap = await createImageBitmap(file);
       try {
-        const ctx = surface();
-        const ratio = Math.min(WIDTH / bitmap.width, HEIGHT / bitmap.height);
-        const w = bitmap.width * ratio, h = bitmap.height * ratio;
-        ctx.drawImage(bitmap, (WIDTH - w) / 2, (HEIGHT - h) / 2, w, h);
-        commit({ ...scene, image: ctx.canvas });
-        setView(initialView);
+        commit(showImage(boardImage(bitmap), scene));
       } finally { bitmap.close(); }
     } catch { warn('无法读取底图，请选择 PNG、JPEG 或 WebP 图片。'); }
     finally { setBusy(false); }
@@ -269,7 +290,7 @@ export default function ReplyBoard({ close, scope }: { close: () => void; scope:
     if (!canExport) return;
     setBusy(true);
     try {
-      const blob = await exportBoard(scene, crop);
+      const blob = await exportBoard(scene, region, !download);
       if (!mounted.current) return;
       if (download) {
         const link = document.createElement('a');
@@ -290,6 +311,7 @@ export default function ReplyBoard({ close, scope }: { close: () => void; scope:
         warn('无法加入草稿，请检查图片输入权限和附件余量。');
         return;
       }
+      if (onAdded) { onAdded(); return; }
       if (!crop && !await forget()) {
         warn('图片已加入聊天草稿，但未能移除本机白板草稿。');
         return;
@@ -443,9 +465,11 @@ export default function ReplyBoard({ close, scope }: { close: () => void; scope:
       <Box sx={{ flex: 1 }} />
       <Action name="添加底图" disabled={busy} click={() => input.current?.click()}><Photo /></Action>
       <Action name="下载 PNG" disabled={!canExport} click={() => output(true)}><Download /></Action>
-      <Button variant="contained" disableElevation size={compact ? 'small' : 'medium'} disabled={!canExport}
-        sx={{ ml: 0.5, whiteSpace: 'nowrap' }} onClick={() => output(false)}>{busy ? '处理中…' : tool === 'crop' ? '选区加入草稿' : '加入草稿'}</Button>
+      {context?.canAttach && <Button variant="contained" disableElevation size={compact ? 'small' : 'medium'} disabled={!canExport}
+        sx={{ ml: 0.5, whiteSpace: 'nowrap' }} onClick={() => output(false)}>{busy ? '处理中…' : tool === 'crop' ? '选区加入草稿' : '加入草稿'}</Button>}
     </Box>
+    {!ready && <LinearProgress aria-label="加载底图" />}
+    {size && size.scale < 1 && <Alert severity="warning">范围较大，将缩小至 {size.width} × {size.height} 像素。可框选局部导出。</Alert>}
     {saveError && <Alert severity="warning">无法保存本机草稿，请在关闭前下载图片。</Alert>}
     {error && <Alert severity="warning" onClose={() => warn('')}>{error}</Alert>}
     <Box sx={{ display: 'flex', flexDirection: compact ? 'column' : 'row', flex: 1, minHeight: 0, pointerEvents: busy ? 'none' : undefined }}>
@@ -456,7 +480,7 @@ export default function ReplyBoard({ close, scope }: { close: () => void; scope:
         {narrow && <><Divider orientation="vertical" flexItem />{gridButton}{zoomOut}{zoomIn}</>}
       </Box>
       <Stack sx={{ minWidth: 0, minHeight: 0, flex: 1 }}>
-        <BoardCanvas scene={scene} tool={tool} canvas={canvas} brush={brush} selection={selection} select={select} snap={snap} smoothing={smoothing}
+        <BoardCanvas frame={frame} scene={scene} tool={tool} canvas={canvas} brush={brush} selection={selection} select={select} snap={snap} smoothing={smoothing}
           crop={crop} setCrop={setCrop} node={node} setNode={setNode} history={commit}
           commit={(shapes, index) => setLayer({ shapes }, index)} text={at => setWriting({ at, value: '' })}
           pick={changeColor} grid={grid} view={view} setView={setView} busy={busy || !!panel || discard || !!writing || editingColor !== undefined} warn={warn} />
@@ -469,7 +493,7 @@ export default function ReplyBoard({ close, scope }: { close: () => void; scope:
             </Button>
             <Action name="图层管理" click={() => setPanel('layers')}><Layers /></Action>
           </> : <Typography noWrap variant="caption" color="text.secondary" sx={{ pl: 1, flex: 1 }}>
-            无限画布 · {layer.name} · {tool === 'bezier' ? '点末端结束 · 点起点闭合' : tool === 'crop' ? '拖动框选导出范围' : tool === 'move' ? '框选或 Shift 多选 · Alt 暂停吸附' : ['rect','ellipse','arrow','line'].includes(tool) ? '按住 Shift 约束比例或角度' : '双指平移 · 捏合缩放'}
+            {size ? `导出 ${size.width} × ${size.height}` : '无限画布'} · {layer.name} · {tool === 'bezier' ? '点末端结束 · 点起点闭合' : tool === 'crop' ? '拖动框选导出范围' : tool === 'move' ? '框选或 Shift 多选 · Alt 暂停吸附' : ['rect','ellipse','arrow','line'].includes(tool) ? '按住 Shift 约束比例或角度' : '双指平移 · 捏合缩放'}
           </Typography>}
           {compact && <Box sx={{ flex: 1 }} />}
           {!narrow && gridButton}
@@ -512,7 +536,7 @@ export default function ReplyBoard({ close, scope }: { close: () => void; scope:
     </Dialog>
     <Dialog open={discard} onClose={() => setDiscard(false)}>
       <DialogTitle>关闭白板？</DialogTitle>
-      <DialogContent>{saveError ? '本机存储不可用，关闭时可能丢失新内容或保留旧草稿。' : '保留草稿后，在当前聊天重新打开白板可继续绘制。'}</DialogContent>
+      <DialogContent>{onAdded ? '关闭后将放弃本次标注，原图不受影响。' : saveError ? '本机存储不可用，关闭时可能丢失新内容或保留旧草稿。' : '保留草稿后，在当前聊天重新打开白板可继续绘制。'}</DialogContent>
       <DialogActions><Button onClick={() => setDiscard(false)}>继续绘制</Button><Button color="error" disabled={working} onClick={async () => {
           if (saveError) { close(); return; }
           setBusy(true);
@@ -520,12 +544,12 @@ export default function ReplyBoard({ close, scope }: { close: () => void; scope:
           else { setDiscard(false); warn('无法清除本机草稿，关闭后可能再次恢复。'); }
           setBusy(false);
         }}>{saveError ? '直接关闭' : '放弃'}</Button>
-        <Button disabled={saveError || working} onClick={async () => {
+        {!onAdded && <Button disabled={saveError || working} onClick={async () => {
           setBusy(true);
           try { await draft.current?.write({ scene, view }); close(); }
           catch { setSaveError(true); setDiscard(false); }
           finally { setBusy(false); }
-        }}>保留草稿</Button></DialogActions>
+        }}>保留草稿</Button>}</DialogActions>
     </Dialog>
   </Dialog>;
 }
