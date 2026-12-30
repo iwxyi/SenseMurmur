@@ -490,7 +490,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
   const getChats = () => [room, ...privateRooms];
   // Only the production scheduler may register non-conversation opportunities.
   let alarm;
-  const scheduler = autonomous ? createChatAutoSocialScheduler((run, delay) => {
+  const scheduler = autonomous || discussionRegression ? createChatAutoSocialScheduler((run, delay) => {
     const entry = { run, at: Date.now() + delay };
     alarm = entry;
     return () => { if (alarm === entry) alarm = undefined; };
@@ -508,6 +508,15 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       await alarm.run();
       if (failure) throw failure;
     }
+  }
+  // Mirror the application's store subscription when the publisher commits
+  // directly to the store instead of going through the trial's patch helper.
+  async function publish(wake, signal, observe) {
+    const published = await offerQuietGroupMessage(room.id, wake, signal, ops.isCurrentSource, observe);
+    await flushFactRecording();
+    room = useChatStore.getState().getChat(room.id);
+    sync();
+    return published;
   }
   let pendingSocial;
   const sync = () => {
@@ -530,11 +539,10 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         const finish = audit.start(pending, review.sourceLoaded, review.eligible);
         const open = async wake => {
           useCharacterStore.setState({ characters: actors });
-          const published = await offerQuietGroupMessage(room.id, wake, signal, ops.isCurrentSource,
-            (turn, stage) => audit.opening(wake, turn, stage));
-          await flushFactRecording();
-          room = useChatStore.getState().getChat(room.id);
-          console.log('OPENING', messages().filter(m => m.metadata?.proactiveOpening).length);
+          const published = await publish(wake, signal, (turn, stage) => audit.opening(wake, turn, stage));
+          const openings = messages().filter(m => m.metadata?.proactiveOpening);
+          for (const message of openings) audit.commit(message);
+          console.log('OPENING', openings.length);
           return published;
         };
         await runReview(source, signal, open);
@@ -789,7 +797,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       vi.setSystemTime(wake.at);
       const stages = {};
       const signal = new AbortController().signal;
-      await runReview(room, signal, claimed => offerQuietGroupMessage(room.id, claimed, signal, ops.isCurrentSource,
+      await runReview(room, signal, claimed => publish(claimed, signal,
         (turn, stage) => { stages[turn] = stage; }));
       await flushFactRecording();
       const saved = useChatStore.getState().getChat(room.id);
@@ -828,6 +836,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       expect(sent.map(m => m.senderId)).toEqual(stages.response === 'persisted' ? [actor.id, peer.id] : [actor.id]);
       expect(sent.some(m => m.metadata?.outingReport || m.metadata?.activityUpdate || m.content.includes('秘密录音'))).toBe(false);
       if (!interruption) {
+        expect(alarm?.at).toBe(quietDueAt(currentQuietWake(saved)));
         room = structuredClone(saved);
         sync();
         const queued = currentQuietWake(room);
@@ -836,14 +845,13 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         vi.setSystemTime(quietDueAt(queued) - 1);
         await runReview(room, signal);
         expect(currentQuietWake(room)?.claimed).toBeFalsy();
-        vi.setSystemTime(quietDueAt(queued));
-        await runReview(room, signal);
+        await advanceUntil(quietDueAt(queued));
         const next = currentQuietWake(room);
         expect(next?.followUpId).toBeTruthy();
         expect(next?.actorId).toBe(actor.id);
-        vi.setSystemTime(quietDueAt(next));
+        expect(alarm?.at).toBe(quietDueAt(next));
         if (feedback === 'before') withdrawAnswer();
-        await runReview(room, signal);
+        await advanceUntil(quietDueAt(next));
         await runReview(room, signal);
         const steps = room.runtimeEventsV2.filter(e => e.payload.artifactType === 'life_step');
         if (feedback === 'before' || feedback === 'during') {

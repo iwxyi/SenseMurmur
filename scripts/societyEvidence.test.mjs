@@ -39,14 +39,19 @@ it('attributes a return only to its exact parent and omits private writing', () 
   const room = { scenarioState: { quietPlanWake: wake }, runtimeEventsV2: [first] };
   audit.freeze(room);
   audit.start(wake, true, true)(room);
-  const next = { ...wake, followUpId: first.id, at: 30 };
+  const next = { ...wake, followUpId: first.id, at: 30, exchangeDigest: 'hidden-version' };
+  audit.commit({ id: 'hidden-invitation' });
+  audit.commit({ id: 'hidden-invitation' });
+  audit.commit({ id: 'hidden-response' });
   const draft = { actorIds: ['a'], createdAt: 31, payload: { artifactType: 'life_step', planId: 'p', followUpId: 'other', choice: 'draft', text: 'hidden-text' } };
   room.runtimeEventsV2.push(draft);
   audit.start(next, true, true)(room);
   draft.payload.followUpId = first.id;
+  draft.payload.exchangeDigest = next.exchangeDigest;
+  draft.evidenceMessageIds = ['hidden-invitation','hidden-response'];
   audit.start(next, true, true)(room);
   expect(audit.report().attempts).toMatchObject([{ outcome: 'plan', returnRequested: true },
-    { followUp: true, outcome: 'no_commit' }, { followUp: true, outcome: 'draft' }]);
+    { followUp: true, outcome: 'no_commit', exchangeMatched: false }, { followUp: true, outcome: 'draft', exchangeMatched: true, evidence: [1,2] }]);
   expect(JSON.stringify(audit.report())).not.toContain('hidden');
 });
 

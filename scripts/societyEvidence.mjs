@@ -41,6 +41,7 @@ export function createReviewAudit() {
         attempt.outcome = !event ? 'no_commit' : ['skip', 'action', 'plan', 'draft', 'rejected'].includes(event.payload.choice)
           ? event.payload.choice : 'unknown';
         if (event?.payload.reviewAt) attempt.returnRequested = true;
+        if (wake.followUpId && wake.exchangeDigest) attempt.exchangeMatched = event?.payload.exchangeDigest === wake.exchangeDigest;
         attempt.evidence = event?.evidenceMessageIds?.map(id => messages.get(id) ?? null) || [];
       };
     },
