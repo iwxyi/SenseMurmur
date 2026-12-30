@@ -1,3 +1,4 @@
+import { currentActivityMessages } from './factualMemory';
 import { afterGroupSilence, clearQuietWake } from './personalActivity';
 import type { GroupChat } from '../types/chat';
 import type { Message } from '../types/message';
@@ -271,7 +272,7 @@ async function resumeBackgroundConversation(chatId: string, type: 'group' | 'ai_
         const source = useChatStore.getState().getChat(chatId);
         if (source?.isActive) {
           await useChatStore.getState().updateChat(chatId, output?.reason === 'all_passed' || output?.reason === 'no_listener' || output?.reason === 'settled'
-            ? afterGroupSilence(source, Date.now()) : { isActive: false });
+            ? afterGroupSilence(source, Date.now(), currentActivityMessages) : { isActive: false });
         }
         break;
       }

@@ -262,7 +262,7 @@ async function transport(prompt, messages, format, onUsage, decision) {
   const material = personal ? messages.at(-1)?.content || '' : '';
   console.log('REQUEST', JSON.stringify({ requestNumber, clock: Date.now(), personal,
     ...(personal ? { subject: material.includes('"subject":'), original: material.includes('"original":'),
-      peer: material.includes('"reply":') } : {}) }));
+      peer: material.includes('"reply":'), inspiration: material.includes('"inspiration":') } : {}) }));
   const response = await fetch('https://api.deepseek.com/chat/completions', {
     method: 'POST',
     signal: decision?.signal ?? AbortSignal.timeout(45000),
@@ -668,7 +668,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       useCharacterStore.setState({ characters: actors });
       useMessageStore.setState({ messages: discussionRegression ? [unrelated, own, reply] : [own, reply], activeChatId: room.id });
       room.runtimeEventsV2 = rememberInterest(room, actor.id, [own], '声音').runtimeEventsV2.upserts;
-      await patch(room.id, afterGroupSilence(room, room.lastMessageAt));
+      await patch(room.id, afterGroupSilence(room, room.lastMessageAt, currentActivityMessages));
       const wake = room.scenarioState.quietPlanWake;
       vi.setSystemTime(wake.at);
       const stages = {};
@@ -731,7 +731,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       const change = applyPresenceUpdateToTransition({ chat: room, characters: actors, message,
         transition: { chatPatch: {}, characterPatches: [], runtimeEvents: [] } });
       await patch(room.id, change.chatPatch);
-      await patch(room.id, afterGroupSilence(room, Date.now()));
+      await patch(room.id, afterGroupSilence(room, Date.now(), currentActivityMessages));
       const wake = room.scenarioState.quietPlanWake;
       expect(wake?.at).toBeGreaterThan(start);
       vi.setSystemTime(wake.at);
@@ -892,8 +892,16 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         if (failure) throw failure;
       }
       if (scheduled || autonomous) {
+        const readForSchedule = (source, actor, before, peers, plan) => {
+          const rows = currentActivityMessages(source, actor, before, peers, plan);
+          const loaded = messages().findIndex(row => row.id === plan.messageId);
+          const visible = rows.find(row => row.id === plan.messageId && row.senderId === actor);
+          console.log('INTEREST_CHECK', JSON.stringify({ message: loaded < 0 ? null : loaded + 1,
+            visible: Boolean(visible), matches: Boolean(visible?.content.includes(plan.quote)) }));
+          return rows;
+        };
         if (stopped) await patch(room.id, stopReason === 'all_passed' || stopReason === 'no_listener' || stopReason === 'settled'
-          ? afterGroupSilence(room, Date.now()) : { isActive: false });
+          ? afterGroupSilence(room, Date.now(), readForSchedule) : { isActive: false });
         if (autonomous && stopped && ['all_passed','no_listener','settled'].includes(stopReason)) audit.freeze(room);
         console.log('NEXT_PERSONAL', room.scenarioState?.quietPlanWake?.at ?? null);
         if (autonomous && stopped) await advanceUntil(start + 7 * 86400000);

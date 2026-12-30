@@ -992,3 +992,44 @@ describe('opt-in ACE private callbacks', () => {
     await expect(recall(chat, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
   });
 });
+
+it('freezes a readable interest without borrowing a withdrawn source or switching after the stop', async () => {
+  const { afterGroupSilence, rememberInterest, quietPlan } = await import('./personalActivity');
+  const { createTestChat } = await import('../test/fixtures');
+  const saved = mocks.messages;
+  const savedChats = mocks.chats;
+  const savedCloud = mocks.cloud;
+  const now = new Date(2026, 11, 1, 12).getTime();
+  const room = createTestChat({ id: 'choice-room', isActive: true, memberIds: ['a','b'], lastMessageAt: now,
+    scenarioState: { allowQuietPlans: 'follow' } });
+  const first: Message = { id: 'first', chatId: room.id, type: 'ai', senderId: 'a', senderName: '甲',
+    content: '我想琢磨一下水面的光。', timestamp: now - 900, emotion: 0, isDeleted: false,
+    metadata: { memoryAudience: ['a','b','user'] } };
+  const second = { ...first, id: 'second', content: '也想画画翅膀。', timestamp: now };
+  try {
+    mocks.cloud = false;
+    mocks.chats = [room];
+    room.runtimeEventsV2 = rememberInterest(room, 'a', [first], '水面的光')!.runtimeEventsV2.upserts;
+    room.runtimeEventsV2.push(...rememberInterest(room, 'a', [second], '画画翅膀')!.runtimeEventsV2.upserts);
+    mocks.messages = [first, second];
+    const freeze = () => afterGroupSilence(room, now, currentActivityMessages);
+    expect(freeze().scenarioState?.quietPlanWake?.planId).toBe('interest-first');
+    mocks.messages = [{ ...first, metadata: { memoryAudience: ['a'] } }, second];
+    expect(freeze().scenarioState?.quietPlanWake?.planId).toBe('interest-second');
+    mocks.messages = [first, second].map(row => ({ ...row, isDeleted: true }));
+    expect(freeze().scenarioState?.quietPlanWake).toBeUndefined();
+    mocks.messages = [{ ...first, isDeleted: true }, second];
+    Object.assign(room, freeze());
+    const wake = room.scenarioState!.quietPlanWake!;
+    expect(wake.planId).toBe('interest-second');
+    room.scenarioState!.quietPlanWake = { ...wake, claimed: true, claimStage: 'private' };
+    const review = () => quietPlan(room, 'a', wake.at, source => currentActivityMessages(room, 'a', wake.at + 1, false, source), wake);
+    expect(review()?.quote).toBe('画画翅膀');
+    mocks.messages = [first, { ...second, isDeleted: true }];
+    expect(review()).toBeUndefined();
+  } finally {
+    mocks.messages = saved;
+    mocks.chats = savedChats;
+    mocks.cloud = savedCloud;
+  }
+});

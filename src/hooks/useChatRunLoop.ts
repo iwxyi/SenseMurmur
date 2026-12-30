@@ -1,3 +1,4 @@
+import { currentActivityMessages } from '../services/factualMemory';
 import { afterGroupSilence, clearQuietWake } from '../services/personalActivity';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createTurnWorkTracker } from '../services/turnWorkTracker';
@@ -287,7 +288,7 @@ export function useChatRunLoop(params: {
           current.pause();
           const source = useChatStore.getState().getChat(current.chatId!);
           void current.updateChat(current.chatId!, source && cause === 'settled'
-            ? afterGroupSilence(source, Date.now()) : { isActive: false });
+            ? afterGroupSilence(source, Date.now(), currentActivityMessages) : { isActive: false });
         },
         onTurnWorkStarted: () => {
           workTracker.change(loopId, 'turn', 1);
@@ -370,7 +371,7 @@ export function useChatRunLoop(params: {
           current.stop();
           const source = useChatStore.getState().getChat(current.chatId!);
           void current.updateChat(current.chatId!, source && (reason === 'all_passed' || reason === 'no_listener')
-            ? afterGroupSilence(source, Date.now()) : { isActive: false });
+            ? afterGroupSilence(source, Date.now(), currentActivityMessages) : { isActive: false });
         },
         onClearStreamingState: () => {
           if (current.loopTokenRef.current !== loopId) return;

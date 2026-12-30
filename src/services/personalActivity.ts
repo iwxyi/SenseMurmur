@@ -411,7 +411,8 @@ function planReviewTime(step: Step) {
 }
 
 // Freeze eligible plans at a natural stop. Never infer authorization from inactivity.
-export function afterGroupSilence(chat: GroupChat, now: number): Partial<GroupChat> {
+export function afterGroupSilence(chat: GroupChat, now: number,
+  read?: (room: GroupChat, actor: string, before: number, peers: boolean, source: Pick<Step, 'messageId' | 'quote'>) => Message[]): Partial<GroupChat> {
   const stopped = { isActive: false, ...clearQuietWake(chat) };
   if (!chat.isActive || !allowsQuietPlans(chat)) return stopped;
   const options: { review: QuietPlanWake; interest: boolean }[] = [];
@@ -444,6 +445,10 @@ export function afterGroupSilence(chat: GroupChat, now: number): Partial<GroupCh
       // Explicit choices outrank an opportunity inferred from repeated work.
       const rank = earlier ? 3 : plan.reviewKind === 'interest' ? 2 : 0;
       if (wake && (rank > priority || (rank === priority && at >= wake.at))) continue;
+      // A stale interest must not consume the only slot ahead of another
+      // choice. Once frozen, the wake can never switch to a different source.
+      if (plan.reviewKind === 'interest' && read && !read(chat, actorId, now + 1, false, plan).some(row =>
+        row.id === plan.messageId && row.type === 'ai' && row.senderId === actorId && row.content.includes(plan.quote))) continue;
       priority = rank;
       wake = { at, actorId, planId: plan.id, sourceAt: chat.lastMessageAt,
         ...(earlier ? { practiceSourceId: earlier.id } : {}),
