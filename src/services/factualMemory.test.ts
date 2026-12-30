@@ -641,6 +641,32 @@ describe('detailed fact recording notifications', () => {
     });
   });
 
+  it.each(['valid', 'retracted', 'deleted', 'archived', 'restricted'])('rechecks an interest after a fact merge (%s)', async mode => {
+    const room: GroupChat = { ...chat, type: 'group', memberIds: ['actor-1', 'actor-2'] };
+    const later = { ...message, id: 'later', content: '明早用这个暗号。', timestamp: 200 };
+    mocks.chats = [room];
+    mocks.generate.mockResolvedValueOnce(JSON.stringify({ facts })).mockResolvedValueOnce(JSON.stringify({
+      facts: [{ text: '明早接头暗号为青梅煮酒', status: 'agreed', sourceIds: [later.id], mergeWith: ['f0'],
+        ...(mode === 'retracted' ? { retracted: true } : {}) }],
+    }));
+    for (const row of [message, later]) scheduleFactRecording({ api: {} as APIConfig, chat: room,
+      message: row, messages: row === message ? [] : [message], appendEventMessage: vi.fn() });
+    await flushFactRecording();
+    const store = useFactArchiveStore.getState();
+    expect(store.chats[room.id].entries[later.id].facts[0].sourceIds).toContain(message.id);
+    if (mode === 'deleted') store.setDeletion(room.id, 'later:0', true, false);
+    if (mode === 'archived') store.setLifecycle(room.id, 'later:0', true, 300, false);
+    const target = mode === 'restricted' ? { ...room, memberIds: [...room.memberIds, 'new'] } : room;
+    const read = () => currentActivityMessages(target, message.senderId, 300, true, { messageId: message.id, quote: '青梅' });
+    mocks.messages = [message, later];
+    expect(read().some(row => row.id === message.id)).toBe(mode === 'valid');
+    expect(currentActivityMessages(target, message.senderId, 300, true).some(row => row.id === message.id)).toBe(false);
+    if (mode === 'valid') expect(recallLocalFacts(message.senderId, room).map(f => f.id)).toEqual(['later:0']);
+    mocks.messages = [];
+    expect(read().map(row => row.content)).toEqual(mode === 'valid' ? ['青梅'] : []);
+    expect(currentActivityMessages(target, message.senderId, 300, true)).toEqual([]);
+  });
+
   it.each([false, true])('presents, syncs and restores a merged fact when old evidence is inherited: %s', async (inheritEvidence) => {
     mocks.chats = [chat];
     const next = { ...message, id: 'message-2', content: '暗号用于明早接头', timestamp: 101 };

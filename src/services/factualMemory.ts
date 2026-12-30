@@ -768,9 +768,9 @@ function currentRoomRows(chat: GroupChat) {
 
 // Background and call checks are synchronous. Never treat a cloud cache as
 // authorization to re-open archived evidence. Check only this source room.
-function currentSourceFacts(chat: GroupChat, actor: string) {
+function currentSourceFacts(chat: GroupChat, actor: string, includeMerged = false) {
   return !cloudMode() && useFactArchiveStore.getState().chats[chat.id]
-    ? recallLocalFacts(actor, chat, false, chat.id) : [];
+    ? recallLocalFacts(actor, chat, includeMerged, chat.id) : [];
 }
 
 export function currentGroupTexts(chat: GroupChat, viewer: string) {
@@ -783,7 +783,10 @@ export function currentActivityMessages(chat: GroupChat, actor: string, before: 
   if (!chat.memberIds.includes(actor)) return [];
   const rows = currentRoomRows(chat);
   const audience = ['user', ...chat.memberIds];
-  const facts = currentSourceFacts(chat, actor);
+  // A private review checks the source message, not the current summary.
+  // Merges inherit every source ID. A withdrawn, deleted or inaccessible
+  // successor still reserves those IDs in both the live and archived paths.
+  const facts = currentSourceFacts(chat, actor, typeof archiveKind === 'object');
   const visible = visibleRoomMessages(chat, rows, actor, audience,
     { terms: [], from: 0, before }, facts, chat.type === 'direct', includePeers && chat.type === 'group');
   if ((!includePeers && typeof archiveKind !== 'object') || chat.type !== 'group' || chat.deletedAt || recallScope(chat) !== 'history' || cloudMode()) return visible;
