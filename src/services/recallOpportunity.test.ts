@@ -141,3 +141,11 @@ it('distinguishes optional peer speech, a quiet reopening and an owed reply', ()
   expect(groupReplyReminder(false, false, true, true)).not.toMatch(/背景|no_send|不一定要接/);
   expect(groupReplyReminder(true, false, false, true)).not.toContain('上次的话');
 });
+
+it('mentions the two distinct quiet choices only for an eligible turn', () => {
+  for (const idle of [true, false]) {
+    expect(groupReplyReminder(true, false, true, idle, true)).toMatch(/no_send.*private_time/);
+    expect(groupReplyReminder(true, false, true, idle)).not.toContain('private_time');
+    expect(groupReplyReminder(false, false, true, idle, true)).not.toContain('private_time');
+  }
+});

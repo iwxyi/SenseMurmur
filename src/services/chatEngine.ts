@@ -3590,7 +3590,7 @@ async function generateNonDuplicateResponse(params: {
     && (params.chat.type === 'direct' || (groupChat && (initial || revisit)))
     ? directReplyReminder(current, Boolean(initial), params.recallMode, params.casualReaction, perspective, params.pairVoice, revisit) : '';
   const roomTask = groupChat && !eventTask && !params.guidance
-    ? groupReplyReminder(params.allowNoSend, params.turnPlan?.allowExtraMessages, current?.type === 'ai', params.quietGroup) : '';
+    ? groupReplyReminder(params.allowNoSend, params.turnPlan?.allowExtraMessages, current?.type === 'ai', params.quietGroup, params.allowPrivateTime) : '';
   const task = eventTask || (roomTask || (reminder && (initial || params.casualReaction || invitesQuestion(current?.content || '')))
     ? '\n' + [roomTask, reminder].filter(Boolean).join('\n') : '');
   const listening = task ? { system: '', task } : { system: reminder ? '\n' + reminder : '' };
@@ -3712,8 +3712,9 @@ async function generateNonDuplicateResponse(params: {
                   : invalidConversationUpdate ? 'a missing or invalid conversationUpdate field in the JSON object'
                     : invalidActivityUpdate ? 'an invalid activityUpdate field in the JSON object'
             : 'no valid JSON envelope';
-        const deliveryRule = params.allowNoSend
-          ? 'You may still return exactly {"delivery":"no_send","messages":[]} when you have nothing to express; no other fields are needed then. For delivery=send, follow these rules.'
+        const deliveryRule = params.allowPrivateTime
+          ? 'Use send for a visible message, no_send for no action, or private_time only to reserve time for yourself. Follow the original contract for that one choice.'
+          : params.allowNoSend ? 'You may still return exactly {"delivery":"no_send","messages":[]} when you have nothing to express; no other fields are needed then. For delivery=send, follow these rules.'
           : 'This turn requires delivery=send with visible character speech.';
         const memberErrors = 'memberReferenceErrors' in generated.diagnostic ? generated.diagnostic.memberReferenceErrors : undefined;
         const memberReferenceRule = invalidMemberReference

@@ -119,6 +119,7 @@ async function request(prompt, messages, format, onUsage) {
       offeredInterest = true;
       if (privateTimeRegression) {
         expect(prompt).toContain('private_time');
+        expect(prompt).not.toContain('If you have nothing you want to express now, return exactly');
         return JSON.stringify({ delivery: 'private_time', messages: [], privateTimeDays: 3 });
       }
       if (promiseRegression) {

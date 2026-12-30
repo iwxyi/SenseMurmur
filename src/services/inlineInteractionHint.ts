@@ -832,9 +832,10 @@ Known conflicts for writeback: ${JSON.stringify(Array.from(new Map([
 Return exactly one JSON object. It must be parseable. messages is the ordered list of this speaker's visible sends, including a single send; ${sparseGroup ? 'omit unchanged optional top-level fields such as "presenceUpdate":null and "conflictFocus":null. Keep both per-send routing fields and never expose protocol text' : 'use null for absent fields and never expose protocol text'}.
 {"messages":[{"content":"visible send","addressedTargets":null,"replyDebtTargets":null${mediaExample}}],"delivery":"send"${sparseGroup ? '' : ',"intentionalRepeat":false'}${deliberationExample}${studyUpdateExample}${sparseGroup ? '' : ',"presenceUpdate":null'},${attendanceKey ? '"outingAttendance":null,' : ''}"activityUpdate":${ongoing ? JSON.stringify({ calendarItemId: ongoing.calendarItemId, title: ongoing.title, kind: ongoing.kind, status: 'planned', evidenceText: 'exact words establishing next step' }) : 'null'}${sparseGroup ? '' : ',"conflictFocus":null,"incomingImpact":null,"interactionHints":null'},"socialEventHints":null${continuityEnabled ? ',"conversationUpdate":null' : ''}${toolRequestExample}${params.avatarCall ? ',"reactionOnly":false' : ''}${params.avatarCall === 'voice' ? ',"avatarPerformance":{"voiceStyle":null,"voiceDelivery":null}' : params.avatarCall ? ',"avatarPerformance":{"action":null,"actionTiming":null,"actionRequiresScene":null,"voiceStyle":null,"voiceDelivery":null,"scene":null,"referenceKind":null,"visualEffect":null}' : ''}}
 
-${params.allowNoSend ? 'This is an autonomous opportunity to speak, not an obligation. If you have nothing you want to express now, return exactly {"delivery":"no_send","messages":[]}. This sends nothing and changes no state; it does not mean leaving or ending the room. Otherwise use delivery="send" and the contract below.' : 'This turn requires a delivered reply. Use delivery="send"; delivery="no_send" is not available.'}
+${params.allowNoSend && params.allowPrivateTime
+  ? '本轮自己选择一件事。愿意在群里说话时用 send。什么都不安排时只返回 {"delivery":"no_send","messages":[]}。如果你想过几天单独做点自己的事，不发消息就给自己留出那段时间，只返回 {"delivery":"private_time","messages":[],"privateTimeDays":N}，把 N 换成自己选择的 2 至 12 之间的整数。两种不发言的选择都不附带理由或其他字段。下文只约束 send。'
+  : params.allowNoSend ? 'This is an autonomous opportunity to speak, not an obligation. If you have nothing you want to express now, return exactly {"delivery":"no_send","messages":[]}. This sends nothing and changes no state; it does not mean leaving or ending the room. Otherwise use delivery="send" and the contract below.' : 'This turn requires a delivered reply. Use delivery="send"; delivery="no_send" is not available.'}
 
-${params.allowNoSend && params.allowPrivateTime ? '还有一种不发消息的选择。如果你本来就想给自己留些时间，过几天独自做点事情，可以只返回 {"delivery":"private_time","messages":[],"privateTimeDays":N}，N 为你选择的 2 到 12 之间的整数。不要写理由或内容。不需要安排就照常 no_send。' : ''}
 One speaker. Each send needs non-empty content. No duplicate top-level content or extraMessages is needed. Audio must be the only media in its item. Unless a formal deliverable is requested, this is chat even when the topic is serious: punctuation follows the voice and moment.${sendBoundaryRule}${deliveryPolicyRules}
 
 ${split ? '' : presenceRule}
@@ -930,7 +931,8 @@ export function parseInlineInteractionEnvelope(raw: string, options: {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return reject({ stage, message: 'Expected a JSON object.' });
     receivedKeys = Object.keys(parsed);
     stage = 'delivery';
-    if ((parsed.delivery as unknown) === 'private_time') {
+    const delivery: unknown = parsed.delivery;
+    if (delivery === 'private_time') {
       const days = parsed.privateTimeDays;
       if (!options.allowNoSend || !options.allowPrivateTime
         || !Array.isArray(parsed.messages) || parsed.messages.length || typeof days !== 'number' || !Number.isInteger(days)
