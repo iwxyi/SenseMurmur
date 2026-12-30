@@ -303,6 +303,7 @@ function resolveCommitApiConfig(api: APIConfig | AIModelProfile[]): APIConfig {
 export async function runSessionLoop(params: {
   loopId: string;
   executionMode?: 'continuous' | 'single_turn';
+  manualStart?: boolean;
   replyToUserMessageId?: string;
   groupTurnTaskId?: string;
   onCommittedMessage?: (message: Message) => void;
@@ -532,6 +533,7 @@ export async function runSessionLoop(params: {
         messages: currentMessages,
         iterationCount: nextIterationCount,
         rawDecision: rawLoopDecision,
+        manualStart: params.manualStart ?? params.executionMode !== 'single_turn',
       });
       const loopDecision = analysisRunPolicy.decision;
       logDeveloperDiagnostic('chat-run:turn-selected', {

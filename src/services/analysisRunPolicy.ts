@@ -21,7 +21,7 @@ export interface AnalysisRunPolicyTrace {
 }
 
 function getLatestVisibleMessage(messages: Message[]) {
-  return [...messages].reverse().find((message) => !message.isDeleted && message.type !== 'system' && message.type !== 'event') || null;
+  return [...messages].reverse().find((message) => !message.isDeleted && !message.isStreaming && !message.isOptimistic && !message.metadata?.withdrawal?.withdrawn && message.type !== 'system' && message.type !== 'event') || null;
 }
 
 function hasDeliberationArtifactMaterial(message: Message | null) {
@@ -42,30 +42,40 @@ function hasDeliberationLanding(message: Message | null) {
   return Boolean(artifacts.verdicts?.length || artifacts.summary?.text?.trim());
 }
 
-function shouldContinueFromStructure(latestVisible: Message | null) {
-  void latestVisible;
-  return true;
+function discussionMaterial(message: Message) {
+  const data = message.metadata?.deliberationArtifacts;
+  return [...(data?.claims || []), ...(data?.evidence || []), ...(data?.issues || [])]
+    .map(entry => entry.text.trim()).filter(Boolean);
 }
 
-function shouldStartManualActivation(chat: GroupChat, latestVisible: Message | null, iterationCount: number) {
-  if (resolveSessionFamilyKey(chat) !== 'analysis') return false;
-  if (iterationCount !== 1) return false;
-  void latestVisible;
-  return true;
+function advancesDiscussion(messages: Message[], latest: Message | null) {
+  if (latest?.type !== 'ai' || hasDeliberationLanding(latest)) return false;
+  const remaining = new Set(discussionMaterial(latest));
+  for (let i = messages.lastIndexOf(latest) - 1; i >= 0 && remaining.size; i--) {
+    const row = messages[i];
+    if (row.isDeleted || row.isStreaming || row.isOptimistic || row.metadata?.withdrawal?.withdrawn) continue;
+    if (row.type === 'user' || row.type === 'god') break;
+    if (row.type === 'ai') for (const text of discussionMaterial(row)) remaining.delete(text);
+  }
+  return remaining.size > 0;
 }
 
 export function applyAnalysisRunPolicy(params: {
   chat: GroupChat;
   messages: Message[];
   iterationCount: number;
+  manualStart?: boolean;
   rawDecision: SessionLoopDecision;
 }): { decision: SessionLoopDecision; trace: AnalysisRunPolicyTrace } {
   const latestVisible = getLatestVisibleMessage(params.messages);
   const applies = resolveSessionFamilyKey(params.chat) === 'analysis';
   const latestHasArtifacts = hasDeliberationArtifactMaterial(latestVisible);
   const latestHasLanding = hasDeliberationLanding(latestVisible);
-  const manualActivation = applies && shouldStartManualActivation(params.chat, latestVisible, params.iterationCount);
-  const structuralContinuation = applies && !manualActivation && shouldContinueFromStructure(latestVisible);
+  const scenario = params.chat.sessionKind?.scenarioId;
+  const bounded = scenario === 'roundtable-review' || scenario === 'courtroom-deliberation';
+  const manualActivation = applies && params.iterationCount === 1 && params.manualStart !== false;
+  // Other analysis modes retain their existing continuous discussion behavior.
+  const structuralContinuation = applies && !manualActivation && (!bounded || advancesDiscussion(params.messages, latestVisible));
   const overridden = applies && !params.rawDecision.canRun && (manualActivation || structuralContinuation);
   const reason: AnalysisRunPolicyTrace['reason'] = !applies
     ? 'not_analysis'

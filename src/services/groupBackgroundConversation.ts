@@ -75,7 +75,7 @@ async function appendEvents(chatId: string, payloads: Parameters<Parameters<type
 
 async function executeTurn(task: WorkflowTask, signal: AbortSignal) {
   if ((task.kind !== 'group_conversation_turn' && task.kind !== 'ai_direct_conversation_turn') || !task.input || typeof task.input !== 'object') throw new WorkflowPreflightError('会话任务输入无效');
-  const { chatId } = task.input as { chatId?: unknown };
+  const { chatId, manualStart } = task.input as { chatId?: unknown; manualStart?: unknown };
   if (typeof chatId !== 'string') throw new WorkflowPreflightError('群聊任务输入无效');
   await Promise.all([
     useChatStore.persist.hasHydrated() ? Promise.resolve() : useChatStore.persist.rehydrate(),
@@ -106,7 +106,7 @@ async function executeTurn(task: WorkflowTask, signal: AbortSignal) {
   const currentChat = () => useChatStore.getState().chats.find((item) => item.id === chatId);
   const continuation = await readSessionLoopContinuation(chatId, scope);
   await runSessionLoop({
-    loopId: task.id, executionMode: 'single_turn', groupTurnTaskId: task.id,
+    loopId: task.id, executionMode: 'single_turn', groupTurnTaskId: task.id, manualStart: manualStart === true,
     continuation: continuation || undefined,
     onContinuation: (next) => writeSessionLoopContinuation(chatId, next, scope),
     chatId, chat, characters: members.filter((item): item is NonNullable<typeof item> => Boolean(item)),
@@ -164,9 +164,9 @@ export async function listAiDirectBackgroundConversations(chatId?: string) {
   return (await runtime.list()).filter((item) => item.tasks[0]?.kind === 'ai_direct_conversation_turn' && (!chatId || item.run.chatId === chatId));
 }
 
-function nextTask(snapshot: WorkflowSnapshot, kind: 'group_conversation_turn' | 'ai_direct_conversation_turn'): WorkflowTask {
+function nextTask(snapshot: WorkflowSnapshot, kind: 'group_conversation_turn' | 'ai_direct_conversation_turn', manualStart = false): WorkflowTask {
   const id = `${snapshot.run.id}:turn:${snapshot.tasks.length + 1}`;
-  return { id, runId: snapshot.run.id, kind, input: { chatId: snapshot.run.chatId },
+  return { id, runId: snapshot.run.id, kind, input: { chatId: snapshot.run.chatId, manualStart },
     dependsOn: snapshot.tasks.length ? [snapshot.tasks.at(-1)!.id] : [], status: 'queued', attempt: 0, updatedAt: Date.now() };
 }
 
@@ -187,7 +187,7 @@ async function startBackgroundConversationOnce(chatId: string, type: 'group' | '
   const now = Date.now();
   const initial: WorkflowSnapshot = { run: { id: runId, chatId, goal: type === 'group' ? '群聊自动运行' : 'AI 角色私聊自动运行', status: 'active', planOpen: true, generation: 0, planVersion: 1, updatedAt: now }, tasks: [] };
   const taskKind = type === 'group' ? 'group_conversation_turn' : 'ai_direct_conversation_turn';
-  initial.tasks = [nextTask(initial, taskKind)];
+  initial.tasks = [nextTask(initial, taskKind, true)];
   const created = await indexedDbWorkflowRepository.transact(currentWorkflowScope(), runId, (existing) => ({
     snapshot: existing || initial, value: !existing,
   }));
@@ -198,7 +198,7 @@ async function startBackgroundConversationOnce(chatId: string, type: 'group' | '
     if (snapshot.tasks.length && snapshot.tasks.every((task) => task.status === 'completed')
       && ((snapshot.tasks.at(-1)?.output as { outcome?: string } | undefined)?.outcome === 'stopped'
         || waitsForReaderOrLearner(chat))) {
-      await runtime.addTasksOnce(runId, snapshot.run.planVersion, [nextTask(snapshot, taskKind)]);
+      await runtime.addTasksOnce(runId, snapshot.run.planVersion, [nextTask(snapshot, taskKind, true)]);
     }
   }
   await useChatStore.getState().updateChat(chatId, { isActive: true, ...clearQuietWake(chat) });

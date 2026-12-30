@@ -148,3 +148,19 @@ describe('applyAnalysisRunPolicy', () => {
     expect(alreadyRunnableResult.trace.reason).toBe('raw_allows_run');
   });
 });
+
+it.each(['roundtable-review', 'courtroom-deliberation'] as const)('requires fresh grounds to continue %s after a handoff', scenarioId => {
+  const chat = buildAnalysisChat({ sessionKind: { family: 'analysis', topology: 'group', scenarioId, surfaceProfile: 'text' } });
+  const decide = (messages: Message[], manualStart = false) => applyAnalysisRunPolicy({
+    chat, messages, manualStart, iterationCount: 1, rawDecision: blockedDecision,
+  }).decision;
+  const issue = aiMessage({ deliberationArtifacts: { issues: [{ text: '原件是否经过核对？' }] } });
+  expect(decide([issue])).toEqual(allowedDecision);
+  expect(decide([issue, { ...issue, id: 'repeat' }])).toEqual(blockedDecision);
+  expect(decide([{ ...issue, metadata: { ...issue.metadata, withdrawal: { withdrawn: true } } }])).toEqual(blockedDecision);
+  expect(decide([aiMessage()])).toEqual(blockedDecision);
+  expect(decide([aiMessage()], true)).toEqual(allowedDecision);
+  expect(decide([aiMessage({ deliberationArtifacts: { summary: { text: '材料已整理' } } })])).toEqual(blockedDecision);
+  expect(decide([aiMessage({ deliberationArtifacts: { ...issue.metadata?.deliberationArtifacts,
+    verdicts: [{ text: '暂不采纳' }] } })])).toEqual(blockedDecision);
+});

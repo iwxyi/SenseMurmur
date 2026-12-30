@@ -116,6 +116,21 @@ describe('background group conversation', () => {
     expect(useChatStore.getState().getChat(chatId)?.isActive).toBe(false);
   });
 
+  it('only marks explicit starts as manual across single-turn handoffs', async () => {
+    const chatId = setup();
+    const current = useChatStore.getState().chats[0];
+    useChatStore.setState({ chats: [normalizeConversation({
+      ...current, mode: 'roundtable', speed: 100,
+      sessionKind: { topology: 'group', family: 'analysis', scenarioId: 'roundtable-review', surfaceProfile: 'text' },
+    })] });
+    runLoop.mockImplementationOnce(async (params: { onCommittedMessage: (m: Message) => void }) => {
+      params.onCommittedMessage({ id: 'one', chatId } as Message);
+    }).mockImplementation(async (params: { pauseLoop: () => void }) => params.pauseLoop());
+    await startGroupBackgroundConversation(chatId);
+    await startGroupBackgroundConversation(chatId);
+    expect(runLoop.mock.calls.map(([params]) => params.manualStart)).toEqual([true, false, true]);
+  });
+
   it('runs analysis rooms through the persistent background turn executor', async () => {
     const chatId = setup();
     const current = useChatStore.getState().chats[0];
