@@ -483,6 +483,12 @@ it('lets a witnessed reply invite a conversation without inferring willingness t
   expect(opening?.instruction).toContain('交流看法');
   expect(opening?.instruction).not.toContain('一起试试');
   expect(JSON.stringify(opening)).not.toContain('秘密录音');
+  const echo = { ...peer, content: '那声音挺好听的，我也觉得有人陪着。' };
+  expect(offer([own, echo])?.discussion?.comment).toBe(echo.content);
+  expect(offer([own, { ...echo, addressedTargetIds: ['c'] }])).toBeUndefined();
+  expect(offer([own, { ...echo, id: 'other', senderId: 'c', timestamp: start - 1 }, echo])).toBeUndefined();
+  expect(offer([own, { ...echo, content: '砂纸目数了，我倒想聊聊声音。' }])).toBeUndefined();
+  expect(offer([own, { ...echo, content: '那声音挺好听的，但别再聊这个了。' }])).toBeUndefined();
   const remark = { ...peer, content: '旁边的声音倒像有人在陪着。' };
   expect(offer([own, remark])).toBeUndefined();
   expect(offer([own, { ...remark, addressedTargetIds: ['a'] }])?.peerId).toBe('b');
@@ -495,6 +501,19 @@ it('lets a witnessed reply invite a conversation without inferring willingness t
   expect(offer([...rows, { ...peer, id: 'no', content: '别再提这个了。' }])).toBeUndefined();
   room.scenarioState!.allowQuietPlans = true;
   expect(offer()).toBeUndefined();
+});
+
+it('recognizes a quoted response from group 414 without assuming its routing or invitation outcome', async () => {
+  const { interestContext } = await import('./personalActivity');
+  const room = createTestChat({ memberIds: ['a', 'b'], scenarioState: { allowQuietPlans: 'follow' } });
+  const own = { id: 'own', chatId: room.id, senderId: 'a', type: 'ai', timestamp: start,
+    content: '剪枝声、刻东西声，这安静里其实挺热闹的。我要是把麦架这儿，录下来能当白噪音卖。' } as Message;
+  const peer = { ...own, id: 'peer', senderId: 'b', timestamp: start + 8000,
+    content: '录下来能当白噪音卖，拍下来就只剩一张图。我还是想拍，光这玩意儿，得自己站那儿看才作数。' };
+  const plan = { id: 'p', messageId: own.id, reviewKind: 'interest', time: start, title: '录音', stage: 'planned',
+    quote: '白噪音' } as const;
+  expect(interestContext(room, 'a', plan, [own, peer])).toMatchObject({ replyId: peer.id, quoted: true });
+  expect(interestContext(room, 'a', plan, [own, { ...peer, content: '白噪音卖不了几个钱。' }])?.quoted).toBe(false);
 });
 
 it('binds only a unique visible inspiration and never uses it as an invitation', async () => {

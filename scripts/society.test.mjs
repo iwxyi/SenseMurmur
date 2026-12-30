@@ -44,8 +44,10 @@ const privateTimeRegression = process.env.SOCIETY_SCENARIO === 'private-time-reg
 const promiseRegression = process.env.SOCIETY_SCENARIO === 'promise-regression';
 const inspirationRegression = process.env.SOCIETY_SCENARIO === 'inspiration-regression';
 const interestRegression = inspirationRegression || privateTimeRegression || promiseRegression || process.env.SOCIETY_SCENARIO === 'interest-regression';
-const discussionControl = process.env.SOCIETY_SCENARIO === 'discussion-control';
-const discussionRegression = process.env.SOCIETY_SCENARIO === 'discussion-regression';
+const quoteControl = process.env.SOCIETY_SCENARIO === 'quote-control';
+const discussionControl = quoteControl || process.env.SOCIETY_SCENARIO === 'discussion-control';
+const quoteRegression = process.env.SOCIETY_SCENARIO === 'quote-regression';
+const discussionRegression = quoteRegression || process.env.SOCIETY_SCENARIO === 'discussion-regression';
 const exchangeRegression = discussionRegression || process.env.SOCIETY_SCENARIO === 'exchange-regression';
 const offline = textRegression || exchangeRegression || interestRegression;
 const answerFixture = process.env.SOCIETY_SCENARIO === 'answer-fixture';
@@ -114,8 +116,9 @@ async function transport(prompt, messages, format, onUsage, decision) {
     if (prompt.includes('核对群聊看法交流')) {
       expect(discussionRegression).toBe(true);
       expect(JSON.parse(messages[0].content).post).toBe(discussionEvidence);
+      if (quoteRegression && !responseAttempts) expect(prompt).toContain('是否确实回应');
       expect(input).toContain('有人在陪着');
-      return JSON.stringify({ supported: true, newFacts: false, assignedRole: interruption === 'unsupported' });
+      return JSON.stringify({ supported: interruption !== 'unrelated', newFacts: false, assignedRole: interruption === 'unsupported' });
     }
     if (prompt.includes('核对群聊邀约') || prompt.includes('核对受邀回复')) return '{"supported":true,"newFacts":false,"assignedRole":false}';
     if (messages.some(m => m.content.includes('newMessageId'))) return JSON.stringify({ facts: [] });
@@ -334,7 +337,7 @@ async function transport(prompt, messages, format, onUsage, decision) {
 
 it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic characters without user messages', async () => {
   if (discussionControl && (!independent || interruption || !follow)) throw Error('看法交流对照需要独立决策及跟进授权，不注入中断');
-  if (!offline && independent && !['quiet-control','discussion-control','autonomous'].includes(process.env.SOCIETY_SCENARIO))
+  if (!offline && independent && !discussionControl && !['quiet-control','autonomous'].includes(process.env.SOCIETY_SCENARIO))
     throw Error('独立决策仅支持私人定向实验和无人群聊');
   if (!offline && !process.env.DEEPSEEK_API_KEY) throw Error('Set DEEPSEEK_API_KEY');
   const elapsedCheck = process.env.SOCIETY_SCENARIO === 'elapsed-check';
@@ -656,7 +659,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         type: 'ai', timestamp: start, isDeleted: false, emotion: 0, metadata: { memoryAudience: ['user', ...room.memberIds] },
         content: '你们这已经聊到砂纸目数了，我插一句：刻的时候旁边要是有点动静，那声音挺好听的。' };
       const reply = { ...own, id: 'peer', senderId: peer.id, senderName: peer.name, timestamp: start + 1000,
-        content: '阿远这句我懂。刀一下一下走，旁边有点声音，反而像有人在陪着。' };
+        content: quoteRegression || quoteControl ? '那声音挺好听的，像有人在陪着。' : '阿远这句我懂。刀一下一下走，旁边有点声音，反而像有人在陪着。' };
       const unrelated = { ...own, id: 'unrelated', timestamp: start - 1000, content: '无关的雨伞票根',
         metadata: { ...own.metadata, branching: { nodeId: 'unrelated', parentNodeId: null } } };
       if (interruption !== 'unlinked') {
@@ -698,7 +701,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         if (stages.invitation === 'persisted') expect(['persisted','no_send']).toContain(stages.response);
         return;
       }
-      if (interruption === 'unsupported' || interruption === 'activity') {
+      if (interruption === 'unsupported' || interruption === 'unrelated' || interruption === 'activity') {
         expect(stages.invitation).toBe(interruption === 'activity' ? 'invalid_message' : 'unsupported');
         expect(sent).toHaveLength(0);
         expect(responseAttempts).toBe(0);

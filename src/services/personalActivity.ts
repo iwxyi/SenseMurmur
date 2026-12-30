@@ -553,7 +553,12 @@ export function interestContext(chat: GroupChat, actor: string, plan: Step, rows
     const shared = terms.filter(term => row.content.includes(term));
     return shared.length >= 2 || phrases.some(p => row.content.includes(p)) || shared.some(term => term.length >= 3 && plan.quote.includes(term));
   });
-  return { original: original || plan.quote, reply: reply && semanticText(reply.content, 200),
+  // Repeating a complete opening phrase can identify the speaker even
+  // without a name. Require one source for that phrase in the visible thread.
+  const lead = reply?.content.match(/^(\p{Script=Han}{5,})(?=[。！？!?；;，,])/u)?.[1];
+  const quoted = Boolean(reply && lead && clause.includes(lead) && !eligible.some(row =>
+    row.id !== own.id && row.timestamp < reply.timestamp && row.content.includes(lead)));
+  return { original: original || plan.quote, quoted, reply: reply && semanticText(reply.content, 200),
     replyId: reply?.id, sender: reply?.senderId };
 }
 
@@ -680,11 +685,11 @@ export function quietOpening(chat: GroupChat, wake: QuietPlanWake, rows: Message
       : peer.primaryAddressedTargetId ? [peer.primaryAddressedTargetId] : [];
     const addressed = targets.length ? targets.includes(actor) : name && name !== actor && semanticText(name, 32)
       && context.reply.replace(/^[@＠]/, '').startsWith(name);
-    if (addressed) {
+    if (addressed || (!targets.length && context.quoted)) {
       const evidence = JSON.stringify({ original: context.original, peer: peer.senderName, comment: context.reply });
       return { key: life.id, peerId: peer.senderId, peerMessageId: peer.id, evidence,
         discussion: { originalId: step.messageId, original: context.original, comment: context.reply },
-        instruction: 'original 是你的原话，comment 是 peer 的回应。如果现在有新的感受或疑问，可以邀请这位群友交流看法。' };
+        instruction: 'original 是你的原话，comment 是 peer 后来说的话。只有对方确实在回应你、你现在有新的感受或疑问，才可以邀请这位群友交流看法。只是话题相似就保持沉默。' };
     }
     // Topic overlap alone is insufficient. The ordinary invitation still
     // requires independent evidence of the peer's interest.
