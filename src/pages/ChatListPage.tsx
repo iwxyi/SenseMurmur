@@ -85,8 +85,17 @@ export default function ChatListPage() {
   const isThreeColumn = useMediaQuery('(min-width:1280px)');
   const pane = usePaneLayout();
   const isMasterPane = pane.role === 'master';
+  const activeChatId = isMasterPane ? getActiveChatId(location.pathname) : null;
+  const callId = new URLSearchParams(location.search).get('call') === '1' ? activeChatId : null;
+  const inCall = useChatStore((state) => !!callId && state.chats.some((chat) => chat.id === callId && chat.type === 'direct'));
+  // Keep the covered list stable without remounting its data loaders when the call closes.
+  const callSnapshot = useMemo(() => inCall ? {
+    chats: useChatStore.getState().chats,
+    characters: useCharacterStore.getState().characters,
+    windows: useMessageStore.getState().messageWindowsByChatId,
+  } : null, [inCall]);
   const { chats, addChat, deleteChat, restoreChats, prefetchChats, restoreLocalChats, markChatsWarm, isLoading } = useChatStore(useShallow((state) => ({
-    chats: state.chats,
+    chats: callSnapshot?.chats ?? state.chats,
     addChat: state.addChat,
     deleteChat: state.deleteChat,
     restoreChats: state.restoreChats,
@@ -96,7 +105,7 @@ export default function ChatListPage() {
     isLoading: state.isLoading,
   })));
   const { characters, prefetchCharacters, markCharactersWarm, loadDeletedCharacters } = useCharacterStore(useShallow((state) => ({
-    characters: state.characters,
+    characters: callSnapshot?.characters ?? state.characters,
     prefetchCharacters: state.prefetchCharacters,
     markCharactersWarm: state.markCharactersWarm,
     loadDeletedCharacters: state.loadDeletedCharacters,
@@ -104,7 +113,7 @@ export default function ChatListPage() {
   const [deletedCharacters, setDeletedCharacters] = useState<AICharacter[]>([]);
   const authMode = useAuthStore((state) => state.authMode);
   const isLoggedIn = useAuthStore((state) => state.isLoggedIn);
-  const messageWindowsByChatId = useMessageStore((state) => state.messageWindowsByChatId);
+  const messageWindowsByChatId = useMessageStore((state) => callSnapshot?.windows ?? state.messageWindowsByChatId);
   const [search, setSearch] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const detailCollapsed = useDetailCollapsedState();
@@ -135,7 +144,6 @@ export default function ChatListPage() {
   const [backgroundRequirement, setBackgroundRequirement] = useState('');
   const aiProfiles = useSettingsStore((state) => state.aiProfiles);
   const avatarGeneration = useSettingsStore((state) => state.avatarGeneration);
-  const activeChatId = isMasterPane ? getActiveChatId(location.pathname) : null;
   const menuModeAnimationSx = {
     '@keyframes chatListMenuModeSpin': {
       from: { transform: 'rotate(0deg)' },
