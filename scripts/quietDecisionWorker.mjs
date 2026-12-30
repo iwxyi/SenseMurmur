@@ -6,7 +6,7 @@ import { resolveOverrideEnabled } from '../src/services/characterAvailability.ts
 import { currentQuietWake } from '../src/services/quietReviewSchedule.ts';
 
 try {
-  const { room, actor, members, rows, now, timeZone, answer, eventId } = JSON.parse(readFileSync(0, 'utf8'));
+  const { room, actor, members, rows, now, timeZone, answer, eventId, prepareOnly } = JSON.parse(readFileSync(0, 'utf8'));
   const claim = currentQuietWake(room);
   if (!claim?.claimed || claim.claimStage !== 'private' || claim.actorId !== actor.id
     || timeZone !== Intl.DateTimeFormat().resolvedOptions().timeZone || !Number.isSafeInteger(now)) throw Error('scope');
@@ -35,7 +35,7 @@ try {
     },
   }, now, new AbortController().signal, wake);
   // Only the parent receives the result through the private pipe.
-  writeFileSync(3, JSON.stringify({ prompt, result }));
+  writeFileSync(3, prepareOnly ? (prompt ? "ready" : "deferred") : JSON.stringify({ prompt, result }));
 } catch {
   console.error('独处决策未通过独立进程校验');
   process.exitCode = 1;
