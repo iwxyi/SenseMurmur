@@ -1,6 +1,7 @@
 import { currentQuietWake, quietDueAt, type QuietPlanWake } from './quietReviewSchedule';
 import { advanceQuietPlan, processQuietGroupPlan, type QuietDecisionOps } from './quietDecision';
-import { currentActivityMessages } from './factualMemory';
+import { currentActivityMessages, currentGroupTexts } from './factualMemory';
+import { textContinuation } from './groupText';
 import { publicationBoundary } from './experienceEvidence';
 import { privateDecision, publishedPosts } from './publishedMomentMemory';
 import { isOrdinarySocialGroup, recallScope } from './recallScope';
@@ -215,6 +216,7 @@ export async function runDirectLife(chat: GroupChat, actor: AICharacter, ops: Li
 export function quietDecisionOps(ops: LifeOps): QuietDecisionOps {
   return {
     ...ops, now: () => Date.now(), read: currentActivityMessages, createEventId: createRuntimeEventId,
+    readContinuation: (room, actor, source) => textContinuation(currentGroupTexts(room, actor), actor, source),
     diariesEnabled: actor => isCharacterFeatureEnabled(actor, 'diaries'),
     infer: async (actorId, request) => {
       const profile = getUsablePreferredAIProfile(ops.getProfiles(), 'text');

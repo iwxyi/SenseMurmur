@@ -779,8 +779,11 @@ export function currentGroupTexts(chat: GroupChat, viewer: string) {
 }
 
 export function currentActivityMessages(chat: GroupChat, actor: string, before: number, includePeers = false,
-  archiveKind: 'outing' | 'text' | { messageId: string; quote: string } = 'outing') {
+  archiveKind: 'outing' | 'text' | { messageId: string; quote: string } = 'outing'): Message[] {
   if (!chat.memberIds.includes(actor)) return [];
+  const branch = chat.messageBranchState;
+  const active = branch?.activeBranchName || 'main';
+  if (!storedBranchHead(branch) && (active !== 'main' || branch?.refs?.[active])) return [];
   const rows = currentRoomRows(chat);
   const audience = ['user', ...chat.memberIds];
   // A private review checks the source message, not the current summary.
@@ -794,7 +797,6 @@ export function currentActivityMessages(chat: GroupChat, actor: string, before: 
   if (!archive) return visible;
   // The live window may have rolled forward by months. Walk the captured
   // branch, never borrow a missing link or override a loaded deletion.
-  const branch = chat.messageBranchState;
   const head = storedBranchHead(branch) && resolveBranchHead(chat, rows);
   const current = new Map(rows.map(m => [m.metadata?.branching?.nodeId || m.clientKey || m.id, m]));
   const included = new Set(visible.map(m => m.id));
@@ -809,9 +811,14 @@ export function currentActivityMessages(chat: GroupChat, actor: string, before: 
     // restore the rest of the message or treat a loaded edit as an eviction.
     if (typeof archiveKind === 'object') {
       if (node.id !== archiveKind.messageId || node.senderId !== actor || node.invalid || node.timestamp >= before
-        || before - node.timestamp > 14 * 86400000 + 1 || !archiveKind.quote || !node.content.includes(archiveKind.quote)
+        || before - node.timestamp > 14 * 86400000 + 1 || !archiveKind.quote
         || current.has(node.nodeId) || rows.some(row => idOf(row) === node.id || row.id === node.id)
         || audience.some(id => !node.audience.includes(id)) || reservedSources().has(node.id)) return;
+      // A public contribution can survive eviction without a retained factual
+      // summary. Only the actor's own, still valid version proves this excerpt.
+      if (!node.content.includes(archiveKind.quote) && !(node.groupText?.evidenceText.includes(archiveKind.quote)
+        && currentGroupTexts(chat, actor).some(work => work.versions.some(v =>
+          v.id === node.nodeId && v.sourceMessageId === node.id && v.author === actor)))) return;
       visible.push({ chatId: chat.id, id: node.id, type: 'ai', senderId: actor, senderName: node.senderName,
         content: archiveKind.quote, timestamp: node.timestamp, emotion: 0, isDeleted: false,
         metadata: { memoryAudience: node.audience } });
@@ -843,7 +850,6 @@ export function currentActivityMessages(chat: GroupChat, actor: string, before: 
       metadata: { outingReport: report, memoryAudience: node.audience } });
   };
   if (!head) {
-    if (typeof archiveKind === 'object' && (branch?.refs?.[branch.activeBranchName || 'main'] || (branch?.activeBranchName && branch.activeBranchName !== 'main'))) return visible;
     for (const node of Object.values(archive.nodes)) if (!node.parentNodeId) append(node);
   } else {
     let cursor: string | null = head;

@@ -1,6 +1,7 @@
 import { openTrialLedger } from './societyBudget.mjs';
 import { expect, it, vi } from 'vitest';
 import { createTestCharacter, createTestChat } from '../src/test/fixtures';
+import { bindContribution, projectGroupTexts, textContinuation } from '../src/services/groupText';
 import { afterGroupSilence, rememberInterest, requestPersonalTime } from '../src/services/personalActivity';
 import { compareQuietDecision, decisionSnapshot, computeInProcess } from './quietDecisionProcess.mjs';
 
@@ -62,6 +63,45 @@ it('excludes other queue members, unrelated messages and relationship notes befo
     runtimeEventsV2: [{ kind: 'artifact', actorIds: [actor.id], createdAt: ops.now(), payload: { artifactType: 'life_step' } }] }];
   expect(decisionSnapshot(room, actor, ops, ops.now())).toBeUndefined();
 }, 15000);
+
+it('takes a coauthor’s addition through private review and a later draft without copying the discussion', async () => {
+  const { room, actor, rows, ops, latest } = setup();
+  const title = '晚风';
+  const addition = '街灯亮得比昨天早。';
+  rows[1].content = '不随稿件传入的旁白。' + addition;
+  for (const [i, evidenceText] of ['棉纸在印泥上很容易皱。', addition].entries()) {
+    rows[i].metadata = { memoryAudience: ['user', ...room.memberIds], groupText: bindContribution({
+      title, baseVersion: i, evidenceText }, projectGroupTexts(room, rows.slice(0, i))) };
+  }
+  ops.readContinuation = (chat, who, source) => textContinuation(projectGroupTexts(chat, rows), who, source);
+  const snapshot = structuredClone(room);
+  Object.assign(snapshot.scenarioState.quietPlanWake, { claimed: true, claimStage: 'private' });
+  const input = decisionSnapshot(snapshot, actor, ops, ops.now());
+  expect(input.rows.map(row => row.content)).toEqual(['棉纸']);
+  expect(JSON.stringify(input)).not.toMatch(/印泥|旁白|隐藏回复|私密|其他谈话/);
+  const open = vi.fn();
+  for (const id of ['decision','draft']) {
+    const current = latest();
+    const infer = vi.fn(async (_, request) => {
+      const data = JSON.parse(request.messages[0].content);
+      expect(data.continuation).toEqual({ title, revision: 2, addition });
+      expect(data.reply).toBeUndefined();
+      expect(JSON.stringify(data)).not.toMatch(/message-|actor-|digest|旁白|隐藏回复|私密/);
+      if (id === 'decision') return JSON.stringify({ choice: 'plan', text: '我想试写暮色。', discuss: true, returnInDays: 2 });
+      expect(data.previousPlan).toBe('我想试写暮色。');
+      return JSON.stringify({ choice: 'draft', text: '天色落进了砚台。' });
+    });
+    await compareQuietDecision(current, { ...ops, infer, createEventId: () => id,
+      now: () => current.scenarioState.quietPlanWake.at }, new AbortController().signal, open);
+    expect(infer).toHaveBeenCalledOnce();
+    const event = latest().runtimeEventsV2.find(e => e.id === id);
+    expect(event).toMatchObject({ actorIds: [actor.id], visibility: 'role_private', evidenceMessageIds: ['message-0','message-1'],
+      payload: { choice: id === 'decision' ? 'plan' : 'draft', discuss: false, continuationDigest: expect.any(String) } });
+    expect(JSON.stringify(event)).not.toContain(addition);
+  }
+  expect(open).not.toHaveBeenCalled();
+  expect(projectGroupTexts(room, rows)[0].versions).toHaveLength(2);
+}, 30000);
 
 it.each(['plan', 'withdraw', 'different mood', 'different personality', 'revoke', 'narrow', 'different phase'])('compares both executions before committing a decision (%s)', async mode => {
   const { room, actor, rows, ops, latest } = setup();

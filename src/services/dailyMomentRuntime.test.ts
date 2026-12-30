@@ -1,7 +1,9 @@
 import { createApplicationSocialScheduler } from '../hooks/useApplicationSocialFlow';
 import { useMessageStore } from '../stores/useMessageStore';
 import { applyPresenceUpdateToTransition } from './characterPresence';
-import { currentActivityMessages, peerActivityCue } from './factualMemory';
+import { bindContribution, projectGroupTexts } from './groupText';
+import { useFactArchiveStore } from '../stores/useFactArchiveStore';
+import { captureFactEvidence, currentActivityMessages, peerActivityCue } from './factualMemory';
 import { afterGroupSilence, clearQuietWake, diaryActivities, selectedInspiration, rememberInterest, requestPersonalTime } from './personalActivity';
 import type { Message } from '../types/message';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -75,6 +77,58 @@ describe('daily moments from character memories', () => {
     expect(generateJsonWithAdapter).toHaveBeenCalledTimes(1);
     expect(simulated.runtimeEventsV2).toEqual([]);
   });
+
+  it.each(['loaded', 'archived', 'withdrawn', 'edited', 'later edit'] as const)(
+    'uses the actual next shared version when its author revisits their own line (%s)', async mode => {
+      const state = useMessageStore.getState();
+      const archive = useFactArchiveStore.getState();
+      const room = chats[0];
+      room.memberIds = ['a','b'];
+      room.scenarioState = { allowQuietPlans: 'follow' };
+      actor = createTestCharacter({ id: 'a', name: '甲', generationPreferences: { diaries: 'on', moments: 'off' } });
+      const title = '窗边';
+      const line = '一片梧桐叶落在门口。';
+      const addition = '远处有人按响了车铃。';
+      const audience = ['user','a','b'];
+      const own: Message = { id: 'first', chatId: room.id, type: 'ai', senderId: 'a', senderName: '甲',
+        content: line, timestamp: Date.now(), emotion: 0, isDeleted: false, metadata: { memoryAudience: audience,
+          groupText: bindContribution({ title, baseVersion: 0, evidenceText: line }, []) } };
+      const peer: Message = { ...own, id: 'next', senderId: 'b', senderName: '乙', timestamp: Date.now() + 3600000,
+        content: '和作品无关的话。' + addition, metadata: { memoryAudience: audience, groupText: bindContribution({
+          title, baseVersion: 1, evidenceText: addition }, projectGroupTexts(room, [own])) } };
+      room.lastMessageAt = peer.timestamp;
+      room.runtimeEventsV2 = rememberInterest(room, actor.id, [own], '梧桐叶')!.runtimeEventsV2.upserts;
+      const edit = () => ({ ...peer, content: '屋里的灯亮了。', metadata: { ...peer.metadata,
+        groupText: { ...peer.metadata!.groupText!, evidenceText: '屋里的灯亮了。' } } });
+      try {
+        captureFactEvidence(room, [], own);
+        captureFactEvidence(room, [own], peer);
+        useMessageStore.setState({ messages: mode === 'archived' ? [] : [own, { ...peer, isDeleted: mode === 'withdrawn' }], messageWindowsByChatId: {} });
+        Object.assign(room, afterGroupSilence(room, room.lastMessageAt, currentActivityMessages));
+        vi.setSystemTime(room.scenarioState!.quietPlanWake!.at);
+        const infer = vi.mocked(generateJsonWithAdapter);
+        infer.mockImplementation(async () => {
+          if (mode === 'edited') useMessageStore.setState({ messages: [own, edit()] });
+          return JSON.stringify({ choice: 'plan', text: '我想试写一段街边的声音。', returnInDays: 2 });
+        });
+        await runQuietGroupPlan(room, ops(), new AbortController().signal);
+        const input = JSON.parse(infer.mock.calls[0][0].messages[0].content as string);
+        expect(input.continuation).toEqual(mode === 'withdrawn' ? undefined : { title, revision: 2, addition });
+        expect(JSON.stringify(input)).not.toMatch(/和作品无关的话|parentDigest|memoryAudience/);
+        const result = chats[0].runtimeEventsV2?.find(e => 'artifactType' in e.payload && e.payload.artifactType === 'life_step');
+        if (mode === 'edited') expect(result).toBeUndefined();
+        else expect(result).toMatchObject({ visibility: 'role_private', evidenceMessageIds: mode === 'withdrawn' ? ['first'] : ['first','next'] });
+        if (mode === 'later edit') {
+          useMessageStore.setState({ messages: [own, edit()] });
+          vi.setSystemTime(chats[0].scenarioState!.quietPlanWake!.at);
+          await runQuietGroupPlan(chats[0], ops(), new AbortController().signal);
+          expect(infer).toHaveBeenCalledOnce();
+        }
+      } finally {
+        useFactArchiveStore.setState(archive, true);
+        useMessageStore.setState(state, true);
+      }
+    });
 
   it.each(['prior', 'prior edit', 'prior withdrawn', 'visible', 'late withdrawal', 'new values', 'restricted', 'unrelated', 'expired'])('checks public context again before a private choice (%s)', async mode => {
     const previous = useMessageStore.getState();

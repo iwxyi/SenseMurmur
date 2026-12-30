@@ -6,7 +6,7 @@ import 'fake-indexeddb/auto';
 import { runSocialEventAutoFlow } from '../src/services/directSessionRuntime';
 import { runPrivateSocialIntentFlow } from '../src/services/privateSocialIntentFlow';
 import { persistLocalFirstMessage } from '../src/services/chatCommitMessage';
-import { currentActivityMessages, currentGroupTexts, flushFactRecording } from '../src/services/factualMemory';
+import { captureFactEvidence, currentActivityMessages, currentGroupTexts, flushFactRecording } from '../src/services/factualMemory';
 import { it, vi, expect } from 'vitest';
 import { createTestChat, createTestCharacter } from '../src/test/fixtures';
 import { createChatAutoSocialScheduler } from '../src/services/worldSocialScheduler';
@@ -40,6 +40,8 @@ let selectedActor;
 let offeredWorks;
 let fixtureTurns = 0;
 const textAudit = createTextAudit();
+const revisionControl = process.env.SOCIETY_SCENARIO === 'revision-control';
+const quietControl = revisionControl || process.env.SOCIETY_SCENARIO === 'quiet-control';
 const textRegression = process.env.SOCIETY_SCENARIO === 'text-regression';
 const privateTimeRegression = process.env.SOCIETY_SCENARIO === 'private-time-regression';
 const promiseRegression = process.env.SOCIETY_SCENARIO === 'promise-regression';
@@ -65,8 +67,8 @@ let discussionEvidence;
 let invitationAttempts = 0;
 let offeredInterest = false;
 let offeredAdvice = false;
-const maxCalls = discussionControl ? 10 : process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
-const softLimit = maxCalls - 4;
+const maxCalls = revisionControl ? 2 : discussionControl ? 10 : process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
+const softLimit = revisionControl ? maxCalls : maxCalls - 4;
 const meter = {
   calls: 0,
   receipts: 0,
@@ -264,8 +266,15 @@ async function transport(prompt, messages, format, onUsage, decision) {
     expect(messages.at(-1).content).toContain('最早一条距今8秒');
   }
   if (meter.calls >= maxCalls || meter.input >= 400000) throw Error('Trial budget exhausted');
-  if (independent && process.env.SOCIETY_SCENARIO === 'quiet-control' && (!decision || meter.calls >= 2))
+  if (independent && quietControl && (!decision || meter.calls >= 2))
     throw Error('独处定向实验只允许首次决定和本人预约的一次跟进');
+  if (revisionControl) {
+    const data = JSON.parse(messages.at(-1).content);
+    expect(data.original).toBe('末班车');
+    expect(data.continuation).toEqual(interruption ? undefined : { title: '雨夜', revision: 2, addition: '她把黄色纸船推向排水沟。' });
+    expect(data.reply).toBeUndefined();
+    console.log('REVISION_INPUT', data.continuation?.revision ?? null);
+  }
   decision?.signal.throwIfAborted();
   const reservation = decision ? decision.permit.reserve() : ledger.reserve(trialName);
   const requestNumber = ++meter.calls;
@@ -336,15 +345,16 @@ async function transport(prompt, messages, format, onUsage, decision) {
 }
 
 it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic characters without user messages', async () => {
+  if (revisionControl && (!independent || !follow || (interruption && interruption !== 'withdraw')))
+    throw Error('共创回顾对照需要独立决策和跟进授权，只允许撤回对照');
   if (discussionControl && (!independent || interruption || !follow)) throw Error('看法交流对照需要独立决策及跟进授权，不注入中断');
-  if (!offline && independent && !discussionControl && !['quiet-control','autonomous'].includes(process.env.SOCIETY_SCENARIO))
+  if (!offline && independent && !discussionControl && !quietControl && process.env.SOCIETY_SCENARIO !== 'autonomous')
     throw Error('独立决策仅支持私人定向实验和无人群聊');
   if (!offline && !process.env.DEEPSEEK_API_KEY) throw Error('Set DEEPSEEK_API_KEY');
   const elapsedCheck = process.env.SOCIETY_SCENARIO === 'elapsed-check';
   const autonomous = interestRegression || process.env.SOCIETY_SCENARIO === 'autonomous';
   const audit = createReviewAudit();
   const offers = autonomous && process.env.SOCIETY_OFFER === '1';
-  const quietControl = process.env.SOCIETY_SCENARIO === 'quiet-control';
   const scheduled = process.env.SOCIETY_SCENARIO === 'scheduled';
   const start = scheduled ? Date.now() : new Date('2026-12-01T12:00:00+08:00').getTime();
   if (!scheduled) {
@@ -627,18 +637,35 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       expect(meter.calls).toBe(meter.receipts);
       return;
     }
-    if (process.env.SOCIETY_SCENARIO === 'reading-fixture') {
+    if (revisionControl || process.env.SOCIETY_SCENARIO === 'reading-fixture') {
       const rows = ['雨刚停，站牌上的末班车时刻被水洇成了一团蓝。', '她把黄色纸船推向排水沟。'].map((content, i) => ({
         id: 'draft-' + i, chatId: room.id, senderId: actors[i].id, senderName: actors[i].name, type: 'ai',
-        content, timestamp: start - 1000 + i, emotion: 0, isDeleted: false,
+        content, timestamp: revisionControl ? start + i : start - 1000 + i, emotion: 0, isDeleted: false,
         metadata: { memoryAudience: ['user', ...room.memberIds], groupText: {
           title: '雨夜', evidenceText: content, baseVersion: i, parent: i ? 'draft-0' : undefined } },
       }));
-      useMessageStore.setState({ messages: rows });
-      await checkReading(currentGroupTexts(room, actors[0].id)[0]);
-      expect(meter.calls).toBeGreaterThanOrEqual(2);
-      expect(meter.receipts).toBe(meter.calls);
-      return;
+      if (!revisionControl) {
+        useMessageStore.setState({ messages: rows });
+        await checkReading(currentGroupTexts(room, actors[0].id)[0]);
+        expect(meter.calls).toBeGreaterThanOrEqual(2);
+        expect(meter.receipts).toBe(meter.calls);
+        return;
+      }
+      room.scenarioState = { allowQuietPlans: 'follow' };
+      room.lastMessageAt = rows[1].timestamp;
+      vi.setSystemTime(room.lastMessageAt);
+      for (const [i, row] of rows.entries()) {
+        row.metadata.groupText = bindContribution(row.metadata.groupText, currentGroupTexts(room, row.senderId));
+        captureFactEvidence(room, [], row);
+        expect(currentGroupTexts(room, actors[0].id)[0].versions).toHaveLength(i + 1);
+      }
+      room.runtimeEventsV2 = rememberInterest(room, actors[0].id, [rows[0]], '末班车').runtimeEventsV2.upserts;
+      if (interruption) {
+        const { useFactArchiveStore } = await import('../src/stores/useFactArchiveStore');
+        useFactArchiveStore.getState().invalidate([rows[1].id]);
+      }
+      expect(currentGroupTexts(room, actors[0].id)[0].versions).toHaveLength(interruption ? 1 : 2);
+      expect(messages()).toHaveLength(0);
     }
     if (process.env.SOCIETY_SCENARIO === 'mixed-control') {
       vi.useRealTimers();
@@ -729,7 +756,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
     }
     if (offer || quietControl) {
       // A directed control for the production deadline, never an autonomous-world sample.
-      const actor = actors[1];
+      const actor = actors[revisionControl ? 0 : 1];
       setAIGenerationRuntimeConfig({ enableDiaries: true, enableMoments: false });
       actor.generationPreferences = { diaries: 'on', moments: 'off' };
       room.scenarioState = { allowQuietPlans: follow ? 'follow' : offer && exchange ? 'exchange' : offer ? 'offer' : true };
@@ -739,10 +766,12 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         type: 'ai', timestamp: start, isDeleted: false, content, emotion: 0,
         metadata: { memoryAudience: ['user', ...room.memberIds],
           activityUpdate: { kind: 'activity', title: '刻印', status: 'planned', durationMinutes: 30, evidenceText: content } } };
-      useMessageStore.setState({ messages: [message], activeChatId: room.id });
-      const change = applyPresenceUpdateToTransition({ chat: room, characters: actors, message,
-        transition: { chatPatch: {}, characterPatches: [], runtimeEvents: [] } });
-      await patch(room.id, change.chatPatch);
+      if (!revisionControl) {
+        useMessageStore.setState({ messages: [message], activeChatId: room.id });
+        const change = applyPresenceUpdateToTransition({ chat: room, characters: actors, message,
+          transition: { chatPatch: {}, characterPatches: [], runtimeEvents: [] } });
+        await patch(room.id, change.chatPatch);
+      }
       await patch(room.id, afterGroupSilence(room, Date.now(), currentActivityMessages));
       const wake = room.scenarioState.quietPlanWake;
       expect(wake?.at).toBeGreaterThan(start);
@@ -809,6 +838,13 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         expect(room.scenarioState.quietPlanWake.claimed).toBe(true);
         console.log('FOLLOW', next.at - start, last.payload.choice);
         expect(last.payload.choice).not.toBe('rejected');
+      }
+      if (revisionControl) {
+        for (const e of room.runtimeEventsV2.filter(e => e.payload.artifactType === 'life_step')) {
+          expect(e.evidenceMessageIds).toEqual(interruption ? ['draft-0'] : ['draft-0','draft-1']);
+          console.log('REVISION_RESULT', e.payload.choice, /纸船|排水沟/.test(e.payload.text));
+        }
+        expect(messages()).toHaveLength(0);
       }
       return;
     }

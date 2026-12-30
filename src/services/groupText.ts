@@ -82,6 +82,23 @@ export function projectGroupTexts(chat: GroupChat, rows: Message[]): GroupText[]
   return works.sort((a,b) => b.versions.at(-1)!.createdAt - a.versions.at(-1)!.createdAt);
 }
 
+// A review may see only the author's chosen passage and the next
+// contribution to that exact version. Comments and later drafts stay out.
+export function textContinuation(works: GroupText[], actor: string, source: { messageId: string; quote: string }) {
+  for (const { title, versions } of works) {
+    const index = versions.findIndex(v => v.sourceMessageId === source.messageId && v.author === actor);
+    if (index < 0) continue;
+    const parent = versions[index];
+    const child = versions[index + 1];
+    if (!child || child.author === actor || child.baseVersionId !== parent.id) return;
+    const own = parent.content.slice(index ? versions[index - 1].content.length + 1 : 0);
+    const addition = child.content.slice(parent.content.length + 1);
+    if (!own.includes(source.quote) || !isSafeDraftText(addition, 800)) return;
+    const digest = workflowJsonDigest([title, child.content, versions.slice(0, index + 2).map(v => [v.id, v.author])]);
+    return { title, revision: child.revision, addition, digest, sender: child.author, replyId: child.sourceMessageId };
+  }
+}
+
 export function groupTextPrompt(works: GroupText[]) {
   const items = offeredWorks(works).map(work => ({ title: work.title, version: work.versions.length,
     ending: work.versions.at(-1)!.content.slice(-500) }));

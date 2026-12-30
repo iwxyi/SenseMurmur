@@ -6,7 +6,7 @@ import { resolveOverrideEnabled } from '../src/services/characterAvailability.ts
 import { currentQuietWake } from '../src/services/quietReviewSchedule.ts';
 
 try {
-  const { room, actor, members, rows, now, timeZone, answer, eventId, prepareOnly } = JSON.parse(readFileSync(0, 'utf8'));
+  const { room, actor, members, rows, continuation, now, timeZone, answer, eventId, prepareOnly } = JSON.parse(readFileSync(0, 'utf8'));
   const claim = currentQuietWake(room);
   if (!claim?.claimed || claim.claimStage !== 'private' || claim.actorId !== actor.id
     || timeZone !== Intl.DateTimeFormat().resolvedOptions().timeZone || !Number.isSafeInteger(now)) throw Error('scope');
@@ -19,6 +19,7 @@ try {
     getChats: () => [room],
     getCharacters: () => [actor, ...members],
     read: (_, id, before, peers) => rows.filter(m => m.timestamp < before && (peers || m.senderId === id)),
+    readContinuation: () => continuation,
     diariesEnabled: person => resolveOverrideEnabled(person.generationPreferences?.diaries, false),
     createEventId: () => eventId,
     infer: async (id, { systemPrompt, messages }) => {

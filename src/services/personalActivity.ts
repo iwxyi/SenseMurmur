@@ -1,5 +1,5 @@
 import { workflowJsonDigest } from './workflowToolRequest';
-import { isSafeDraftText } from './groupText';
+import { isSafeDraftText, type textContinuation } from './groupText';
 import { personalReviewAt } from './relativeSchedule';
 import { storedBranchHead } from './storedBranchHead';
 import { retainRuntimeEvents } from './runtimeEventRetention';
@@ -540,7 +540,8 @@ function replyTargets(message: Message) {
 
 // Include the immediate public context of a remembered phrase, never a
 // transcript. A matching reply is evidence of something said, not an outcome.
-export function interestContext(chat: GroupChat, actor: string, plan: Step, rows: Message[]) {
+export function interestContext(chat: GroupChat, actor: string, plan: Step, rows: Message[],
+  readContinuation?: (room: GroupChat, actor: string, source: Pick<Step, 'messageId' | 'quote'>) => ReturnType<typeof textContinuation>) {
   if (!plan.reviewKind || !allowsQuietPlans(chat)) return;
   const eligible = rows.filter(row => row.chatId === chat.id && row.type === 'ai' && !row.metadata?.eventRetelling
     && !row.isDeleted && !row.isStreaming && !row.isOptimistic && !row.metadata?.withdrawal?.withdrawn
@@ -557,6 +558,9 @@ export function interestContext(chat: GroupChat, actor: string, plan: Step, rows
     return { original: original || plan.quote, reply: prior && semanticText(prior.content, 200),
       replyId: prior?.id, sender: prior?.senderId, preceding: true };
   }
+  const continuation = plan.reviewKind === 'interest' && readContinuation?.(chat, actor, plan);
+  if (continuation) return { original: plan.quote, continuation, reply: continuation.addition,
+    replyId: continuation.replyId, sender: continuation.sender };
   const replies = eligible.filter(row => row.senderId !== actor && row.timestamp > own.timestamp
     && row.timestamp - own.timestamp <= 30 * 60000 && semanticText(row.content, 200))
     .sort((a, b) => a.timestamp - b.timestamp);

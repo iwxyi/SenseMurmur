@@ -34,10 +34,12 @@ export function decisionSnapshot(room, actor, ops, now) {
   };
   const plan = quietPlan(room, actor.id, now, source => read(false, source), claim);
   if (!plan) return;
-  const context = plan.reviewKind && interestContext(room, actor.id, plan, read(true, plan));
+  const context = plan.reviewKind && interestContext(room, actor.id, plan, read(true, plan), ops.readContinuation);
   if (plan.reviewKind && !context) return;
-  const ids = [plan.messageId, plan.earlierPractice?.messageId, context?.replyId].filter(Boolean);
+  const continuation = context?.continuation;
+  const ids = [plan.messageId, plan.earlierPractice?.messageId, continuation ? undefined : context?.replyId].filter(Boolean);
   const rows = ids.map(id => pick(visible.get(id), ['id','chatId','type','senderId','timestamp','content']));
+  if (continuation) rows[0].content = plan.quote;
   const selected = new Set([claim.planId, claim.followUpId, claim.practiceSourceId].filter(Boolean));
   const events = room.runtimeEventsV2 ?? [];
   const calendar = new Set(events.filter(e => e.kind === 'calendar_item_patch' && selected.has(e.id))
@@ -51,7 +53,7 @@ export function decisionSnapshot(room, actor, ops, now) {
         'status','title','evidenceText','kind','reviewAt','startAt']) }];
     if (e.kind !== 'artifact' || e.visibility !== 'role_private' || !selected.has(e.id)
       || !['life_step','personal_interest'].includes(e.payload.artifactType)) return [];
-    return [{ ...base, payload: pick(e.payload, ['artifactType','excerpt','inspirationDigest','commitmentKey','reviewAt','planId','choice','text','personalTime']) }];
+    return [{ ...base, payload: pick(e.payload, ['artifactType','excerpt','inspirationDigest','continuationDigest','commitmentKey','reviewAt','planId','choice','text','personalTime']) }];
   });
   const items = (room.worldState?.conversationContinuity?.items ?? []).filter(item => plan.reviewKind === 'commitment'
     && item.kind === 'commitment' && item.sourceMessageIds.at(-1) === plan.messageId && item.participantIds.length === 1
@@ -59,7 +61,7 @@ export function decisionSnapshot(room, actor, ops, now) {
   const relationshipLedger = (room.relationshipLedger ?? []).filter(e => e.actorId === actor.id && e.targetId === context?.sender)
     .map(e => ({ actorId: e.actorId, targetId: e.targetId, current: pick(e.current, axes),
       baseline: e.baseline && pick(e.baseline, axes), adjustment: e.adjustment && pick(e.adjustment, axes) }));
-  return wire({ now, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, rows,
+  return wire({ now, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, rows, continuation,
     members: ops.getCharacters().filter(c => c.id !== actor.id && room.memberIds.includes(c.id)).map(c => pick(c, ['id','name'])),
     actor: { ...pick(actor, ['id','name','background','deletedAt']),
       presence: pick(actor.presence, ['status','unavailableUntil']), generationPreferences: { diaries: 'on' },

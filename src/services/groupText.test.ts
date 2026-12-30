@@ -4,7 +4,7 @@ import type { Message } from '../types/message';
 import { useFactArchiveStore } from '../stores/useFactArchiveStore';
 import { useMessageStore } from '../stores/useMessageStore';
 import { captureFactEvidence, currentGroupTexts } from './factualMemory';
-import { bindContribution, groupTextPrompt, projectGroupTexts } from './groupText';
+import { bindContribution, groupTextPrompt, projectGroupTexts, textContinuation } from './groupText';
 import { splitGeneratedRoundMessage } from './generatedMessageSegmenter';
 import { parseInlineInteractionEnvelope } from './inlineInteractionHint';
 
@@ -47,6 +47,19 @@ describe('group text', () => {
     expect(projectGroupTexts(chat, [a, legacy])[0].versions).toHaveLength(2);
   });
 
+  it('only reads the addition immediately after the chosen authored passage', () => {
+    const third = send('three', 'a', '树上的花也醒了。', [a,b]);
+    const source = { messageId: b.id, quote: '路灯' };
+    const works = projectGroupTexts(chat, [a,b,third]);
+    expect(textContinuation(works, 'b', source)).toMatchObject({ title, revision: 3, sender: 'a', replyId: third.id,
+      addition: '树上的花也醒了。' });
+    expect(textContinuation(works, 'a', { messageId: a.id, quote: '窗台' })?.addition).toBe(second);
+    expect(textContinuation(works, 'b', { ...source, quote: '窗台' })).toBeUndefined();
+    expect(textContinuation(works, 'a', source)).toBeUndefined();
+    expect(textContinuation(projectGroupTexts(chat, [a,b,{ ...third, senderId: 'b' }]), 'b', source)).toBeUndefined();
+    expect(textContinuation(projectGroupTexts(chat, [{ ...a, isDeleted: true },b,third]), 'b', source)).toBeUndefined();
+  });
+
   it('only binds new continuations to the versions actually offered in the prompt', () => {
     const rows = ['春', '夏', '秋', '冬'].map((name, index) => ({
       ...a, id: 'work-' + index, timestamp: index + 1,
@@ -78,6 +91,22 @@ describe('group text', () => {
     const parts = splitGeneratedRoundMessage({ ...a, messageParts: [{ content: '想到了。' },{ content: first }] });
     expect(parts.map(p => p.metadata?.groupText)).toEqual([undefined,a.metadata?.groupText]);
     expect(projectGroupTexts(chat,[{ ...a, content: '改天再说。' }])).toEqual([]);
+  });
+
+  it.each([true, false])('never reads shared versions from an empty named branch (loaded=%s)', loaded => {
+    const archive = useFactArchiveStore.getState();
+    const state = useMessageStore.getState();
+    try {
+      captureFactEvidence(chat, [], a);
+      useMessageStore.setState({ messages: loaded ? [a] : [], messageWindowsByChatId: {} });
+      const fork = { ...chat, messageBranchState: { activeBranchName: 'elsewhere', refs: {
+        elsewhere: { name: 'elsewhere', headNodeId: null, createdAt: 2, updatedAt: 2, version: 1 },
+      } } };
+      expect(currentGroupTexts(fork, 'a')).toEqual([]);
+    } finally {
+      useFactArchiveStore.setState(archive, true);
+      useMessageStore.setState(state, true);
+    }
   });
 
   it('reads earlier versions beyond the local message window and honors later deletion', () => {
