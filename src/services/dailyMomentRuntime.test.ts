@@ -2,7 +2,7 @@ import { createApplicationSocialScheduler } from '../hooks/useApplicationSocialF
 import { useMessageStore } from '../stores/useMessageStore';
 import { applyPresenceUpdateToTransition } from './characterPresence';
 import { currentActivityMessages, peerActivityCue } from './factualMemory';
-import { afterGroupSilence, clearQuietWake, diaryActivities } from './personalActivity';
+import { afterGroupSilence, clearQuietWake, diaryActivities, rememberInterest } from './personalActivity';
 import type { Message } from '../types/message';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GroupChat } from '../types/chat';
@@ -76,7 +76,7 @@ describe('daily moments from character memories', () => {
     expect(simulated.runtimeEventsV2).toEqual([]);
   });
 
-  it.each(['natural', 'willing', 'private-only', 'not-willing', 'disabled', 'manual', 'revoked', 'withdrawn', 'restarted', 'late', 'changed'])
+  it.each(['interest', 'interest-withdrawn', 'natural', 'willing', 'private-only', 'not-willing', 'disabled', 'manual', 'revoked', 'withdrawn', 'restarted', 'late', 'changed'])
     ('only reconsiders an authorized plan after natural silence (%s)', async mode => {
       const previous = useMessageStore.getState();
       const chat = chats[0];
@@ -89,11 +89,17 @@ describe('daily moments from character memories', () => {
       actor.generationPreferences = { diaries: 'on', moments: 'off' };
       chat.lastMessageAt = message.timestamp;
       const offering = mode === 'willing' || mode === 'not-willing';
-      const completes = offering || mode === 'natural' || mode === 'private-only';
+      const completes = offering || mode === 'interest' || mode === 'natural' || mode === 'private-only';
       chat.scenarioState = { allowQuietPlans: offering ? 'offer' : mode !== 'disabled' };
       const change = applyPresenceUpdateToTransition({ chat, message, characters: [actor],
         transition: { chatPatch: {}, characterPatches: [], runtimeEvents: [] } });
-      Object.assign(chat, change.chatPatch);
+      if (mode.startsWith('interest')) {
+        message.content = '棉纸的触感很特别。';
+        delete message.metadata!.activityUpdate;
+        const interest = rememberInterest(chat, actor.id, [message], '棉纸');
+        expect(interest?.runtimeEventsV2.upserts[0]).toMatchObject({ visibility: 'role_private', actorIds: ['a'] });
+        chat.runtimeEventsV2 = interest?.runtimeEventsV2.upserts;
+      } else Object.assign(chat, change.chatPatch);
       Object.assign(chat, mode === 'manual' ? { isActive: false } : afterGroupSilence(chat, Date.now()));
       const wake = chat.scenarioState?.quietPlanWake;
       if (mode !== 'disabled' && mode !== 'manual') expect(wake?.at).toBe(Date.now() + 2 * 86400000);
@@ -115,7 +121,7 @@ describe('daily moments from character memories', () => {
         await vi.advanceTimersByTimeAsync(2 * 86400000 - 1);
         expect(generateJsonWithAdapter).not.toHaveBeenCalled();
         if (mode === 'revoked') chat.scenarioState.allowQuietPlans = false;
-        if (mode === 'withdrawn') useMessageStore.setState({ messages: [{ ...message, isDeleted: true }] });
+        if (mode === 'withdrawn' || mode === 'interest-withdrawn') useMessageStore.setState({ messages: [{ ...message, isDeleted: true }] });
         if (mode === 'restarted') chat.isActive = true;
         if (mode === 'changed') chat.lastMessageAt++;
         scheduler.update(chats, publicFlow, errors, run);
@@ -128,6 +134,11 @@ describe('daily moments from character memories', () => {
         expect(publicFlow).not.toHaveBeenCalled();
         const choices = chats[0].runtimeEventsV2?.filter(e => 'artifactType' in e.payload && e.payload.artifactType === 'life_step');
         expect(choices).toHaveLength(completes ? 1 : 0);
+        if (mode === 'interest') {
+          expect(vi.mocked(generateJsonWithAdapter).mock.calls[0][0].systemPrompt).toContain('只是一个话题');
+          expect(diaryActivities(chats, 'a', Date.now(), () => [message]).filter(m => m.sourceTag === 'private_decision')).toHaveLength(1);
+          expect(diaryActivities(chats, 'a', Date.now(), () => [message]).some(m => m.sourceTag === 'personal_activity')).toBe(false);
+        }
         if (mode === 'natural') {
           expect(choices?.[0]).toMatchObject({ visibility: 'role_private', actorIds: ['a'], evidenceMessageIds: ['source'] });
           expect(chats[0].isActive).toBe(false);

@@ -1,4 +1,4 @@
-import { allowsQuietPlans } from './personalActivity';
+import { allowsQuietPlans, rememberInterest } from './personalActivity';
 import type { AICharacter } from '../types/character';
 import type { GroupChat, DriverMessageCommitResult } from '../types/chat';
 import type { SessionEngineDefinition, SessionGenerationContext, SessionTurnPolicy } from '../types/sessionEngine';
@@ -34,7 +34,7 @@ function latestExternalInput(messages: Message[], previous: ExternalInputAnchor 
 }
 
 export function buildNoSendContextKey(chat: GroupChat, messages: Message[], previousExternalInput: ExternalInputAnchor | null = null) {
-  const branchName = chat.messageBranchState?.activeBranchName;
+  const branchName = chat.messageBranchState?.activeBranchName || 'main';
   const input = latestExternalInput(messages, previousExternalInput);
   return JSON.stringify({
     branch: branchName,
@@ -368,9 +368,9 @@ export async function runSessionLoop(params: {
   let conversationRunStart: GroupChat | null = null;
   let noSendContextKey: string | null = params.continuation?.noSendContextKey ?? null;
   let externalInputAnchor: ExternalInputAnchor | null = params.continuation?.externalInputAnchor ?? null;
-  let anchorBranchName = params.continuation?.anchorBranchName ?? params.chat.messageBranchState?.activeBranchName;
+  let anchorBranchName = (params.continuation?.anchorBranchName ?? params.chat.messageBranchState?.activeBranchName) || 'main';
   const getAutonomousContextKey = (chat: GroupChat, messages: Message[]) => {
-    const branchName = chat.messageBranchState?.activeBranchName;
+    const branchName = chat.messageBranchState?.activeBranchName || 'main';
     if (branchName !== anchorBranchName) externalInputAnchor = null;
     anchorBranchName = branchName;
     externalInputAnchor = latestExternalInput(messages, externalInputAnchor);
@@ -829,6 +829,11 @@ export async function runSessionLoop(params: {
                 // In an opted-in room, another person's send does not cancel
                 // a choice to leave. Explicit questions still reach the addressee.
                 if (allowsQuietPlans(latestChat)) {
+                  if (message.revisit && params.applyChatRuntimeDelta && isActiveLoop(params)) {
+                    const delta = rememberInterest(latestChat, message.senderId,
+                      committedTurn.results.map(result => result.persistedMessage), message.revisit);
+                    if (delta) await params.applyChatRuntimeDelta(latestChat.id, delta);
+                  }
                   if (message.leaveAfterSend && committedTurn.results.some(({ persistedMessage: m }) =>
                     !m.isDeleted && !m.metadata?.withdrawal?.withdrawn && m.senderId === message.senderId)) {
                     consumedSpeakerIds.add(message.senderId);

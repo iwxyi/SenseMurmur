@@ -102,6 +102,7 @@ export interface InlineDeliberationArtifacts {
 export interface InlineInteractionEnvelope {
   groupText?: unknown;
   attention?: 'stay' | 'leave';
+  revisit?: string;
   careFollowUpQuote?: string | null;
   avatarPerformance?: unknown;
   reactionOnly?: boolean;

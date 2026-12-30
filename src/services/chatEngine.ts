@@ -90,6 +90,7 @@ type GeneratedPartRouting = Pick<Message, 'addressedTargetIds' | 'primaryAddress
 
 export interface GeneratedRoundMessage extends Omit<Message, 'id' | 'timestamp' | 'isDeleted'> {
   leaveAfterSend?: boolean;
+  revisit?: string;
   extraMessages?: string[] | null;
   messageParts?: Array<{ content: string; metadata?: MessageMetadata } & GeneratedPartRouting> | null;
   interactionHint?: InteractionEventPayload | null;
@@ -4744,7 +4745,8 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     ? currentGroupTexts(params.chat, params.speaker.id) : undefined;
   const systemPrompt = [baseSystemPrompt, recallInstruction, skillPrompt, simulationTimePrompt(simulationMinute),
     groupWorks && groupTextPrompt(groupWorks),
-    canLeave && '发完后你还会留在群里看后续吗？在 JSON 顶层用 attention 记录自己的选择。还有话想聊或在等答复用 stay，准备去做自己的事或说完就走用 leave。不用向群里告别。离开只影响你本人，之后有人明确找你时仍能回来。若选择 no_send 则不填此项。'].filter(Boolean).join('\n\n');
+    canLeave && '发完后你还会留在群里看后续吗？在 JSON 顶层用 attention 记录自己的选择。还有话想聊或在等答复用 stay，准备去做自己的事或说完就走用 leave。不用向群里告别。离开只影响你本人，之后有人明确找你时仍能回来。若选择 no_send 则不填此项。',
+    canLeave && '发送时也在顶层回答 revisit：这次说到的事里，你自己过两天还想再琢磨哪一件？没有就填 null。有就逐字摘取本次发言里的一个短语（2 至 32 字）。这只给自己看，不表示承诺。不要为此编造话题或发言。'].filter(Boolean).join('\n\n');
   const promptPrepElapsedMs = Number((nowMs() - promptPrepStartedAt).toFixed(2));
   if (diagnostics) diagnostics.preparation = Math.max(0, Math.round(promptPrepElapsedMs) - diagnostics.recall);
   logDeveloperDiagnostic('chat-run:prompt-prep-ready', {
@@ -5103,7 +5105,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     metadata: contribution ? { ...baseMetadata, groupText: contribution, memoryAudience: ['user', ...params.chat.memberIds] }
       : simulationMinute === undefined ? baseMetadata : { ...baseMetadata, simulationMinute },
   });
-  const visibleMessage = maybeAutoWithdrawMessage(completedMessage, { language: 'zh' });
+  const visibleMessage: GeneratedRoundMessage = maybeAutoWithdrawMessage(completedMessage, { language: 'zh' });
   if (visibleMessage.metadata?.withdrawal?.withdrawn) {
     const withdrawnMessage = { ...visibleMessage };
     delete withdrawnMessage.extraMessages;
@@ -5135,7 +5137,11 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     };
   }
   finishReplyTrace(diagnostics, visibleMessage);
-  if (canLeave && generated.parsedEnvelope?.attention === 'leave') return { ...visibleMessage, leaveAfterSend: true };
+  if (canLeave) {
+    const { attention, revisit, activityUpdate } = generated.parsedEnvelope ?? {};
+    if (attention === 'leave') visibleMessage.leaveAfterSend = true;
+    if (!activityUpdate && typeof revisit === 'string' && revisit.trim()) visibleMessage.revisit = revisit.trim();
+  }
   return visibleMessage;
 }
 

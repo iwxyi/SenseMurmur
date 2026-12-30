@@ -5,7 +5,7 @@ import 'fake-indexeddb/auto';
 import { runSocialEventAutoFlow } from '../src/services/directSessionRuntime';
 import { runPrivateSocialIntentFlow } from '../src/services/privateSocialIntentFlow';
 import { persistLocalFirstMessage } from '../src/services/chatCommitMessage';
-import { currentGroupTexts, flushFactRecording } from '../src/services/factualMemory';
+import { currentActivityMessages, currentGroupTexts, flushFactRecording } from '../src/services/factualMemory';
 import { it, vi, expect } from 'vitest';
 import { createTestChat, createTestCharacter } from '../src/test/fixtures';
 import { createChatAutoSocialScheduler } from '../src/hooks/useChatAutoSocialFlow';
@@ -16,8 +16,8 @@ import { runSessionLoop } from '../src/services/sessionRunner';
 import { privateNightResult } from '../src/services/sessionScenarios/werewolfScenario';
 import { WEREWOLF_ENGINE } from '../src/services/engines/werewolfEngine';
 import { openChatEngine } from '../src/services/engines/openChatEngine';
-import { afterGroupSilence } from '../src/services/personalActivity';
-import { applyPresenceUpdateToTransition } from '../src/services/characterPresence';
+import { afterGroupSilence, quietPlan } from '../src/services/personalActivity';
+import { applyPresenceUpdateToTransition, isCharacterAvailableForScheduling } from '../src/services/characterPresence';
 import { setAIGenerationRuntimeConfig } from '../src/services/aiGenerationRuntimeConfig';
 import { runQuietGroupPlan, runDailyMomentFlow } from '../src/services/dailyMomentRuntime';
 import { useCharacterStore } from '../src/stores/useCharacterStore';
@@ -29,6 +29,8 @@ import { DEFAULT_AI_PROFILE } from '../src/types/settings';
 
 import { model, openWorldAcceptanceLedger, outputLimit } from './societyBudget.mjs';
 let ledger;
+const interestRegression = process.env.SOCIETY_SCENARIO === 'interest-regression';
+let offeredInterest = false;
 const maxCalls = process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
 const softLimit = maxCalls - 4;
 const meter = {
@@ -49,6 +51,18 @@ vi.mock('../src/services/aiClient', async importOriginal => ({
 }));
 
 async function request(prompt, messages, format, onUsage) {
+  // Directed offline control. Only the model boundary is scripted, including
+  // fact extraction. Never count this run as an autonomous sample.
+  if (interestRegression) {
+    if (prompt.includes('独处，没人在等回复')) return JSON.stringify({ choice: 'plan', text: '我想再试试软铅笔。', discuss: false });
+    if (prompt.includes('顶层回答 revisit')) {
+      if (offeredInterest) return JSON.stringify({ delivery: 'no_send', messages: [] });
+      offeredInterest = true;
+      return JSON.stringify({ delivery: 'send', messages: [{ content: '软铅笔的线条很特别。' }], attention: 'leave', revisit: '软铅笔' });
+    }
+    if (messages.some(m => m.content.includes('newMessageId'))) return JSON.stringify({ facts: [] });
+    throw Error('Unexpected model task in private interest control');
+  }
   if (process.env.SOCIETY_SCENARIO === 'offer-control') {
     expect(JSON.stringify([prompt, messages])).not.toContain('秘密印泥');
   }
@@ -105,6 +119,7 @@ async function request(prompt, messages, format, onUsage) {
   }
   const task = messages.at(-1)?.content || '';
   console.log('FRAME', JSON.stringify({
+    revisit: prompt.includes('顶层回答 revisit') ? /"revisit"\s*:\s*"[^"]+"/.test(choices[0].message.content) : undefined,
     attention: prompt.includes('发完后你还会') || task.includes('发完后你还会')
       ? choices[0].message.content.match(/"attention"\s*:\s*"(stay|leave)"/)?.[1] || 'missing' : undefined,
     canPass: prompt.includes('delivery":"no_send') || task.includes('delivery":"no_send'),
@@ -116,9 +131,9 @@ async function request(prompt, messages, format, onUsage) {
   return choices[0].message.content;
 }
 
-it.skipIf(process.env.SOCIETY_LIVE !== '1')('observes synthetic characters without user messages', async () => {
-  if (!process.env.DEEPSEEK_API_KEY) throw Error('Set DEEPSEEK_API_KEY');
-  const autonomous = process.env.SOCIETY_SCENARIO === 'autonomous';
+it.skipIf(!interestRegression && process.env.SOCIETY_LIVE !== '1')('observes synthetic characters without user messages', async () => {
+  if (!interestRegression && !process.env.DEEPSEEK_API_KEY) throw Error('Set DEEPSEEK_API_KEY');
+  const autonomous = interestRegression || process.env.SOCIETY_SCENARIO === 'autonomous';
   const offers = autonomous && process.env.SOCIETY_OFFER === '1';
   const scheduled = process.env.SOCIETY_SCENARIO === 'scheduled';
   const start = scheduled ? Date.now() : new Date('2026-12-01T12:00:00+08:00').getTime();
@@ -193,6 +208,17 @@ it.skipIf(process.env.SOCIETY_LIVE !== '1')('observes synthetic characters witho
     scheduler?.update({ chat: room,
       runQuietPlan: async source => {
         const signal = new AbortController().signal;
+        const pending = source.scenarioState.quietPlanWake;
+        const original = source.runtimeEventsV2.find(e => e.id === pending.planId)?.evidenceMessageIds?.[0];
+        const visible = currentActivityMessages(source, pending.actorId, Date.now() + 1);
+        const claimed = { ...source, scenarioState: { ...source.scenarioState, quietPlanWake: { ...pending, claimed: true } } };
+        console.log('REVIEW', JSON.stringify({
+          present: isCharacterAvailableForScheduling(actors.find(a => a.id === pending.actorId)),
+          sourceLoaded: messages().some(m => m.id === original),
+          sourceVisible: visible.some(m => m.id === original), eligible: !!quietPlan(claimed, pending.actorId, Date.now(), () => visible, pending),
+          ownVisible: visible.filter(m => m.senderId === pending.actorId).length,
+          ownLoaded: messages().filter(m => m.senderId === pending.actorId).length,
+        }));
         await runQuietGroupPlan(source, ops, signal, async wake => {
           useCharacterStore.setState({ characters: actors });
           await offerQuietGroupMessage(room.id, wake, signal, ops.isCurrentSource);
@@ -290,7 +316,7 @@ it.skipIf(process.env.SOCIETY_LIVE !== '1')('observes synthetic characters witho
       applyPatch: ops.applyChatRuntimePatch
     });
   }
-  ledger = openWorldAcceptanceLedger();
+  if (!interestRegression) ledger = openWorldAcceptanceLedger();
   try {
     sync();
     const offer = process.env.SOCIETY_SCENARIO === 'offer-control';
@@ -460,6 +486,7 @@ it.skipIf(process.env.SOCIETY_LIVE !== '1')('observes synthetic characters witho
         }
         expect(works.some(w => new Set(w.versions.map(v => v.author)).size >= 2)).toBe(true);
       }
+      if (autonomous) console.log('CHOICES', JSON.stringify((room.runtimeEventsV2 || []).filter(e => e.payload?.artifactType === 'life_step').map(e => ({ choice: e.payload.choice, willing: e.payload.discuss, elapsed: e.createdAt - start }))));
       console.log('WORLD', day, JSON.stringify({
         privateRooms: privateRooms.length,
         events,
@@ -481,14 +508,25 @@ it.skipIf(process.env.SOCIETY_LIVE !== '1')('observes synthetic characters witho
       expect(room.worldState.phase).toBe('debating');
       expect(messages()).toHaveLength(0);
     }
+    if (interestRegression) {
+      expect(meter.calls).toBe(0);
+      expect(stopReason).toBe('all_passed');
+      expect(room.runtimeEventsV2.filter(e => e.payload.artifactType === 'life_step')).toMatchObject([
+        { visibility: 'role_private', payload: { choice: 'plan', discuss: false } },
+      ]);
+      expect(messages()).toHaveLength(1);
+      return;
+    }
     if (simulation) expect(new Set(messages().map(m => m.metadata?.simulationMinute).filter(Number.isFinite)).size).toBeGreaterThan(1);
     expect(meter.calls).toBeGreaterThan(0);
     expect(meter.receipts).toBe(meter.calls);
     expect(messages().every(m => m.type !== 'user')).toBe(true);
   } finally {
     scheduler?.dispose();
-    console.log('BUDGET_CNY_UPPER', ledger.total() / 1e6);
-    ledger.close();
+    if (ledger) {
+      console.log('BUDGET_CNY_UPPER', ledger.total() / 1e6);
+      ledger.close();
+    }
     console.log('TOTAL', JSON.stringify(meter));
     if (!scheduled) vi.useRealTimers();
     vi.restoreAllMocks();

@@ -595,6 +595,7 @@ describe('runSessionLoop', () => {
       runtimeEventsV2: [{ id: 'trace', kind: 'decision_trace' }, { id: 'score', kind: 'score_update', eventClass: 'score' }] as never[] }, [])).toBe(key);
     expect(buildNoSendContextKey(chat, [{ id: 'typing', type: 'ai', content: '未提交草稿', isStreaming: true } as Message])).toBe(key);
     expect(buildNoSendContextKey(chat, [{ id: 'ai', type: 'ai', content: '新回复' } as Message])).toBe(key);
+    expect(buildNoSendContextKey({ ...chat, messageBranchState: { activeBranchName: 'main' } }, [])).toBe(key);
     expect(buildNoSendContextKey({ ...chat, messageBranchState: { activeBranchName: 'other' } }, [])).not.toBe(key);
     expect(buildNoSendContextKey(chat, [{ id: 'new', type: 'user', content: '你好' } as Message])).not.toBe(key);
     expect(buildNoSendContextKey(chat, [{ id: 'director', type: 'god', content: '阿甲来说说。' } as Message])).not.toBe(key);
@@ -646,6 +647,7 @@ describe('runSessionLoop', () => {
     const messages: Message[] = [];
     params.getCurrentMessages = () => messages;
     const waiting = vi.fn();
+    const applyChatRuntimeDelta = vi.fn();
     let continuation: SessionLoopContinuation | undefined;
     runSessionCommitPipelineMock.mockImplementation(async (args: Parameters<typeof buildCommitPipelineResult>[0]) => {
       const result = buildCommitPipelineResult(args);
@@ -656,14 +658,19 @@ describe('runSessionLoop', () => {
       const index = messages.length;
       expect([...context.consumedSpeakerIds]).toEqual(index ? ['a'] : []);
       await hooks.onMessageComplete({ chatId: chat.id, type: 'ai', senderId: index ? 'b' : 'a',
-        senderName: index ? '乙' : '甲', content: '我先去做饭。', emotion: 0, leaveAfterSend: index === 0 || leaves });
+        senderName: index ? '乙' : '甲', content: '我先去做饭。', revisit: index ? undefined : '做饭', emotion: 0, leaveAfterSend: index === 0 || leaves });
     });
-    for (let i = 0; i < 3; i++) await runSessionLoop({ ...params, executionMode: 'single_turn', continuation,
+    for (let i = 0; i < 3; i++) await runSessionLoop({ ...params, executionMode: 'single_turn', continuation, applyChatRuntimeDelta,
       onContinuation: (next: SessionLoopContinuation) => { continuation = next; }, onWaitingForInput: waiting } as never);
     expect(params.onLoopError).not.toHaveBeenCalled();
     expect(waiting).toHaveBeenCalledWith(leaves ? 'all_passed' : 'no_listener');
     expect(messages).toHaveLength(2);
-    expect(messages.every(m => !('leaveAfterSend' in m))).toBe(true);
+    expect(messages.every(m => !('leaveAfterSend' in m) && !('revisit' in m))).toBe(true);
+    expect(applyChatRuntimeDelta).toHaveBeenCalledTimes(1);
+    expect(applyChatRuntimeDelta.mock.calls[0][1].runtimeEventsV2.upserts[0]).toMatchObject({
+      actorIds: ['a'], visibility: 'role_private', evidenceMessageIds: [messages[0].id],
+      payload: { artifactType: 'personal_interest', excerpt: '做饭' },
+    });
     expect(continuation?.consumedSpeakerIds).toEqual([]);
     runOneRoundMock.mockImplementationOnce(async (_room, _actors, _rows, _api, hooks, _profiles, context) => {
       expect([...context.consumedSpeakerIds]).toEqual([]);

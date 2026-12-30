@@ -1,3 +1,4 @@
+import { retainRuntimeEvents } from './runtimeEventRetention';
 import { commonInterestOpening, sharedDiary } from './sharedOuting';
 import { diaryExchanges, experienceBoundary, type ActivitySource } from './experienceEvidence';
 import type { GroupChat } from '../types/chat';
@@ -8,7 +9,7 @@ import { historyTerms, semanticText } from './memoryHistory';
 import { recallScope } from './recallScope';
 
 const stages = { planned: '打算做', in_progress: '当时在做', completed: '明确做完了', cancelled: '已取消' };
-type Step = { messageId: string; id: string; title: string; stage: keyof typeof stages; time: number; quote: string; startAt?: number };
+type Step = { messageId: string; id: string; title: string; stage: keyof typeof stages; time: number; quote: string; startAt?: number; interest?: true };
 const cache = new WeakMap<RuntimeEventV2[], Map<string, Map<string, Step[]>>>();
 
 // Use committed first-person calendar updates, never a calendar's estimated
@@ -52,6 +53,43 @@ function activities(chat: GroupChat, actor: string) {
     cache.set(events, actors);
   }
   return actors.get(actor);
+}
+
+// A private request to think about a subject is never a calendar entry.
+// Only an exact excerpt of the author's committed public turn can be saved.
+export function rememberInterest(chat: GroupChat, actor: string, rows: Message[], excerpt: string) {
+  if (!allowsQuietPlans(chat) || !chat.isActive || !chat.memberIds.includes(actor) || actor === 'user'
+    || recallScope(chat) !== 'history' || excerpt.length < 2 || excerpt.length > 32
+    || semanticText(excerpt, 32) !== excerpt || !soloEvidence(excerpt)) return;
+  const row = rows.find(m => m.chatId === chat.id && m.type === 'ai' && m.senderId === actor
+    && !m.isDeleted && !m.isStreaming && !m.isOptimistic && !m.metadata?.withdrawal?.withdrawn
+    && (!m.metadata?.visibility || m.metadata.visibility === 'public') && !m.metadata?.activityUpdate
+    && m.content.includes(excerpt));
+  if (!row) return;
+  const prior = chat.runtimeEventsV2 ?? [];
+  const event: RuntimeEventV2 = { id: 'interest-' + row.id, conversationId: chat.id, kind: 'artifact',
+    visibility: 'role_private', actorIds: [actor], evidenceMessageIds: [row.id], createdAt: row.timestamp,
+    summary: '角色希望以后再想想', payload: { artifactType: 'personal_interest', excerpt } };
+  if (prior.some(e => e.id === event.id)) return;
+  return { runtimeEventsV2: { baseIds: prior.map(e => e.id), upserts: [event],
+    orderedIds: retainRuntimeEvents([...prior, event], 160).map(e => e.id) } };
+}
+
+function quietActivities(chat: GroupChat, actor: string) {
+  const history = activities(chat, actor);
+  if (!allowsQuietPlans(chat) || recallScope(chat) !== 'history' || !chat.memberIds.includes(actor)) return history;
+  let merged: Map<string, Step[]> | undefined;
+  for (const e of chat.runtimeEventsV2 ?? []) {
+    if (e.kind !== 'artifact' || e.conversationId !== chat.id || e.visibility !== 'role_private'
+      || e.actorIds?.length !== 1 || e.actorIds[0] !== actor || !e.evidenceMessageIds?.[0]
+      || !('artifactType' in e.payload) || e.payload.artifactType !== 'personal_interest') continue;
+    const quote = (e.payload as Record<string, unknown>).excerpt;
+    if (typeof quote !== 'string' || quote.length < 2 || quote.length > 32 || semanticText(quote, 32) !== quote) continue;
+    merged ??= new Map(history);
+    merged.set(e.id, [{ id: e.id, messageId: e.evidenceMessageIds[0], time: e.createdAt,
+      stage: 'planned', interest: true, title: quote, quote }]);
+  }
+  return merged ?? history;
 }
 
 const day = 86400000;
@@ -235,7 +273,7 @@ export function diaryActivities(chats: GroupChat[], actor: string, now: number,
   read: (chat: GroupChat, actor: string, before: number, includePeers?: boolean) => Message[]): MemoryItem[] {
   const result: MemoryItem[] = [];
   for (const chat of chats) {
-    const history = activities(chat, actor);
+    const history = quietActivities(chat, actor);
     const peers = chat.type === 'group' && !chat.deletedAt && recallScope(chat) === 'history'
       && chat.memberIds.includes(actor) && chat.memberIds.some(id => id !== actor && id !== 'user');
     if (!history?.size && !peers) continue;
@@ -256,6 +294,7 @@ export function diaryActivities(chats: GroupChat[], actor: string, now: number,
           layer: 'episodic', sourceTag: life.choice === 'action' ? 'life_step' : 'private_decision',
           sourceEventIds: [step.id, life.id], text: life.text, visibility: 'private', salience: 0.6,
           confidence: 1, recency: 1, reinforcementCount: 1, createdAt: life.time, updatedAt: life.time });
+        if (step.interest) continue;
         const days = didWork(step) ? effortDays(steps, step.time, visible) : 0;
         result.push({ id: 'activity-' + step.id, ownerId: actor, kind: 'artifact', scope: 'character_self',
           layer: 'episodic', sourceTag: 'personal_activity', sourceEventIds: [step.id],
@@ -290,8 +329,8 @@ export function clearQuietWake(chat: GroupChat | undefined): Partial<GroupChat> 
   return chat?.scenarioState?.quietPlanWake ? { scenarioState: { ...chat.scenarioState, quietPlanWake: null } } : {};
 }
 
-function soloEvidence(step: Step) {
-  return !/你|我们|他|她|大家|朋友|同事|家人|一起|用户/.test(step.quote + step.title);
+function soloEvidence(text: string) {
+  return !/你|我们|他|她|大家|朋友|同事|家人|一起|用户/.test(text);
 }
 
 function planReviewTime(step: Step) {
@@ -303,21 +342,27 @@ export function afterGroupSilence(chat: GroupChat, now: number): Partial<GroupCh
   const stopped = { isActive: false, ...clearQuietWake(chat) };
   if (!chat.isActive || !allowsQuietPlans(chat)) return stopped;
   let wake: QuietPlanWake | undefined;
+  let fromInterest = false;
   for (const actorId of chat.memberIds) {
     if (actorId === 'user') continue;
-    const history = activities(chat, actorId);
+    const history = quietActivities(chat, actorId);
     if (!history) continue;
     const prior = (chat.runtimeEventsV2 || []).filter(e => e.kind === 'artifact' && e.actorIds?.[0] === actorId
       && 'artifactType' in e.payload && e.payload.artifactType === 'life_step');
     for (const steps of history.values()) {
       const plan = steps.at(-1);
-      if (!plan || plan.stage !== 'planned' || !soloEvidence(plan) || prior.some(e => 'planId' in e.payload && e.payload.planId === plan.id)) continue;
+      if (!plan || plan.stage !== 'planned' || !soloEvidence(plan.quote + plan.title) || prior.some(e => 'planId' in e.payload && e.payload.planId === plan.id)) continue;
       const due = new Date(Math.max(now, chat.lastMessageAt + 18 * 60000, planReviewTime(plan),
         ...prior.map(e => e.createdAt + 2 * day)));
       if (due.getHours() >= 22) due.setDate(due.getDate() + 1);
       if (due.getHours() < 8 || due.getHours() >= 22) due.setHours(8, 0, 0, 0);
       const at = due.getTime();
-      if (!Number.isSafeInteger(at) || at > plan.time + 14 * day || (wake && at >= wake.at)) continue;
+      if (!Number.isSafeInteger(at) || at > plan.time + 14 * day) continue;
+      // A prior commitment takes priority over revisiting a topic.
+      const interest = Boolean(plan.interest);
+      if (wake && !fromInterest && interest) continue;
+      if (wake && fromInterest === interest && at >= wake.at) continue;
+      fromInterest = interest;
       wake = { at, actorId, planId: plan.id, sourceAt: chat.lastMessageAt };
     }
   }
@@ -331,7 +376,7 @@ export function quietPlan(chat: GroupChat, actor: string, now: number, read: () 
       || current.sourceAt !== wake.sourceAt || now < current.at) return;
   } else if (chat.type === 'group' ? !chat.isActive : chat.type !== 'direct' || chat.memberIds.length !== 1 || chat.isActive) return;
   if (now - chat.lastMessageAt < 18 * 60000) return;
-  const history = activities(chat, actor);
+  const history = quietActivities(chat, actor);
   if (!history?.size) return;
   const used = new Set<unknown>();
   for (const e of chat.runtimeEventsV2 ?? []) {
@@ -341,9 +386,9 @@ export function quietPlan(chat: GroupChat, actor: string, now: number, read: () 
     used.add((e.payload as Record<string, unknown>).planId);
   }
   const candidates = [...history.values()].map(steps => steps.at(-1)!)
-    .filter(s => (!wake || wake.planId === s.id) && s.stage !== 'cancelled' && now - s.time <= 14 * day
+    .filter(s => (!s.interest || wake) && (!wake || wake.planId === s.id) && s.stage !== 'cancelled' && now - s.time <= 14 * day
       && (s.stage === 'planned' ? now >= Math.max(wake ? s.time : s.time + 2 * day, planReviewTime(s)) : now - s.time >= 2 * day)
-      && !used.has(s.id) && soloEvidence(s))
+      && !used.has(s.id) && soloEvidence(s.quote + s.title))
     .sort((a,b) => Number(b.stage === 'planned') - Number(a.stage === 'planned') || b.time - a.time);
   if (!candidates.length) return;
   const visible = new Map(read().filter(m => m.senderId === actor && m.type === 'ai').map(m => [m.id, m.content]));
@@ -434,7 +479,7 @@ export function quietOpening(chat: GroupChat, wake: QuietPlanWake, rows: Message
     || current.at !== wake.at || current.planId !== wake.planId || current.sourceAt !== wake.sourceAt
     || now < wake.at || now - chat.lastMessageAt < 6 * 3600000 || !available.has(wake.actorId)) return;
   const actor = wake.actorId;
-  const history = activities(chat, actor);
+  const history = quietActivities(chat, actor);
   const step = history && [...history.values()].map(steps => steps.at(-1)).find(item => item?.id === wake.planId);
   if (!step || step.stage !== 'planned') return;
   const recent = rows.filter(m => m.type === 'ai' && m.chatId === chat.id && !m.isDeleted && !m.isStreaming && !m.isOptimistic
@@ -453,5 +498,5 @@ export function quietOpening(chat: GroupChat, wake: QuietPlanWake, rows: Message
   const comment = semanticText(suggestion.peer.content, 300);
   if (!comment) return;
   return { key: life.id, instruction: suggestion.instruction,
-    evidence: JSON.stringify({ ownPlan: step.quote, peer: suggestion.peer.senderName, comment }) };
+    evidence: JSON.stringify({ [step.interest ? 'ownTopic' : 'ownPlan']: step.quote, peer: suggestion.peer.senderName, comment }) };
 }

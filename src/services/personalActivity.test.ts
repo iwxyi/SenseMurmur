@@ -333,3 +333,23 @@ it('only offers a willing actor a public topic after a peer expressed interest',
   room.isActive = true;
   expect(offer()).toBeUndefined();
 });
+
+it('binds personal interests to a real public turn and prioritizes calendar commitments', async () => {
+  const { rememberInterest, afterGroupSilence } = await import('./personalActivity');
+  const room = createTestChat({ memberIds: ['a','b'], isActive: true, lastMessageAt: start,
+    scenarioState: { allowQuietPlans: true } });
+  const source = { id: 'topic', type: 'ai', chatId: room.id, senderId: 'b', timestamp: start, content: '有股松木香。' } as Message;
+  const record = (row = source, excerpt = '松木') => rememberInterest(room, 'b', [row], excerpt);
+  expect(record(source, '咖啡')).toBeUndefined();
+  expect(record({ ...source, senderId: 'a' })).toBeUndefined();
+  expect(record({ ...source, isDeleted: true })).toBeUndefined();
+  expect(record({ ...source, metadata: { withdrawal: { withdrawn: true } } })).toBeUndefined();
+  const interest = record()?.runtimeEventsV2.upserts[0];
+  if (!interest) throw Error('missing personal interest');
+  room.runtimeEventsV2 = [interest];
+  expect(record()).toBeUndefined();
+  expect(afterGroupSilence(room, start).scenarioState?.quietPlanWake?.actorId).toBe('b');
+  const later = example().chat.runtimeEventsV2![0];
+  room.runtimeEventsV2 = [interest, { ...later, payload: { ...later.payload, startAt: start + 4 * day } }];
+  expect(afterGroupSilence(room, start).scenarioState?.quietPlanWake?.actorId).toBe('a');
+});
