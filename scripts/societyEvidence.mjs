@@ -34,6 +34,11 @@ export function createReviewAudit() {
         attempt.evidence = event?.evidenceMessageIds?.map(id => messages.get(id) ?? null) || [];
       };
     },
+    opening(wake, turn, stage) {
+      const attempt = attempts.at(-1);
+      if (!attempt || attempt.slot !== queue.indexOf(wake.planId) + 1) throw Error('Unexpected review slot');
+      (attempt.opening ??= []).push({ turn, stage });
+    },
     report() {
       const stage = !captured ? 'no_natural_stop' : !sources.length ? 'no_source' : !queue.length ? 'not_scheduled'
         : !attempts.length ? 'not_triggered' : attempts.some(a => ['plan','action','skip'].includes(a.outcome))

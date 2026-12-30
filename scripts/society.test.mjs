@@ -25,6 +25,7 @@ import { offerQuietGroupMessage } from '../src/services/proactiveOpeningRuntime'
 import { useSettingsStore } from '../src/stores/useSettingsStore';
 import { useChatStore } from '../src/stores/useChatStore';
 import { useMessageStore } from '../src/stores/useMessageStore';
+import { DEFAULT_PERSONALITY } from '../src/types/character';
 import { DEFAULT_AI_PROFILE } from '../src/types/settings';
 
 import { createReviewAudit } from './societyEvidence.mjs';
@@ -214,6 +215,18 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
     name,
     background
   }));
+  // Earlier calibration used different biographies but identical numerical traits.
+  // Keep that cohort reproducible. Only the actor's own profile changes here.
+  const cast = process.env.SOCIETY_CAST || 'baseline';
+  if (cast === 'varied') {
+    const traits = [
+      { extroversion: 76, empathy: 68 }, { extroversion: 27, creativity: 65 },
+      { humor: 80, openness: 70 }, { assertiveness: 74, agreeableness: 42 },
+      { extroversion: 21, openness: 64 }, { empathy: 78, agreeableness: 71 },
+      { neuroticism: 73, creativity: 74 }, { assertiveness: 67, agreeableness: 32 },
+    ];
+    actors.forEach((person, index) => { person.personality = { ...DEFAULT_PERSONALITY, ...traits[index] }; });
+  } else if (cast !== 'baseline') throw Error('Unknown synthetic cast');
   const offer = answerFixture || exchangeRegression || process.env.SOCIETY_SCENARIO === 'offer-control';
   const readingControl = process.env.SOCIETY_SCENARIO === 'reading-control';
   const textControl = readingControl || process.env.SOCIETY_SCENARIO === 'text-control';
@@ -290,7 +303,8 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         const finish = audit.start(pending, review.sourceLoaded, review.eligible);
         await runQuietGroupPlan(source, ops, signal, async wake => {
           useCharacterStore.setState({ characters: actors });
-          const published = await offerQuietGroupMessage(room.id, wake, signal, ops.isCurrentSource);
+          const published = await offerQuietGroupMessage(room.id, wake, signal, ops.isCurrentSource,
+            (turn, stage) => audit.opening(wake, turn, stage));
           await flushFactRecording();
           room = useChatStore.getState().getChat(room.id);
           console.log('OPENING', messages().filter(m => m.metadata?.proactiveOpening).length);
@@ -417,7 +431,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
     }
   }
   if (!offline) ledger = openWorldAcceptanceLedger();
-  console.log('CONFIG', JSON.stringify({ synthetic: true, model: offline ? 'offline' : model,
+  console.log('CONFIG', JSON.stringify({ synthetic: true, cast, model: offline ? 'offline' : model,
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, start, maxCalls, softLimit, inputStop: 400000,
     quietPlans: offer ? (exchange ? 'exchange' : 'offer') : room.scenarioState?.allowQuietPlans ?? false, ...(offline ? {} : { temperature: 0.35, outputLimit }) }));
   try {
@@ -505,7 +519,10 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
             evidenceMessageIds: [message.id], visibility: 'role_private', kind: 'artifact', createdAt: Date.now(),
             summary: '独处选择', payload: { artifactType: 'life_step', planId: wake.planId,
               choice: 'action', text: '我刚用了秘密印泥。', discuss: true } }] });
-        await offerQuietGroupMessage(room.id, wake, new AbortController().signal, () => true);
+        const stages = {};
+        await offerQuietGroupMessage(room.id, wake, new AbortController().signal, () => true,
+          (turn, stage) => { stages[turn] = stage; });
+        console.log('OFFER_STAGES', stages);
         await flushFactRecording();
         const sent = useMessageStore.getState().messages.filter(m => m.metadata?.proactiveOpening);
         console.log('OFFER', sent.map(m => m.content), 'ANSWER_ATTEMPTS', responseAttempts);
@@ -517,6 +534,9 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         if (exchangeRegression) {
           expect(meter.calls).toBe(0);
           expect(responseAttempts).toBe(exchange ? 1 : 0);
+          expect(stages.invitation).toBe('persisted');
+          expect(stages.response).toBe(!exchange ? undefined : interruption ? 'stale'
+            : process.env.SOCIETY_DECLINE === '1' ? 'no_send' : 'persisted');
           expect(sent.map(m => m.senderId)).toEqual(exchange && !interruption && process.env.SOCIETY_DECLINE !== '1' ? [actor.id, actors[0].id] : [actor.id]);
         } else expect(meter.calls).toBeGreaterThan(0);
         expect(meter.receipts).toBe(meter.calls);

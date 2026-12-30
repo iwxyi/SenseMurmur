@@ -19,8 +19,15 @@ it('distinguishes no source, no wake, interruption and a private decision with p
   expect(audit.report().attempts[0].outcome).toBe('interrupted');
   room.runtimeEventsV2.push({ actorIds: [wake.actorId], evidenceMessageIds: ['hidden-msg','hidden-reply'],
     payload: { artifactType: 'life_step', planId: wake.planId, choice: 'plan', text: 'hidden-choice' } });
+  audit.opening(wake, 'invitation', 'generating');
+  audit.opening(wake, 'invitation', 'persisted');
+  audit.opening(wake, 'response', 'no_send');
   finish(room);
   expect(audit.report()).toMatchObject({ stage: 'decision', sources: [{ kind: 'interest', slot: 1, message: 1 }],
     attempts: [{ slot: 1, sourceLoaded: false, eligible: true, outcome: 'plan', evidence: [1,2] }] });
+  expect(audit.report().attempts[0].opening).toEqual([
+    { turn: 'invitation', stage: 'generating' }, { turn: 'invitation', stage: 'persisted' },
+    { turn: 'response', stage: 'no_send' },
+  ]);
   expect(JSON.stringify(audit.report())).not.toContain('hidden');
 });

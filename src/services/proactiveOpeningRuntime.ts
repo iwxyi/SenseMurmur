@@ -147,9 +147,13 @@ export async function runDirectLifeTick(signal: AbortSignal) {
   }
 }
 
+type OpeningStage = 'ineligible' | 'no_profile' | 'generating' | 'no_send' | 'invalid_message'
+  | 'stale' | 'checking' | 'unsupported' | 'committing' | 'not_persisted' | 'persisted';
+
 // Called once by the worker that claimed a private plan, inside its existing
 // lease. A public opening never turns the continuous conversation loop back on.
-export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake, signal: AbortSignal, isCurrent: () => boolean) {
+export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake, signal: AbortSignal, isCurrent: () => boolean,
+  observe?: (turn: 'invitation' | 'response', stage: OpeningStage) => void) {
   const profiles = useSettingsStore.getState().aiProfiles;
   const source = (invitation?: { message: import('../types/message').Message; peerId: string; peerMessageId: string }) => {
     const state = useChatStore.getState();
@@ -182,28 +186,33 @@ export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake
     if (opening) return { chat, actor, characters, rows, opening };
   };
   const send = async (invitation?: Parameters<typeof source>[0]) => {
+    const record = (stage: OpeningStage) => { observe?.(invitation ? 'response' : 'invitation', stage); };
     const ready = source(invitation);
-    if (!ready) return;
+    if (!ready) return record('ineligible');
     const { chat, actor, characters, rows, opening } = ready;
     const api = resolveTextProfileForCharacter(actor, profiles);
-    if (!isAIProfileUsable(api)) return;
+    if (!isAIProfileUsable(api)) return record('no_profile');
     const timeout = AbortSignal.any([signal, AbortSignal.timeout(60000)]);
     const engine = resolveSessionEngine(chat);
+    record('generating');
     const reply = await generateSpeakerMessage({
       chat: { ...chat, runtimeEventsV2: chat.runtimeEventsV2?.filter(e => e.visibility === 'public') },
       characters, speaker: actor, messages: rows, apiConfig: profiles, profiles, allowNoSend: true, signal: timeout,
       opening: { instruction: invitation ? opening.instruction : opening.instruction + '只发一条简短文字或保持沉默。只谈未来的想法和邀请，不谈现在的物品或准备情况。不要续接旧对话，不向用户索取回应。' },
     });
-    if ('delivery' in reply || timeout.aborted) return;
+    if (timeout.aborted || !source(invitation)) return record('stale');
+    if ('delivery' in reply) return record('no_send');
     const parts = splitGeneratedRoundMessage(reply);
-    if (parts.length !== 1 || parts[0].metadata?.attachments?.length || parts[0].metadata?.withdrawal?.withdrawn) return;
-    if (!source(invitation) || !await supportedShare(api, chatId, opening.evidence, parts[0].content, timeout, invitation ? 'answer' : 'group')) return;
+    if (parts.length !== 1 || parts[0].metadata?.attachments?.length || parts[0].metadata?.withdrawal?.withdrawn) return record('invalid_message');
+    record('checking');
+    if (!await supportedShare(api, chatId, opening.evidence, parts[0].content, timeout, invitation ? 'answer' : 'group')) return record('unsupported');
     const fresh = source(invitation);
     if (!fresh || fresh.actor !== actor || fresh.chat !== chat || fresh.opening.key !== opening.key || fresh.opening.peerId !== opening.peerId
-      || fresh.opening.instruction !== opening.instruction || fresh.opening.evidence !== opening.evidence) return;
+      || fresh.opening.instruction !== opening.instruction || fresh.opening.evidence !== opening.evidence) return record('stale');
     const first = reply.messageParts?.[0] ?? reply;
     first.metadata = { ...first.metadata, proactiveOpening: true };
     const ops = directCommitOps();
+    record('committing');
     const committed = await commitGeneratedMessageTurn({
       ...ops, chatId, chat, api, aiProfiles: profiles, characters, message: reply, currentMessages: rows,
       onCommit: args => engine.onMessageCommitted(args),
@@ -216,6 +225,7 @@ export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake
         && useChatStore.getState().getChat(chatId)?.scenarioState?.quietPlanWake?.planId === wake.planId,
     });
     const message = committed.results[0]?.persistedMessage;
+    record(message ? 'persisted' : 'not_persisted');
     if (message) return { message, peerId: opening.peerId, peerMessageId: opening.peerMessageId };
   };
   const sent = await send();

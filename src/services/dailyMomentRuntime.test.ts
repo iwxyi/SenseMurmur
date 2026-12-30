@@ -6,7 +6,7 @@ import { afterGroupSilence, clearQuietWake, diaryActivities, rememberInterest } 
 import type { Message } from '../types/message';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GroupChat } from '../types/chat';
-import { createTestChat } from '../test/fixtures';
+import { createTestChat, createTestCharacter } from '../test/fixtures';
 import type { AICharacter } from '../types/character';
 import { DEFAULT_AI_PROFILE, DEFAULT_IMAGE_AI_PROFILE, type AIModelProfile } from '../types/settings';
 import type { MemoryItem } from './memoryTypes';
@@ -76,12 +76,15 @@ describe('daily moments from character memories', () => {
     expect(simulated.runtimeEventsV2).toEqual([]);
   });
 
-  it.each(['visible', 'late withdrawal', 'restricted', 'unrelated', 'expired'])('checks public context again before a private choice (%s)', async mode => {
+  it.each(['visible', 'late withdrawal', 'new values', 'restricted', 'unrelated', 'expired'])('checks public context again before a private choice (%s)', async mode => {
     const previous = useMessageStore.getState();
     const room = chats[0];
     room.memberIds = ['a', 'b'];
     room.scenarioState = { allowQuietPlans: true };
-    actor.generationPreferences = { diaries: 'on', moments: 'off' };
+    actor = createTestCharacter({ id: 'a', name: '甲', generationPreferences: { diaries: 'on', moments: 'off' },
+      coreProfile: { values: ['节制用纸'] }, personalityDrift: { openness: 5 },
+      emotionalState: { irritation: 80, affection: 0, insecurity: 0, excitement: 0, embarrassment: 0 },
+      relationships: [{ characterId: 'b', warmth: 10, trust: 46, competence: 20, threat: 0, note: '私下的印泥配方' }] });
     const own: Message = { id: 'own', chatId: room.id, senderId: 'a', senderName: '甲', content: '棉纸印出来的纹路很有意思。',
       type: 'ai', metadata: { memoryAudience: ['user', 'a', 'b'] }, timestamp: Date.now(), emotion: 0, isDeleted: false };
     const reply: Message = { ...own, id: 'reply', senderId: 'b', senderName: '乙',
@@ -92,6 +95,7 @@ describe('daily moments from character memories', () => {
     room.runtimeEventsV2 = rememberInterest(room, actor.id, [own], '棉纸')!.runtimeEventsV2.upserts;
     Object.assign(room, afterGroupSilence(room, room.lastMessageAt));
     vi.mocked(generateJsonWithAdapter).mockImplementation(async () => {
+      if (mode === 'new values') actor.coreProfile = { values: ['认真练习'] };
       if (mode === 'late withdrawal') useMessageStore.setState({ messages: [own, { ...reply, isDeleted: true }] });
       return JSON.stringify({ choice: 'plan', text: '我想再研究一下。' });
     });
@@ -101,9 +105,15 @@ describe('daily moments from character memories', () => {
       await runQuietGroupPlan(room, ops(), new AbortController().signal);
       const input = JSON.stringify(vi.mocked(generateJsonWithAdapter).mock.calls[0][0].messages);
       expect(input).toContain(own.content);
-      expect(input.includes(reply.content)).toBe(mode === 'visible' || mode === 'late withdrawal');
+      const witnessed = ['visible', 'late withdrawal', 'new values'].includes(mode);
+      expect(input.includes(reply.content)).toBe(witnessed);
+      expect(input).toContain('节制用纸');
+      expect(input).toContain('烦躁');
+      expect(input).toContain('开放性+5');
+      expect(input.includes('信任 46')).toBe(witnessed);
+      expect(input).not.toContain('私下的印泥配方');
       const result = chats[0].runtimeEventsV2?.find(e => 'artifactType' in e.payload && e.payload.artifactType === 'life_step');
-      if (mode === 'late withdrawal') expect(result).toBeUndefined();
+      if (mode === 'late withdrawal' || mode === 'new values') expect(result).toBeUndefined();
       else expect(result).toMatchObject({ visibility: 'role_private', evidenceMessageIds: mode === 'visible' ? ['own','reply'] : ['own'] });
     } finally { useMessageStore.setState(previous); }
   });
