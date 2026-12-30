@@ -8,7 +8,7 @@ export const model = 'deepseek-v4-flash';
 export const outputLimit = 1200;
 const contextLimit = 1048576;
 const reservation = contextLimit * 2 + outputLimit * 8;
-const ceiling = 30_000_000;
+const ceiling = 80_000_000;
 
 export function openTrialLedger(file, limit = ceiling) {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > ceiling) throw Error('Invalid trial budget');
