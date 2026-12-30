@@ -2,7 +2,7 @@ import { isOrdinarySocialGroup } from '../services/recallScope';
 import { currentQuietWake, sameQuietReview, sameQuietCheckpoint } from '../services/quietReviewSchedule';
 import { canContinueConversationsInBackground } from '../services/backgroundExecutionPreferences';
 import { scheduleBackgroundExecution } from '../services/backgroundExecutionScheduler';
-import { commitChatExecutionCheckpoint } from '../services/chatExecutionLease';
+import { ChatExecutionLeaseOwnedError, commitChatExecutionCheckpoint } from '../services/chatExecutionLease';
 import { runWithConversationExecutionLock } from '../services/conversationExecutionLock';
 import { currentWorkflowScope } from '../services/workflowRunRuntime';
 import { getWorkspaceSignal } from '../services/workspaceLifecycle';
@@ -55,13 +55,16 @@ async function runScheduledQuietPlan(chat: GroupChat) {
   const workspace = getWorkspaceSignal();
   const isCurrentSource = () => !workspace.aborted && scope === currentWorkflowScope()
     && canContinueConversationsInBackground();
-  await scheduleBackgroundExecution(chat.id, () => runWithConversationExecutionLock(scope, chat.id, async signal => {
+  let started = false;
+  return scheduleBackgroundExecution(chat.id, () => runWithConversationExecutionLock(scope, chat.id, async (signal, quietDeferredUntil) => {
+    started = true;
     if (!isCurrentSource() || signal.aborted) return;
     const { runQuietGroupPlan } = await import('../services/dailyMomentRuntime');
     const loaded = await useChatStore.getState().loadChat(chat.id);
     const current = loaded && currentQuietWake(loaded);
     if (!loaded || !current || !sameQuietReview(current, wake) || !isCurrentSource()) return;
     await runQuietGroupPlan(loaded, {
+      quietDeferredUntil,
       isCurrentSource,
       getChats: () => useChatStore.getState().chats,
       getCharacters: () => useCharacterStore.getState().characters,
@@ -90,7 +93,10 @@ async function runScheduledQuietPlan(chat: GroupChat) {
       const { offerQuietGroupMessage } = await import('../services/proactiveOpeningRuntime');
       return offerQuietGroupMessage(chat.id, claimed, signal, isCurrentSource);
     });
-  }, workspace), workspace, 'quiet-plan-' + chat.id + '-' + wake.planId);
+  }, workspace, wake.actorId), workspace, 'quiet-plan-' + chat.id + '-' + wake.planId).catch((error: unknown) => {
+    if (!started && error instanceof ChatExecutionLeaseOwnedError) return 'busy' as const;
+    throw error;
+  });
 }
 
 export function useApplicationSocialFlow() {
@@ -173,7 +179,7 @@ export function useApplicationSocialFlow() {
     }, (error) => reportRecoverableError({ location: 'application-social-flow', error,
       userMessage: '自动社交活动未完成，将按重试策略处理。' }), async chat => {
       try {
-        await runScheduledQuietPlan(chat);
+        return await runScheduledQuietPlan(chat);
       } catch (error) {
         reportRecoverableError({ location: 'quiet-personal-plan', error,
           userMessage: '角色的个人计划未能处理，本次不会自动重复请求。' });

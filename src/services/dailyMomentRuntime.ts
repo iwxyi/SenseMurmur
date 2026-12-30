@@ -225,14 +225,14 @@ export function quietDecisionOps(ops: LifeOps): QuietDecisionOps {
   };
 }
 
-export async function runQuietGroupPlan(chat: GroupChat, ops: LifeOps & Pick<DailyMomentOps, 'loadCharacter'>, signal: AbortSignal,
+export async function runQuietGroupPlan(chat: GroupChat, ops: LifeOps & Pick<DailyMomentOps, 'loadCharacter'> & { quietDeferredUntil?: number }, signal: AbortSignal,
   onWilling?: (wake: QuietPlanWake) => Promise<boolean | undefined>) {
   const wake = currentQuietWake(chat);
   if (!wake || Date.now() < quietDueAt(wake) || signal.aborted || !ops.isCurrentSource()
     || runningActors.has(wake.actorId)) return;
   runningActors.add(wake.actorId);
   try {
-    await processQuietGroupPlan(chat, { ...quietDecisionOps(ops), loadCharacter: ops.loadCharacter }, signal, onWilling);
+    await processQuietGroupPlan(chat, { ...quietDecisionOps(ops), loadCharacter: ops.loadCharacter, quietDeferredUntil: ops.quietDeferredUntil }, signal, onWilling);
   } finally { runningActors.delete(wake.actorId); }
 }
 

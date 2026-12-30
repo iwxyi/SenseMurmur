@@ -34,6 +34,25 @@ describe('application social execution host', () => {
     expect(run).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['busy', 'unknown'])('only retries a refusal before starting a private choice (%s)', async mode => {
+    const at = new Date(2026, 9, 14, 14).getTime();
+    vi.setSystemTime(at);
+    const room = createTestChat({ type: 'group', mode: 'open_chat', memberIds: ['a'], isActive: false,
+      lastMessageAt: at - 1000, scenarioState: { allowQuietPlans: true,
+        quietPlanWake: { at, actorId: 'a', planId: 'plan', sourceAt: at - 1000 } } });
+    const run = vi.fn(async () => {
+      if (mode === 'unknown') throw Error('unknown outcome');
+      return 'busy' as const;
+    });
+    const error = vi.fn();
+    host.update([room], vi.fn(), error, run);
+    await vi.advanceTimersByTimeAsync(29999);
+    expect(run).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(300000);
+    expect(run).toHaveBeenCalledTimes(mode === 'busy' ? 3 : 1);
+    expect(error).toHaveBeenCalledOnce();
+  });
+
   it.each(['restart', 'suspend', 'revoked'])('does not consume an overdue private review at night (%s)', async mode => {
     const at = new Date(2026, 9, 14, 14).getTime();
     const night = new Date(2026, 9, 14, 23).getTime();

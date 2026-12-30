@@ -14,6 +14,7 @@ import { sanitizeUserFacingText } from './displayTextSanitizer';
 import { retainRuntimeEvents } from './runtimeEventRetention';
 
 export interface QuietDecisionOps {
+  quietDeferredUntil?: number;
   now: () => number;
   isCurrentSource: () => boolean;
   getChats: () => GroupChat[];
@@ -49,6 +50,13 @@ export async function processQuietGroupPlan(chat: GroupChat,
   if (wake.claimed) {
     if (canResumeQuietQueue(wake)) await ops.applyChatRuntimePatch(chat.id, room =>
       authorized(room) ? nextQuietReview(room, wake) : null);
+    return;
+  }
+  const until = ops.quietDeferredUntil;
+  const checkedAt = ops.now();
+  if (until !== undefined && until > checkedAt) {
+    await ops.applyChatRuntimePatch(chat.id, room => authorized(room)
+      ? deferQuietReview(room, wake, until, checkedAt) : null);
     return;
   }
   const actor = await ops.loadCharacter(wake.actorId);

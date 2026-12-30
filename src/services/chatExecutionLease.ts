@@ -186,7 +186,7 @@ function leaseConnectionFailed(error: unknown) {
     (error instanceof ApiError && [500, 502, 503, 504].includes(error.status ?? 0));
 }
 
-export async function runWithChatExecutionLease<T>(chatId: string, work: (signal: AbortSignal) => Promise<T>, externalSignal?: AbortSignal): Promise<T> {
+export async function runWithChatExecutionLease<T>(chatId: string, work: (signal: AbortSignal, quietDeferredUntil?: number) => Promise<T>, externalSignal?: AbortSignal, quietActorId?: string): Promise<T> {
   if (externalSignal?.aborted) throw externalSignal.reason || new Error('任务已取消');
   const auth = readAuthSnapshot();
   if (auth.mode !== 'cloud' || !auth.token || !isCloudSyncEnabled()) {
@@ -202,7 +202,7 @@ export async function runWithChatExecutionLease<T>(chatId: string, work: (signal
   }
 
   const ownerId = createLeaseOwnerId();
-  const acquire = () => api.acquireChatExecutionLease(chatId, ownerId);
+  const acquire = () => api.acquireChatExecutionLease(chatId, ownerId, quietActorId);
   let lease: Awaited<ReturnType<typeof api.acquireChatExecutionLease>>;
   try {
     // A lost response may already have granted this owner the lease. Only retry acquisition, before any work starts.
@@ -219,7 +219,11 @@ export async function runWithChatExecutionLease<T>(chatId: string, work: (signal
     if (leaseConnectionFailed(error)) throw new Error('暂时无法连接服务器，请检查网络后重试。', { cause: error });
     throw error;
   }
+  const checkActor = (result: { quietActorLocked?: boolean }) => {
+    if (quietActorId !== undefined && !result.quietActorLocked) throw new Error('服务器未确认角色运行权，请更新服务后再试');
+  };
   const fence: ChatExecutionFence = { ownerId, generation: lease.generation };
+  const leaseRequest = quietActorId === undefined ? fence : { ...fence, quietActorId };
   lostLeases.delete(leaseKey(chatId, fence));
   setChatExecutionFence(chatId, fence);
   let leaseError: Error | null = null;
@@ -232,7 +236,10 @@ export async function runWithChatExecutionLease<T>(chatId: string, work: (signal
   const renew = () => {
     if (leaseError) return Promise.reject(leaseError);
     if (pendingRenewal) return pendingRenewal;
-    const renewal = api.renewChatExecutionLease(chatId, fence).then((result) => { expiresAt = result.expiresAt; }).catch((error: unknown) => {
+    const renewal = api.renewChatExecutionLease(chatId, leaseRequest).then((result) => {
+      checkActor(result);
+      expiresAt = result.expiresAt;
+    }).catch((error: unknown) => {
       leaseError = error instanceof ApiError ? error
         : new Error(`会话运行权续期请求失败：${error instanceof Error ? error.message : '连接或服务异常'}。当前步骤结果尚未确认，请核对后继续`);
       lostLeases.set(leaseKey(chatId, fence), leaseError);
@@ -257,7 +264,9 @@ export async function runWithChatExecutionLease<T>(chatId: string, work: (signal
 
   let confirmationAttempted = false;
   try {
-    const result = await work(controller.signal);
+    checkActor(lease);
+    const result = quietActorId === undefined ? await work(controller.signal)
+      : await work(controller.signal, lease.quietDeferredUntil);
     if (externalSignal?.aborted) throw externalSignal.reason || new Error('任务已取消');
     confirmationAttempted = true;
     await confirmFencedWrites(chatId, fence, controller.signal);
@@ -279,7 +288,7 @@ export async function runWithChatExecutionLease<T>(chatId: string, work: (signal
       }
     }
     try {
-      await api.releaseChatExecutionLease(chatId, fence);
+      await api.releaseChatExecutionLease(chatId, leaseRequest);
     } catch {
       console.warn('[chat-execution-lease:release-failed]');
     } finally {

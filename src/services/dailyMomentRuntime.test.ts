@@ -314,7 +314,7 @@ describe('daily moments from character memories', () => {
     } finally { useMessageStore.setState(previous); }
   });
 
-  it.each(['crash', 'opening unknown', 'legacy claim', 'away', 'order', 'skip', 'trimmed', 'unavailable', 'published', 'new-message', 'manual', 'revoked', 'single', 'invalid'])('limits independent choices to one per actor until the room changes (%s)', async mode => {
+  it.each(['crash', 'opening unknown', 'legacy claim', 'away', 'cloud cooldown', 'order', 'skip', 'trimmed', 'unavailable', 'published', 'new-message', 'manual', 'revoked', 'single', 'invalid'])('limits independent choices to one per actor until the room changes (%s)', async mode => {
     const previous = useMessageStore.getState();
     const room = chats[0];
     const actors = [actor, { ...actor, id: 'b', name: '乙' }];
@@ -354,10 +354,14 @@ describe('daily moments from character memories', () => {
     try {
       useMessageStore.setState({ messages: rows });
       vi.setSystemTime(Date.now() + 2 * 86400000);
-      if (mode === 'away') {
+      if (mode === 'away' || mode === 'cloud cooldown') {
         const due = Date.now();
-        actor.presence = { status: 'away', updatedAt: due, unavailableUntil: due + 9 * 3600000 };
-        await run(room);
+        if (mode === 'away') {
+          actor.presence = { status: 'away', updatedAt: due, unavailableUntil: due + 9 * 3600000 };
+          await run(room);
+        } else {
+          await runQuietGroupPlan(room, { ...source, quietDeferredUntil: due + 9 * 3600000 }, new AbortController().signal);
+        }
         expect(generateJsonWithAdapter).not.toHaveBeenCalled();
         expect(chats[0].scenarioState?.quietPlanWake?.actorId).toBe('b');
         await run(chats[0]);

@@ -1329,15 +1329,15 @@ class ApiClient {
     });
   }
 
-  async acquireChatExecutionLease(chatId: string, ownerId: string) {
-    return this.request<{ generation: number; expiresAt: number }>('POST', `/chats/${encodeURIComponent(chatId)}/execution-lease`, { action: 'acquire', ownerId });
+  async acquireChatExecutionLease(chatId: string, ownerId: string, quietActorId?: string) {
+    return this.request<{ generation: number; expiresAt: number; quietActorLocked?: boolean; quietDeferredUntil?: number }>('POST', `/chats/${encodeURIComponent(chatId)}/execution-lease`, { action: 'acquire', ownerId, quietActorId });
   }
 
-  async renewChatExecutionLease(chatId: string, fence: { ownerId: string; generation: number }) {
-    return this.request<{ generation: number; expiresAt: number }>('POST', `/chats/${encodeURIComponent(chatId)}/execution-lease`, { action: 'renew', ...fence });
+  async renewChatExecutionLease(chatId: string, fence: { ownerId: string; generation: number; quietActorId?: string }) {
+    return this.request<{ generation: number; expiresAt: number; quietActorLocked?: boolean }>('POST', `/chats/${encodeURIComponent(chatId)}/execution-lease`, { action: 'renew', ...fence });
   }
 
-  async releaseChatExecutionLease(chatId: string, fence: { ownerId: string; generation: number }) {
+  async releaseChatExecutionLease(chatId: string, fence: { ownerId: string; generation: number; quietActorId?: string }) {
     return this.request<{ released: boolean }>('POST', `/chats/${encodeURIComponent(chatId)}/execution-lease`, { action: 'release', ...fence });
   }
 

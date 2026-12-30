@@ -57,6 +57,28 @@ afterEach(() => {
 });
 
 describe('chat execution lease', () => {
+  it('does not run a private choice on a server acknowledging only the room', async () => {
+    const work = vi.fn();
+    await expect(runWithChatExecutionLease('one', work, undefined, 'person')).rejects.toThrow('角色运行权');
+    expect(work).not.toHaveBeenCalled();
+    expect(api.releaseChatExecutionLease).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the same actor through renewal and release without adding it to the write fence', async () => {
+    const ack = { generation: 1, expiresAt: Date.now() + 45000, quietActorLocked: true };
+    const quietDeferredUntil = Date.now() + 3600000;
+    vi.mocked(api.acquireChatExecutionLease).mockResolvedValue({ ...ack, quietDeferredUntil });
+    vi.mocked(api.renewChatExecutionLease).mockResolvedValue(ack);
+    await runWithChatExecutionLease('one', async (_signal, until) => {
+      expect(until).toBe(quietDeferredUntil);
+      expect(getChatExecutionFence('one')).not.toHaveProperty('quietActorId');
+      await vi.advanceTimersByTimeAsync(15000);
+    }, undefined, 'person');
+    expect(api.acquireChatExecutionLease).toHaveBeenCalledWith('one', expect.any(String), 'person');
+    expect(api.renewChatExecutionLease).toHaveBeenCalledWith('one', expect.objectContaining({ quietActorId: 'person' }));
+    expect(api.releaseChatExecutionLease).toHaveBeenCalledWith('one', expect.objectContaining({ quietActorId: 'person' }));
+  });
+
   it('sees a previous tab’s durable claim without trusting the in-memory queue', async () => {
     localStorage.setItem(AUTH_SNAPSHOT_KEY, JSON.stringify({ version: 1, generation: 'local', token: null,
       refreshToken: null, user: { id: 'second-tab' }, mode: 'local' }));

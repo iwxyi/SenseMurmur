@@ -20,7 +20,7 @@ const AUTO_SOCIAL_RETRY_DELAYS_MS = [30_000, 120_000];
 
 export interface SocialScheduleInput {
   chat: GroupChat | undefined;
-  runQuietPlan?: (chat: GroupChat) => Promise<void>;
+  runQuietPlan?: (chat: GroupChat) => Promise<void | 'busy'>;
   runAutoSocialEventFlow: (chat: GroupChat) => Promise<unknown>;
   onError: (error: unknown) => void;
 }
@@ -130,7 +130,20 @@ export function createChatAutoSocialScheduler(schedule = scheduleTimer) {
     try {
       if (plan.mode === 'personal') {
         lastPersonalKey = plan.key;
-        await current.runQuietPlan?.(current.chat);
+        // Retry only an explicit refusal before the model could run. Never
+        // replay an attempted choice whose billing outcome may be unknown.
+        const outcome = await current.runQuietPlan?.(current.chat);
+        if (outcome === 'busy') {
+          const count = failure?.key === plan.key ? failure.count + 1 : 1;
+          const delay = AUTO_SOCIAL_RETRY_DELAYS_MS[count - 1];
+          if (delay !== undefined) {
+            failure = { key: plan.key, count, retryAt: Date.now() + delay };
+            lastPersonalKey = undefined;
+            return;
+          }
+          current.onError(new Error('角色仍在其他会话中，预约尚未处理'));
+        }
+        failure = undefined;
         return;
       }
       const result = await current.runAutoSocialEventFlow(current.chat);
@@ -184,7 +197,7 @@ export function createChatAutoSocialScheduler(schedule = scheduleTimer) {
 export function createApplicationSocialScheduler() {
   const schedulers = new Map<string, ReturnType<typeof createChatAutoSocialScheduler>>();
   return {
-    update(chats: GroupChat[], run: (chat: GroupChat) => Promise<unknown>, onError: (error: unknown) => void, runQuietPlan?: (chat: GroupChat) => Promise<void>) {
+    update(chats: GroupChat[], run: (chat: GroupChat) => Promise<unknown>, onError: (error: unknown) => void, runQuietPlan?: (chat: GroupChat) => Promise<void | 'busy'>) {
       const available = chats.filter((chat) => isOrdinarySocialGroup(chat) && chat.deletedAt == null);
       const ids = new Set(available.map((chat) => chat.id));
       for (const [id, scheduler] of schedulers) {
