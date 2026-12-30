@@ -1,9 +1,18 @@
-import { Avatar, Box, Button, Collapse, Divider, GlobalStyles, Portal, Stack, Typography } from '@mui/material';
-import type { SxProps, Theme } from '@mui/material/styles';
+import CharacterAvatar from '../character/CharacterAvatar';
+import { Avatar, Box, Button, IconButton, Collapse, Divider, GlobalStyles, Portal, Stack, Typography } from '@mui/material';
+import { alpha, type SxProps, type Theme } from '@mui/material/styles';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import type { AICharacter } from '../../types/character';
+import { getPrimaryVisualReferenceImage, type AICharacter } from '../../types/character';
 import type { GroupChat } from '../../types/chat';
-import { characterAvatarSrc } from '../../utils/avatar';
+import { animateProfileCard } from './profileCardMotion';
+import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
+import CallOutlinedIcon from '@mui/icons-material/CallOutlined';
+import ChatBubbleOutlineIcon from '@mui/icons-material/ChatBubbleOutlined';
+import { useNavigate } from 'react-router-dom';
+import { useAuthStore } from '../../stores/useAuthStore';
+import { useSettingsStore } from '../../stores/useSettingsStore';
+import { avatarCallProfile } from '../../services/avatarCall';
+import { buildApiErrorUserMessage } from '../../services/apiErrorMessage';
 import GroupsIcon from '@mui/icons-material/Groups';
 import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
 
@@ -22,7 +31,7 @@ interface ProfilePreviewOverlayProps {
   actionTiming?: 'afterClose' | 'immediate';
   onAction?: () => void;
   onCharacterDetails?: () => void;
-  onSendMessage?: () => Promise<void>;
+  currentCall?: { open: () => void; disabledReason: string };
   onClose: () => void;
 }
 
@@ -31,7 +40,6 @@ const panelMaxHeight = 540;
 const openDurationMs = 320;
 const closeDurationMs = 200;
 const heroDurationMs = 400;
-const titleHeroDurationMs = 380;
 const contentDurationMs = 170;
 const collapseDurationMs = 190;
 const viewportMargin = 16;
@@ -125,17 +133,17 @@ function buildNaturalState(character: AICharacter) {
   return '状态平稳';
 }
 
-function InfoRow({ label, value }: { label: string; value?: string | number | null }) {
+function InfoRow({ label, value, part }: { part?: string; label: string; value?: string | number | null }) {
   if (value === undefined || value === null || value === '') return null;
   return (
     <Box sx={{ display: 'grid', gridTemplateColumns: '58px minmax(0, 1fr)', columnGap: 0.75, alignItems: 'start' }}>
       <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.75 }}>{label}</Typography>
-      <Typography variant="body2" sx={{ minWidth: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{value}</Typography>
+      <Typography data-profile-part={part} variant="body2" sx={{ minWidth: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{value}</Typography>
     </Box>
   );
 }
 
-function ExpandableInfoRow({ label, value, maxLines = 5 }: { label: string; value?: string | null; maxLines?: number }) {
+function ExpandableInfoRow({ label, value, part, maxLines = 5 }: { part: string; label: string; value?: string | null; maxLines?: number }) {
   const [expanded, setExpanded] = useState(false);
   const text = String(value || '').trim();
   const shouldCollapse = text.length > 90;
@@ -163,7 +171,7 @@ function ExpandableInfoRow({ label, value, maxLines = 5 }: { label: string; valu
       <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.75 }}>{label}</Typography>
       <Box sx={{ minWidth: 0 }}>
         <Collapse in={expanded || !shouldCollapse} collapsedSize={shouldCollapse ? maxLines * 22 : 0} timeout={collapseDurationMs} easing={{ enter: 'cubic-bezier(0.18, 0.92, 0.24, 1)', exit: 'cubic-bezier(0.34, 0, 0.66, 0.2)' }}>
-          <Typography
+          <Typography data-profile-part={part}
             variant="body2"
             sx={{
               minWidth: 0,
@@ -186,45 +194,103 @@ function ExpandableInfoRow({ label, value, maxLines = 5 }: { label: string; valu
   );
 }
 
-function CharacterPreview({ character }: { character: AICharacter }) {
-  const expertise = Array.isArray(character.expertise) ? character.expertise.filter(Boolean).slice(0, 5) : [];
-  const initials = character.name.slice(0, 1);
-  const naturalState = buildNaturalState(character);
-  return (
-    <Stack spacing={1.5}>
-      <Stack direction="row" spacing={1.4} sx={{ alignItems: 'center', minWidth: 0 }}>
-        <Box
-          className="profile-preview-hero-avatar"
-          sx={{
-            width: characterHeroAvatarSize,
-            height: characterHeroAvatarSize,
-            flexShrink: 0,
-            borderRadius: '50%',
-            transformOrigin: '50% 50%',
-          }}
-        >
-          {characterAvatarSrc(character) ? (
-            <Avatar src={characterAvatarSrc(character)} alt={character.name} sx={{ width: 64, height: 64 }} />
-          ) : (
-            <Avatar sx={{ width: 64, height: 64, bgcolor: 'primary.main', fontSize: 26, fontWeight: 800 }}>{initials}</Avatar>
-          )}
-        </Box>
-        <Box sx={{ minWidth: 0 }}>
-          <Typography variant="h6" sx={{ fontWeight: 820, lineHeight: 1.18, letterSpacing: 0 }} noWrap>{character.name}</Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.35 }} noWrap>
-            {character.group || (character.isPreset ? '预设角色' : '自定义角色')}
-          </Typography>
-        </Box>
-      </Stack>
+function CharacterActions({ character, currentCall, close }: {
+  character: AICharacter;
+  currentCall?: ProfilePreviewOverlayProps['currentCall'];
+  close: () => void;
+}) {
+  const navigate = useNavigate();
+  const [pending, setPending] = useState<'call' | 'message'>();
+  const [notice, setNotice] = useState('');
+  const active = useRef(false);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
 
-      <Divider />
-      <Stack spacing={0.9}>
-        <InfoRow label="当前状态" value={naturalState} />
-        <InfoRow label="专业领域" value={expertise.join('、')} />
-        <ExpandableInfoRow label="说话风格" value={character.speakingStyle} />
-        <ExpandableInfoRow label="背景" value={character.background} />
-      </Stack>
+  const start = async (action: 'call' | 'message') => {
+    if (pending) return;
+    if (action === 'call') {
+      const { authMode, isLoggedIn } = useAuthStore.getState();
+      const reason = currentCall?.disabledReason ?? (
+        !avatarCallProfile(character, useSettingsStore.getState().aiProfiles, 'tts') ? '请先设置语音合成模型'
+          : authMode !== 'cloud' || !isLoggedIn ? '请先登录生息' : ''
+      );
+      if (reason) { setNotice(reason); return; }
+      if (currentCall) { close(); currentCall.open(); return; }
+    }
+    setNotice('');
+    setPending(action);
+    try {
+      const { ensureCharacterDirectChat } = await import('../../services/directChatCreation');
+      if (!active.current) return;
+      const chatId = await ensureCharacterDirectChat(character.id);
+      if (!active.current) return;
+      close();
+      navigate(`/chats/${chatId}?fromTab=1${action === 'call' ? '&call=1' : ''}`);
+    } catch (error) {
+      if (active.current) {
+        setPending(undefined);
+        setNotice(buildApiErrorUserMessage(error, action === 'call' ? '打开通话' : '打开单聊'));
+      }
+    }
+  };
+
+  return <Box sx={{ p: 1.6, pt: 1, flexShrink: 0, bgcolor: 'background.paper' }}>
+    {notice && <Typography role="status" variant="body2" color="text.secondary" sx={{ mb: 1 }}>{notice}</Typography>}
+    <Stack direction="row" spacing={1.25}>
+      <Button fullWidth variant="outlined" disabled={!!pending} loading={pending === 'call'}
+        startIcon={<CallOutlinedIcon />} onClick={() => void start('call')}>打电话</Button>
+      {!currentCall && <Button fullWidth variant="contained" disableElevation disabled={!!pending} loading={pending === 'message'}
+        startIcon={<ChatBubbleOutlineIcon />} onClick={() => void start('message')}>发消息</Button>}
     </Stack>
+  </Box>;
+}
+
+function CharacterPreview({ character, onEdit }: { character: AICharacter; onEdit?: () => void }) {
+  const expertise = Array.isArray(character.expertise) ? character.expertise.filter(Boolean).slice(0, 5) : [];
+  const naturalState = buildNaturalState(character);
+  const portrait = getPrimaryVisualReferenceImage(character)?.url;
+  const [failed, setFailed] = useState<string>();
+  const showPortrait = !!portrait && portrait !== failed;
+  return (
+    <>
+      {showPortrait && <Box component="img" data-profile-part="portrait" src={portrait} alt={`${character.name}的形象图`}
+        onError={() => setFailed(portrait)} sx={{ width: '100%', height: 'clamp(180px, 34dvh, 270px)',
+          display: 'block', objectFit: 'cover', objectPosition: 'center 20%' }} />}
+      <Stack data-profile-sheet="" spacing={1.5} sx={{ position: 'relative', p: 1.6, bgcolor: theme => alpha(theme.palette.background.paper, 1),
+        ...(showPortrait && { mt: '-64px', borderRadius: '24px 24px 0 0', pt: 2 }) }}>
+        <Stack direction="row" spacing={1.4} sx={{ alignItems: 'center', minWidth: 0 }}>
+          <Box
+            data-profile-part="avatar" className="profile-preview-hero-avatar"
+            sx={{
+              width: characterHeroAvatarSize,
+              height: characterHeroAvatarSize,
+              flexShrink: 0,
+              borderRadius: '50%',
+              transformOrigin: '50% 50%',
+            }}
+          >
+            <CharacterAvatar character={character} sx={{ width: 64, height: 64, bgcolor: 'primary.main', fontSize: 26, fontWeight: 800 }} />
+          </Box>
+          <Box sx={{ minWidth: 0, flex: 1 }}>
+            <Typography data-profile-part="name" variant="h6" sx={{ fontWeight: 820, lineHeight: 1.18, letterSpacing: 0 }} noWrap>{character.name}</Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.35 }} noWrap>
+              {character.group || (character.isPreset ? '预设角色' : '自定义角色')}
+            </Typography>
+          </Box>
+          {onEdit && <IconButton aria-label="编辑角色" title="编辑角色" onClick={onEdit}><EditOutlinedIcon fontSize="small" /></IconButton>}
+        </Stack>
+
+        <Divider />
+        <Stack spacing={0.9}>
+          <InfoRow label="当前状态" value={naturalState} />
+          <InfoRow part="expertise" label="专业领域" value={expertise.join('、')} />
+          <ExpandableInfoRow part="speakingStyle" label="说话风格" value={character.speakingStyle} />
+          <ExpandableInfoRow part="background" label="背景" value={character.background} />
+        </Stack>
+      </Stack>
+    </>
   );
 }
 
@@ -242,17 +308,15 @@ function ChatPreview({ chat, members = [], statusLabel }: { chat: NonNullable<Pr
       <Stack direction="row" spacing={1.1} sx={{ alignItems: 'center', minWidth: 0, minHeight: 44 }}>
         <Stack direction="row" spacing={-0.9} sx={{ flexShrink: 0 }}>
           {isDirect && directMembers.length ? directMembers.map((member) => (
-            <Avatar key={member.id} src={characterAvatarSrc(member)} alt={member.name}
-              sx={{ width: 44, height: 44, border: '2px solid', borderColor: 'background.paper', bgcolor: 'primary.main' }}>
-              {characterAvatarSrc(member) ? member.name.slice(0, 1) : member.avatar || member.name.slice(0, 1)}
-            </Avatar>
+            <CharacterAvatar key={member.id} character={member} alt={member.name}
+              sx={{ width: 44, height: 44, border: '2px solid', borderColor: 'background.paper', bgcolor: 'primary.main' }} />
           )) : (
             <Avatar src={avatarUrl} alt={chat.name} sx={{ width: 44, height: 44, bgcolor: 'primary.main' }}>
               {chat.type === 'assistant' ? <SmartToyOutlinedIcon fontSize="small" /> : <GroupsIcon fontSize="small" />}
             </Avatar>
           )}
         </Stack>
-        <Typography className="profile-preview-hero-title" variant="h6" sx={{ display: 'flex', alignItems: 'center', minWidth: 0, minHeight: 44, fontWeight: 820, lineHeight: 1.18, letterSpacing: 0 }} noWrap>{chat.name}</Typography>
+        <Typography variant="h6" sx={{ display: 'flex', alignItems: 'center', minWidth: 0, minHeight: 44, fontWeight: 820, lineHeight: 1.18, letterSpacing: 0 }} noWrap>{chat.name}</Typography>
       </Stack>
       {visibleMembers.length && !isDirect ? (
         <Box>
@@ -274,14 +338,11 @@ function ChatPreview({ chat, members = [], statusLabel }: { chat: NonNullable<Pr
             }}
           >
             {visibleMembers.map((member) => (
-              <Avatar
+              <CharacterAvatar
                 key={member.id}
-                src={characterAvatarSrc(member)}
+                character={member}
                 alt={member.name}
-                sx={{ width: 34, height: 34, border: '2px solid', borderColor: 'background.paper', bgcolor: 'primary.main', fontSize: 14 }}
-              >
-                {member.name.slice(0, 1)}
-              </Avatar>
+                sx={{ width: 34, height: 34, border: '2px solid', borderColor: 'background.paper', bgcolor: 'primary.main', fontSize: 14 }} />
             ))}
           </Stack>
           <Collapse in={membersExpanded} timeout={collapseDurationMs} easing={{ enter: 'cubic-bezier(0.18, 0.92, 0.24, 1)', exit: 'cubic-bezier(0.34, 0, 0.66, 0.2)' }}>
@@ -300,13 +361,10 @@ function ChatPreview({ chat, members = [], statusLabel }: { chat: NonNullable<Pr
                     transitionDelay: membersExpanded ? `${Math.min(members.findIndex((item) => item.id === member.id), 6) * 16}ms` : '0ms',
                   }}
                 >
-                  <Avatar
-                    src={characterAvatarSrc(member)}
+                  <CharacterAvatar
+                    character={member}
                     alt={member.name}
-                    sx={{ width: 28, height: 28, bgcolor: 'primary.main', fontSize: 13 }}
-                  >
-                    {member.name.slice(0, 1)}
-                  </Avatar>
+                    sx={{ width: 28, height: 28, bgcolor: 'primary.main', fontSize: 13 }} />
                   <Typography variant="body2" noWrap sx={{ minWidth: 0 }}>{member.name}</Typography>
                 </Stack>
               ))}
@@ -368,8 +426,13 @@ function ChatPreview({ chat, members = [], statusLabel }: { chat: NonNullable<Pr
   );
 }
 
-export default function ProfilePreviewOverlay({
-  open,
+export default function ProfilePreviewOverlay(props: ProfilePreviewOverlayProps) {
+  if (!props.open) return null;
+  const key = props.kind === 'character' ? props.character?.id : props.chat?.id;
+  return <PreviewPanel key={props.kind + key} {...props} />;
+}
+
+function PreviewPanel({
   kind,
   anchorRect,
   anchorElement,
@@ -381,11 +444,10 @@ export default function ProfilePreviewOverlay({
   actionTiming = 'afterClose',
   onAction,
   onCharacterDetails,
-  onSendMessage,
+  currentCall,
   onClose,
 }: ProfilePreviewOverlayProps) {
-  const [rendered, setRendered] = useState(open);
-  const [sendingMessage, setSendingMessage] = useState(false);
+  const card = anchorElement?.hasAttribute('data-profile-card') ? anchorElement : null;
   const [closing, setClosing] = useState(false);
   const [motionVars, setMotionVars] = useState<CSSProperties | null>(null);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(() => (
@@ -397,25 +459,6 @@ export default function ProfilePreviewOverlay({
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const measureFrameRef = useRef<number | null>(null);
-  const hiddenAnchorRef = useRef<{ element: HTMLElement; visibility: string } | null>(null);
-
-  const restoreHiddenAnchor = () => {
-    const hiddenAnchor = hiddenAnchorRef.current;
-    if (!hiddenAnchor) return;
-    hiddenAnchor.element.style.visibility = hiddenAnchor.visibility;
-    hiddenAnchorRef.current = null;
-  };
-
-  useEffect(() => {
-    if (!open) return;
-    if (closeTimerRef.current) {
-      clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-    setClosing(false);
-    setMotionVars(null);
-    setRendered(true);
-  }, [open, anchorRect, kind, character?.id, chat?.id]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return undefined;
@@ -433,44 +476,39 @@ export default function ProfilePreviewOverlay({
   useEffect(() => () => {
     if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
     if (measureFrameRef.current !== null) cancelAnimationFrame(measureFrameRef.current);
-    restoreHiddenAnchor();
   }, []);
 
   useLayoutEffect(() => {
-    if (!rendered || !motionVars || !anchorElement) {
-      if (!rendered) restoreHiddenAnchor();
-      return;
-    }
-    if (hiddenAnchorRef.current?.element === anchorElement) return;
-    restoreHiddenAnchor();
-    hiddenAnchorRef.current = {
-      element: anchorElement,
-      visibility: anchorElement.style.visibility,
-    };
-    anchorElement.style.visibility = 'hidden';
-  }, [anchorElement, motionVars, rendered]);
+    if (kind !== 'character' || !anchorElement || !motionVars) return;
+    anchorElement.classList.add('profile-preview-anchor-hidden');
+    return () => anchorElement.classList.remove('profile-preview-anchor-hidden');
+  }, [kind, anchorElement, motionVars]);
+
+  useLayoutEffect(() => {
+    if (!card || !motionVars || prefersReducedMotion || !panelRef.current) return;
+    return animateProfileCard(card, panelRef.current, closing, closing ? closeDurationMs : heroDurationMs);
+  }, [card, closing, motionVars, prefersReducedMotion]);
 
   const finishClose = () => {
     if (closeTimerRef.current) {
       clearTimeout(closeTimerRef.current);
       closeTimerRef.current = null;
     }
-    setClosing(false);
     const afterClose = afterCloseRef.current;
     afterCloseRef.current = null;
-    setRendered(false);
-    restoreHiddenAnchor();
     onClose();
     afterClose?.();
   };
 
   useLayoutEffect(() => {
-    if (!rendered || motionVars || typeof window === 'undefined') return;
+    if (motionVars || typeof window === 'undefined') return;
     const measure = () => {
       const panel = panelRef.current;
       if (!panel) return false;
 
-      const panelWidthPx = Math.min(panelWidth, window.innerWidth - viewportMargin * 2);
+      const panelWidthPx = panel.offsetWidth;
+      const avatar = panel.querySelector<HTMLElement>('.profile-preview-hero-avatar');
+      const avatarTop = avatar ? avatar.getBoundingClientRect().top - panel.getBoundingClientRect().top : panelPadding;
       const measuredHeight = panel.offsetHeight || panel.getBoundingClientRect().height;
       const panelHeightPx = Math.min(measuredHeight || panelMaxHeight, window.innerHeight - viewportMargin * 2);
       const viewportCenterX = window.innerWidth / 2;
@@ -480,24 +518,21 @@ export default function ProfilePreviewOverlay({
       const anchorWidth = anchorRect?.width || 48;
       const anchorHeight = anchorRect?.height || 48;
       const anchorSize = Math.max(anchorWidth, anchorHeight);
-      const preferredLeft = kind === 'character'
+      const preferredLeft = !card && kind === 'character'
         ? anchorCenterX - characterHeroAvatarCenter
         : anchorCenterX - panelWidthPx / 2;
       const preferredTopForChat = anchorRect && anchorRect.bottom + 12 + panelHeightPx <= window.innerHeight - viewportMargin
         ? anchorRect.bottom + 12
         : (anchorRect ? anchorRect.top - panelHeightPx - 12 : viewportCenterY - panelHeightPx / 2);
-      const preferredTop = kind === 'character'
-        ? anchorCenterY - characterHeroAvatarCenter
+      const preferredTop = card ? anchorCenterY - panelHeightPx / 2 : kind === 'character'
+        ? anchorCenterY - avatarTop - characterHeroAvatarSize / 2
         : preferredTopForChat;
       const left = clamp(preferredLeft, viewportMargin, window.innerWidth - panelWidthPx - viewportMargin);
       const top = clamp(preferredTop, viewportMargin, window.innerHeight - panelHeightPx - viewportMargin);
       const startLeft = anchorRect?.left ?? anchorCenterX - anchorWidth / 2;
       const startTop = anchorRect?.top ?? anchorCenterY - anchorHeight / 2;
       const avatarTargetLeft = left + panelPadding;
-      const avatarTargetTop = top + panelPadding;
-      const title = panel.querySelector<HTMLElement>('.profile-preview-hero-title');
-      const titleTargetLeft = left + (title?.offsetLeft ?? panelPadding);
-      const titleTargetTop = top + (title?.offsetTop ?? panelPadding);
+      const avatarTargetTop = top + avatarTop;
 
       setMotionVars({
         '--profile-preview-left': `${left}px`,
@@ -519,15 +554,6 @@ export default function ProfilePreviewOverlay({
         '--profile-preview-hero-close-x': `${startLeft - avatarTargetLeft}px`,
         '--profile-preview-hero-close-y': `${startTop - avatarTargetTop}px`,
         '--profile-preview-hero-close-scale': String(anchorSize / characterHeroAvatarSize),
-        '--profile-preview-title-left': `${anchorRect?.left ?? anchorCenterX}px`,
-        '--profile-preview-title-top': `${anchorRect?.top ?? anchorCenterY}px`,
-        '--profile-preview-title-width': `${title?.offsetWidth ?? panelWidthPx}px`,
-        '--profile-preview-title-target-left': `${titleTargetLeft}px`,
-        '--profile-preview-title-target-top': `${titleTargetTop}px`,
-        '--profile-preview-title-open-x': `${(anchorRect?.left ?? anchorCenterX) - titleTargetLeft}px`,
-        '--profile-preview-title-open-y': `${(anchorRect?.top ?? anchorCenterY) - titleTargetTop}px`,
-        '--profile-preview-title-close-x': `${(anchorRect?.left ?? anchorCenterX) - titleTargetLeft}px`,
-        '--profile-preview-title-close-y': `${(anchorRect?.top ?? anchorCenterY) - titleTargetTop}px`,
       } as CSSProperties);
       return true;
     };
@@ -537,9 +563,8 @@ export default function ProfilePreviewOverlay({
       measureFrameRef.current = null;
       measure();
     });
-  }, [anchorRect, character?.id, chat?.id, kind, motionVars, rendered]);
+  }, [card, anchorRect, character?.id, chat?.id, kind, motionVars]);
 
-  if (!rendered) return null;
 
   const closeWithAnimation = (afterClose?: () => void) => {
     if (closing) return;
@@ -568,6 +593,7 @@ export default function ProfilePreviewOverlay({
   return (
     <Portal>
       <GlobalStyles styles={{
+        '.profile-preview-anchor-hidden': { visibility: 'hidden !important' },
         '@keyframes profilePreviewPopIn': {
           '0%': {
             opacity: 0.34,
@@ -631,30 +657,6 @@ export default function ProfilePreviewOverlay({
             opacity: 0,
           },
         },
-        '@keyframes profilePreviewTitleCloneIn': {
-          '0%': {
-            transform: 'translate(var(--profile-preview-title-open-x), var(--profile-preview-title-open-y)) scale(1)',
-            opacity: 0.96,
-          },
-          '76%': {
-            transform: 'translate(0, 0) scale(1.004)',
-            opacity: 1,
-          },
-          '100%': {
-            transform: 'translate(0, 0) scale(1)',
-            opacity: 0,
-          },
-        },
-        '@keyframes profilePreviewTitleCloneOut': {
-          '0%': {
-            transform: 'translate(0, 0) scale(1)',
-            opacity: 1,
-          },
-          '100%': {
-            transform: 'translate(var(--profile-preview-title-close-x), var(--profile-preview-title-close-y)) scale(0.72)',
-            opacity: 0,
-          },
-        },
         '@keyframes profilePreviewHeroReveal': {
           '0%, 58%': {
             opacity: 0,
@@ -681,6 +683,7 @@ export default function ProfilePreviewOverlay({
         style={motionVars || undefined}
         role="dialog"
         aria-modal="true"
+        aria-label={kind === 'character' ? character?.name : chat?.name}
         onClick={(event) => event.stopPropagation()}
         sx={{
           ...panelSx,
@@ -689,12 +692,17 @@ export default function ProfilePreviewOverlay({
           top: motionVars ? 'var(--profile-preview-top)' : viewportMargin,
           zIndex: 1600,
           width: { xs: 'calc(100vw - 32px)', sm: panelWidth },
-          p: 1.6,
+          p: canRenderCharacter ? 0 : 1.6,
+          ...(canRenderCharacter && {
+            display: 'flex', flexDirection: 'column', overflow: 'hidden',
+            bgcolor: (theme: Theme) => alpha(theme.palette.background.paper, 1),
+            maxHeight: `min(${panelMaxHeight}px, calc(100dvh - var(--profile-preview-top, 16px) - 16px))`,
+          }),
           transformOrigin: motionVars ? 'var(--profile-preview-origin-x) var(--profile-preview-origin-y)' : '50% 50%',
           pointerEvents: motionVars ? 'auto' : 'none',
           opacity: motionVars ? 1 : 0,
           visibility: 'visible',
-          animation: !motionVars || prefersReducedMotion ? 'none' : closing
+          animation: card || !motionVars || prefersReducedMotion ? 'none' : closing
             ? `${closeDurationMs}ms cubic-bezier(0.34, 0, 0.66, 0.2) both profilePreviewPopOut`
             : `${openDurationMs}ms cubic-bezier(0.2, 0.82, 0.22, 1) both profilePreviewPopIn`,
           '@media (prefers-reduced-motion: reduce)': {
@@ -702,12 +710,7 @@ export default function ProfilePreviewOverlay({
             transform: 'translate(0, 0) scale(1)',
           },
           '& .profile-preview-hero-avatar': {
-            animation: !motionVars || closing || prefersReducedMotion ? 'none' : `${heroDurationMs}ms cubic-bezier(0.2, 0.82, 0.22, 1) both profilePreviewHeroReveal`,
-            willChange: 'transform, opacity',
-          },
-          '& .profile-preview-hero-title': {
-            transformOrigin: '0 50%',
-            animation: !motionVars || closing || prefersReducedMotion ? 'none' : `${titleHeroDurationMs}ms cubic-bezier(0.2, 0.82, 0.22, 1) both profilePreviewHeroReveal`,
+            animation: card || !motionVars || closing || prefersReducedMotion ? 'none' : `${heroDurationMs}ms cubic-bezier(0.2, 0.82, 0.22, 1) both profilePreviewHeroReveal`,
             willChange: 'transform, opacity',
           },
         }}
@@ -715,8 +718,9 @@ export default function ProfilePreviewOverlay({
         <Box
           className="profile-preview-content"
           sx={{
+            ...(canRenderCharacter && { overflowY: 'auto', minHeight: 0, overscrollBehavior: 'contain' }),
             opacity: 1,
-            animation: !motionVars || closing || prefersReducedMotion ? 'none' : `${contentDurationMs}ms cubic-bezier(0.2, 0.82, 0.22, 1) 70ms both profilePreviewContentIn`,
+            animation: card || !motionVars || closing || prefersReducedMotion ? 'none' : `${contentDurationMs}ms cubic-bezier(0.2, 0.82, 0.22, 1) 70ms both profilePreviewContentIn`,
             '@media (prefers-reduced-motion: reduce)': {
               animation: 'none',
               opacity: 1,
@@ -724,22 +728,12 @@ export default function ProfilePreviewOverlay({
             },
           }}
         >
-          {canRenderCharacter ? <CharacterPreview character={character} /> : null}
+          {canRenderCharacter ? <CharacterPreview key={character.id} character={character} onEdit={onAction ? () => handleAction(onAction) : undefined} /> : null}
           {canRenderChat ? <ChatPreview chat={chat} members={members} statusLabel={chatStatusLabel} /> : null}
-          {actionLabel && onAction ? (
+          {canRenderChat && actionLabel && onAction ? (
             <Stack direction="row" spacing={1} sx={{ mt: 1.6 }}>
-              {canRenderChat && onCharacterDetails ? (
+              {onCharacterDetails ? (
                 <Button fullWidth variant="outlined" onClick={() => handleAction(onCharacterDetails)}>角色详情</Button>
-              ) : null}
-              {canRenderCharacter && onSendMessage ? (
-                <Button fullWidth variant="outlined" loading={sendingMessage} onClick={async () => {
-                  setSendingMessage(true);
-                  try {
-                    await onSendMessage();
-                  } finally {
-                    setSendingMessage(false);
-                  }
-                }}>发消息</Button>
               ) : null}
               <Button fullWidth variant="contained" onClick={() => handleAction(onAction)}>
                 {actionLabel}
@@ -747,8 +741,9 @@ export default function ProfilePreviewOverlay({
             </Stack>
           ) : null}
         </Box>
+        {canRenderCharacter && onAction && <CharacterActions key={character.id} character={character} currentCall={currentCall} close={finishClose} />}
       </Box>
-      {motionVars && !prefersReducedMotion && canRenderCharacter ? (
+      {!card && motionVars && !prefersReducedMotion && canRenderCharacter ? (
         <Box
           aria-hidden
           style={motionVars}
@@ -768,41 +763,8 @@ export default function ProfilePreviewOverlay({
             transformOrigin: '0 0',
           }}
         >
-          {characterAvatarSrc(character) ? (
-            <Avatar src={characterAvatarSrc(character)} alt="" sx={{ width: '100%', height: '100%' }} />
-          ) : (
-            <Avatar sx={{ width: '100%', height: '100%', bgcolor: 'primary.main', fontSize: 26, fontWeight: 800 }}>{character.name.slice(0, 1)}</Avatar>
-          )}
+          <CharacterAvatar character={character} sx={{ width: '100%', height: '100%', bgcolor: 'primary.main', fontSize: 26, fontWeight: 800 }} />
         </Box>
-      ) : null}
-      {motionVars && !prefersReducedMotion && canRenderChat ? (
-        <Typography
-          aria-hidden
-          className="profile-preview-title-clone"
-          style={motionVars}
-          variant="h6"
-          sx={{
-            position: 'fixed',
-            left: 'var(--profile-preview-title-target-left)',
-            top: 'var(--profile-preview-title-target-top)',
-            zIndex: 1602,
-            maxWidth: 'var(--profile-preview-title-width)',
-            color: 'text.primary',
-            fontWeight: 820,
-            lineHeight: 1.18,
-            letterSpacing: 0,
-            pointerEvents: 'none',
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            transformOrigin: '0 50%',
-            animation: closing
-              ? `${closeDurationMs}ms cubic-bezier(0.34, 0, 0.66, 0.2) both profilePreviewTitleCloneOut`
-              : `${titleHeroDurationMs}ms cubic-bezier(0.2, 0.82, 0.22, 1) both profilePreviewTitleCloneIn`,
-          }}
-        >
-          {chat.name}
-        </Typography>
       ) : null}
     </Portal>
   );

@@ -1,6 +1,6 @@
-import { getCharacterAvatar } from '../types/character';
+import CharacterAvatar from '../components/character/CharacterAvatar';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Avatar, Box, Button, Chip, Link, Snackbar, Stack, Typography } from '@mui/material';
+import { Alert, Box, Button, Chip, Link, Snackbar, Stack, Typography } from '@mui/material';
 import { Link as RouterLink, useLocation } from 'react-router-dom';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
 import { useTranslation } from 'react-i18next';
@@ -12,7 +12,6 @@ import ImageLightbox from '../components/common/ImageLightbox';
 import { compactPillChipSx } from '../styles/interaction';
 import { sanitizeUserFacingText } from '../services/displayTextSanitizer';
 import { projectWorldMoments } from '../services/worldRuntimeProjection';
-import { isImageAvatar } from '../utils/avatar';
 import { useLayoutHeaderActions } from '../components/layout/AppLayoutContext';
 import type { SocialEventCandidatePayload } from '../types/runtimeEvent';
 import { generateImageWithAdapter, generateTextWithAdapter } from '../services/aiGenerationAdapter';
@@ -25,11 +24,6 @@ const MOMENT_PAGE_SIZE = 20;
 
 function formatTime(timestamp: number) {
   return new Date(timestamp).toLocaleString();
-}
-
-function formatAvatarFallback(avatar: string | undefined, actorName: string) {
-  if (avatar?.trim() && !isImageAvatar(avatar)) return avatar.trim().slice(0, 2);
-  return actorName.trim().slice(0, 1) || '?';
 }
 
 function cleanGeneratedMomentText(value: string) {
@@ -131,7 +125,7 @@ export default function MomentsPage() {
     void prefetchCharacters();
   }, [markCharactersWarm, markChatsWarm, prefetchCharacters, prefetchWorldRuntime]);
 
-  const characterAvatars = useMemo(() => new Map(characters.map((character) => [character.id, getCharacterAvatar(character)])), [characters]);
+  const charactersById = useMemo(() => new Map(characters.map((character) => [character.id, character])), [characters]);
   const textMembers = useMemo(() => characters.map((character) => ({ id: character.id, name: character.name })), [characters]);
   const moments = useMemo(() => projectWorldMoments(chats, characters, { includeCandidates: developerMode && showMomentDebug }).filter((moment) => moment.kind === 'post_moment'), [characters, chats, developerMode, showMomentDebug]);
   const visibleMoments = useMemo(() => moments.slice(0, visibleCount), [moments, visibleCount]);
@@ -363,10 +357,10 @@ export default function MomentsPage() {
       ) : (
         <Stack>
           {visibleMoments.map((moment) => {
-            const avatar = moment.actorId ? characterAvatars.get(moment.actorId) : undefined;
+            const actor = moment.actorId ? charactersById.get(moment.actorId) : undefined;
             const actorName = sanitizeUserFacingText(moment.actorName, textMembers).trim();
             const conversationName = sanitizeUserFacingText(moment.conversationName, textMembers).trim();
-            const characterPath = moment.actorId && characterAvatars.has(moment.actorId)
+            const characterPath = moment.actorId && charactersById.has(moment.actorId)
               ? `/characters/${encodeURIComponent(moment.actorId)}/edit?returnTo=${encodeURIComponent(location.pathname + location.search)}`
               : undefined;
             const chatAvailable = chats.some((chat) => chat.id === moment.conversationId && !chat.deletedAt);
@@ -384,8 +378,8 @@ export default function MomentsPage() {
                     aria-label={characterPath ? (isZh ? `查看${actorName}的资料` : `View ${actorName}'s profile`) : undefined}
                     sx={{ display: 'block', flexShrink: 0, borderRadius: 1, textDecoration: 'none', '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 3 } }}
                   >
-                    <Avatar
-                      src={isImageAvatar(avatar) ? avatar : undefined}
+                    <CharacterAvatar
+                      character={actor}
                       alt={moment.actorName}
                       sx={{
                         width: 40,
@@ -397,9 +391,7 @@ export default function MomentsPage() {
                         fontWeight: 760,
                         flexShrink: 0,
                       }}
-                    >
-                      {isImageAvatar(avatar) ? undefined : formatAvatarFallback(avatar, moment.actorName)}
-                    </Avatar>
+                    />
                   </Box>
                   <Box sx={{ minWidth: 0, flex: 1 }}>
                     <Typography sx={{ fontSize: 14, fontWeight: 600, letterSpacing: 0, lineHeight: 1.5, overflowWrap: 'anywhere', color: (theme) => theme.palette.mode === 'dark' ? '#a5b9dc' : '#576b95' }}>

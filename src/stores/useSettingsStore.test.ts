@@ -100,6 +100,21 @@ describe('useSettingsStore', () => {
     }
   });
 
+  it('defaults to the home workbench and syncs its visibility with account appearance', async () => {
+    const { useSettingsStore } = await import('./useSettingsStore');
+    expect(useSettingsStore.getState().chatAppearance.showHomeWorkbench).toBe(true);
+    apiMocks.getSyncChanges.mockResolvedValue({ status: 'modified', changes: [] });
+    apiMocks.getSettings.mockResolvedValue({ chatAppearance: { showHomeWorkbench: false, voiceWaveformStyle: 'orbit' } });
+    useSettingsStore.setState({ _loaded: false, settingsDirty: false });
+    await useSettingsStore.getState().loadSettings();
+    expect(useSettingsStore.getState().chatAppearance.showHomeWorkbench).toBe(false);
+    useSettingsStore.getState().setChatAppearance({ showHomeWorkbench: true });
+    await useSettingsStore.getState().loadSettings();
+    expect(apiMocks.updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      chatAppearance: expect.objectContaining({ showHomeWorkbench: true, voiceWaveformStyle: 'orbit' }),
+    }));
+  });
+
   it('loads chat preferences from the cloud', async () => {
     apiMocks.getSyncChanges.mockResolvedValueOnce({ status: 'modified', changes: [] });
     apiMocks.getSettings.mockResolvedValueOnce({

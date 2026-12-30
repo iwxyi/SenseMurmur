@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
-import { Alert, Avatar, Box, Typography, Button, ButtonBase, CardActionArea, IconButton, Chip, Dialog, DialogTitle, DialogContent, DialogActions } from '@mui/material';
+import { Alert, Box, Typography, Button, CardActionArea, IconButton, Chip, Dialog, DialogTitle, DialogContent, DialogActions } from '@mui/material';
 import type { Theme } from '@mui/material/styles';
 import AddIcon from '@mui/icons-material/Add';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
@@ -37,6 +37,10 @@ import SurfaceCard from '../components/common/SurfaceCard';
 import PageSection from '../components/common/PageSection';
 import { buildSettingsPath } from '../routes/settingsRoute';
 import SectionHeader from '../components/common/SectionHeader';
+import { useLayoutHeaderActions } from '../components/layout/AppLayoutContext';
+import HomeViewMenu from '../features/homeCommand/HomeViewMenu';
+import { useCharacterPreview } from '../components/chat/useCharacterPreview';
+import HomeCharacterGrid from '../features/homeCommand/HomeCharacterGrid';
 import HomeCommandLauncher from '../features/homeCommand/HomeCommandLauncher';
 import { MIN_MEMBERS } from '../constants/defaults';
 import { avatarGenerationQueue, type AvatarGenerationQueueSummary } from '../services/avatarGenerationQueue';
@@ -54,8 +58,6 @@ import { motion, transition } from '../styles/motion';
 import { formatAiAmount } from '../utils/aiPoints';
 import { dismissAllRichMediaGenerationErrors, dismissRichMediaGenerationError, getRecentRichMediaGenerationErrors, getRichMediaQueueSnapshot, subscribeRichMediaQueue } from '../services/richMessageMedia';
 import { dismissAllChatCompletionErrors, dismissChatCompletionError, getChatCompletionSummary, subscribeChatCompletionQueue, type ChatCompletionSummary } from '../services/chatCompletionQueue';
-import { characterAvatarProps } from '../utils/avatar';
-import { buildCardAvatarHoverMotionSx } from '../styles/avatarHoverMotion';
 import type { BackgroundExecutionOverview } from '../services/backgroundExecutionOverview';
 
 interface HomeOverviewCard {
@@ -478,6 +480,14 @@ function useDeferredArtifactHomeState() {
 export default function HomePage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const { setHeaderActions } = useLayoutHeaderActions();
+  const showWorkbench = useSettingsStore(state => state.chatAppearance.showHomeWorkbench);
+  const [search, setSearch] = useState('');
+  const query = showWorkbench ? '' : search;
+  useEffect(() => {
+    setHeaderActions(<HomeViewMenu />);
+    return () => setHeaderActions(null);
+  }, [setHeaderActions]);
   const { chats, prefetchChats, markChatsWarm, pendingOperations: chatPendingOperations, getSyncScopeStates: getChatSyncScopeStates } = useChatStore(useShallow((state) => ({
     chats: state.chats,
     prefetchChats: state.prefetchChats,
@@ -492,6 +502,7 @@ export default function HomePage() {
     pendingOperations: state.pendingOperations,
     getSyncScopeStates: state.getSyncScopeStates,
   })));
+  const { openPreview, previewOverlay } = useCharacterPreview(characters, '/');
   const aiProfiles = useSettingsStore((state) => state.aiProfiles);
   const usageStats = useSettingsStore((state) => state.usageStats);
   const messagePendingOperations = useMessageStore((state) => state.pendingOperations);
@@ -526,14 +537,21 @@ export default function HomePage() {
   const inAppNotifications = useInAppNotificationStore((state) => state.items);
   // Persisted local chat summaries render immediately; cloud prefetch below
   // only merges fresher data and may update this ordering afterwards.
-  const recentChats = useMemo(() => chats
+  const sortedChats = useMemo(() => chats
     .filter((chat) => chat.deletedAt == null)
     .slice()
     .sort((left, right) => (
       Number(right.lastMessageAt || right.updatedAt || right.createdAt || 0)
       - Number(left.lastMessageAt || left.updatedAt || left.createdAt || 0)
-    ))
-    .slice(0, 10), [chats]);
+    )), [chats]);
+  const recentChats = useMemo(() => sortedChats.slice(0, 10), [sortedChats]);
+  const matchingCharacters = useMemo(() => query ? new Set(characters
+    .filter(character => character.deletedAt == null && character.name.toLocaleLowerCase().includes(query))
+    .map(character => character.id)) : null, [characters, query]);
+  const displayedChats = useMemo(() => matchingCharacters
+    ? sortedChats.filter(chat => chat.name.toLocaleLowerCase().includes(query)
+      || chat.memberIds.some(id => matchingCharacters.has(id))).slice(0, 10)
+    : recentChats, [matchingCharacters, sortedChats, query, recentChats]);
   const recentChatIds = useMemo(() => new Set(recentChats.map((chat) => chat.id)), [recentChats]);
   const recentActiveMessages = useMessageStore(useShallow((state) => (
     state.messages.filter((message) => recentChatIds.has(message.chatId)).slice(-30)
@@ -542,14 +560,15 @@ export default function HomePage() {
     recentChats.flatMap((chat) => (state.messageWindowsByChatId[chat.id]?.messages || []).slice(-3))
   )));
   const cachedChatPreviews = useMemo(() => new WeakMap<Message[], Message | null>(), []);
+  const displayedIds = useMemo(() => new Set(displayedChats.map(chat => chat.id)), [displayedChats]);
   const recentLatestMessages = useMessageStore(useShallow((state) => {
     const activePreviews = new Map<string, Message>();
     for (const message of state.messages) {
-      if (!recentChatIds.has(message.chatId) || !isChatPreviewMessage(message)) continue;
+      if (!displayedIds.has(message.chatId) || !isChatPreviewMessage(message)) continue;
       const previous = activePreviews.get(message.chatId);
       if (!previous || message.timestamp > previous.timestamp) activePreviews.set(message.chatId, message);
     }
-    return recentChats.map((chat) => {
+    return displayedChats.map((chat) => {
       const messages = state.messageWindowsByChatId[chat.id]?.messages;
       let preview = messages ? cachedChatPreviews.get(messages) : null;
       if (messages && preview === undefined) {
@@ -708,15 +727,14 @@ export default function HomePage() {
       });
     });
     return characters
-      .filter((character) => character.deletedAt == null)
-      .slice()
+      .filter((character) => character.deletedAt == null && (!matchingCharacters || matchingCharacters.has(character.id)))
       .sort((left, right) => (
         Math.max(Number(right.updatedAt || 0), recentChatActivityByMemberId.get(right.id) || 0)
         - Math.max(Number(left.updatedAt || 0), recentChatActivityByMemberId.get(left.id) || 0)
       ))
       .slice(0, 12);
-  }, [characters, recentChats]);
-  const recentCharactersRailRef = useRef<HTMLDivElement>(null);
+  }, [characters, recentChats, matchingCharacters]);
+  const recentCharactersRailRef = useRef<HTMLElement>(null);
   useEffect(() => {
     const rail = recentCharactersRailRef.current;
     if (!rail) return undefined;
@@ -733,7 +751,7 @@ export default function HomePage() {
 
     rail.addEventListener('wheel', handleWheel, { passive: false });
     return () => rail.removeEventListener('wheel', handleWheel);
-  }, [recentCharacters.length]);
+  }, [recentCharacters.length, showWorkbench]);
   const [noCharactersDialogOpen, setNoCharactersDialogOpen] = useState(false);
   const [noCharactersReturnTo, setNoCharactersReturnTo] = useState('/chats/create');
   const [noCharactersRequiredCount, setNoCharactersRequiredCount] = useState(MIN_MEMBERS);
@@ -764,7 +782,8 @@ export default function HomePage() {
     return (item.displayMode === 'list' || item.displayMode === 'card')
       && (item.showGroupBackground === undefined || typeof item.showGroupBackground === 'boolean');
   });
-  const homeChatDisplayMode = homeChatStyle.displayMode;
+  const homeChatDisplayMode = showWorkbench ? homeChatStyle.displayMode : 'list';
+  const RecentSection = showWorkbench ? SurfaceCard : Box;
   const recentChatsActionTab = recentChats[0] ? resolveChatListTab(recentChats[0]) : 0;
   const needsAIModelSetup = !hasUsableDefaultTextAI(aiProfiles);
   const needsLogin = authMode === 'local' || !isLoggedIn;
@@ -838,7 +857,7 @@ export default function HomePage() {
   }, [knownMessages]);
   const aiMessageCount = Math.max(usageStats?.aiMessageCount || 0, recentKnownAiMessageCount);
   const companionshipSettings = useSettingsStore((state) => state.companionship);
-  const showCompanionshipStatusHints = shouldShowCompanionshipStatusHints(companionshipSettings);
+  const showCompanionshipStatusHints = showWorkbench && shouldShowCompanionshipStatusHints(companionshipSettings);
   useEffect(() => {
     setCompanionshipSnapshot(null);
     if (!showCompanionshipStatusHints) {
@@ -1220,7 +1239,7 @@ export default function HomePage() {
           </Box>
         ) : null}
 
-        <SurfaceCard>
+        {showWorkbench && <SurfaceCard>
           <SectionHeader title="工作台概览" action={backgroundOverview?.resumable ? (
             <Button
               size="small"
@@ -1306,7 +1325,7 @@ export default function HomePage() {
               ))}
             </Box>
           ) : null}
-        </SurfaceCard>
+        </SurfaceCard>}
 
         <Dialog open={Boolean(selectedGenerationError)} onClose={() => setSelectedGenerationError(null)} fullWidth maxWidth="sm">
           <DialogTitle sx={{ pr: 6 }}>{selectedGenerationError?.title || '生成错误'}<IconButton aria-label="关闭" onClick={() => setSelectedGenerationError(null)} sx={{ position: 'absolute', right: 12, top: 12 }}><CloseIcon /></IconButton></DialogTitle>
@@ -1336,9 +1355,9 @@ export default function HomePage() {
           </DialogActions>
         </Dialog>
 
-        <HomeCommandLauncher />
+        <HomeCommandLauncher compact={!showWorkbench} onSearch={setSearch} />
 
-        {ongoingActivities.length ? (
+        {showWorkbench && ongoingActivities.length ? (
           <SurfaceCard>
             <SectionHeader
               title="正在进行的活动"
@@ -1396,100 +1415,18 @@ export default function HomePage() {
           </SurfaceCard>
         ) : null}
 
-        {recentCharacters.length ? (
+        {!showWorkbench ? (
+          <HomeCharacterGrid characters={recentCharacters} onPreview={openPreview} searching={!!query} />
+        ) : recentCharacters.length ? (
           <SurfaceCard>
             <SectionHeader title="最近角色" action={<Button size="small" variant="outlined" onClick={() => navigate('/characters')}>查看全部</Button>} />
-            <Box
-              ref={recentCharactersRailRef}
-              sx={{
-                display: 'flex',
-                gap: 1,
-                mt: 1.25,
-                overflowX: 'auto',
-                overflowY: 'hidden',
-                pb: 0.5,
-                mx: { xs: -0.25, sm: 0 },
-                px: { xs: 0.25, sm: 0 },
-                scrollSnapType: 'x proximity',
-                scrollbarWidth: 'thin',
-                overscrollBehaviorX: 'contain',
-                '&::-webkit-scrollbar': { height: 6 },
-                '&::-webkit-scrollbar-thumb': { borderRadius: 999, bgcolor: 'action.disabledBackground' },
-              }}
-            >
-              {recentCharacters.map((character) => (
-                <ButtonBase
-                  key={character.id}
-                  component="div"
-                  role="button"
-                  tabIndex={0}
-                  aria-label={`编辑角色${character.name}`}
-                  onClick={() => navigate(`/characters/${character.id}/edit?returnTo=${encodeURIComponent('/')}`)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault();
-                      navigate(`/characters/${character.id}/edit?returnTo=${encodeURIComponent('/')}`);
-                    }
-                  }}
-                  sx={{
-                    flex: '0 0 86px',
-                    minWidth: 0,
-                    display: 'grid',
-                    justifyItems: 'center',
-                    gap: 0.65,
-                    px: 0.45,
-                    py: 0.25,
-                    borderRadius: 2,
-                    cursor: 'pointer',
-                    scrollSnapAlign: 'start',
-                    position: 'relative',
-                    overflow: 'hidden',
-                    transition: transition(['background-color'], motion.durations.base, motion.softOut),
-                    '&::after': {
-                      content: '""',
-                      position: 'absolute',
-                      left: 20,
-                      right: 20,
-                      bottom: 0,
-                      height: 1.5,
-                      borderRadius: 999,
-                      bgcolor: 'primary.main',
-                      opacity: 0,
-                      transform: 'scaleX(0.45)',
-                      transition: transition(['opacity', 'transform'], motion.durations.base, motion.softOut),
-                    },
-                    ...buildCardAvatarHoverMotionSx('.home-recent-character-avatar-motion'),
-                    '&:hover': {
-                      bgcolor: 'action.hover',
-                      '&::after': { opacity: 0.72, transform: 'scaleX(1)' },
-                    },
-                    '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 2 },
-                  }}
-                >
-                  <Box className="home-recent-character-avatar-motion" sx={{ display: 'flex', borderRadius: '50%' }}>
-                    <Avatar
-                      {...characterAvatarProps(character, character.name.slice(0, 1))}
-                      slotProps={{ img: { loading: 'lazy' } }}
-                      sx={{ width: 54, height: 54, bgcolor: 'primary.light', fontSize: '1.15rem' }}
-                    />
-                  </Box>
-                  <Typography variant="caption" noWrap sx={{ width: '100%', textAlign: 'center', fontWeight: 650, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {character.name}
-                  </Typography>
-                  {character.group ? (
-                    <Typography variant="caption" noWrap color="text.secondary" sx={{ width: '100%', mt: -0.55, textAlign: 'center', fontSize: '0.68rem', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                      {character.group}
-                    </Typography>
-                  ) : null}
-                </ButtonBase>
-              ))}
-            </Box>
+            <HomeCharacterGrid characters={recentCharacters} onPreview={openPreview} railRef={recentCharactersRailRef} />
           </SurfaceCard>
         ) : null}
 
-        <SurfaceCard>
-          <SectionHeader title={recentChatsTitle} action={<Button size="small" variant="outlined" onClick={() => navigate(`/chats?tab=${recentChatsActionTab}`)}>查看全部</Button>} />
-          {companionshipSnapshot?.text ? (
+        <RecentSection>
+          <SectionHeader title={recentChatsTitle} action={<Button size="small" variant={showWorkbench ? 'outlined' : 'text'} onClick={() => navigate(`/chats?tab=${recentChatsActionTab}`)}>查看全部</Button>} />
+          {showWorkbench && companionshipSnapshot?.text ? (
             <Box
               role="button"
               tabIndex={0}
@@ -1522,15 +1459,18 @@ export default function HomePage() {
               </Typography>
             </Box>
           ) : null}
-          {recentChats.length === 0 ? (
+          {query && !displayedChats.length ? (
+            <Typography color="text.secondary" variant="body2" sx={{ py: 2 }}>没有匹配的会话</Typography>
+          ) : !displayedChats.length ? (
             <EmptyState
+              variant={showWorkbench ? 'card' : 'plain'}
               icon="🍵"
               message={t('home.noChats')}
               action={<Button variant="outlined" onClick={() => openCreateChatWithCharacterGuard('/chats/create')}>{t('chat.create')}</Button>}
             />
           ) : (
             <Box sx={homeChatDisplayMode === 'list' ? { display: 'grid', gridTemplateColumns: '1fr', gap: 0 } : buildGridSx()}>
-              {recentChats.map((chat, index) => (
+              {displayedChats.map((chat, index) => (
                 <ChatCard
                   key={chat.id}
                   chat={recentLatestMessages[index] === chat.latestMessage ? chat : { ...chat, latestMessage: recentLatestMessages[index] }}
@@ -1538,20 +1478,22 @@ export default function HomePage() {
                   displayMode={homeChatDisplayMode as 'list' | 'card'}
                   compactCard={homeChatDisplayMode === 'card'}
                   showGroupBackground={homeChatStyle.showGroupBackground ?? true}
-                  showListDivider={homeChatDisplayMode === 'list' && index < recentChats.length - 1}
+                  showListDivider={homeChatDisplayMode === 'list' && index < displayedChats.length - 1}
                   onClick={() => openChatFromHome(chat)}
-                  onAvatarClick={chat.type === 'group'
+                  onMemberClick={(member, target) => openPreview(member.id, target)}
+                  onAvatarClick={chat.type === 'group' || chat.type === 'assistant'
                     ? () => navigate(`/chats/${chat.id}/edit`)
                     : chat.memberIds[0]
-                      ? (memberId) => navigate(`/characters/${memberId || chat.memberIds[0]}/edit?returnTo=${encodeURIComponent('/')}`)
+                      ? (memberId, target) => openPreview(memberId || chat.memberIds[0], target)
                       : undefined}
                 />
               ))}
             </Box>
           )}
-        </SurfaceCard>
+        </RecentSection>
 
       </PageSection>
+      {previewOverlay}
       <NoCharactersDialog
         open={noCharactersDialogOpen}
         onClose={() => setNoCharactersDialogOpen(false)}

@@ -1,7 +1,5 @@
-import { getCharacterAvatar } from '../../types/character';
-import { Card, CardContent, CardActionArea, Box, Typography, Avatar, Chip, IconButton, Menu, MenuItem } from '@mui/material';
-import { isImageAvatar } from '../../utils/avatar';
-import { rememberFailedAvatarUrl, resolveSafeAvatarSrc } from '../../utils/avatarFallback';
+import CharacterAvatar from './CharacterAvatar';
+import { Card, CardContent, CardActionArea, Box, Typography, Chip, IconButton, Menu, MenuItem } from '@mui/material';
 import MoreIcon from '@mui/icons-material/MoreVert';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import { useRef, useState } from 'react';
@@ -27,7 +25,6 @@ interface CharacterCardProps {
 }
 
 export default function CharacterCard({ character, onEdit, onDelete, onStartDirectChat, onStartCall, callDisabled, onClick, onLongPress, selected, selectable, selectionMode }: CharacterCardProps) {
-  const avatar = getCharacterAvatar(character);
   const pressTimerRef = useRef<number | null>(null);
   const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
   const { t, i18n } = useTranslation();
@@ -182,13 +179,9 @@ export default function CharacterCard({ character, onEdit, onDelete, onStartDire
             },
           }}>
             <Box sx={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', gridTemplateRows: 'auto auto', columnGap: 1, rowGap: 0.35, minWidth: 0, alignItems: 'center', '@container (max-width: 175px)': { columnGap: 0.75, rowGap: 0.25 } }}>
-              <Avatar
+              <CharacterAvatar character={character}
                 className="character-card-avatar"
-                src={isImageAvatar(avatar) ? resolveSafeAvatarSrc(avatar) : undefined}
-                slotProps={{ img: { onError: () => rememberFailedAvatarUrl(avatar), loading: 'lazy', decoding: 'async' } }}
-                sx={{ gridRow: '1 / span 2', width: 36, height: 36, fontSize: '1rem', bgcolor: 'primary.light', flexShrink: 0, viewTransitionName: `character-avatar-${character.id}`, '@container (max-width: 175px)': { width: 32, height: 32, fontSize: '0.9rem' } }}>
-                {isImageAvatar(avatar) ? undefined : avatar}
-              </Avatar>
+                sx={{ gridRow: '1 / span 2', width: 36, height: 36, fontSize: '1rem', bgcolor: 'primary.light', flexShrink: 0, viewTransitionName: `character-avatar-${character.id}`, '@container (max-width: 175px)': { width: 32, height: 32, fontSize: '0.9rem' } }} />
               <Typography variant="subtitle1" noWrap sx={{ minWidth: 0, pr: (onEdit || onDelete) ? 4 : 0, fontWeight: 400, '@container (max-width: 175px)': { fontSize: '0.9rem', lineHeight: 1.25 } }}>
                 {character.name}
               </Typography>

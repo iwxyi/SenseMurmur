@@ -1,6 +1,6 @@
-import { getCharacterAvatar } from '../../types/character';
+import CharacterAvatar from './CharacterAvatar';
 import { useState } from 'react';
-import { Alert, Avatar, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, List, ListItem, ListItemAvatar, ListItemButton, ListItemText, Stack, Tooltip, Typography } from '@mui/material';
+import { Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, List, ListItem, ListItemAvatar, ListItemButton, ListItemText, Stack, Tooltip, Typography } from '@mui/material';
 import { Link as RouterLink } from 'react-router-dom';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutlineOutlined';
@@ -14,8 +14,6 @@ import StatChipRow from '../common/StatChipRow';
 import { useChatStore } from '../../stores/useChatStore';
 import { useCharacterStore } from '../../stores/useCharacterStore';
 import { compactPillChipSx } from '../../styles/interaction';
-import { isImageAvatar } from '../../utils/avatar';
-import { resolveSafeAvatarSrc } from '../../utils/avatarFallback';
 import { getWorkspaceSignal } from '../../services/workspaceLifecycle';
 
 const statusLabels: Record<RecalledFact['status'], string> = {
@@ -102,11 +100,8 @@ export function DetailedFactsPanel({ archive }: { archive: ReturnType<typeof use
           {knowerIds(selectedFact).map((id) => {
             const character = characters.find((item) => item.id === id);
             const available = character && !character.deletedAt;
-            const avatar = getCharacterAvatar(character);
             const content = <>
-              <ListItemAvatar><Avatar src={isImageAvatar(avatar) ? resolveSafeAvatarSrc(avatar) : undefined}>
-                {isImageAvatar(avatar) ? undefined : avatar}
-              </Avatar></ListItemAvatar>
+              <ListItemAvatar><CharacterAvatar character={character} /></ListItemAvatar>
               <ListItemText primary={character ? sanitizeUserFacingText(character.name, characters) : '角色已不可用'}
                 secondary={available ? undefined : '角色已删除或不可用'} slotProps={{ primary: { sx: { overflowWrap: 'anywhere' } } }} />
             </>;

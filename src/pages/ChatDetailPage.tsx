@@ -5102,7 +5102,7 @@ export default function ChatDetailPage() {
             }}>
               <Suspense fallback={<CircularProgress size={18} aria-label={t('common.loading')} />}>
                 <Live2DCharacterPortrait key={callCharacter.id} modelUrl={live2dModelUrl} name={callCharacter.name}
-                  avatar={getCharacterAvatar(callCharacter)} active={!callRequested} level={live2dPlayback.voice.level} language={i18n.language} />
+                  character={callCharacter} active={!callRequested} level={live2dPlayback.voice.level} language={i18n.language} />
               </Suspense>
             </Box>
           ) : null}
@@ -5858,13 +5858,12 @@ export default function ChatDetailPage() {
             chat={chat}
             members={members}
             chatStatusLabel={isRunning && !isPaused ? '运行中' : isWaitingForInput ? '已停止 · 等待用户输入' : chat.isActive ? '已暂停' : '未运行'}
-            actionLabel={profilePreview.kind === 'character' ? '角色详情' : chatDetailLabels[chat.type]}
+            actionLabel={chatDetailLabels[chat.type]}
             actionTiming="immediate"
             onCharacterDetails={profilePreview.kind === 'chat' && chat.type === 'direct' && chat.memberIds.length === 1
               ? () => openCharacterEditor(chat.memberIds[0]) : undefined}
-            onSendMessage={profilePreview.kind === 'character' ? async () => {
-              if (await handleStartDirectChat(profilePreview.character.id)) setProfilePreview(null);
-            } : undefined}
+            currentCall={profilePreview.kind === 'character' && callCharacter?.id === profilePreview.character.id
+              ? { open: () => setCallView(true), disabledReason: callDisabledReason } : undefined}
             onAction={() => {
               if (profilePreview.kind === 'character') {
                 openCharacterEditor(profilePreview.character.id);

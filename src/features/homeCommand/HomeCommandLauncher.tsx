@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Box, Button, CircularProgress, Collapse, TextField, Typography } from '@mui/material';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
+import SearchIcon from '@mui/icons-material/Search';
 import SendIcon from '@mui/icons-material/Send';
 import { useNavigate } from 'react-router-dom';
 import SurfaceCard from '../../components/common/SurfaceCard';
@@ -54,10 +55,16 @@ function resolveChoicePresentation(choices: AppCommandChoice[]) {
   return 'chips';
 }
 
-export default function HomeCommandLauncher() {
+export default function HomeCommandLauncher({ compact, onSearch }: {
+  compact: boolean;
+  onSearch: (query: string) => void;
+}) {
+  const [input, setInput] = useState('');
+  useEffect(() => {
+    if (compact) onSearch(input.trim().toLocaleLowerCase());
+  }, [compact, input, onSearch]);
   const navigate = useNavigate();
   const appLink = useAppLinkHandler();
-  const [input, setInput] = useState('');
   const [placeholderIndex, setPlaceholderIndex] = useState(() => getRandomHomeCommandPlaceholderIndex(-1));
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState<CommandFeedback | null>(null);
@@ -67,11 +74,12 @@ export default function HomeCommandLauncher() {
     || state.aiProfiles.find((profile) => profile.type === 'audio' && (profile.audioCapability === 'stt' || profile.audioCapability === 'both')));
 
   useEffect(() => {
+    if (compact) return;
     const timer = window.setInterval(() => {
       setPlaceholderIndex((index) => getRandomHomeCommandPlaceholderIndex(index));
     }, 3600);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [compact]);
 
   const placeholder = useMemo(() => HOME_COMMAND_PLACEHOLDERS[placeholderIndex], [placeholderIndex]);
   const preload = () => {
@@ -82,6 +90,7 @@ export default function HomeCommandLauncher() {
 
   const submit = async (rawInput = input) => {
     const hasTypedInput = rawInput.trim().length > 0;
+    if (compact && !hasTypedInput) return;
     const value = resolveHomeCommandSubmissionValue(rawInput, placeholder);
     if (!value || loading) return;
     if (!hasTypedInput) {
@@ -203,34 +212,28 @@ export default function HomeCommandLauncher() {
     await confirm();
   };
 
-  return (
-    <SurfaceCard
+  const voice = (
+    <VoiceInputButton
+      isRecording={speechInput.isRecording}
+      isTranscribing={speechInput.isTranscribing}
+      disabled={loading}
+      onStart={speechInput.startRecording}
+      onStop={speechInput.stopRecording}
       sx={{
-        borderColor: 'divider',
+        width: 38,
+        height: 38,
       }}
-      contentSx={{
-        pb: { xs: 1, sm: 1.25 },
-        '&:last-child': { pb: { xs: 1, sm: 1.25 } },
-      }}
-    >
+    />
+  );
+  const content = (
       <Box sx={{ display: 'grid', gap: 1.25, '& > .MuiCollapse-hidden': { display: 'none' } }}>
-        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+        {!compact && <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
             <AutoAwesomeIcon color="primary" fontSize="small" />
             <Typography variant="subtitle1" sx={{ fontWeight: 800 }}>你想做什么</Typography>
           </Box>
-          <VoiceInputButton
-            isRecording={speechInput.isRecording}
-            isTranscribing={speechInput.isTranscribing}
-            disabled={loading}
-            onStart={speechInput.startRecording}
-            onStop={speechInput.stopRecording}
-            sx={{
-              width: 38,
-              height: 38,
-            }}
-          />
-        </Box>
+          {voice}
+        </Box>}
         <Box
           component="form"
           onSubmit={(event) => {
@@ -239,7 +242,7 @@ export default function HomeCommandLauncher() {
           }}
           sx={{
             display: 'grid',
-            gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'minmax(0, 1fr) auto' },
+            gridTemplateColumns: compact ? 'minmax(0, 1fr)' : { xs: 'minmax(0, 1fr)', sm: 'minmax(0, 1fr) auto' },
             gap: 1,
             alignItems: 'stretch',
           }}
@@ -248,18 +251,18 @@ export default function HomeCommandLauncher() {
             value={input}
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey) {
+              if (!compact && event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 void submit();
               }
             }}
             onFocus={preload}
-            placeholder={placeholder}
+            placeholder={compact ? '搜索或输入指令' : placeholder}
             size="small"
             fullWidth
-            multiline
-            minRows={supportsNativeAutosizing ? undefined : 1}
-            maxRows={supportsNativeAutosizing ? undefined : 4}
+            multiline={!compact}
+            minRows={compact || supportsNativeAutosizing ? undefined : 1}
+            maxRows={compact || supportsNativeAutosizing ? undefined : 4}
             sx={{
               minWidth: 0,
               ...(supportsNativeAutosizing ? {
@@ -267,11 +270,22 @@ export default function HomeCommandLauncher() {
               } : {}),
             }}
             slotProps={{
-              input: supportsNativeAutosizing ? { inputComponent: 'textarea' } : undefined,
-              htmlInput: { 'aria-label': '自然语言指令', rows: supportsNativeAutosizing ? 1 : undefined },
+              input: compact ? {
+                sx: { pr: 0.75, height: 52, borderRadius: 2, bgcolor: 'background.paper', gap: 1 },
+                startAdornment: <SearchIcon sx={{ color: 'text.secondary', fontSize: 21 }} />,
+                endAdornment: <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                  {voice}
+                  <Button type="submit" variant="contained" disableElevation disabled={!input.trim() || loading}
+                    aria-label="执行" sx={{ minWidth: 38, height: 38, px: { xs: 1, sm: 2 }, borderRadius: 1.5 }}>
+                    {loading ? <CircularProgress size={17} color="inherit" /> : <SendIcon sx={{ fontSize: 18 }} />}
+                    <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' }, ml: 0.75, whiteSpace: 'nowrap' }}>执行</Box>
+                  </Button>
+                </Box>,
+              } : supportsNativeAutosizing ? { inputComponent: 'textarea' } : undefined,
+              htmlInput: compact ? { 'aria-label': '搜索角色、会话或输入指令' } : { 'aria-label': '自然语言指令', rows: supportsNativeAutosizing ? 1 : undefined },
             }}
           />
-          <Button
+          {!compact && <Button
             type="submit"
             variant="contained"
             disabled={loading}
@@ -279,7 +293,7 @@ export default function HomeCommandLauncher() {
             sx={{ minWidth: 0, px: 2, whiteSpace: 'nowrap', justifySelf: { xs: 'end', sm: 'auto' } }}
           >
             执行
-          </Button>
+          </Button>}
         </Box>
         <Collapse in={Boolean(pending)}>
           {pending ? (
@@ -332,6 +346,18 @@ export default function HomeCommandLauncher() {
           onClose={appLink.closeFeedback}
         />
       </Box>
+  );
+  return compact ? content : (
+    <SurfaceCard
+      sx={{
+        borderColor: 'divider',
+      }}
+      contentSx={{
+        pb: { xs: 1, sm: 1.25 },
+        '&:last-child': { pb: { xs: 1, sm: 1.25 } },
+      }}
+    >
+      {content}
     </SurfaceCard>
   );
 }

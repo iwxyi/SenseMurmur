@@ -1,6 +1,6 @@
+import CharacterAvatar from '../character/CharacterAvatar';
 import { useEffect, useMemo, useState, type MouseEvent } from 'react';
 import {
-  Avatar,
   Box,
   Button,
   Checkbox,
@@ -17,7 +17,6 @@ import {
 import SearchIcon from '@mui/icons-material/Search';
 import type { AICharacter } from '../../types/character';
 import { getCharacterGroupList, normalizeCharacterGroup } from '../../types/character';
-import { characterAvatarProps } from '../../utils/avatar';
 import { buildInteractiveSurfaceSx } from '../../styles/interaction';
 
 interface MemberSelectionDialogProps {
@@ -102,7 +101,7 @@ function MemberOption({
       }}
     >
       <Checkbox checked={checked} size="small" onClick={(event) => { event.stopPropagation(); onToggle(); }} />
-      <Avatar {...characterAvatarProps(char)} sx={{ width: 40, height: 40, fontSize: '1rem', bgcolor: 'primary.light' }} />
+      <CharacterAvatar character={char} sx={{ width: 40, height: 40, fontSize: '1rem', bgcolor: 'primary.light' }} />
       <Box sx={{ flex: 1, minWidth: 0 }}>
         <Typography variant="body2" sx={{ fontWeight: 700 }} noWrap>{char.name}</Typography>
         <Stack direction="row" spacing={0.5} sx={{ mt: 0.5, minWidth: 0, overflow: 'hidden' }}>

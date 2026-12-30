@@ -1,8 +1,8 @@
+import CharacterAvatar from '../character/CharacterAvatar';
 import { useEffect, useRef, useState } from 'react';
-import { Avatar, Box, CircularProgress, Typography } from '@mui/material';
+import { Box, CircularProgress, Typography } from '@mui/material';
 import { Application } from 'pixi.js';
 import type { Live2DModel } from 'pixi-live2d-display/cubism4';
-import { isImageAvatar } from '../../utils/avatar';
 
 let coreReady: Promise<void> | undefined;
 
@@ -40,10 +40,10 @@ function loadCubismCore() {
   return coreReady;
 }
 
-export default function Live2DCharacterPortrait({ modelUrl, name, avatar, active, level, language }: {
+export default function Live2DCharacterPortrait({ modelUrl, name, character, active, level, language }: {
   modelUrl: string;
   name: string;
-  avatar: string;
+  character: import('../../types/character').AICharacter;
   active: boolean;
   level: () => number;
   language: string;
@@ -137,7 +137,7 @@ export default function Live2DCharacterPortrait({ modelUrl, name, avatar, active
       <Box ref={canvasRef} role={status === 'ready' ? 'img' : undefined} aria-label={status === 'ready' ? name : undefined} sx={{ position: 'absolute', inset: 0, '& canvas': { display: 'block' } }} />
       {status !== 'ready' ? (
         <Box role="status" sx={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 1, px: 1, textAlign: 'center' }}>
-          <Avatar src={isImageAvatar(avatar) ? avatar : undefined} alt={name} sx={{ width: 48, height: 48 }}>{isImageAvatar(avatar) ? undefined : avatar || name.slice(0, 1)}</Avatar>
+          <CharacterAvatar character={character} sx={{ width: 48, height: 48 }} />
           {status === 'loading'
             ? <CircularProgress size={14} aria-label={chinese ? '加载 Live2D' : 'Loading Live2D'} />
             : <Typography variant="caption" color="text.secondary">{chinese ? 'Live2D 暂时无法显示' : 'Live2D is unavailable'}</Typography>}

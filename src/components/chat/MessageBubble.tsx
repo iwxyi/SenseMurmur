@@ -1,3 +1,4 @@
+import CharacterAvatar from '../character/CharacterAvatar';
 import { drawingMode, messageHtmlVersion } from '../../features/assistantHtml/svgDrawing';
 import { canRegenerateImage } from '../../services/visualChat';
 import { useImageFileActions } from '../common/useImageFileActions';
@@ -29,7 +30,7 @@ import RateReviewIcon from '@mui/icons-material/RateReview';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { Message, MessageAttachment } from '../../types/message';
 import { resolveMessageNodeId, type MessageBranchVersionInfo } from '../../services/messageBranching';
-import { getCharacterAvatar, type AICharacter } from '../../types/character';
+import { type AICharacter } from '../../types/character';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 import { buildBubblePreview, resolveCharacterBubbleStyle } from '../../utils/bubbleStyle';
 import { isImageAvatar } from '../../utils/avatar';
@@ -561,7 +562,6 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
   const bubblePreview = useCompactBubble
     ? { borderRadius: '18px', background: '#ffffff', color: '#111827', border: '1px solid rgba(15, 23, 42, 0.08)', boxShadow: '0 8px 24px rgba(15, 23, 42, 0.08)' }
     : (resolvedStyle ? buildBubblePreview(resolvedStyle, isUser) : (resolvedUserStyle ? buildBubblePreview(resolvedUserStyle, true) : null));
-  const avatar = getCharacterAvatar(effectiveCharacter);
   const roleAvatarHandlers = message.type === 'ai' && !pending ? {
     onClick: handleAvatarClick,
     onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
@@ -589,7 +589,9 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
     },
   } : {};
   const normalizedCurrentUserAvatar = currentUser?.avatar?.trim() === '🍵' ? '' : currentUser?.avatar?.trim();
-  const selfAvatarValue = isGuidanceBubble ? '' : (isPerspectiveSelf ? avatar.trim() : (isManualSpeaker ? manualSpeaker?.avatar?.trim() : normalizedCurrentUserAvatar));
+  const selfCharacter = isPerspectiveSelf ? effectiveCharacter
+    : isManualSpeaker && manualSpeaker ? characters.find(item => item.id === manualSpeaker.actorId) ?? manualSpeaker : undefined;
+  const selfAvatarValue = isGuidanceBubble ? '' : normalizedCurrentUserAvatar;
   const selfAvatarText = isGuidanceBubble ? message.senderName : ((isPerspectiveSelf ? effectiveCharacter?.name : (isManualSpeaker ? manualSpeaker?.actorName : currentUser?.nickname))?.trim() || message.senderName);
   const selfAvatar = selfAvatarValue || selfAvatarText.slice(0, 1);
   const selfAvatarAlt = selfAvatarText || message.senderName;
@@ -674,11 +676,8 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
         {!isUser && !hidePrivateChatIdentity ? (
           <Box {...roleAvatarHandlers}
             sx={{ cursor: message.type === 'ai' && !pending ? 'pointer' : 'default', flexShrink: 0, width: 38, userSelect: 'none', WebkitTouchCallout: 'none', '& img': { WebkitUserDrag: 'none' }, visibility: continuesPreviousSender ? 'hidden' : 'visible' }} aria-hidden={continuesPreviousSender}>
-            {avatar && isImageAvatar(avatar) ? (
-              <Avatar src={resolveSafeAvatarSrc(avatar)} alt={message.senderName} slotProps={{ img: { loading: 'lazy', decoding: 'async', onError: () => rememberFailedAvatarUrl(avatar) } }} sx={{ width: 38, height: 38 }} />
-            ) : (
-              <Avatar sx={{ width: 38, height: 38, bgcolor: resolvedStyle?.backgroundColor || 'primary.main' }}>{message.senderName.slice(0, 1)}</Avatar>
-            )}
+            <CharacterAvatar character={effectiveCharacter} alt={message.senderName}
+              sx={{ width: 38, height: 38, bgcolor: resolvedStyle?.backgroundColor || 'primary.main' }} />
           </Box>
         ) : null}
 
@@ -835,7 +834,9 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
 
         {isUser && !hidePrivateChatIdentity ? (
           <Box data-send-meta {...roleAvatarHandlers} sx={{ flexShrink: 0, cursor: isPerspectiveSelf && !pending ? 'pointer' : undefined }}>
-            {selfAvatarValue && isImageAvatar(selfAvatarValue) ? (
+            {selfCharacter && !isGuidanceBubble ? (
+              <CharacterAvatar character={selfCharacter} alt={selfAvatarAlt} sx={{ width: 38, height: 38, bgcolor: 'primary.dark' }} />
+            ) : selfAvatarValue && isImageAvatar(selfAvatarValue) ? (
               <Avatar src={resolveSafeAvatarSrc(selfAvatarValue)} alt={selfAvatarAlt} slotProps={{ img: { loading: 'lazy', decoding: 'async', onError: () => rememberFailedAvatarUrl(selfAvatarValue) } }} sx={{ width: 38, height: 38 }} />
             ) : (
               <Avatar sx={{ width: 38, height: 38, bgcolor: isGuidanceBubble || useDefaultUserAvatar ? 'transparent' : 'primary.dark' }}>

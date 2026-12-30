@@ -1,3 +1,4 @@
+import CharacterAvatar from '../character/CharacterAvatar';
 import AddIcon from '@mui/icons-material/Add';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
 import HotIcon from '@mui/icons-material/LocalFireDepartment';
@@ -7,7 +8,6 @@ import {
   Accordion,
   AccordionDetails,
   AccordionSummary,
-  Avatar,
   Box,
   Chip,
   FormControlLabel,
@@ -24,7 +24,6 @@ import { CHAT_STYLE_OPTIONS, MAX_MEMBERS } from '../../constants/defaults';
 import type { ReactNode } from 'react';
 import type { AICharacter } from '../../types/character';
 import type { ChatStyle, RuntimeEvolutionIntensity } from '../../types/chat';
-import { characterAvatarProps } from '../../utils/avatar';
 import SurfaceCard from '../common/SurfaceCard';
 
 interface ChatConfigSectionProps {
@@ -182,7 +181,7 @@ export default function ChatConfigSection(props: ChatConfigSectionProps) {
                 <Chip
                   key={char.id}
                   avatar={
-                    <Avatar {...characterAvatarProps(char)} sx={{ bgcolor: 'primary.light' }} />
+                    <CharacterAvatar character={char} sx={{ bgcolor: 'primary.light' }} />
                   }
                   label={char.name}
                   onDelete={props.lockMembers ? undefined : () => props.onToggleMember(char.id)}

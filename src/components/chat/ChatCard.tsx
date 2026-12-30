@@ -1,7 +1,7 @@
+import CharacterAvatar from '../character/CharacterAvatar';
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Card, CardContent, CardActionArea, Box, Typography, Avatar, Chip, Checkbox, CircularProgress, Tooltip } from '@mui/material';
 import type { SxProps, Theme } from '@mui/material/styles';
-import { characterAvatarProps } from '../../utils/avatar';
 import DirectIcon from '@mui/icons-material/ChatBubbleOutlined';
 import GroupIcon from '@mui/icons-material/Groups';
 import AssistantIcon from '@mui/icons-material/SmartToyOutlined';
@@ -28,8 +28,8 @@ interface ChatCardProps {
   selectable?: boolean;
   multiSelected?: boolean;
   onToggleSelection?: () => void;
-  onMemberClick?: (member: AICharacter) => void;
-  onAvatarClick?: (memberId?: string) => void;
+  onMemberClick?: (member: AICharacter, target: HTMLElement) => void;
+  onAvatarClick?: (memberId: string | undefined, target: HTMLElement) => void;
   onLongPress?: () => void;
   displayMode?: 'list' | 'card';
   compactCard?: boolean;
@@ -42,7 +42,7 @@ const CHAT_CARD_AVATAR_IMG_PROPS = {
   decoding: 'async',
 } as const;
 
-function ExpandableMemberAvatars({ members, onMemberClick }: { members: AICharacter[]; onMemberClick?: (member: AICharacter) => void }) {
+function ExpandableMemberAvatars({ members, onMemberClick }: { members: AICharacter[]; onMemberClick?: (member: AICharacter, target: HTMLElement) => void }) {
   const visibleMembers = members.slice(0, 5);
   const extraCount = Math.max(0, members.length - visibleMembers.length);
   return (
@@ -62,13 +62,10 @@ function ExpandableMemberAvatars({ members, onMemberClick }: { members: AICharac
           <Box
             className="chat-member-avatar"
             component="span"
-            onClick={onMemberClick ? (event) => { event.stopPropagation(); onMemberClick(member); } : undefined}
+            onClick={onMemberClick ? (event) => { event.stopPropagation(); onMemberClick(member, event.currentTarget); } : undefined}
             sx={{ display: 'inline-flex', flexShrink: 0, cursor: onMemberClick ? 'pointer' : 'default', borderRadius: '50%', '&:hover .MuiAvatar-root': { transform: 'translateY(-1px) scale(1.08) rotate(1deg)' } }}
           >
-            <Avatar
-              {...characterAvatarProps(member)}
-              slotProps={{ img: CHAT_CARD_AVATAR_IMG_PROPS }}
-              sx={{ width: 26, height: 26, fontSize: '0.78rem', bgcolor: 'primary.light', border: '2px solid', borderColor: 'background.paper', transition: 'transform 360ms cubic-bezier(0.16, 1, 0.3, 1)' }}
+            <CharacterAvatar character={member} sx={{ width: 26, height: 26, fontSize: '0.78rem', bgcolor: 'primary.light', border: '2px solid', borderColor: 'background.paper', transition: 'transform 360ms cubic-bezier(0.16, 1, 0.3, 1)' }}
             />
           </Box>
         </Tooltip>
@@ -147,10 +144,7 @@ function ChatCard({ chat, characters, onClick, onPrefetch, selected = false, sel
   const subtitle = buildChatSubtitle(chat, members, resolvedLatestMessage);
   const gameplayLabel = getChatGameplayShortLabel(chat);
   const directAvatarContent = directMember ? (
-    <Avatar
-      {...characterAvatarProps(directMember)}
-      slotProps={{ img: CHAT_CARD_AVATAR_IMG_PROPS }}
-      sx={{ width: 46, height: 46, fontSize: '1.05rem', bgcolor: 'primary.light', flexShrink: 0 }}
+    <CharacterAvatar character={directMember} sx={{ width: 46, height: 46, fontSize: '1.05rem', bgcolor: 'primary.light', flexShrink: 0 }}
     />
   ) : (
     <Avatar sx={{ width: 46, height: 46, fontSize: '1.05rem', bgcolor: 'primary.light', flexShrink: 0 }}>
@@ -165,15 +159,15 @@ function ChatCard({ chat, characters, onClick, onPrefetch, selected = false, sel
           className="chat-card-avatar-hit"
           role={onAvatarClick ? 'button' : undefined}
           tabIndex={onAvatarClick ? 0 : undefined}
-          aria-label={onAvatarClick ? `编辑${member.name || '角色'}` : undefined}
+          aria-label={onAvatarClick ? `查看${member.name || '角色'}` : undefined}
           onKeyDown={(event) => {
             if (onAvatarClick && (event.key === 'Enter' || event.key === ' ')) {
               event.preventDefault();
               event.stopPropagation();
-              onAvatarClick(member.id);
+              onAvatarClick(member.id, event.currentTarget);
             }
           }}
-          onClick={onAvatarClick ? (event) => { event.stopPropagation(); onAvatarClick(member.id); } : undefined}
+          onClick={onAvatarClick ? (event) => { event.stopPropagation(); onAvatarClick(member.id, event.currentTarget); } : undefined}
           sx={{
             width: 46,
             height: 46,
@@ -186,7 +180,7 @@ function ChatCard({ chat, characters, onClick, onPrefetch, selected = false, sel
             ...(onAvatarClick ? buildAvatarDirectHoverSx() : undefined),
           }}
         >
-          <Avatar {...characterAvatarProps(member)} slotProps={{ img: CHAT_CARD_AVATAR_IMG_PROPS }} sx={{ width: 46, height: 46, fontSize: '1.05rem', bgcolor: 'primary.light' }} />
+          <CharacterAvatar character={member} sx={{ width: 46, height: 46, fontSize: '1.05rem', bgcolor: 'primary.light' }} />
         </Box>
       ))}
     </Box>
@@ -195,15 +189,15 @@ function ChatCard({ chat, characters, onClick, onPrefetch, selected = false, sel
       className="chat-card-avatar-hit"
       role={onAvatarClick ? 'button' : undefined}
       tabIndex={onAvatarClick ? 0 : undefined}
-      aria-label={onAvatarClick ? `编辑${directDisplayName}` : undefined}
+      aria-label={onAvatarClick ? `查看${directDisplayName}` : undefined}
       onKeyDown={(event) => {
         if (onAvatarClick && (event.key === 'Enter' || event.key === ' ')) {
           event.preventDefault();
           event.stopPropagation();
-          onAvatarClick();
+          onAvatarClick(undefined, event.currentTarget);
         }
       }}
-      onClick={onAvatarClick ? (event) => { event.stopPropagation(); onAvatarClick(); } : undefined}
+      onClick={onAvatarClick ? (event) => { event.stopPropagation(); onAvatarClick(undefined, event.currentTarget); } : undefined}
       sx={{
         position: 'relative',
         width: 46,
@@ -234,7 +228,7 @@ function ChatCard({ chat, characters, onClick, onPrefetch, selected = false, sel
   const [groupAvatarUnavailableUrl, setGroupAvatarUnavailableUrl] = useState('');
   const groupAvatarGenerating = avatarTask?.status === 'queued' || avatarTask?.status === 'running' || chatAvatarTaskStatus === 'queued' || chatAvatarTaskStatus === 'running';
   const groupAvatarNode = (
-    <Box className="chat-card-avatar-hit" role={onAvatarClick ? 'button' : undefined} tabIndex={onAvatarClick ? 0 : undefined} aria-label={onAvatarClick ? `编辑${chat.name}` : undefined} onKeyDown={(event) => { if (onAvatarClick && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onAvatarClick(); } }} onClick={onAvatarClick ? (event) => { event.stopPropagation(); onAvatarClick(); } : undefined} sx={{ position: 'relative', width: 46, height: 46, flexShrink: 0, cursor: onAvatarClick ? 'pointer' : 'default', borderRadius: '50%', ...(onAvatarClick ? buildAvatarDirectHoverSx() : undefined) }}>
+    <Box className="chat-card-avatar-hit" role={onAvatarClick ? 'button' : undefined} tabIndex={onAvatarClick ? 0 : undefined} aria-label={onAvatarClick ? `编辑${chat.name}` : undefined} onKeyDown={(event) => { if (onAvatarClick && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onAvatarClick(undefined, event.currentTarget); } }} onClick={onAvatarClick ? (event) => { event.stopPropagation(); onAvatarClick(undefined, event.currentTarget); } : undefined} sx={{ position: 'relative', width: 46, height: 46, flexShrink: 0, cursor: onAvatarClick ? 'pointer' : 'default', borderRadius: '50%', ...(onAvatarClick ? buildAvatarDirectHoverSx() : undefined) }}>
       <Avatar
         src={groupAvatarUrl && groupAvatarUnavailableUrl !== groupAvatarUrl ? groupAvatarUrl : undefined}
         slotProps={{ img: { ...CHAT_CARD_AVATAR_IMG_PROPS, onError: () => setGroupAvatarUnavailableUrl(groupAvatarUrl || '') } }}

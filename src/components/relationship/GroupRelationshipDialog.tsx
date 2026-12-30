@@ -1,10 +1,10 @@
-import { Avatar, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, Stack, Switch, TextField, Tooltip, Typography, useTheme } from '@mui/material';
+import { Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, Stack, Switch, TextField, Tooltip, Typography, useTheme } from '@mui/material';
 import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
 import { useEffect, useRef, useState } from 'react';
 import type { AICharacter } from '../../types/character';
 import type { GroupChat, RoomRelationshipSharedFact } from '../../types/chat';
 import { projectGroupRelationshipGraphs, type GroupRelationshipGraph, type GroupRelationshipGraphEdge } from '../../services/groupRelationshipGraph';
-import { isImageAvatar } from '../../utils/avatar';
+import CharacterAvatar from '../character/CharacterAvatar';
 import { scopedStorageKey } from '../../constants/brand';
 import { relationshipAxisValueColor, type RelationshipAxisColorKey } from '../../styles/relationshipAxisColor';
 
@@ -98,7 +98,8 @@ function DirectionDetail({ edge, fromName, toName, active, onActiveChange, cardR
   );
 }
 
-function RelationshipMap({ graph, highlightedPairs, selectedPairs, onHighlightedPairsChange, onSelectedPairsChange }: {
+function RelationshipMap({ members, graph, highlightedPairs, selectedPairs, onHighlightedPairsChange, onSelectedPairsChange }: {
+  members: AICharacter[];
   graph: GroupRelationshipGraph;
   highlightedPairs: string[];
   selectedPairs: string[];
@@ -151,7 +152,7 @@ function RelationshipMap({ graph, highlightedPairs, selectedPairs, onHighlighted
         const position = positions.get(node.id)!;
         const relatedPairs = Array.from(new Set(graph.edges.filter((edge) => edge.fromId === node.id || edge.toId === node.id).map(pairKeyFor)));
         return <Box key={node.id} sx={{ position: 'absolute', left: `${position.x / GRAPH_WIDTH * 100}%`, top: `${position.y / GRAPH_HEIGHT * 100}%`, transform: 'translate(-50%, -50%)', display: 'grid', justifyItems: 'center', gap: 0.35, width: 92, textAlign: 'center', pointerEvents: 'none' }}>
-          <Avatar onMouseEnter={() => onHighlightedPairsChange(relatedPairs)} onMouseLeave={() => onHighlightedPairsChange([])} onClick={(event) => { event.stopPropagation(); onSelectedPairsChange(relatedPairs); }} src={isImageAvatar(node.avatar || '') ? node.avatar : undefined} sx={{ width: 42, height: 42, bgcolor: 'primary.light', border: '2px solid', borderColor: 'background.paper', boxShadow: 1, pointerEvents: relatedPairs.length ? 'auto' : 'none', cursor: relatedPairs.length ? 'pointer' : 'default' }}>{isImageAvatar(node.avatar || '') ? undefined : node.name.slice(0, 1)}</Avatar>
+          <CharacterAvatar character={members.find(member => member.id === node.id) ?? node} onMouseEnter={() => onHighlightedPairsChange(relatedPairs)} onMouseLeave={() => onHighlightedPairsChange([])} onClick={(event) => { event.stopPropagation(); onSelectedPairsChange(relatedPairs); }} sx={{ width: 42, height: 42, bgcolor: 'primary.light', border: '2px solid', borderColor: 'background.paper', boxShadow: 1, pointerEvents: relatedPairs.length ? 'auto' : 'none', cursor: relatedPairs.length ? 'pointer' : 'default' }} />
           <Typography variant="caption" sx={{ maxWidth: '100%', bgcolor: 'background.paper', px: 0.45, borderRadius: 0.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{node.name}</Typography>
         </Box>;
       })}
@@ -295,7 +296,7 @@ export default function GroupRelationshipDialog({ open, onClose, chat, members, 
         </Stack>
       </DialogTitle>
       <DialogContent dividers sx={{ display: 'flex', minHeight: 0, flexDirection: 'column', overflow: 'hidden', p: 0 }}>
-        <Box sx={{ flexShrink: 0, px: 1.5, pt: 1.25, pb: 0.8 }}><Stack spacing={0.75}>{projection.graphs.map((graph) => <RelationshipMap key={graph.key} graph={graph} highlightedPairs={highlightedPairs} selectedPairs={selectedPairs} onHighlightedPairsChange={handleHighlightedPairsChange} onSelectedPairsChange={handleSelectedPairsChange} />)}</Stack></Box>
+        <Box sx={{ flexShrink: 0, px: 1.5, pt: 1.25, pb: 0.8 }}><Stack spacing={0.75}>{projection.graphs.map((graph) => <RelationshipMap members={members} key={graph.key} graph={graph} highlightedPairs={highlightedPairs} selectedPairs={selectedPairs} onHighlightedPairsChange={handleHighlightedPairsChange} onSelectedPairsChange={handleSelectedPairsChange} />)}</Stack></Box>
         <Box sx={{ minHeight: 0, flex: 1, overflowY: 'auto', px: 1.5, pb: 1.5 }}>
           <Stack spacing={0.8}>
             <GroupRelationshipFacts facts={projection.sharedFacts} members={members} highlightedPairs={highlightedPairs} onHighlightedPairsChange={(pairKeys) => setHighlightedPairs(pairKeys.length ? pairKeys : selectedPairs)} onUpdateSharedFacts={onUpdateSharedFacts} showAll={showAll} />

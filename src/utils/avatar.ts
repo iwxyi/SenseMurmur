@@ -10,14 +10,16 @@ export function isImageAvatar(value?: string | null) {
     || value.startsWith('uploads/');
 }
 
-type CharacterAvatar = Parameters<typeof getCharacterAvatar>[0];
+export type AvatarCharacter = NonNullable<Parameters<typeof getCharacterAvatar>[0]> & { name?: string };
 
-export function characterAvatarSrc(character: CharacterAvatar) {
-  const value = getCharacterAvatar(character);
-  return isImageAvatar(value) ? value : undefined;
-}
-
-export function characterAvatarProps(character: CharacterAvatar, fallback?: string) {
-  const value = getCharacterAvatar(character);
-  return isImageAvatar(value) ? { src: value } : { children: value || fallback };
+export function resolveCharacterAvatar(character: AvatarCharacter | null | undefined, failed: readonly string[] = [], fallbackName?: string) {
+  const initial = Array.from(character?.name?.trim() || fallbackName?.trim() || '?')[0];
+  const preferred = getCharacterAvatar(character).trim();
+  const custom = character?.avatar?.trim();
+  for (const value of [preferred, custom]) {
+    if (!value || failed.includes(value)) continue;
+    if (isImageAvatar(value)) return { src: value, text: initial };
+    if (value === custom) return { src: undefined, text: value };
+  }
+  return { src: undefined, text: initial };
 }

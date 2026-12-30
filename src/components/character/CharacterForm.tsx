@@ -59,7 +59,7 @@ import { getPreferredAIProfile, isAIProfileUsable } from '../../types/settings';
 import type { GroupChat } from '../../types/chat';
 import { avatarGenerationQueue, type AvatarGenerationStatus } from '../../services/avatarGenerationQueue';
 import { canAutoGenerateAvatarDraft, enqueueAvatarGenerationForCharacter } from '../../services/avatarGeneration';
-import { isImageAvatar as isImageAvatarValue } from '../../utils/avatar';
+import CharacterAvatar from './CharacterAvatar';
 import { prepareAvatarUploadDataUrl } from '../../utils/avatarUpload';
 import { api } from '../../services/api';
 import { modelVoiceName, selectVoiceModel, voiceKey } from '../../services/modelVoice';
@@ -167,15 +167,6 @@ function getGenerateAriaLabel(language: string) {
 }
 function getHelperText(_language: string, error: string | null) {
   return error || '';
-}
-function renderAvatarPreview(avatar: string, isImageAvatar: boolean, size: number) {
-  return (
-    <Box sx={{ width: size, height: size, fontSize: size * 0.48, borderRadius: '50%', bgcolor: 'action.hover', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, overflow: 'hidden' }}>
-      {isImageAvatar
-        ? <Box component="img" src={avatar} alt="avatar" sx={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-        : avatar}
-    </Box>
-  );
 }
 function pickRandomExample(options: string[]) {
   return options[Math.floor(Math.random() * options.length)] || '';
@@ -575,7 +566,8 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const avatarControlsBusy = avatarBusy || generatingVisualDescription;
   const primaryVisual = getPrimaryVisualReferenceImage({ visualIdentity });
   const usePrimaryAsAvatar = Boolean(visualIdentity.defaults?.usePrimaryAsAvatar);
-  const avatar = getCharacterAvatar({ avatar: customAvatar, visualIdentity });
+  const avatarCharacter = { name, avatar: customAvatar, visualIdentity };
+  const avatar = getCharacterAvatar(avatarCharacter);
   const setUsePrimaryAsAvatar = useCallback((enabled: boolean) => {
     setVisualDraft(prev => ({ ...prev, defaults: { ...prev.defaults, usePrimaryAsAvatar: enabled } }));
   }, []);
@@ -1132,7 +1124,6 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     }
   };
 
-  const isImageAvatar = isImageAvatarValue(avatar);
   const inlineError = saveError || generateError;
   const normalizedLive2DModelUrl = normalizeLive2DModelUrl(visualIdentity.live2dModelUrl);
   const invalidLive2DModelUrl = SHOW_LIVE2D_MODEL_FIELD && Boolean(visualIdentity.live2dModelUrl?.trim() && !normalizedLive2DModelUrl);
@@ -1453,7 +1444,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         {duplicateNameWarning ? <Alert severity="warning">{duplicateNameWarning}</Alert> : null}
         <Box sx={{ display: 'grid', gridTemplateColumns: isEditingExistingCharacter ? '84px minmax(0, 1fr) auto' : '84px minmax(0, 1fr)', gap: { xs: 1.25, sm: 1.5 }, alignItems: 'center' }}>
           <Box component="button" type="button" aria-label={isZh ? '设置头像' : 'Choose avatar'} onClick={() => setAvatarPickerOpen(true)} sx={{ p: 0, border: 0, color: 'inherit', width: 84, height: 84, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '2.15rem', borderRadius: 1.25, cursor: 'pointer', position: 'relative', overflow: 'hidden', bgcolor: (theme) => theme.palette.mode === 'light' ? 'rgba(255,255,255,0.38)' : 'rgba(255,255,255,0.045)', transition: 'transform 160ms ease, background-color 160ms ease', '&::after': { content: '""', position: 'absolute', inset: 3, borderRadius: 1, border: '1px dashed', borderColor: 'primary.main', opacity: 0, pointerEvents: 'none', transition: 'opacity 160ms ease' }, '&::before': { content: '""', position: 'absolute', inset: 0, bgcolor: (theme) => theme.palette.mode === 'light' ? 'rgba(255,255,255,0.28)' : 'rgba(0,0,0,0.18)', opacity: 0, pointerEvents: 'none', transition: 'opacity 160ms ease' }, '&:hover': { transform: 'translateY(-1px)', bgcolor: (theme) => theme.palette.mode === 'light' ? 'rgba(255,255,255,0.58)' : 'rgba(255,255,255,0.07)' }, '&:hover::after, &:hover::before': { opacity: 1 } }}>
-            {isImageAvatar ? <Box component="img" src={avatar} alt={name || 'avatar'} sx={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : avatar}
+            <CharacterAvatar character={avatarCharacter} sx={{ width: '100%', height: '100%', bgcolor: 'transparent', color: 'inherit', fontSize: 'inherit', borderRadius: 0 }} />
           </Box>
           <Box sx={{ display: 'grid', gap: 0.35, minWidth: 0 }}>
             <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1, minWidth: 0 }}>
@@ -1883,7 +1874,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
           <CardContent sx={{ p: 1.5, display: 'grid', gap: 1.2, '&:last-child': { pb: 1.5 } }}>
             <Typography variant="body2" sx={{ fontWeight: 700 }}>{i18n.language.startsWith('zh') ? '气泡样式' : 'Bubble style'}</Typography>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25 }}>
-              {renderAvatarPreview(avatar, isImageAvatar, 28)}
+              <CharacterAvatar character={avatarCharacter} sx={{ width: 28, height: 28, fontSize: 28 * 0.48, bgcolor: 'action.hover', color: 'inherit' }} />
               <Box sx={{ px: 1.5, py: 0.875, border: selectedBubblePreview.border, borderRadius: selectedBubblePreview.borderRadius, boxShadow: selectedBubblePreview.boxShadow, color: selectedBubblePreview.color, background: selectedBubblePreview.background, flex: 1, minWidth: 0 }}>
                 <Typography variant="caption" sx={{ display: 'block', fontWeight: 600, opacity: 0.9 }}>{selectedBubbleStyle.name}</Typography>
                 <Typography variant="body2" noWrap>{bubblePreviewText}</Typography>
@@ -2297,7 +2288,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         </DialogTitle>
         <DialogContent>
           <Stack direction="row" spacing={2} sx={{ alignItems: 'center', mb: 2 }}>
-            {renderAvatarPreview(avatar, isImageAvatar, 72)}
+            <CharacterAvatar character={avatarCharacter} sx={{ width: 72, height: 72, fontSize: 72 * 0.48, bgcolor: 'action.hover', color: 'inherit' }} />
             <Stack spacing={0.75} sx={{ minWidth: 0 }}>
               <FormControlLabel
                 label={isZh ? '使用主形象图' : 'Use primary portrait'}
@@ -2363,8 +2354,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         valueStyle={bubbleStyle}
         customStyles={customBubbleStyles}
         allCharacters={characters}
-        avatar={avatar}
-        isImageAvatar={isImageAvatar}
+        character={avatarCharacter}
         previewText={bubblePreviewText}
         inlineError={inlineError}
         generateLabel={regenerateBubbleLabel}

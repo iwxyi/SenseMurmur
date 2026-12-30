@@ -1,3 +1,4 @@
+import CharacterAvatar from '../character/CharacterAvatar';
 import { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
@@ -29,7 +30,6 @@ import type { WorldCalendarItem } from '../../services/worldRuntimeProjection';
 import { generateId } from '../../utils/id';
 import MemberSelectionDialog from '../createChat/MemberSelectionDialog';
 import FloatingSegmentedTabs from '../common/FloatingSegmentedTabs';
-import { characterAvatarSrc } from '../../utils/avatar';
 import { buildInteractiveSurfaceSx } from '../../styles/interaction';
 
 interface ManualCalendarEventDialogProps {
@@ -565,7 +565,7 @@ export default function ManualCalendarEventDialog({
                   <Chip
                     key={character.id}
                     size="small"
-                    avatar={characterAvatarSrc(character) ? <Avatar src={characterAvatarSrc(character)} /> : undefined}
+                    avatar={<CharacterAvatar character={character} />}
                     label={character.name}
                   />
                 ))}

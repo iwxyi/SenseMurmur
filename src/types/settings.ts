@@ -949,6 +949,7 @@ export function isShortSendAnimation(value: unknown): value is ShortSendAnimatio
 }
 
 export interface ChatAppearanceSettings {
+  showHomeWorkbench: boolean;
   maxContentWidth: number;
   maxContentWidthUnlimited: boolean;
   sendAnimation: SendAnimationStyle;
@@ -1090,6 +1091,7 @@ export const DEFAULT_USAGE_STATS: UsageStats = {
 };
 
 export const DEFAULT_CHAT_APPEARANCE_SETTINGS: ChatAppearanceSettings = {
+  showHomeWorkbench: true,
   maxContentWidth: 760,
   maxContentWidthUnlimited: false,
   sendAnimation: 'lift',

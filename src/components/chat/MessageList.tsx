@@ -1,3 +1,4 @@
+import CharacterAvatar from '../character/CharacterAvatar';
 import type { PictureActions } from '../common/ImagePointActions';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import { useVirtualizer, type Range } from '@tanstack/react-virtual';
@@ -416,7 +417,6 @@ const LightweightNarrativeBlock = memo(function LightweightNarrativeBlock({
       : null;
     const bubblePreview = resolvedStyle ? buildBubblePreview(resolvedStyle, false) : null;
     const senderName = character?.name || block.actorName || '角色';
-    const avatarText = senderName.slice(0, 1);
     const wrapperStyle: CSSProperties = {
       display: 'flex',
       alignItems: 'flex-start',
@@ -472,14 +472,13 @@ const LightweightNarrativeBlock = memo(function LightweightNarrativeBlock({
     };
     return (
       <div style={wrapperStyle}>
-        <div
+        <CharacterAvatar
+          character={character} alt={senderName}
           style={avatarStyle}
           onClick={(event) => {
             if (character && onCharacterAvatarClick) onCharacterAvatarClick(character, event.currentTarget);
           }}
-        >
-          {avatarText}
-        </div>
+        />
         <div style={contentStyle}>
           <div style={nameStyle}>{senderName}</div>
           <div style={bubbleStyle}>{block.text}</div>

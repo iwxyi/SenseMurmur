@@ -1,7 +1,7 @@
-import { Box, Typography, Avatar, IconButton, Menu, MenuItem, List, ListItem, ListItemAvatar, Chip, Stack, Dialog, DialogTitle, DialogContent, DialogActions, Button, Tooltip } from '@mui/material';
+import CharacterAvatar from '../character/CharacterAvatar';
+import { Box, Typography, IconButton, Menu, MenuItem, List, ListItem, ListItemAvatar, Chip, Stack, Dialog, DialogTitle, DialogContent, DialogActions, Button, Tooltip } from '@mui/material';
 import type { Theme } from '@mui/material/styles';
 import { formatEmotionStateLabel, getAffectChipColor, getRuntimeAxisLabel } from '../../services/personalityDrift';
-import { characterAvatarProps } from '../../utils/avatar';
 import MoreIcon from '@mui/icons-material/MoreVert';
 import DragIndicatorIcon from '@mui/icons-material/DragIndicator';
 import { useMemo, useState } from 'react';
@@ -106,13 +106,6 @@ function buildMemberRowSx(isThinking: boolean) {
         : theme.palette.mode === 'light' ? 'rgba(255,255,255,0.42)' : 'rgba(255,255,255,0.055)',
     },
   };
-}
-
-function buildMemberAvatarFallback(member: AICharacter) {
-  if (member.avatar?.trim()) return member.avatar.trim().slice(0, 2);
-  const name = member.name?.trim();
-  if (!name) return '成';
-  return name.slice(0, 1);
 }
 
 export default function MemberList({ members, thinkingId, chat, onRemove, onSpeakAs, onGuideMember, onSetPerspectiveMember, onStartDirectChat, onUpdateSeats, onRefreshRelationships, onUpdateSharedRelationshipFacts, perspectiveMemberId }: MemberListProps) {
@@ -238,7 +231,7 @@ export default function MemberList({ members, thinkingId, chat, onRemove, onSpea
               sx={buildMemberRowSx(thinkingId === member.id)}
             >
               <ListItemAvatar sx={{ minWidth: 0, flex: '0 0 auto' }}>
-                <Avatar {...characterAvatarProps(member, buildMemberAvatarFallback(member))} sx={{ width: 32, height: 32, fontSize: '1rem', bgcolor: 'primary.light' }} />
+                <CharacterAvatar character={member} sx={{ width: 32, height: 32, fontSize: '1rem', bgcolor: 'primary.light' }} />
               </ListItemAvatar>
               <Box sx={{ flex: 1, minWidth: 0 }}>
                 <Typography

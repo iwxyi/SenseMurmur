@@ -14,6 +14,7 @@ import { useChatStore } from '../stores/useChatStore';
 import { useCharacterStore } from '../stores/useCharacterStore';
 import { useAuthStore } from '../stores/useAuthStore';
 import { useMessageStore } from '../stores/useMessageStore';
+import { useCharacterPreview } from '../components/chat/useCharacterPreview';
 import ChatCard from '../components/chat/ChatCard';
 import EmptyState from '../components/common/EmptyState';
 import NoCharactersDialog from '../components/common/NoCharactersDialog';
@@ -338,6 +339,7 @@ export default function ChatListPage() {
     const activeIds = new Set(characters.map((character) => character.id));
     return [...characters, ...deletedCharacters.filter((character) => !activeIds.has(character.id))];
   }, [characters, deletedCharacters]);
+  const { openPreview, previewOverlay } = useCharacterPreview(charactersForChatCards, location.pathname + location.search);
   const toggleChatSelection = (chatId: string) => setSelectedChatIds((ids) => ids.includes(chatId) ? ids.filter((id) => id !== chatId) : [...ids, chatId]);
   const toggleSelectVisibleChats = () => setSelectedChatIds((ids) => ids.length === sortedVisibleChats.length ? [] : sortedVisibleChats.map((chat) => chat.id));
   const batchCounts = useMemo(() => {
@@ -569,11 +571,11 @@ export default function ChatListPage() {
                 showGroupBackground={chatListStyle.showGroupBackground ?? true}
                 showListDivider={chatListStyle.displayMode === 'list' && index < sortedVisibleChats.length - 1}
                 onToggleSelection={() => toggleChatSelection(chat.id)}
-                onMemberClick={(member) => navigate(`/characters/${member.id}/edit?returnTo=${encodeURIComponent(location.pathname + location.search)}`)}
+                onMemberClick={(member, target) => openPreview(member.id, target)}
                 onAvatarClick={chat.type === 'group' || chat.type === 'assistant'
                   ? () => navigate(`/chats/${chat.id}/edit`)
                   : chat.memberIds[0]
-                    ? (memberId) => navigate(`/characters/${memberId || chat.memberIds[0]}/edit?returnTo=${encodeURIComponent(location.pathname + location.search)}`)
+                    ? (memberId, target) => openPreview(memberId || chat.memberIds[0], target)
                     : undefined}
                 onLongPress={() => {
                   setSelectionMode(true);
@@ -585,7 +587,7 @@ export default function ChatListPage() {
           </Box>
         )}
       </AnimatedTabContent>
-
+      {previewOverlay}
 
       {/* Delete Confirmation */}
       <Menu anchorEl={batchMenuAnchor} open={Boolean(batchMenuAnchor)} onClose={() => setBatchMenuAnchor(null)}>

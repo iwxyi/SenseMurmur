@@ -1,3 +1,5 @@
+import CharacterAvatar from '../character/CharacterAvatar';
+import type { AvatarCharacter } from '../../utils/avatar';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
@@ -82,7 +84,8 @@ function formValuesToStyle(form: BubbleStyleFormValues, id: string): BubbleStyle
   };
 }
 
-function renderAvatarPreview(avatar: string, isImageAvatar: boolean, size: number) {
+function renderAvatarPreview(avatar: string, isImageAvatar: boolean, size: number, character?: AvatarCharacter) {
+  if (character) return <CharacterAvatar character={character} sx={{ width: size, height: size, bgcolor: 'action.hover', color: 'inherit', fontSize: 'inherit' }} />;
   return (
     <Box sx={{ width: size, height: size, borderRadius: '50%', bgcolor: 'action.hover', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, overflow: 'hidden' }}>
       {isImageAvatar
@@ -99,6 +102,7 @@ interface BubbleStylePickerDialogProps {
   valueStyle?: BubbleStyleDefinition | null;
   customStyles: BubbleStyleDefinition[];
   allCharacters?: Array<{ group?: string | null; bubbleStyleId?: string | null }>;
+  character?: AvatarCharacter;
   avatar?: string;
   isImageAvatar?: boolean;
   previewText: string;
@@ -118,6 +122,7 @@ export default function BubbleStylePickerDialog({
   valueStyle,
   customStyles,
   allCharacters = [],
+  character,
   avatar = '',
   isImageAvatar = false,
   previewText,
@@ -256,7 +261,7 @@ export default function BubbleStylePickerDialog({
             <Card variant="outlined" sx={{ ...buildBubbleOptionCardSx(false), cursor: 'default', flex: '0 0 auto', '&:hover': { borderColor: (theme: Theme) => theme.palette.mode === 'light' ? 'rgba(15,23,42,0.08)' : 'rgba(226,232,240,0.10)', bgcolor: (theme: Theme) => theme.palette.mode === 'light' ? 'rgba(255,255,255,0.58)' : 'rgba(255,255,255,0.045)' } }}>
               <CardContent sx={{ p: 1.25, '&:last-child': { pb: 1.25 } }}>
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.15, minWidth: 0 }}>
-                  {renderAvatarPreview(avatar, isImageAvatar, 42)}
+                  {renderAvatarPreview(avatar, isImageAvatar, 42, character)}
                   <Box sx={{ px: 1.5, py: 1, border: selectedPreview.border, borderRadius: selectedPreview.borderRadius, boxShadow: selectedPreview.boxShadow, color: selectedPreview.color, background: selectedPreview.background, flex: 1, minWidth: 0 }}>
                     <Typography variant="caption" sx={{ display: 'block', fontWeight: 600, opacity: 0.9 }}>{selectedStyle.name}</Typography>
                     <Typography variant="body2" noWrap>{previewText}</Typography>
@@ -299,7 +304,7 @@ export default function BubbleStylePickerDialog({
                                 {tab === 0 ? <IconButton size="small" onClick={(e) => { e.stopPropagation(); openEditor(style); }}><EditIcon fontSize="small" /></IconButton> : null}
                               </Box>
                               <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
-                                {renderAvatarPreview(avatar, isImageAvatar, 30)}
+                                {renderAvatarPreview(avatar, isImageAvatar, 30, character)}
                                 <Box sx={{ px: 1.5, py: 1, border: preview.border, borderRadius: preview.borderRadius, boxShadow: preview.boxShadow, color: preview.color, background: preview.background, flex: 1, minWidth: 0 }}>
                                   <Typography variant="body2">{previewText}</Typography>
                                 </Box>
@@ -351,7 +356,7 @@ export default function BubbleStylePickerDialog({
               <FormControl fullWidth><InputLabel>{labels.borderStyle}</InputLabel><Select value={form.borderStyle} label={labels.borderStyle} onChange={(e) => setForm((prev) => ({ ...prev, borderStyle: e.target.value as BubbleStyleDefinition['borderStyle'] }))}><MenuItem value="solid">solid</MenuItem><MenuItem value="dashed">dashed</MenuItem><MenuItem value="dotted">dotted</MenuItem></Select></FormControl>
             </Box>
             <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
-              {renderAvatarPreview(avatar, isImageAvatar, 30)}
+              {renderAvatarPreview(avatar, isImageAvatar, 30, character)}
               <Box sx={{ px: 1.5, py: 1, border: buildBubblePreview(formValuesToStyle(form, editingStyleId || 'preview')).border, borderRadius: buildBubblePreview(formValuesToStyle(form, editingStyleId || 'preview')).borderRadius, boxShadow: buildBubblePreview(formValuesToStyle(form, editingStyleId || 'preview')).boxShadow, color: buildBubblePreview(formValuesToStyle(form, editingStyleId || 'preview')).color, background: buildBubblePreview(formValuesToStyle(form, editingStyleId || 'preview')).background, flex: 1 }}>
                 <Typography variant="body2">{previewText}</Typography>
               </Box>
