@@ -388,3 +388,15 @@ it('marks separated sessions on autonomous group records without changing the sp
     { speaker: '甲', content: '原话', sessionStart: '刚才' },
   ]);
 });
+
+it('keeps real elapsed time anchored to visible sends and the current speaker during rapid group turns', () => {
+  const now = 7200000;
+  const messages = [3700000, 8200, 4000, 100].map((age, i) =>
+    message({ id: String(i), timestamp: now - age, senderId: i === 1 ? 'a' : 'b', content: '十分钟后到' }));
+  const task = (simulationMinute?: number) => prepareConversationWindow({
+    messages, characters: new Map(), options: { chatType: 'group', currentSpeakerId: 'a',
+      historyFormat: 'room-record', groupTurnAt: now, simulationMinute },
+  }).fit('').messages.at(-1)?.content;
+  expect(task()).toContain('最近3条消息中，最早一条距今8秒。你上次发言距今8秒');
+  expect(task(480)).not.toContain('距今');
+});

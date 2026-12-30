@@ -432,9 +432,19 @@ export function interestContext(chat: GroupChat, actor: string, plan: Step, rows
   const own = eligible.find(row => row.id === plan.messageId && row.senderId === actor && row.content.includes(plan.quote));
   if (!own) return;
   const original = semanticText(own.content, 200);
-  const reply = eligible.filter(row => row.senderId !== actor && row.timestamp > own.timestamp
-    && row.timestamp - own.timestamp <= 30 * 60000 && row.content.includes(plan.quote) && semanticText(row.content, 200))
-    .sort((a, b) => a.timestamp - b.timestamp)[0];
+  const replies = eligible.filter(row => row.senderId !== actor && row.timestamp > own.timestamp
+    && row.timestamp - own.timestamp <= 30 * 60000 && semanticText(row.content, 200))
+    .sort((a, b) => a.timestamp - b.timestamp);
+  // Prefer a verbatim reference. For paraphrases require shared vocabulary
+  // from the relevant sentence, not a different subject in the same turn.
+  const sentence = original?.split(/[。！？!?；\n]/u).find(s => s.includes(plan.quote));
+  const terms = historyTerms(sentence || plan.quote, false, true);
+  // Segmenter may split an entire compound into single Han characters.
+  const phrases = Array.from((sentence || plan.quote).matchAll(/(?=(\p{Script=Han}{5}))/gu), m => m[1]);
+  const reply = replies.find(row => row.content.includes(plan.quote)) ?? replies.find(row => {
+    const shared = terms.filter(term => row.content.includes(term));
+    return shared.length >= 2 || phrases.some(p => row.content.includes(p)) || shared.some(term => term.length >= 3 && plan.quote.includes(term));
+  });
   return { original: original || plan.quote, reply: reply && semanticText(reply.content, 200),
     replyId: reply?.id, sender: reply?.senderId };
 }

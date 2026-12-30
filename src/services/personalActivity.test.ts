@@ -382,3 +382,19 @@ it('anchors relative reviews at the original send, without inventing attendance 
   expect(afterGroupSilence(planned('下周六去观鸟。'), processed).scenarioState?.quietPlanWake?.at)
     .toBe(new Date(2027, 0, 9, 8).getTime());
 });
+
+it('recalls a related public paraphrase without borrowing another topic or a withdrawn reply', async () => {
+  const { interestContext } = await import('./personalActivity');
+  const room = createTestChat({ memberIds: ['a', 'b'], scenarioState: { allowQuietPlans: true } });
+  const own = { id: 'own', chatId: room.id, senderId: 'a', type: 'ai', timestamp: start,
+    content: '气吹可以清理木屑。龟背竹根须缠得有点密，过两天理一下。' } as Message;
+  const plan = { id: 'p', messageId: own.id, interest: true, time: start, title: '理根', stage: 'planned',
+    quote: '根须缠得有点密' } as const;
+  const unrelated = { ...own, id: 'wrong', senderId: 'b', timestamp: start + 1, content: '气吹确实能清理木屑。' };
+  const peer = { ...unrelated, id: 'peer', timestamp: start + 2, content: '龟背竹根须缠密了，换水时可以修剪老根。' };
+  const context = (other: Message) => interestContext(room, 'a', plan, [own, unrelated, other]);
+  expect(context(peer)?.reply).toBe(peer.content);
+  expect(context({ ...peer, metadata: { withdrawal: { withdrawn: true } } })?.reply).toBeUndefined();
+  expect(context({ ...peer, timestamp: start + 1800001 })?.reply).toBeUndefined();
+  expect(context({ ...peer, senderId: 'outsider' })?.reply).toBeUndefined();
+});

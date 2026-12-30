@@ -121,6 +121,9 @@ async function request(prompt, messages, format, onUsage) {
     expect(outgoing).not.toContain(JSON.stringify(readingBoundary.later).slice(1,-1));
     console.log('READING_INPUT', hasVersion);
   }
+  if (process.env.SOCIETY_SCENARIO === 'elapsed-check' && messages.some(m => m.content.includes('Room transcript'))) {
+    expect(messages.at(-1).content).toContain('最早一条距今8秒');
+  }
   if (meter.calls >= maxCalls || meter.input >= 400000) throw Error('Trial budget exhausted');
   const reservation = ledger.reserve((process.env.SOCIETY_SCENARIO || 'windows') + '-' + (process.env.SOCIETY_SEED || '17'));
   const requestNumber = ++meter.calls;
@@ -192,6 +195,7 @@ async function request(prompt, messages, format, onUsage) {
 
 it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic characters without user messages', async () => {
   if (!offline && !process.env.DEEPSEEK_API_KEY) throw Error('Set DEEPSEEK_API_KEY');
+  const elapsedCheck = process.env.SOCIETY_SCENARIO === 'elapsed-check';
   const autonomous = interestRegression || process.env.SOCIETY_SCENARIO === 'autonomous';
   const audit = createReviewAudit();
   const offers = autonomous && process.env.SOCIETY_OFFER === '1';
@@ -220,6 +224,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
   let room = createTestChat({
     ...(night ? { mode: 'werewolf', sessionKind: getRoomTemplate('werewolf').sessionKind,
       scenarioState: { phase: 'night' } } : {}),
+    ...(elapsedCheck ? { scenarioState: { allowQuietPlans: 'exchange' } } : {}),
     ...(scheduled || autonomous ? { scenarioState: { allowQuietPlans: autonomous && exchange ? 'exchange' : offers ? 'offer' : autonomous && process.env.SOCIETY_OFFER === 'each' ? 'each' : true } } : {}),
     ...(simulation ? { sessionKind: getRoomTemplate('social_simulation').sessionKind,
       scenarioState: { simulationStepMinutes: 360 } } : {}),
@@ -416,6 +421,25 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, start, maxCalls, softLimit, inputStop: 400000,
     quietPlans: offer ? (exchange ? 'exchange' : 'offer') : room.scenarioState?.allowQuietPlans ?? false, ...(offline ? {} : { temperature: 0.35, outputLimit }) }));
   try {
+    if (elapsedCheck) {
+      const { generateSpeakerMessage } = await import('../src/services/chatEngine');
+      sync();
+      const rows = [
+        [3, '附近有家小馆子，炒菜面都有，走路十分钟。想来的直接跟上，我先过去占个位。'],
+        [4, '那我跟苏橙走，十分钟就到。'],
+        [0, '那我也去，十分钟后见。苏橙，帮我留个靠窗的位子。'],
+        [2, '靠窗归晴禾，我坐灶台边那桌，炒菜声比窗景下饭。'],
+        [7, '行，靠窗的事定了。我这就出门，十分钟后到，谁先到谁把人数报给苏橙。'],
+      ].map(([index, content], i) => ({ id: 'travel-' + i, chatId: room.id, senderId: actors[index].id,
+        senderName: actors[index].name, type: 'ai', content, timestamp: start - 8000 + i * 1900, emotion: 0, isDeleted: false }));
+      for (const speaker of [actors[3], actors[4], actors[0]]) {
+        const result = await generateSpeakerMessage({ chat: room, speaker, characters: actors,
+          messages: rows, apiConfig: [profile], allowNoSend: true });
+        console.log('ELAPSED_RESULT', speaker.name, result.delivery === 'no_send' ? 'no_send' : result.content);
+      }
+      expect(meter.calls).toBe(meter.receipts);
+      return;
+    }
     if (process.env.SOCIETY_SCENARIO === 'answer-check') {
       const { supportedShare } = await import('../src/services/proactiveOpening');
       const invitation = '晴禾，你愿意和我一起试试刻印吗？';

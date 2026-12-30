@@ -197,6 +197,16 @@ function projectWindow(input: ConversationProjectionInput, visible: Message[], l
     }
     const speakerName = (currentSpeakerId ? input.characters.get(currentSpeakerId)?.name : undefined)
       || visible.find(message => message.type === 'ai' && message.senderId === currentSpeakerId)?.senderName;
+    let elapsed = '';
+    if (options.chatType === 'group' && options.groupTurnAt !== undefined && options.simulationMinute === undefined) {
+      const now = options.groupTurnAt;
+      const recent = visible.filter(m => m.timestamp <= now && now - m.timestamp < 3600000);
+      const own = recent.findLast(m => m.type === 'ai' && m.senderId === currentSpeakerId);
+      const age = (m: Message) => Math.floor((now - m.timestamp) / 1000);
+      if (recent.length) elapsed = '\n最近' + recent.length + '条消息中，最早一条距今' + age(recent[0]) + '秒。'
+        + (own ? '你上次发言距今' + age(own) + '秒。' : '')
+        + '按实际经过的时间判断进展。消息多不表示时间过得快，预计耗时的事情不能提前当成已经发生。没有新情况无需反复报进度。';
+    }
     // Keep the generation task outside the transcript, including in an empty room.
     // Historical sends retain their authors instead of becoming first-person examples.
     projected.push({
@@ -207,7 +217,7 @@ function projectWindow(input: ConversationProjectionInput, visible: Message[], l
           '\n场景现在是' + simulationTimeLabel(options.simulationMinute) + (visible.length
             ? '。对照每条记录发生的时间，考虑此时你自己在做什么，哪些话仍值得回应。'
             : '。房间内还没有人说过话。根据自己的处境决定是否开口，不要假设已有对话。'))
-        + (options.recordTask || ''),
+        + elapsed + (options.recordTask || ''),
     });
     return projected;
   }
