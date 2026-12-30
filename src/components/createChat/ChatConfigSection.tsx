@@ -1,9 +1,11 @@
 import CharacterAvatar from '../character/CharacterAvatar';
-import AddIcon from '@mui/icons-material/Add';
-import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
-import HotIcon from '@mui/icons-material/LocalFireDepartment';
-import HelpOutlineIcon from '@mui/icons-material/HelpOutlineOutlined';
-import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
+import {
+  PlusIcon as AddIcon,
+  SparklesIcon as AutoAwesomeIcon,
+  FlameIcon as HotIcon,
+  CircleHelpIcon as HelpOutlineIcon,
+  ChevronDownIcon as ExpandMoreIcon,
+} from '../../icons';
 import {
   Accordion,
   AccordionDetails,

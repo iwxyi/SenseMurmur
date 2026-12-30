@@ -1,4 +1,4 @@
-import CloseIcon from '@mui/icons-material/Close';
+import { XIcon as CloseIcon } from '../../icons';
 import { modelLabels } from '../../services/modelLabels';
 import { filterProviders, groupProviders, providerTypes } from './providerFilters';
 import { type ReactNode, useEffect, useMemo, useState } from 'react';

@@ -4,11 +4,13 @@ import { useImageFileActions } from '../../components/common/useImageFileActions
 import ImageActionMenu from '../../components/common/ImageActionMenu';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Button, Chip, LinearProgress, Dialog, DialogContent, DialogTitle, IconButton, Stack, Typography } from '@mui/material';
-import CloseOutlinedIcon from '@mui/icons-material/CloseOutlined';
-import ContentCopyOutlinedIcon from '@mui/icons-material/ContentCopyOutlined';
-import DownloadOutlinedIcon from '@mui/icons-material/DownloadOutlined';
-import NavigateBeforeOutlinedIcon from '@mui/icons-material/NavigateBeforeOutlined';
-import NavigateNextOutlinedIcon from '@mui/icons-material/NavigateNextOutlined';
+import {
+  XIcon as CloseOutlinedIcon,
+  CopyIcon as ContentCopyOutlinedIcon,
+  DownloadIcon as DownloadOutlinedIcon,
+  ChevronLeftIcon as NavigateBeforeOutlinedIcon,
+  ChevronRightIcon as NavigateNextOutlinedIcon,
+} from '../../icons';
 import { copyTextToClipboard } from '../../utils/clipboard';
 import { ensureAssistantArtifactStoreHydrated, useAssistantArtifactStore } from '../../stores/useAssistantArtifactStore';
 import type { AssistantArtifactItem, AssistantArtifactVersion } from '../../types/assistantArtifact';

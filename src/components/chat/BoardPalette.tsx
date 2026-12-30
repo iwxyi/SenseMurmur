@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { Box } from '@mui/material';
-import Add from '@mui/icons-material/Add';
+import { PlusIcon as Add } from '../../icons';
 
 const button = {
   position: 'relative', minWidth: 0, height: 38, border: 0, p: 0, background: 'none', cursor: 'pointer',

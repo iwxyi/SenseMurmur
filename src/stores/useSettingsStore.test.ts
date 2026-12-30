@@ -100,6 +100,85 @@ describe('useSettingsStore', () => {
     }
   });
 
+  it('updates subscribed display fields across tabs without persisting or syncing again', async () => {
+    const page = new EventTarget();
+    vi.stubGlobal('window', Object.assign(page, { localStorage }));
+    const { useSettingsStore } = await import('./useSettingsStore');
+    const { getSettingsStorageKey } = await import('./settingsStorage');
+    const { CLIENT_STORE_SCHEMA_VERSION: version } = await import('./storeMigrations');
+    const key = getSettingsStorageKey();
+    const initial = useSettingsStore.getState();
+    const notify = vi.fn();
+    const unsubscribe = useSettingsStore.subscribe(notify);
+    const newValue = JSON.stringify({ version, state: {
+      theme: 'dark', chatAppearance: { ...initial.chatAppearance, iconPack: 'phosphor' },
+      compactBubbleMode: true, compactPrivateBubbleMode: true, hidePrivateChatIdentity: false,
+      enableStreamingDisplayAnimation: false, showVoiceTranscript: true, enableChatStickers: false,
+      settingsDirty: true, developerMode: true, aiProfiles: [],
+    } });
+    const send = (storageKey: string) => page.dispatchEvent(Object.assign(new Event('storage'), { key: storageKey, newValue }));
+    send(key); // A queued event whose value is no longer current.
+    localStorage.setItem(key, newValue);
+    send(key + '-other');
+    expect(notify).not.toHaveBeenCalled();
+    const writes = vi.spyOn(localStorage, 'setItem');
+    send(key);
+    send(key);
+    expect(notify).toHaveBeenCalledTimes(1);
+    const current = useSettingsStore.getState();
+    expect(current).toMatchObject({
+      theme: 'dark', chatAppearance: { iconPack: 'phosphor' },
+      compactBubbleMode: true, compactPrivateBubbleMode: true, hidePrivateChatIdentity: false,
+      enableStreamingDisplayAnimation: false, showVoiceTranscript: true, enableChatStickers: false,
+      settingsDirty: initial.settingsDirty, developerMode: initial.developerMode,
+    });
+    expect(current.aiProfiles).toBe(initial.aiProfiles);
+    expect(current.artifactAppearance).toBe(initial.artifactAppearance);
+    expect(writes).not.toHaveBeenCalled();
+    expect(apiMocks.updateSettings).not.toHaveBeenCalled();
+    unsubscribe();
+    writes.mockRestore();
+  });
+
+  it('merges a second tab’s chat display changes into a pending save without a second request', async () => {
+    const page = new EventTarget();
+    vi.stubGlobal('window', Object.assign(page, { localStorage }));
+    const { useSettingsStore } = await import('./useSettingsStore');
+    const { getSettingsStorageKey } = await import('./settingsStorage');
+    const key = getSettingsStorageKey();
+    vi.useFakeTimers();
+    try {
+      useSettingsStore.getState().setTheme('dark');
+      const snapshot = JSON.parse(localStorage.getItem(key)!);
+      snapshot.state.compactBubbleMode = true;
+      const newValue = JSON.stringify(snapshot);
+      localStorage.setItem(key, newValue);
+      page.dispatchEvent(Object.assign(new Event('storage'), { key, newValue }));
+      await vi.advanceTimersByTimeAsync(600);
+      expect(apiMocks.updateSettings).toHaveBeenCalledTimes(1);
+      expect(apiMocks.updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+        theme: 'dark', compactBubbleMode: true,
+      }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('defaults to Lucide and syncs the selected icon pack with account appearance', async () => {
+    const { useSettingsStore } = await import('./useSettingsStore');
+    expect(useSettingsStore.getState().chatAppearance.iconPack).toBe('lucide');
+    apiMocks.getSyncChanges.mockResolvedValue({ status: 'modified', changes: [] });
+    apiMocks.getSettings.mockResolvedValue({ chatAppearance: { iconPack: 'phosphor', voiceWaveformStyle: 'orbit' } });
+    useSettingsStore.setState({ _loaded: false, settingsDirty: false });
+    await useSettingsStore.getState().loadSettings();
+    expect(useSettingsStore.getState().chatAppearance.iconPack).toBe('phosphor');
+    useSettingsStore.getState().setChatAppearance({ iconPack: 'lucide' });
+    await useSettingsStore.getState().loadSettings();
+    expect(apiMocks.updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      chatAppearance: expect.objectContaining({ iconPack: 'lucide', voiceWaveformStyle: 'orbit' }),
+    }));
+  });
+
   it('defaults to the home workbench and syncs its visibility with account appearance', async () => {
     const { useSettingsStore } = await import('./useSettingsStore');
     expect(useSettingsStore.getState().chatAppearance.showHomeWorkbench).toBe(true);

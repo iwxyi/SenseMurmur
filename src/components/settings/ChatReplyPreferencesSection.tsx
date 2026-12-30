@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Button, Dialog, DialogActions, DialogContent, DialogTitle, TextField } from '@mui/material';
-import EditIcon from '@mui/icons-material/Edit';
+import { PencilIcon as EditIcon } from '../../icons';
 import { useTranslation } from 'react-i18next';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 import { MAX_CHAT_REPLY_PREFERENCE_LENGTH, resolveChatReplyPreferenceText } from '../../types/chatReplyPreferences';

@@ -1,4 +1,4 @@
-import WorkspacePremiumIcon from '@mui/icons-material/WorkspacePremium';
+import { AwardIcon as WorkspacePremiumIcon } from '../../icons';
 import { Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, Stack, Typography } from '@mui/material';
 import { useNavigate } from 'react-router-dom';
 

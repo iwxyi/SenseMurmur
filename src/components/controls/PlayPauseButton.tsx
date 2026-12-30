@@ -1,6 +1,5 @@
 import { Fab, Tooltip } from '@mui/material';
-import PlayIcon from '@mui/icons-material/PlayArrow';
-import PauseIcon from '@mui/icons-material/Pause';
+import { PlayIcon, PauseIcon } from '../../icons';
 import { useTranslation } from 'react-i18next';
 
 interface PlayPauseButtonProps {

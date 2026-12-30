@@ -1,3 +1,4 @@
+import { canSwitchIconPack, loadIconPack, type IconPackName } from '../icons/iconPack';
 import { VoiceWaveform } from '../components/chat/VoiceWaveform';
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
@@ -21,20 +22,22 @@ import {
   Switch,
   Tooltip,
 } from '@mui/material';
-import CheckIcon from '@mui/icons-material/Check';
-import HelpOutlineIcon from '@mui/icons-material/HelpOutlineOutlined';
-import EditIcon from '@mui/icons-material/Edit';
-import BackupIcon from '@mui/icons-material/Download';
-import RestoreIcon from '@mui/icons-material/Upload';
-import ClearIcon from '@mui/icons-material/Delete';
-import LogoutIcon from '@mui/icons-material/Logout';
-import SyncIcon from '@mui/icons-material/Sync';
-import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
-import ChevronRightIcon from '@mui/icons-material/ChevronRight';
-import FolderOpenOutlinedIcon from '@mui/icons-material/FolderOpenOutlined';
-import DeleteOutlineOutlinedIcon from '@mui/icons-material/DeleteOutlineOutlined';
-import StarIcon from '@mui/icons-material/Star';
-import StarBorderIcon from '@mui/icons-material/StarBorder';
+import {
+  CheckIcon,
+  CircleHelpIcon as HelpOutlineIcon,
+  PencilIcon as EditIcon,
+  DownloadIcon as BackupIcon,
+  UploadIcon as RestoreIcon,
+  Trash2Icon as ClearIcon,
+  LogOutIcon as LogoutIcon,
+  RefreshCwIcon as SyncIcon,
+  ChevronDownIcon as ExpandMoreIcon,
+  ChevronRightIcon,
+  FolderOpenIcon as FolderOpenOutlinedIcon,
+  Trash2Icon as DeleteOutlineOutlinedIcon,
+  StarFilledIcon as StarIcon,
+  StarIcon as StarBorderIcon,
+} from '../icons';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useChatSendAnimation, useSettingsStore } from '../stores/useSettingsStore';
@@ -1537,6 +1540,20 @@ export default function SettingsPage() {
   const selfAvatarValue = normalizedSelfAvatar || (user?.nickname?.trim() || '我').slice(0, 1);
   const selfAvatarIsImage = isImageAvatar(selfAvatarValue);
   const selfBubblePreviewText = i18n.language.startsWith('zh') ? '这是我发送消息时的气泡' : 'This is my chat bubble';
+  const [loadingIcons, setLoadingIcons] = useState(false);
+  const selectIconPack = async (name: IconPackName | null) => {
+    if (!name || loadingIcons || name === settings.chatAppearance.iconPack) return;
+    setLoadingIcons(true);
+    try {
+      await loadIconPack(name);
+      settings.setChatAppearance({ iconPack: name });
+    } catch {
+      setSnackbar({ open: true, severity: 'error', message: i18n.language.startsWith('zh')
+        ? '图标包加载失败，请检查网络后重试' : 'Could not load icons. Check your connection and try again.' });
+    } finally {
+      setLoadingIcons(false);
+    }
+  };
   const selectedThemePreset = resolveThemePreset(settings.themePreset, settings.themeColor);
   const popularThemePresets = APP_THEME_PRESETS.slice(0, POPULAR_THEME_PRESET_COUNT);
   const selectedThemeIsPopular = popularThemePresets.some((preset) => preset.id === selectedThemePreset.id);
@@ -2161,6 +2178,17 @@ export default function SettingsPage() {
                 <ToggleButton value="system">{t('settings.themeSystem')}</ToggleButton>
               </ToggleButtonGroup>
             </Box>
+            {canSwitchIconPack && <Box>
+              <Typography id="icon-pack-label" variant="body2" sx={{ fontWeight: 500 }} gutterBottom>
+                {i18n.language.startsWith('zh') ? '图标包' : 'Icon pack'}
+              </Typography>
+              <ToggleButtonGroup aria-labelledby="icon-pack-label" value={settings.chatAppearance.iconPack}
+                disabled={loadingIcons} exclusive size="small" onChange={(_, value) => void selectIconPack(value)} sx={buildToggleGroupSx()}>
+                <ToggleButton value="lucide">Lucide</ToggleButton>
+                <ToggleButton value="phosphor">Phosphor</ToggleButton>
+              </ToggleButtonGroup>
+              {loadingIcons && <LinearProgress sx={{ mt: 0.5 }} />}
+            </Box>}
             <Box>
               <Typography variant="body2" sx={{ fontWeight: 500 }} gutterBottom>{i18n.language.startsWith('zh') ? '主题方案' : 'Theme preset'}</Typography>
               <Box sx={buildThemePresetGridSx()}>

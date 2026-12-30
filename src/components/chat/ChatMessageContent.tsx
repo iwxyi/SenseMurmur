@@ -2,7 +2,7 @@ import { downloadResourceFile, resourceOwner } from '../../services/resourceFile
 import { ReplySource } from './replyContext';
 import { useEffect, useState, type MouseEvent } from 'react';
 import { Box, Button, CircularProgress, Dialog, LinearProgress, Typography, keyframes } from '@mui/material';
-import PlayArrowIcon from '@mui/icons-material/PlayArrow';
+import { PlayIcon as PlayArrowIcon } from '../../icons';
 import type { Message, MessageAttachment, NarrativeBlock } from '../../types/message';
 import type { AICharacter } from '../../types/character';
 import { getAttachmentStatusDetail, getAttachmentStatusLabel } from '../../services/messageAttachmentDisplay';

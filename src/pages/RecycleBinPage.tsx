@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Box, Typography, Button, Checkbox } from '@mui/material';
-import DeleteSweepIcon from '@mui/icons-material/DeleteSweep';
-import RestoreFromTrashIcon from '@mui/icons-material/RestoreFromTrash';
+import { ListXIcon as DeleteSweepIcon, ArchiveRestoreIcon as RestoreFromTrashIcon } from '../icons';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import EmptyState from '../components/common/EmptyState';

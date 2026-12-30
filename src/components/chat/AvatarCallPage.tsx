@@ -2,20 +2,22 @@ import { v4 as uuidv4 } from 'uuid';
 import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref, type RefObject } from 'react';
 import type { IAgoraRTCClient, IAgoraRTCRemoteUser, IRemoteAudioTrack, IRemoteTrack, IRemoteVideoTrack } from 'agora-rtc-sdk-ng';
 import { Alert, Box, Button, ButtonBase, Checkbox, CircularProgress, Dialog, IconButton, Menu, MenuItem, Popover, Stack, TextField, Tooltip, Typography, useEventCallback } from '@mui/material';
-import KeyboardRounded from '@mui/icons-material/KeyboardRounded';
-import SendRounded from '@mui/icons-material/SendRounded';
-import ArrowBackIcon from '@mui/icons-material/ArrowBack';
-import CollectionsRounded from '@mui/icons-material/CollectionsRounded';
-import CheckCircleRounded from '@mui/icons-material/CheckCircleRounded';
-import CallEndRounded from '@mui/icons-material/CallEndRounded';
-import CallRounded from '@mui/icons-material/CallRounded';
-import MicRounded from '@mui/icons-material/MicRounded';
-import MicOffRounded from '@mui/icons-material/MicOffRounded';
-import MoreVertRounded from '@mui/icons-material/MoreVertRounded';
-import VolumeUpRounded from '@mui/icons-material/VolumeUpRounded';
-import VolumeOffRounded from '@mui/icons-material/VolumeOffRounded';
-import VideocamRounded from '@mui/icons-material/VideocamRounded';
-import VideocamOffRounded from '@mui/icons-material/VideocamOffRounded';
+import {
+  KeyboardIcon as KeyboardRounded,
+  SendIcon as SendRounded,
+  ArrowLeftIcon as ArrowBackIcon,
+  ImagesIcon as CollectionsRounded,
+  CircleCheckIcon as CheckCircleRounded,
+  PhoneOffIcon as CallEndRounded,
+  PhoneIcon as CallRounded,
+  MicIcon as MicRounded,
+  MicOffIcon as MicOffRounded,
+  EllipsisVerticalIcon as MoreVertRounded,
+  Volume2Icon as VolumeUpRounded,
+  VolumeXIcon as VolumeOffRounded,
+  VideoIcon as VideocamRounded,
+  VideoOffIcon as VideocamOffRounded,
+} from '../../icons';
 import { useSpeechInput } from '../../hooks/useSpeechInput';
 import { speechTextFromMessage } from '../../services/speech';
 import { isDeveloperDiagnosticScopeEnabled, logDeveloperDiagnostic } from '../../services/developerDiagnostics';

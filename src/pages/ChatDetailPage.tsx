@@ -13,18 +13,20 @@ import { assistantSkillOwner } from '../services/assistantSkillTurn';
 import PageSection from '../components/common/PageSection';
 import AppSnackbar from '../components/common/AppSnackbar';
 import LoadingState from '../components/common/LoadingState';
-import PeopleIcon from '@mui/icons-material/People';
-import ExtensionOutlinedIcon from '@mui/icons-material/ExtensionOutlined';
-import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined';
-import InfoIcon from '@mui/icons-material/Info';
-import PlayIcon from '@mui/icons-material/PlayArrow';
-import PauseIcon from '@mui/icons-material/Pause';
-import ArrowBackIcon from '@mui/icons-material/ArrowBack';
-import SettingsIcon from '@mui/icons-material/Settings';
-import CallOutlinedIcon from '@mui/icons-material/CallOutlined';
+import {
+  UsersIcon as PeopleIcon,
+  PuzzleIcon as ExtensionOutlinedIcon,
+  WorkflowIcon as AccountTreeOutlinedIcon,
+  InfoIcon,
+  PlayIcon,
+  PauseIcon,
+  ArrowLeftIcon as ArrowBackIcon,
+  SettingsIcon,
+  PhoneIcon as CallOutlinedIcon,
+  Trash2Icon as DeleteOutlineOutlinedIcon,
+  CircleHelpIcon as HelpOutlineIcon,
+} from '../icons';
 import { avatarCallProfile, readAvatarCallPerformance, type AvatarCallReplyDelivery } from '../services/avatarCall';
-import DeleteOutlineOutlinedIcon from '@mui/icons-material/DeleteOutlineOutlined';
-import HelpOutlineIcon from '@mui/icons-material/HelpOutlineOutlined';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';

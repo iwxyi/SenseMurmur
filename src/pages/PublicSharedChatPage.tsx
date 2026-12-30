@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Box, Button, IconButton, Snackbar, Stack, Typography } from '@mui/material';
 import type { SxProps, Theme } from '@mui/material/styles';
-import HomeOutlinedIcon from '@mui/icons-material/HomeOutlined';
-import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
+import { HouseIcon as HomeOutlinedIcon, RefreshCwIcon as RefreshOutlinedIcon } from '../icons';
 import { useNavigate, useParams } from 'react-router-dom';
 import MessageList from '../components/chat/MessageList';
 import LoadingState from '../components/common/LoadingState';

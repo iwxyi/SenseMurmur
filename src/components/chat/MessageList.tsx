@@ -1,6 +1,6 @@
 import CharacterAvatar from '../character/CharacterAvatar';
 import type { PictureActions } from '../common/ImagePointActions';
-import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
+import { ChevronDownIcon as KeyboardArrowDownIcon } from '../../icons';
 import { useVirtualizer, type Range } from '@tanstack/react-virtual';
 import { Box, Chip, CircularProgress, Fab, Stack, Typography, keyframes } from '@mui/material';
 import { memo, type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';

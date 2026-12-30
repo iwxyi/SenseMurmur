@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import AddIcon from '@mui/icons-material/Add';
-import LockResetIcon from '@mui/icons-material/LockReset';
-import ManageAccountsIcon from '@mui/icons-material/ManageAccounts';
-import RefreshIcon from '@mui/icons-material/Refresh';
-import SaveIcon from '@mui/icons-material/Save';
+import {
+  PlusIcon as AddIcon,
+  KeyRoundIcon as LockResetIcon,
+  UserCogIcon as ManageAccountsIcon,
+  RefreshCwIcon as RefreshIcon,
+  SaveIcon,
+} from '../../icons';
 import {
   Alert,
   Box,

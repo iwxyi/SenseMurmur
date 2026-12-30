@@ -7,18 +7,20 @@ import {
   Typography,
   useMediaQuery,
 } from '@mui/material';
-import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
-import AutoGraphIcon from '@mui/icons-material/AutoGraph';
-import CalendarMonthIcon from '@mui/icons-material/CalendarMonth';
-import ForumOutlinedIcon from '@mui/icons-material/ForumOutlined';
-import HubIcon from '@mui/icons-material/Hub';
-import KeyIcon from '@mui/icons-material/Key';
-import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
-import MemoryIcon from '@mui/icons-material/Memory';
-import PsychologyIcon from '@mui/icons-material/Psychology';
-import PublicIcon from '@mui/icons-material/Public';
-import TimelineIcon from '@mui/icons-material/Timeline';
-import TuneIcon from '@mui/icons-material/Tune';
+import {
+  ArrowRightIcon as ArrowForwardIcon,
+  TrendingUpIcon as AutoGraphIcon,
+  CalendarDaysIcon as CalendarMonthIcon,
+  MessagesSquareIcon as ForumOutlinedIcon,
+  NetworkIcon as HubIcon,
+  KeyRoundIcon as KeyIcon,
+  LockIcon as LockOutlinedIcon,
+  CpuIcon as MemoryIcon,
+  BrainIcon as PsychologyIcon,
+  EarthIcon as PublicIcon,
+  ChartLineIcon as TimelineIcon,
+  SlidersHorizontalIcon as TuneIcon,
+} from '../icons';
 import { useNavigate } from 'react-router-dom';
 import { useLayoutHeaderActions } from '../components/layout/AppLayoutContext';
 

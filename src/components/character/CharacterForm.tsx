@@ -1,7 +1,15 @@
 import { useVoicePreview } from './useVoicePreview';
-import CallOutlinedIcon from '@mui/icons-material/CallOutlined';
-import VoicePlayIcon from '@mui/icons-material/PlayArrowRounded';
-import VoicePauseIcon from '@mui/icons-material/PauseRounded';
+import {
+  PhoneIcon as CallOutlinedIcon,
+  PlayIcon as VoicePlayIcon,
+  PauseIcon as VoicePauseIcon,
+  SaveIcon,
+  PencilIcon as EditIcon,
+  PlusIcon as AddIcon,
+  SparklesIcon as AutoAwesomeIcon,
+  ChevronDownIcon as ExpandMoreIcon,
+  ChevronUpIcon as ExpandLessIcon,
+} from '../../icons';
 import SvgIcon from '@mui/material/SvgIcon';
 import { ensureCharacterDirectChat } from '../../services/directChatCreation';
 import { avatarCallProfile } from '../../services/avatarCall';
@@ -33,12 +41,6 @@ import {
   Alert,
   CircularProgress,
 } from '@mui/material';
-import SaveIcon from '@mui/icons-material/Save';
-import EditIcon from '@mui/icons-material/Edit';
-import AddIcon from '@mui/icons-material/Add';
-import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
-import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
-import ExpandLessIcon from '@mui/icons-material/ExpandLess';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
@@ -1424,10 +1426,12 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     return (
       <CollapsibleCardHeader
         title={visual ? (isZh ? '视觉形象' : 'Visual identity') : (isZh ? '语音形象' : 'Voice identity')}
+        summary={!visual && voiceConfig.voiceName?.trim() ? voiceConfig.role?.trim() || voiceConfig.voiceName.trim() : undefined}
         open={expanded}
         onToggle={() => toggle((prev) => !prev)}
         action={
-          <Button size="small" onClick={() => void generate()} disabled={pending || generating || (!visual && assigningVoice)}
+          <Button size="small" variant="outlined" onClick={() => void generate()} disabled={pending || generating || (!visual && assigningVoice)}
+            sx={{ minWidth: 0, '& .MuiButton-startIcon': { display: { xs: pending ? 'inline-flex' : 'none', sm: 'inline-flex' } } }}
             startIcon={pending ? <CircularProgress size={14} /> : <AutoAwesomeIcon fontSize="small" />}>
             {pending ? (isZh ? '生成中' : 'Generating') : (isZh ? '生成描述' : 'Generate description')}
           </Button>
@@ -1655,10 +1659,10 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       </Card>
 
       <Card variant="outlined" sx={buildEditorCardSx()}>
-        <CardContent sx={{ display: 'grid', gap: 1.25 }}>
+        <CardContent sx={{ display: 'grid' }}>
           {identityHeader('visual')}
           <Collapse in={visualIdentityExpanded}>
-            <Box sx={{ display: 'grid', gap: 1.25, pt: 0.5 }}>
+            <Box sx={{ display: 'grid', gap: 1.25, pt: 1.75 }}>
               {SHOW_LIVE2D_MODEL_FIELD && (
                 <TextField
                   size="small"
@@ -1742,20 +1746,22 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                   />
                 </Box>
               </Collapse>
-              {visualAssets.length ? (
-                <VisualAssetGallery characterName={name} assets={visualAssets} busy={imageBusy}
-                  onPrimary={handleSetPrimaryVisualAsset} onDescribe={handleDescribeVisualAsset} onDelete={handleDeleteVisualAsset} />
-              ) : null}
             </Box>
           </Collapse>
+          {visualAssets.length ? (
+            <Box sx={{ mt: 1.25 }}>
+              <VisualAssetGallery characterName={name} assets={visualAssets} busy={imageBusy}
+                onPrimary={handleSetPrimaryVisualAsset} onDescribe={handleDescribeVisualAsset} onDelete={handleDeleteVisualAsset} />
+            </Box>
+          ) : null}
         </CardContent>
       </Card>
 
       <Card variant="outlined" sx={buildEditorCardSx()}>
-        <CardContent sx={{ display: 'grid', gap: 1.25 }}>
+        <CardContent sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)' }}>
           {identityHeader('voice')}
           <Collapse in={voiceIdentityExpanded}>
-            <Box sx={{ display: 'grid', gap: 1.25, pt: 0.5 }}>
+            <Box sx={{ display: 'grid', gap: 1.25, pt: 1.75 }}>
               <TextField size="small" label={isZh ? '音色特征' : 'Voice traits'}
                 placeholder={isZh ? '如：清亮、微哑、带气声' : 'e.g. clear, husky, breathy'}
                 value={editingTraits ?? (voiceConfig.voiceProfile?.traits || []).join(isZh ? '、' : ', ')}
@@ -1817,7 +1823,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                   }}
                   loading={speechVoicesLoading}
                   disabled={!selectedTtsProfile}
-                  renderInput={(params) => <TextField {...params} size="small" label={isZh ? '发音人' : 'Voice'} placeholder={isZh ? '搜索或手动输入' : 'Search or enter ID'} helperText={!selectedTtsProfile ? (i18n.language.startsWith('zh') ? '请先在 AI模型 中选择语音（TTS）模型' : 'Select a TTS model in AI Models first') : speechVoicesLoading ? (i18n.language.startsWith('zh') ? '正在读取当前平台音色…' : 'Loading voices…') : undefined} />}
+                  renderInput={(params) => <TextField {...params} size="small" label={isZh ? '发音人' : 'Voice'} placeholder={isZh ? '搜索或手动输入' : 'Search or enter ID'} helperText={!selectedTtsProfile ? (i18n.language.startsWith('zh') ? '请先在 AI模型 中选择语音（TTS）模型' : 'Select a TTS model in AI Models first') : undefined} />}
                 />
                 <Button size="small" aria-expanded={voiceAdvanced} onClick={() => setVoiceAdvanced((prev) => !prev)}
                   endIcon={voiceAdvanced ? <ExpandLessIcon /> : <ExpandMoreIcon />} sx={{ minHeight: 40 }}>

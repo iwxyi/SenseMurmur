@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Box, Button, CircularProgress, Collapse, IconButton, Stack, Typography } from '@mui/material';
-import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
+import { ChevronDownIcon as ExpandMoreIcon } from '../../icons';
 import type { Message } from '../../types/message';
 import ChatTimelineFrame from './ChatTimelineFrame';
 

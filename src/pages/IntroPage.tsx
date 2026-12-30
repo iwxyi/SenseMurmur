@@ -1,18 +1,20 @@
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { useTheme } from '@mui/material/styles';
 import { Box, Button, Chip, Stack, Typography } from '@mui/material';
-import PsychologyIcon from '@mui/icons-material/Psychology';
-import HubIcon from '@mui/icons-material/Hub';
-import MemoryIcon from '@mui/icons-material/Memory';
-import ForumIcon from '@mui/icons-material/Forum';
-import TimelineIcon from '@mui/icons-material/Timeline';
-import VisibilityIcon from '@mui/icons-material/Visibility';
-import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
-import CalendarMonthIcon from '@mui/icons-material/CalendarMonth';
-import ExtensionIcon from '@mui/icons-material/Extension';
-import KeyIcon from '@mui/icons-material/Key';
-import PersonAddAlt1Icon from '@mui/icons-material/PersonAddAlt1';
-import ForumOutlinedIcon from '@mui/icons-material/ForumOutlined';
+import {
+  BrainIcon as PsychologyIcon,
+  NetworkIcon as HubIcon,
+  CpuIcon as MemoryIcon,
+  MessagesSquareIcon as ForumIcon,
+  ChartLineIcon as TimelineIcon,
+  EyeIcon as VisibilityIcon,
+  ArrowRightIcon as ArrowForwardIcon,
+  CalendarDaysIcon as CalendarMonthIcon,
+  PuzzleIcon as ExtensionIcon,
+  KeyRoundIcon as KeyIcon,
+  UserPlusIcon as PersonAddAlt1Icon,
+  MessagesSquareIcon as ForumOutlinedIcon,
+} from '../icons';
 import { useNavigate } from 'react-router-dom';
 import { motion, reducedMotionDescendantSx } from '../styles/motion';
 import { useLayoutHeaderActions } from '../components/layout/AppLayoutContext';

@@ -1,6 +1,5 @@
 import { useRef, useState } from 'react';
-import DownloadIcon from '@mui/icons-material/Download';
-import UploadFileIcon from '@mui/icons-material/UploadFile';
+import { DownloadIcon, FileUpIcon as UploadFileIcon } from '../../icons';
 import { Alert, Box, Button, Stack, Table, TableBody, TableCell, TableHead, TableRow, Typography } from '@mui/material';
 import AdminRequestState, { getAdminErrorMessage } from '../../components/admin/AdminRequestState';
 import { AdminSection, AdminTableFrame } from '../../components/admin/AdminSurface';

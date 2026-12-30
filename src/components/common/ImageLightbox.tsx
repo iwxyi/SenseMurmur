@@ -1,16 +1,18 @@
 import type { MessageAttachment } from '../../types/message';
 import ImagePointActions, { type PictureActions } from './ImagePointActions';
-import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
+import {
+  PencilIcon as EditOutlinedIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  XIcon as CloseIcon,
+  RotateCcwIcon as RestartAltIcon,
+  ZoomInIcon,
+  ZoomOutIcon,
+} from '../../icons';
 import BoardDialog from '../chat/BoardDialog';
 import { ReplyContext } from '../chat/replyContext';
 import { useContext, useCallback, useEffect, useRef, useState } from 'react';
 import { Box, CircularProgress, Dialog, Fade, IconButton, Typography, Zoom } from '@mui/material';
-import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
-import ChevronRightIcon from '@mui/icons-material/ChevronRight';
-import CloseIcon from '@mui/icons-material/Close';
-import RestartAltIcon from '@mui/icons-material/RestartAlt';
-import ZoomInIcon from '@mui/icons-material/ZoomIn';
-import ZoomOutIcon from '@mui/icons-material/ZoomOut';
 import { TransformComponent, TransformWrapper, type ReactZoomPanPinchRef } from 'react-zoom-pan-pinch';
 import { previewWheel } from './previewZoom';
 

@@ -11,8 +11,7 @@ import {
   Avatar,
 } from '@mui/material';
 import { Fragment } from 'react';
-import CollapseIcon from '@mui/icons-material/ChevronLeft';
-import ExpandIcon from '@mui/icons-material/ChevronRight';
+import { ChevronLeftIcon as CollapseIcon, ChevronRightIcon as ExpandIcon } from '../../icons';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';

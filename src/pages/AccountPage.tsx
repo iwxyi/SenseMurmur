@@ -13,8 +13,12 @@ import { ensureCharacterArtifactStoreHydrated, useCharacterArtifactStore } from 
 import { scheduleSyncWorkersByPriority } from '../stores/storeSyncScheduler';
 import AppSnackbar from '../components/common/AppSnackbar';
 import { DefaultUserAvatarIcon } from '../components/common/IdentityIcons';
-import LogoutIcon from '@mui/icons-material/Logout';
-import WorkspacePremiumIcon from '@mui/icons-material/WorkspacePremium';
+import {
+  LogOutIcon as LogoutIcon,
+  AwardIcon as WorkspacePremiumIcon,
+  SparklesIcon as AutoAwesomeIcon,
+  UploadIcon,
+} from '../icons';
 import { isCloudSyncEnabled, setCloudSyncEnabled } from '../services/cloudSyncPreference';
 import { bootstrapLocalDataToCloud, captureLocalCloudBootstrapSnapshot } from '../services/localToCloudBootstrap';
 import { runWithCloudSyncBootstrapLock } from '../services/cloudSyncBootstrapLock';
@@ -25,8 +29,6 @@ import { formatAiBalanceAmount } from '../utils/aiPoints';
 import AiUsageDialog from '../components/account/AiUsageDialog';
 import { avatarGenerationQueue } from '../services/avatarGenerationQueue';
 import { getPreferredAIProfile, isAIProfileUsable } from '../types/settings';
-import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
-import UploadIcon from '@mui/icons-material/Upload';
 
 const MAX_AVATAR_FILE_SIZE = 2 * 1024 * 1024;
 const MAX_AVATAR_DIMENSION = 512;

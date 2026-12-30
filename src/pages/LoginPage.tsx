@@ -10,8 +10,7 @@ import {
   CircularProgress,
   Tabs, Tab,
 } from '@mui/material';
-import PhoneIcon from '@mui/icons-material/Phone';
-import LockIcon from '@mui/icons-material/Lock';
+import { PhoneIcon, LockIcon } from '../icons';
 import { useAuthStore } from '../stores/useAuthStore';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { getLastCloudPhone } from '../services/authSession';

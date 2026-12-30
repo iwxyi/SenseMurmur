@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Button, Chip, FormControl, MenuItem, Select, Stack, Typography } from '@mui/material';
-import CalendarMonthIcon from '@mui/icons-material/CalendarMonth';
-import PlaceIcon from '@mui/icons-material/Place';
-import ScheduleIcon from '@mui/icons-material/Schedule';
-import GroupsIcon from '@mui/icons-material/Groups';
-import DoneAllIcon from '@mui/icons-material/DoneAll';
+import {
+  CalendarDaysIcon as CalendarMonthIcon,
+  MapPinIcon as PlaceIcon,
+  ClockIcon as ScheduleIcon,
+  UsersRoundIcon as GroupsIcon,
+  CheckCheckIcon as DoneAllIcon,
+} from '../../icons';
 import type { GroupChat } from '../../types/chat';
 import type { AICharacter } from '../../types/character';
 import type { WorldCalendarItem } from '../../services/worldRuntimeProjection';

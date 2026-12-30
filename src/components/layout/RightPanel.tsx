@@ -1,5 +1,5 @@
 import { Box, Drawer, IconButton, Typography, Divider } from '@mui/material';
-import CloseIcon from '@mui/icons-material/Close';
+import { XIcon as CloseIcon } from '../../icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useResponsive } from '../../hooks/useResponsive';

@@ -1,7 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { Box, Button, Checkbox, Chip, Dialog, DialogContent, DialogTitle, FormControlLabel, IconButton, Stack, Tab, Tabs, Tooltip, Typography } from '@mui/material';
-import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
-import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
+import { InfoIcon as InfoOutlinedIcon, XIcon as CloseRoundedIcon } from '../../icons';
 import { useTranslation } from 'react-i18next';
 import SurfaceCard from '../common/SurfaceCard';
 import SectionHeader from '../common/SectionHeader';

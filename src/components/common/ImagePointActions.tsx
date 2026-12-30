@@ -7,7 +7,7 @@ import type { MessageAttachment } from '../../types/message';
 import { consumeLongPressRelease } from '../../utils/consumeLongPress';
 import ImagePromptDialog from './ImagePromptDialog';
 import { Box, Button, CircularProgress, IconButton, Paper, Stack, Tooltip, Typography } from '@mui/material';
-import CenterFocusStrongIcon from '@mui/icons-material/CenterFocusStrong';
+import { FocusIcon as CenterFocusStrongIcon } from '../../icons';
 import { imagePoint, objectName } from '../../services/visualChat';
 
 export interface PictureActions {

@@ -29,14 +29,16 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material';
-import AddIcon from '@mui/icons-material/Add';
-import ContentCopyIcon from '@mui/icons-material/ContentCopy';
-import DeleteIcon from '@mui/icons-material/Delete';
-import EditIcon from '@mui/icons-material/EditOutlined';
-import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
-import RefreshIcon from '@mui/icons-material/Refresh';
-import PowerIcon from '@mui/icons-material/PowerSettingsNew';
-import VpnKeyIcon from '@mui/icons-material/VpnKeyOutlined';
+import {
+  PlusIcon as AddIcon,
+  CopyIcon as ContentCopyIcon,
+  Trash2Icon as DeleteIcon,
+  PencilIcon as EditIcon,
+  ChevronDownIcon as ExpandMoreIcon,
+  RefreshCwIcon as RefreshIcon,
+  PowerIcon,
+  KeyRoundIcon as VpnKeyIcon,
+} from '../icons';
 import { useLayoutHeaderActions } from '../components/layout/AppLayoutContext';
 import AppSnackbar from '../components/common/AppSnackbar';
 import PageSection from '../components/common/PageSection';

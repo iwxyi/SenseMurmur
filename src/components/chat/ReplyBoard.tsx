@@ -1,41 +1,43 @@
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, IconButton,
   LinearProgress, Slider, Stack, SvgIcon, Switch, TextField, Tooltip, Typography, useMediaQuery } from '@mui/material';
-import Crop from '@mui/icons-material/Crop';
-import Nodes from '@mui/icons-material/Polyline';
+import {
+  CropIcon as Crop,
+  SplineIcon as Nodes,
+  PlusIcon as Add,
+  ArrowUpRightIcon as Arrow,
+  XIcon as Close,
+  CopyIcon as Copy,
+  Trash2Icon as Delete,
+  ChevronDownIcon as Down,
+  DownloadIcon as Download,
+  PencilIcon as Edit,
+  CircleIcon as Ellipse,
+  MaximizeIcon as Fit,
+  BringToFrontIcon as Front,
+  SendToBackIcon as Back,
+  Grid3x3Icon as Grid,
+  HandIcon as Hand,
+  EyeOffIcon as Hidden,
+  HighlighterIcon as Highlight,
+  LayersIcon as Layers,
+  LockIcon as Lock,
+  MousePointer2Icon as Move,
+  ImageIcon as Photo,
+  PipetteIcon as Picker,
+  RectangleHorizontalIcon as Rectangle,
+  Redo2Icon as Redo,
+  MinusIcon as Remove,
+  ArrowUpDownIcon as Swap,
+  TypeIcon as Text,
+  SlidersHorizontalIcon as Tune,
+  Undo2Icon as Undo,
+  LockOpenIcon as Unlock,
+  ChevronUpIcon as Up,
+  EyeIcon as Visible,
+} from '../../icons';
 import { boardDraft } from '../../services/boardDraft';
 import { editNode } from '../../services/boardEditing';
-import Add from '@mui/icons-material/Add';
-import Arrow from '@mui/icons-material/ArrowOutward';
-import Close from '@mui/icons-material/Close';
-import Copy from '@mui/icons-material/ContentCopy';
-import Delete from '@mui/icons-material/DeleteOutlineOutlined';
-import Down from '@mui/icons-material/KeyboardArrowDown';
-import Download from '@mui/icons-material/FileDownloadOutlined';
-import Edit from '@mui/icons-material/Edit';
-import Ellipse from '@mui/icons-material/RadioButtonUnchecked';
-import Fit from '@mui/icons-material/FitScreen';
-import Front from '@mui/icons-material/FlipToFront';
-import Back from '@mui/icons-material/FlipToBack';
-import Grid from '@mui/icons-material/GridOn';
-import Hand from '@mui/icons-material/PanToolOutlined';
-import Hidden from '@mui/icons-material/VisibilityOff';
-import Highlight from '@mui/icons-material/Highlight';
-import Layers from '@mui/icons-material/LayersOutlined';
-import Lock from '@mui/icons-material/Lock';
-import Move from '@mui/icons-material/NearMeOutlined';
-import Photo from '@mui/icons-material/PhotoOutlined';
-import Picker from '@mui/icons-material/Colorize';
-import Rectangle from '@mui/icons-material/RectangleOutlined';
-import Redo from '@mui/icons-material/Redo';
-import Remove from '@mui/icons-material/Remove';
-import Swap from '@mui/icons-material/SwapVert';
-import Text from '@mui/icons-material/TextFields';
-import Tune from '@mui/icons-material/Tune';
-import Undo from '@mui/icons-material/Undo';
-import Unlock from '@mui/icons-material/LockOpen';
-import Up from '@mui/icons-material/KeyboardArrowUp';
-import Visible from '@mui/icons-material/Visibility';
 import { clamp, emptyScene, exportBoard, fitContent, initialView, minZoom, maxZoom, boardImage, contentRect, loadBoardImage, moveShape, newLayer, outputSize, updateHistory,
   type BoardHistory, type Drawing, type Layer, type Point, type Rect, type Scene, type Tool } from '../../services/replyBoard';
 import { ReplyContext } from './replyContext';

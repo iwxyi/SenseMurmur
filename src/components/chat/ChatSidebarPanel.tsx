@@ -1,7 +1,6 @@
 import { lazy, Suspense, useState } from 'react';
 import { Box, Button, Chip, Stack, Typography } from '@mui/material';
-import ChevronRightRoundedIcon from '@mui/icons-material/ChevronRightRounded';
-import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded';
+import { ChevronRightIcon as ChevronRightRoundedIcon, ChevronDownIcon as ExpandMoreRoundedIcon } from '../../icons';
 import type { AICharacter } from '../../types/character';
 import type { GroupChat, RoomRelationshipSharedFact, StoryChapterState } from '../../types/chat';
 import type { Message } from '../../types/message';

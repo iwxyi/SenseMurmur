@@ -1,7 +1,9 @@
-import HelpOutlineIcon from '@mui/icons-material/HelpOutlineOutlined';
-import ArrowDropDownIcon from '@mui/icons-material/ArrowDropDown';
-import RefreshIcon from '@mui/icons-material/Refresh';
-import DeleteOutlineIcon from '@mui/icons-material/DeleteOutlined';
+import {
+  CircleHelpIcon as HelpOutlineIcon,
+  ChevronDownIcon as ArrowDropDownIcon,
+  RefreshCwIcon as RefreshIcon,
+  Trash2Icon as DeleteOutlineIcon,
+} from '../icons';
 import { Alert, Box, Button, ButtonGroup, Card, CardContent, Chip, Divider, IconButton, Menu, MenuItem, Stack, Tab, Tabs, Tooltip, Typography } from '@mui/material';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';

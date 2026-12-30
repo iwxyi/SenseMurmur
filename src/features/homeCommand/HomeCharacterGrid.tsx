@@ -1,4 +1,4 @@
-import ArrowForwardRoundedIcon from '@mui/icons-material/ArrowForwardRounded';
+import { ArrowRightIcon as ArrowForwardRoundedIcon } from '../../icons';
 import { useNavigate } from 'react-router-dom';
 import CharacterPortraitTile from '../../components/character/CharacterPortraitTile';
 import type { AICharacter } from '../../types/character';

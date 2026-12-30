@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from 'react';
-import { create } from 'zustand';
+import { create, type StateCreator } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { createSettingsStorage, getSettingsStorageKey, readSendAnimationPreference, reconcileSendAnimation, saveSendAnimationPreference, SETTINGS_STORAGE_NAME, subscribeSendAnimationPreference } from './settingsStorage';
-import { assertWorkspaceActive, getWorkspaceSignal, onWorkspaceShutdown } from '../services/workspaceLifecycle';
+import { assertWorkspaceActive, getWorkspaceSignal, isWorkspaceActive, onWorkspaceShutdown } from '../services/workspaceLifecycle';
 import type { AppSettingsWithMemory, ThemeMode, ThemePresetId, Language, APIConfig, AIModelProfile, ChatDraftDefaults, DeveloperUIPrefs, AvatarGenerationSettings, AIGenerationSettings, CompanionshipSettings, ChatMemorySettings, UsageStats, ChatAppearanceSettings } from '../types/settings';
 import type { ArtifactAppearanceSettings } from '../types/artifactAppearance';
 
@@ -403,6 +403,7 @@ function syncState(state: Partial<AppSettings> & { api?: APIConfig; aiProfiles?:
     chatAppearance: {
       ...DEFAULT_CHAT_APPEARANCE_SETTINGS,
       ...(state.chatAppearance || {}),
+      iconPack: state.chatAppearance?.iconPack === 'phosphor' ? 'phosphor' : DEFAULT_CHAT_APPEARANCE_SETTINGS.iconPack,
       maxContentWidth: Math.max(560, Math.min(1080, Math.round(Number(state.chatAppearance?.maxContentWidth || DEFAULT_CHAT_APPEARANCE_SETTINGS.maxContentWidth)))),
       maxContentWidthUnlimited: Boolean(state.chatAppearance?.maxContentWidthUnlimited),
       sendAnimation: state.chatAppearance?.sendAnimation === 'jelly' || state.chatAppearance?.sendAnimation === 'off' || isShortSendAnimation(state.chatAppearance?.sendAnimation)
@@ -461,8 +462,64 @@ function createProfile(index: number): AIModelProfile {
   };
 }
 
+// Only mirror display preferences. Each page subscribes to the fields it renders.
+const displayKeys = [
+  'theme', 'themePreset', 'themeColor', 'chatAppearance', 'artifactAppearance',
+  'customBubbleStyles', 'userBubbleStyleId', 'userBubbleStyle',
+  'compactBubbleMode', 'compactPrivateBubbleMode', 'hidePrivateChatIdentity',
+  'enableStreamingDisplayAnimation', 'showVoiceTranscript', 'enableChatStickers',
+] as const satisfies readonly (keyof AppSettings)[];
+
+type SettingsCreator = StateCreator<SettingsStore, [], [['zustand/persist', Partial<SettingsStore>]]>;
+
+function withLiveDisplaySettings(initialize: SettingsCreator): SettingsCreator {
+  return (set, get, store) => {
+    const initial = initialize(set, get, store);
+    if (typeof window === 'undefined' || !window.addEventListener) return initial;
+
+    const onStorage = (event: StorageEvent) => {
+      if (!event.newValue || event.key !== getSettingsStorageKey() || !isWorkspaceActive()) return;
+      // Ignore queued events superseded by a newer edit, including one in this tab.
+      if (localStorage.getItem(event.key) !== event.newValue) return;
+      let snapshot: unknown;
+      try {
+        snapshot = JSON.parse(event.newValue);
+      } catch {
+        reportRecoverableError({
+          location: 'settings:display-sync',
+          error: new Error('Invalid settings snapshot'),
+          userMessage: '无法读取其他标签页的显示设置',
+        });
+        return;
+      }
+      if (!isRecord(snapshot) || snapshot.version !== CLIENT_STORE_SCHEMA_VERSION || !isRecord(snapshot.state)) return;
+      const current = get();
+      const patch: Partial<AppSettings> = {};
+      for (const key of displayKeys) {
+        const value = snapshot.state[key];
+        if (value === undefined) continue;
+        if (key === 'chatAppearance' && (!isRecord(value) || !isRecord(value.storyReader))) continue;
+        if (key === 'artifactAppearance' && !isRecord(value)) continue;
+        if (key === 'customBubbleStyles' && !Array.isArray(value)) continue;
+        if (typeof current[key] === 'boolean' && typeof value !== 'boolean') continue;
+        if (JSON.stringify(current[key]) === JSON.stringify(value)) continue;
+        Object.assign(patch, { [key]: value });
+      }
+      if (!Object.keys(patch).length) return;
+      // The outer setter bypasses persist. Do not echo storage events or enqueue a cloud write.
+      if (pendingSettingsSyncData) Object.assign(pendingSettingsSyncData, patch);
+      set(patch);
+    };
+    window.addEventListener('storage', onStorage);
+    const dispose = () => window.removeEventListener('storage', onStorage);
+    onWorkspaceShutdown(dispose);
+    import.meta.hot?.dispose(dispose);
+    return initial;
+  };
+}
+
 export const useSettingsStore = create<SettingsStore>()(
-  persist(
+  withLiveDisplaySettings(persist(
     (set, get) => ({
       ...DEFAULT_SETTINGS,
       _loaded: false,
@@ -1113,7 +1170,7 @@ export const useSettingsStore = create<SettingsStore>()(
         };
       },
     }
-  )
+  ))
 );
 
 ensureSettingsScopeLifecycle();

@@ -1,7 +1,7 @@
 import HtmlFeedback from './HtmlFeedback';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Button, CircularProgress, Typography } from '@mui/material';
-import ContentCopyOutlinedIcon from '@mui/icons-material/ContentCopyOutlined';
+import { CopyIcon as ContentCopyOutlinedIcon } from '../../icons';
 import type { AssistantArtifactVersion, AssistantHtmlRuntimeManifest } from '../../types/assistantArtifact';
 import { parseSvgEdit, type SvgEdit } from './svgDrawing';
 import { buildAssistantHtmlDocument } from './assistantHtmlDocument';

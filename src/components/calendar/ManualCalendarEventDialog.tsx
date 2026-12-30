@@ -18,11 +18,13 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import SearchIcon from '@mui/icons-material/Search';
-import ForumIcon from '@mui/icons-material/Forum';
-import PersonIcon from '@mui/icons-material/Person';
-import LockIcon from '@mui/icons-material/Lock';
-import DeleteOutlinedIcon from '@mui/icons-material/DeleteOutlined';
+import {
+  SearchIcon,
+  MessagesSquareIcon as ForumIcon,
+  UserIcon as PersonIcon,
+  LockIcon,
+  Trash2Icon as DeleteOutlinedIcon,
+} from '../../icons';
 import type { GroupChat } from '../../types/chat';
 import type { AICharacter } from '../../types/character';
 import type { RuntimeEventV2 } from '../../types/runtimeEvent';

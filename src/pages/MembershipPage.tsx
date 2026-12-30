@@ -14,13 +14,15 @@ import {
   Typography,
 } from '@mui/material';
 import { alpha, type Theme } from '@mui/material/styles';
-import BoltIcon from '@mui/icons-material/Bolt';
-import CheckCircleIcon from '@mui/icons-material/CheckCircle';
-import CloudOutlinedIcon from '@mui/icons-material/CloudOutlined';
-import PaymentIcon from '@mui/icons-material/Payment';
-import ReceiptLongIcon from '@mui/icons-material/ReceiptLong';
-import RefreshIcon from '@mui/icons-material/Refresh';
-import WorkspacePremiumIcon from '@mui/icons-material/WorkspacePremium';
+import {
+  ZapIcon as BoltIcon,
+  CircleCheckIcon as CheckCircleIcon,
+  CloudIcon as CloudOutlinedIcon,
+  CreditCardIcon as PaymentIcon,
+  ReceiptTextIcon as ReceiptLongIcon,
+  RefreshCwIcon as RefreshIcon,
+  AwardIcon as WorkspacePremiumIcon,
+} from '../icons';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useLayoutHeaderActions } from '../components/layout/AppLayoutContext';

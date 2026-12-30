@@ -7,11 +7,13 @@ import { ReplyContext } from './replyContext';
 import BoardDialog from './BoardDialog';
 import { useContext, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ChangeEvent, type DragEvent, type ReactNode, type Ref } from 'react';
 import { Button, Menu, MenuItem, Box, ButtonBase, IconButton, Chip, CircularProgress, Tooltip, Alert, Paper, Typography } from '@mui/material';
-import SendIcon from '@mui/icons-material/Send';
-import StopRoundedIcon from '@mui/icons-material/StopRounded';
-import CloseIcon from '@mui/icons-material/Close';
-import ImageIcon from '@mui/icons-material/ImageOutlined';
-import AttachFileIcon from '@mui/icons-material/AttachFile';
+import {
+  SendIcon,
+  SquareIcon as StopRoundedIcon,
+  XIcon as CloseIcon,
+  ImageIcon,
+  PaperclipIcon as AttachFileIcon,
+} from '../../icons';
 import { composerGlass } from './composerGlass';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';

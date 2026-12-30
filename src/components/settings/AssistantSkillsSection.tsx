@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, MenuItem, Switch, TextField, Tooltip, Typography } from '@mui/material';
-import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
+import { SettingsIcon as SettingsOutlinedIcon } from '../../icons';
 import { getAssistantSkillConfig, importAssistantSkill, isAssistantSkillActive, listAssistantSkills, saveAssistantSkills, skillLibraryEvent, type AssistantSkill } from '../../services/assistantSkills';
 import { normalizeSkillConfigField, type SkillConfigValue } from '../../services/assistantSkillConfig';
 import { assistantSkillOwner } from '../../services/assistantSkillTurn';

@@ -1,5 +1,5 @@
 import { Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, Stack, Switch, TextField, Tooltip, Typography, useTheme } from '@mui/material';
-import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
+import { PencilIcon as EditOutlinedIcon } from '../../icons';
 import { useEffect, useRef, useState } from 'react';
 import type { AICharacter } from '../../types/character';
 import type { GroupChat, RoomRelationshipSharedFact } from '../../types/chat';

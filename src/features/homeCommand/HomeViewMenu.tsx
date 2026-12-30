@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { Box, IconButton, Menu, MenuItem } from '@mui/material';
-import MoreVertIcon from '@mui/icons-material/MoreVert';
-import CheckIcon from '@mui/icons-material/Check';
+import { EllipsisVerticalIcon as MoreVertIcon, CheckIcon } from '../../icons';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 
 export default function HomeViewMenu() {

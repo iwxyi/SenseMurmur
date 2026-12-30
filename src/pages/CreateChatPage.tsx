@@ -4,13 +4,15 @@ import {
   Alert, Box, Typography, Button, Dialog, DialogTitle, DialogContent, DialogActions, IconButton, Menu, MenuItem, TextField, Collapse, Slider, Switch, Tooltip,
 } from '@mui/material';
 import { assistantSkillPermissions, isAssistantSkillPermissionAvailable, resolveAssistantSkillPermissions, type AssistantSkillPermission, type AssistantSkillPermissions } from '../services/assistantSkills';
-import DeleteIcon from '@mui/icons-material/Delete';
-import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
-import SaveIcon from '@mui/icons-material/Save';
-import ForumIcon from '@mui/icons-material/Forum';
-import MoreVertIcon from '@mui/icons-material/MoreVert';
-import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
-import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
+import {
+  Trash2Icon as DeleteIcon,
+  SparklesIcon as AutoAwesomeIcon,
+  SaveIcon,
+  MessagesSquareIcon as ForumIcon,
+  EllipsisVerticalIcon as MoreVertIcon,
+  ChevronDownIcon as ExpandMoreIcon,
+  SettingsIcon as SettingsOutlinedIcon,
+} from '../icons';
 import AssistantSkillsSection from '../components/settings/AssistantSkillsSection';
 import AssistantMcpSection from '../components/settings/AssistantMcpSection';
 import { useLocalWorkspaceStore } from '../stores/useLocalWorkspaceStore';

@@ -5,16 +5,18 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from
 import { getPrimaryVisualReferenceImage, type AICharacter } from '../../types/character';
 import type { GroupChat } from '../../types/chat';
 import { animateProfileCard } from './profileCardMotion';
-import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
-import CallOutlinedIcon from '@mui/icons-material/CallOutlined';
-import ChatBubbleOutlineIcon from '@mui/icons-material/ChatBubbleOutlined';
+import {
+  PencilIcon as EditOutlinedIcon,
+  PhoneIcon as CallOutlinedIcon,
+  MessageCircleIcon as ChatBubbleOutlineIcon,
+  UsersRoundIcon as GroupsIcon,
+  BotIcon as SmartToyOutlinedIcon,
+} from '../../icons';
 import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../../stores/useAuthStore';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 import { avatarCallProfile } from '../../services/avatarCall';
 import { buildApiErrorUserMessage } from '../../services/apiErrorMessage';
-import GroupsIcon from '@mui/icons-material/Groups';
-import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
 
 export type ProfilePreviewKind = 'character' | 'chat';
 

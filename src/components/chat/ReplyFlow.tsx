@@ -1,6 +1,6 @@
 import { useContext, useEffect, useState } from 'react';
 import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, MenuItem, Stack, TextField, Typography } from '@mui/material';
-import DeleteOutlineIcon from '@mui/icons-material/DeleteOutlined';
+import { Trash2Icon as DeleteOutlineIcon } from '../../icons';
 import { dropNode, flowSource, parseFlow, type Flow, type Shape } from '../../services/replyFlow';
 import FlowPreview from './FlowPreview';
 import MermaidDiagram from '../common/MermaidDiagram';

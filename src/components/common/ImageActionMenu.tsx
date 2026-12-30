@@ -1,7 +1,6 @@
 import { useState, type KeyboardEvent } from 'react';
 import { Menu, MenuItem } from '@mui/material';
-import ChevronRightIcon from '@mui/icons-material/ChevronRight';
-import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
+import { ChevronRightIcon, ChevronLeftIcon } from '../../icons';
 
 interface ImageAction {
   label: string;

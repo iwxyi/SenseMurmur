@@ -1,8 +1,7 @@
 import CharacterAvatar from '../components/character/CharacterAvatar';
 import { useEffect, useMemo, useState } from 'react';
 import { Alert, Box, Typography, IconButton, TextField, InputAdornment, Button, Stack } from '@mui/material';
-import SearchIcon from '@mui/icons-material/Search';
-import ChatIcon from '@mui/icons-material/ChatBubbleOutlined';
+import { SearchIcon, MessageCircleIcon as ChatIcon } from '../icons';
 import { useNavigate } from 'react-router-dom';
 import { useShallow } from 'zustand/react/shallow';
 import { useLayoutHeaderActions } from '../components/layout/AppLayoutContext';

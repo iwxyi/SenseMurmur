@@ -1,8 +1,7 @@
 import CharacterPortraitTile from './CharacterPortraitTile';
 import CharacterAvatar from './CharacterAvatar';
 import { Card, CardContent, CardActionArea, Box, Typography, Chip, IconButton, Menu, MenuItem } from '@mui/material';
-import MoreIcon from '@mui/icons-material/MoreVert';
-import CheckCircleIcon from '@mui/icons-material/CheckCircle';
+import { EllipsisVerticalIcon as MoreIcon, CircleCheckIcon as CheckCircleIcon } from '../../icons';
 import { useRef, useState } from 'react';
 import type { AICharacter } from '../../types/character';
 import { useTranslation } from 'react-i18next';

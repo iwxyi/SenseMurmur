@@ -2,18 +2,20 @@ import ResourceLibrary, { type LibraryRow } from '../components/ResourceLibrary'
 import { syncResources } from '../services/resourceSync';
 import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
 import { Alert, Box, Button, Card, CardContent, Checkbox, CircularProgress, Dialog, DialogContent, IconButton, Menu, MenuItem, Slider, Typography } from '@mui/material';
-import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
-import ChevronRightIcon from '@mui/icons-material/ChevronRight';
-import DeleteOutlineIcon from '@mui/icons-material/DeleteOutlineOutlined';
-import CloseIcon from '@mui/icons-material/Close';
-import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutlined';
-import ImageOutlinedIcon from '@mui/icons-material/ImageOutlined';
-import AudioFileOutlinedIcon from '@mui/icons-material/AudioFileOutlined';
-import OndemandVideoIcon from '@mui/icons-material/OndemandVideo';
-import PlayArrowIcon from '@mui/icons-material/PlayArrow';
-import PauseIcon from '@mui/icons-material/Pause';
-import MoreVertIcon from '@mui/icons-material/MoreVert';
-import HelpOutlineIcon from '@mui/icons-material/HelpOutlineOutlined';
+import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  Trash2Icon as DeleteOutlineIcon,
+  XIcon as CloseIcon,
+  FileIcon as InsertDriveFileOutlinedIcon,
+  ImageIcon as ImageOutlinedIcon,
+  FileAudioIcon as AudioFileOutlinedIcon,
+  MonitorPlayIcon as OndemandVideoIcon,
+  PlayIcon as PlayArrowIcon,
+  PauseIcon,
+  EllipsisVerticalIcon as MoreVertIcon,
+  CircleHelpIcon as HelpOutlineIcon,
+} from '../icons';
 import { api } from '../services/api';
 import { useLayoutHeaderActions } from '../components/layout/AppLayoutContext';
 import { useNavigate } from 'react-router-dom';

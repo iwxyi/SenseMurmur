@@ -1,32 +1,34 @@
-import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
+import {
+  PencilIcon as EditOutlinedIcon,
+  NewspaperIcon as ArticleOutlinedIcon,
+  WorkflowIcon as AccountTreeOutlinedIcon,
+  XIcon as CloseOutlinedIcon,
+  CodeIcon as CodeOutlinedIcon,
+  CopyIcon as ContentCopyOutlinedIcon,
+  BracesIcon as DataObjectOutlinedIcon,
+  Trash2Icon as DeleteOutlineOutlinedIcon,
+  FileTextIcon as DescriptionOutlinedIcon,
+  DownloadIcon as DownloadOutlinedIcon,
+  LayoutGridIcon as GridViewOutlinedIcon,
+  FileIcon as InsertDriveFileOutlinedIcon,
+  ImageIcon as ImageOutlinedIcon,
+  ChevronDownIcon as KeyboardArrowDownOutlinedIcon,
+  ChevronUpIcon as KeyboardArrowUpOutlinedIcon,
+  GlobeIcon as LanguageOutlinedIcon,
+  ChevronLeftIcon as NavigateBeforeOutlinedIcon,
+  ChevronRightIcon as NavigateNextOutlinedIcon,
+  RotateCcwIcon as RestartAltIcon,
+  RefreshCwIcon as RefreshOutlinedIcon,
+  TableIcon as TableChartOutlinedIcon,
+  Rows2Icon as ViewAgendaOutlinedIcon,
+  ListIcon as ViewListOutlinedIcon,
+  ZoomInIcon,
+  ZoomOutIcon,
+} from '../../icons';
 import BoardDialog from './BoardDialog';
 import { ReplyContext } from './replyContext';
 import { Fragment, useContext, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogContent, DialogTitle, IconButton, MenuItem, Select, Stack, Tooltip, Typography } from '@mui/material';
-import ArticleOutlinedIcon from '@mui/icons-material/ArticleOutlined';
-import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined';
-import CloseOutlinedIcon from '@mui/icons-material/CloseOutlined';
-import CodeOutlinedIcon from '@mui/icons-material/CodeOutlined';
-import ContentCopyOutlinedIcon from '@mui/icons-material/ContentCopyOutlined';
-import DataObjectOutlinedIcon from '@mui/icons-material/DataObjectOutlined';
-import DeleteOutlineOutlinedIcon from '@mui/icons-material/DeleteOutlineOutlined';
-import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
-import DownloadOutlinedIcon from '@mui/icons-material/DownloadOutlined';
-import GridViewOutlinedIcon from '@mui/icons-material/GridViewOutlined';
-import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutlined';
-import ImageOutlinedIcon from '@mui/icons-material/ImageOutlined';
-import KeyboardArrowDownOutlinedIcon from '@mui/icons-material/KeyboardArrowDownOutlined';
-import KeyboardArrowUpOutlinedIcon from '@mui/icons-material/KeyboardArrowUpOutlined';
-import LanguageOutlinedIcon from '@mui/icons-material/LanguageOutlined';
-import NavigateBeforeOutlinedIcon from '@mui/icons-material/NavigateBeforeOutlined';
-import NavigateNextOutlinedIcon from '@mui/icons-material/NavigateNextOutlined';
-import RestartAltIcon from '@mui/icons-material/RestartAlt';
-import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
-import TableChartOutlinedIcon from '@mui/icons-material/TableChartOutlined';
-import ViewAgendaOutlinedIcon from '@mui/icons-material/ViewAgendaOutlined';
-import ViewListOutlinedIcon from '@mui/icons-material/ViewListOutlined';
-import ZoomInIcon from '@mui/icons-material/ZoomIn';
-import ZoomOutIcon from '@mui/icons-material/ZoomOut';
 import { TransformComponent, TransformWrapper, type ReactZoomPanPinchRef } from 'react-zoom-pan-pinch';
 import { previewWheel } from '../common/previewZoom';
 import FloatingSegmentedTabs from '../common/FloatingSegmentedTabs';

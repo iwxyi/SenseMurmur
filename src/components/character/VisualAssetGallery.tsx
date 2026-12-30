@@ -1,8 +1,7 @@
 import { imageBlob, downloadImage } from '../../utils/downloadImage';
 import { useState, type MouseEvent } from 'react';
 import { Alert, Box, Button, Card, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Menu, MenuItem, Snackbar, TextField, Typography } from '@mui/material';
-import StarIcon from '@mui/icons-material/Star';
-import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
+import { StarFilledIcon as StarIcon, EllipsisIcon as MoreHorizIcon } from '../../icons';
 import { useTranslation } from 'react-i18next';
 import { visualImageDescription, type CharacterVisualReferenceImage } from '../../types/character';
 import { copyTextToClipboard } from '../../utils/clipboard';

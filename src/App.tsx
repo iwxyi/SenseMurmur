@@ -37,6 +37,7 @@ import {
   writeSessionReportedInAppNotificationExposureIds,
 } from './services/inAppNotifications';
 import { AppUsageSessionClient, currentUsagePath, getAppUsageAnonymousId } from './services/appUsageSession';
+import IconPackProvider from './icons/IconPackProvider';
 import './i18n';
 
 const routePreloaders = [
@@ -868,6 +869,7 @@ function CodeUpdatePrompts({ ready }: { ready: boolean }) {
 }
 
 export default function App() {
+  const iconPack = useSettingsStore(s => s.chatAppearance.iconPack);
   const themeMode = useSettingsStore((s) => s.theme);
   const themePreset = useSettingsStore((s) => s.themePreset);
   const themeColor = useSettingsStore((s) => s.themeColor);
@@ -906,22 +908,24 @@ export default function App() {
       <CssBaseline />
       {settingsHydrated ? (
         <InitialRouteReadyContext.Provider value={initialRouteReady ? null : markInitialRouteReady}>
-          <AppRouter>
-            <CodeUpdatePrompts ready={initialRouteReady} />
-            <SiteConfigBootstrap onThemeColor={setSiteThemeColor} />
-            <RouteThemeColorBootstrap onThemeColor={setRouteThemeColor} />
-            <AuthBootstrap />
-            <AuthSessionRedirectHandler />
-            <AdminAuthRedirectHandler />
-            <AdminAuthBootstrap />
-            <GuestImportPrompt />
-            <InAppNotificationBootstrap />
-            <MultimediaPermissionDialog />
-            <AppUsageSessionBootstrap />
-            <DataLoader initialRouteReady={initialRouteReady}>
-              <RoutedApp />
-            </DataLoader>
-          </AppRouter>
+          <IconPackProvider name={iconPack}>
+            <AppRouter>
+              <CodeUpdatePrompts ready={initialRouteReady} />
+              <SiteConfigBootstrap onThemeColor={setSiteThemeColor} />
+              <RouteThemeColorBootstrap onThemeColor={setRouteThemeColor} />
+              <AuthBootstrap />
+              <AuthSessionRedirectHandler />
+              <AdminAuthRedirectHandler />
+              <AdminAuthBootstrap />
+              <GuestImportPrompt />
+              <InAppNotificationBootstrap />
+              <MultimediaPermissionDialog />
+              <AppUsageSessionBootstrap />
+              <DataLoader initialRouteReady={initialRouteReady}>
+                <RoutedApp />
+              </DataLoader>
+            </AppRouter>
+          </IconPackProvider>
         </InitialRouteReadyContext.Provider>
       ) : (
         <RouteFallback />

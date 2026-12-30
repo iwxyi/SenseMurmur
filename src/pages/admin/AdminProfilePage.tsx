@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import AccountCircleIcon from '@mui/icons-material/AccountCircle';
-import HistoryIcon from '@mui/icons-material/History';
-import LockResetIcon from '@mui/icons-material/LockReset';
-import RefreshIcon from '@mui/icons-material/Refresh';
-import SaveIcon from '@mui/icons-material/Save';
-import ShieldIcon from '@mui/icons-material/Shield';
+import {
+  CircleUserRoundIcon as AccountCircleIcon,
+  HistoryIcon,
+  KeyRoundIcon as LockResetIcon,
+  RefreshCwIcon as RefreshIcon,
+  SaveIcon,
+  ShieldIcon,
+} from '../../icons';
 import {
   Alert,
   Avatar,

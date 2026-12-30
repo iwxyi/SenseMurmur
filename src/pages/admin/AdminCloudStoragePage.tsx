@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { Alert, Box, Button, Card, CardContent, Checkbox, Dialog, DialogContent, IconButton, Table, TableBody, TableCell, TableHead, TableRow, Typography } from '@mui/material';
-import DeleteOutlineIcon from '@mui/icons-material/DeleteOutlineOutlined';
-import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
-import ChevronRightIcon from '@mui/icons-material/ChevronRight';
-import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutlined';
-import ImageOutlinedIcon from '@mui/icons-material/ImageOutlined';
-import AudioFileOutlinedIcon from '@mui/icons-material/AudioFileOutlined';
+import {
+  Trash2Icon as DeleteOutlineIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  FileIcon as InsertDriveFileOutlinedIcon,
+  ImageIcon as ImageOutlinedIcon,
+  FileAudioIcon as AudioFileOutlinedIcon,
+  SettingsIcon as SettingsOutlinedIcon,
+} from '../../icons';
 import { adminApi } from '../../services/adminApi';
-import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 import StorageSettingsDialog from '../../components/admin/StorageSettingsDialog';
 import { ADMIN_PERMISSION_CODES, adminHasPermission } from '../../constants/adminPermissions';
 import { useAdminAuthStore } from '../../stores/useAdminAuthStore';

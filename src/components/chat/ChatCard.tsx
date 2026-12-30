@@ -2,10 +2,12 @@ import CharacterAvatar from '../character/CharacterAvatar';
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Card, CardContent, CardActionArea, Box, Typography, Avatar, Chip, Checkbox, CircularProgress, Tooltip } from '@mui/material';
 import type { SxProps, Theme } from '@mui/material/styles';
-import DirectIcon from '@mui/icons-material/ChatBubbleOutlined';
-import GroupIcon from '@mui/icons-material/Groups';
-import AssistantIcon from '@mui/icons-material/SmartToyOutlined';
-import CheckIcon from '@mui/icons-material/Check';
+import {
+  MessageCircleIcon as DirectIcon,
+  UsersRoundIcon as GroupIcon,
+  BotIcon as AssistantIcon,
+  CheckIcon,
+} from '../../icons';
 import type { GroupChat } from '../../types/chat';
 import type { AICharacter } from '../../types/character';
 import { formatRelativeTime } from '../../utils/format';

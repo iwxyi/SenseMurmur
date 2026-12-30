@@ -8,13 +8,15 @@ import {
   Alert, IconButton, InputAdornment, Autocomplete, Checkbox, Tooltip, FormControlLabel, Divider, ToggleButton, ToggleButtonGroup,
 } from '@mui/material';
 import type { Theme } from '@mui/material/styles';
-import Visibility from '@mui/icons-material/Visibility';
-import VisibilityOff from '@mui/icons-material/VisibilityOff';
-import AddIcon from '@mui/icons-material/Add';
-import DeleteIcon from '@mui/icons-material/Delete';
-import CloudSyncIcon from '@mui/icons-material/CloudSyncOutlined';
-import VpnKeyIcon from '@mui/icons-material/VpnKeyOutlined';
-import WarningAmberIcon from '@mui/icons-material/WarningAmberOutlined';
+import {
+  EyeIcon as Visibility,
+  EyeOffIcon as VisibilityOff,
+  PlusIcon as AddIcon,
+  Trash2Icon as DeleteIcon,
+  CloudSyncIcon,
+  KeyRoundIcon as VpnKeyIcon,
+  TriangleAlertIcon as WarningAmberIcon,
+} from '../icons';
 import { useTranslation } from 'react-i18next';
 import { useLayoutHeaderActions } from '../components/layout/AppLayoutContext';
 import { useSettingsStore } from '../stores/useSettingsStore';

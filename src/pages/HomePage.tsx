@@ -2,20 +2,22 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import type { ReactNode } from 'react';
 import { Alert, Box, Typography, Button, CardActionArea, IconButton, Chip, Dialog, DialogTitle, DialogContent, DialogActions } from '@mui/material';
 import type { Theme } from '@mui/material/styles';
-import AddIcon from '@mui/icons-material/Add';
-import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
-import ChatIcon from '@mui/icons-material/Chat';
-import CloudDownloadIcon from '@mui/icons-material/CloudDownload';
-import CloudUploadIcon from '@mui/icons-material/CloudUpload';
-import DeveloperModeIcon from '@mui/icons-material/DeveloperMode';
-import EventAvailableIcon from '@mui/icons-material/EventAvailable';
-import MenuBookIcon from '@mui/icons-material/MenuBook';
-import PersonIcon from '@mui/icons-material/Person';
-import SettingsSuggestIcon from '@mui/icons-material/SettingsSuggest';
-import SyncProblemIcon from '@mui/icons-material/SyncProblem';
-import CloseIcon from '@mui/icons-material/Close';
-import DeleteSweepIcon from '@mui/icons-material/DeleteSweep';
-import RestartAltIcon from '@mui/icons-material/RestartAlt';
+import {
+  PlusIcon as AddIcon,
+  SparklesIcon as AutoAwesomeIcon,
+  MessageSquareTextIcon as ChatIcon,
+  CloudDownloadIcon,
+  CloudUploadIcon,
+  CodeXmlIcon as DeveloperModeIcon,
+  CalendarCheckIcon as EventAvailableIcon,
+  BookOpenIcon as MenuBookIcon,
+  UserIcon as PersonIcon,
+  Settings2Icon as SettingsSuggestIcon,
+  CircleAlertIcon as SyncProblemIcon,
+  XIcon as CloseIcon,
+  ListXIcon as DeleteSweepIcon,
+  RotateCcwIcon as RestartAltIcon,
+} from '../icons';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';

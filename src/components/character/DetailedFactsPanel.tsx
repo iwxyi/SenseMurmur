@@ -2,10 +2,12 @@ import CharacterAvatar from './CharacterAvatar';
 import { useState } from 'react';
 import { Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, List, ListItem, ListItemAvatar, ListItemButton, ListItemText, Stack, Tooltip, Typography } from '@mui/material';
 import { Link as RouterLink } from 'react-router-dom';
-import RefreshIcon from '@mui/icons-material/Refresh';
-import DeleteOutlineIcon from '@mui/icons-material/DeleteOutlineOutlined';
-import ArchiveOutlinedIcon from '@mui/icons-material/ArchiveOutlined';
-import UnarchiveOutlinedIcon from '@mui/icons-material/UnarchiveOutlined';
+import {
+  RefreshCwIcon as RefreshIcon,
+  Trash2Icon as DeleteOutlineIcon,
+  ArchiveIcon as ArchiveOutlinedIcon,
+  ArchiveRestoreIcon as UnarchiveOutlinedIcon,
+} from '../../icons';
 import AppSnackbar from '../common/AppSnackbar';
 import type { useDetailedFacts } from '../../hooks/useDetailedFacts';
 import type { RecalledFact } from '../../services/factualMemoryTypes';

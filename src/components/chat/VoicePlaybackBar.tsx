@@ -1,7 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { Box, IconButton, Typography } from '@mui/material';
-import PlayArrowIcon from '@mui/icons-material/PlayArrow';
-import PauseIcon from '@mui/icons-material/Pause';
+import { PlayIcon as PlayArrowIcon, PauseIcon } from '../../icons';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 import { VoiceWaveform } from './VoiceWaveform';
 import { useVoicePlayback } from './useVoicePlayback';

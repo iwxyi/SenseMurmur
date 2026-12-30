@@ -1,10 +1,12 @@
 import { useMemo, useState } from 'react';
 import { Box, Button, IconButton, Menu, MenuItem, Stack, Typography } from '@mui/material';
-import CalendarMonthIcon from '@mui/icons-material/CalendarMonth';
-import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
-import ChevronRightIcon from '@mui/icons-material/ChevronRight';
-import UnfoldLessIcon from '@mui/icons-material/UnfoldLess';
-import UnfoldMoreIcon from '@mui/icons-material/UnfoldMore';
+import {
+  CalendarDaysIcon as CalendarMonthIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  ChevronsDownUpIcon as UnfoldLessIcon,
+  ChevronsUpDownIcon as UnfoldMoreIcon,
+} from '../../icons';
 import type { Theme } from '@mui/material/styles';
 import { motion, reducedMotionSx, transition } from '../../styles/motion';
 

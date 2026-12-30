@@ -14,7 +14,7 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import SearchIcon from '@mui/icons-material/Search';
+import { SearchIcon } from '../../icons';
 import type { AICharacter } from '../../types/character';
 import { getCharacterGroupList, normalizeCharacterGroup } from '../../types/character';
 import { buildInteractiveSurfaceSx } from '../../styles/interaction';

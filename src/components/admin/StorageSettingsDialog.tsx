@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, LinearProgress, Menu, MenuItem, Stack, Tab, Tabs, TextField, Tooltip, Typography } from '@mui/material';
-import AddIcon from '@mui/icons-material/Add';
-import DeleteOutlineIcon from '@mui/icons-material/DeleteOutlineOutlined';
-import CloseIcon from '@mui/icons-material/Close';
-import MoreVertIcon from '@mui/icons-material/MoreVert';
-import RestoreIcon from '@mui/icons-material/Restore';
+import {
+  PlusIcon as AddIcon,
+  Trash2Icon as DeleteOutlineIcon,
+  XIcon as CloseIcon,
+  EllipsisVerticalIcon as MoreVertIcon,
+  HistoryIcon as RestoreIcon,
+} from '../../icons';
 import { adminApi, type StorageBucketConfig, type StorageDestination, type StorageMigration, type StorageMigrationIssue } from '../../services/adminApi';
 
 const emptyConfig: StorageBucketConfig = { bucket: '', region: '', endpoint: '', prefix: '', accessKeyId: '', secretAccessKey: '', forcePathStyle: false };

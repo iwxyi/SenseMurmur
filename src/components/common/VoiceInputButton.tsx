@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { CircularProgress, IconButton, Tooltip } from '@mui/material';
-import MicNoneIcon from '@mui/icons-material/MicNone';
+import { MicIcon as MicNoneIcon } from '../../icons';
 
 type VoiceInputButtonProps = { isRecording: boolean; isTranscribing: boolean; disabled?: boolean; onStart: () => void | Promise<void>; onStop: () => void; sx?: object };
 

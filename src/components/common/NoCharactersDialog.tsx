@@ -1,6 +1,5 @@
 import { Dialog, DialogTitle, DialogContent, DialogActions, Button, Typography, Stack } from '@mui/material';
-import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
-import PersonAddIcon from '@mui/icons-material/PersonAdd';
+import { SparklesIcon as AutoAwesomeIcon, UserPlusIcon as PersonAddIcon } from '../../icons';
 import { useNavigate } from 'react-router-dom';
 
 interface NoCharactersDialogProps {

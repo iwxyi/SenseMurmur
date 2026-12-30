@@ -949,6 +949,7 @@ export function isShortSendAnimation(value: unknown): value is ShortSendAnimatio
 }
 
 export interface ChatAppearanceSettings {
+  iconPack: 'lucide' | 'phosphor';
   showHomeWorkbench: boolean;
   maxContentWidth: number;
   maxContentWidthUnlimited: boolean;
@@ -1091,6 +1092,7 @@ export const DEFAULT_USAGE_STATS: UsageStats = {
 };
 
 export const DEFAULT_CHAT_APPEARANCE_SETTINGS: ChatAppearanceSettings = {
+  iconPack: 'lucide',
   showHomeWorkbench: true,
   maxContentWidth: 760,
   maxContentWidthUnlimited: false,

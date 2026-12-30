@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
-import RefreshIcon from '@mui/icons-material/Refresh';
+import { DownloadIcon as FileDownloadOutlinedIcon, RefreshCwIcon as RefreshIcon } from '../icons';
 import { Alert, Avatar, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, Stack, Tooltip, Typography } from '@mui/material';
 import { useNavigate } from 'react-router-dom';
 import FloatingSegmentedTabs from '../components/common/FloatingSegmentedTabs';

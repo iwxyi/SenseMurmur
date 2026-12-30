@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
-import RefreshIcon from '@mui/icons-material/Refresh';
-import SaveIcon from '@mui/icons-material/Save';
+import { RefreshCwIcon as RefreshIcon, SaveIcon } from '../../icons';
 import { Alert, Button, Stack, Tab, Tabs, TextField } from '@mui/material';
 import AdminRequestState, { getAdminErrorMessage } from '../../components/admin/AdminRequestState';
 import { AdminSection } from '../../components/admin/AdminSurface';

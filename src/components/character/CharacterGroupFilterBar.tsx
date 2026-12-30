@@ -1,8 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { PointerEvent } from 'react';
 import { Box, Chip, IconButton, Tooltip } from '@mui/material';
-import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
-import ExpandLessIcon from '@mui/icons-material/ExpandLess';
+import { ChevronDownIcon as ExpandMoreIcon, ChevronUpIcon as ExpandLessIcon } from '../../icons';
 import type { SxProps, Theme } from '@mui/material/styles';
 import { motion, transition } from '../../styles/motion';
 

@@ -1,8 +1,10 @@
-import ArrowBackIcon from '@mui/icons-material/ArrowBack';
-import HomeOutlinedIcon from '@mui/icons-material/HomeOutlined';
-import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
-import SearchOffOutlinedIcon from '@mui/icons-material/SearchOffOutlined';
-import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
+import {
+  ArrowLeftIcon as ArrowBackIcon,
+  HouseIcon as HomeOutlinedIcon,
+  LockIcon as LockOutlinedIcon,
+  SearchXIcon as SearchOffOutlinedIcon,
+  TriangleAlertIcon as WarningAmberOutlinedIcon,
+} from '../../icons';
 import { Box, Button, Stack, Typography, type ButtonProps, type SxProps, type Theme } from '@mui/material';
 import type { ReactNode } from 'react';
 

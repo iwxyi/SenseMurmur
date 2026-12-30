@@ -1,8 +1,6 @@
 import { useState } from 'react';
 import { Alert, Box, Button, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, Menu, MenuItem, Switch, TextField, Typography } from '@mui/material';
-import AddIcon from '@mui/icons-material/Add';
-import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
-import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
+import { PlusIcon as AddIcon, EllipsisIcon as MoreHorizIcon, ChevronDownIcon as ExpandMoreIcon } from '../../icons';
 import SectionHeader from '../common/SectionHeader';
 import { assistantSkillOwner } from '../../services/assistantSkillTurn';
 import { getAssistantMcpUrl, getDesktopMcpBridge, hasAssistantMcpLocalCredential, inspectAssistantMcp, isAssistantMcpLoopback, listAssistantMcpServers, saveAssistantMcpServers, saveAssistantMcpWebCredential, setAssistantMcpLocalCredential, type AssistantMcpServer, type DesktopMcpConfig } from '../../services/assistantMcp';

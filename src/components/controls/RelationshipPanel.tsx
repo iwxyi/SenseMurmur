@@ -1,8 +1,6 @@
 import { alpha, useTheme } from '@mui/material/styles';
 import { Box, Chip, Dialog, DialogContent, DialogTitle, Divider, IconButton, Stack, Tooltip, Typography } from '@mui/material';
-import SwapHorizRoundedIcon from '@mui/icons-material/SwapHorizRounded';
-import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded';
-import ChevronRightRoundedIcon from '@mui/icons-material/ChevronRightRounded';
+import { ArrowLeftRightIcon as SwapHorizRoundedIcon, ChevronDownIcon as ExpandMoreRoundedIcon, ChevronRightIcon as ChevronRightRoundedIcon } from '../../icons';
 import SurfaceCard from '../common/SurfaceCard';
 import SectionHeader from '../common/SectionHeader';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';

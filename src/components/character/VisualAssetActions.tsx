@@ -3,11 +3,13 @@ import {
   Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton,
   Menu, MenuItem, Stack, Switch, TextField, Tooltip, Typography, useTheme,
 } from '@mui/material';
-import ExpandLessIcon from '@mui/icons-material/ExpandLess';
-import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
-import ImageIcon from '@mui/icons-material/Image';
-import UploadIcon from '@mui/icons-material/Upload';
-import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
+import {
+  ChevronUpIcon as ExpandLessIcon,
+  ChevronDownIcon as ExpandMoreIcon,
+  ImageIcon,
+  UploadIcon,
+  EllipsisIcon as MoreHorizIcon,
+} from '../../icons';
 import { useTranslation } from 'react-i18next';
 
 export type VisualDialogMode = 'portrait' | 'variation' | 'avatar' | null;

@@ -2,10 +2,12 @@ import { useId, useState } from 'react';
 import { Box, Button, Dialog, DialogContent, DialogTitle, IconButton, InputAdornment, ListItemButton, MenuItem, Stack, Tab, Tabs, TextField, Typography } from '@mui/material';
 import { useChatStore } from '../../stores/useChatStore';
 import { useCharacterStore } from '../../stores/useCharacterStore';
-import CheckIcon from '@mui/icons-material/Check';
-import CloseIcon from '@mui/icons-material/Close';
-import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
-import SearchIcon from '@mui/icons-material/Search';
+import {
+  CheckIcon,
+  XIcon as CloseIcon,
+  ChevronDownIcon as KeyboardArrowDownIcon,
+  SearchIcon,
+} from '../../icons';
 import { useAuthStore } from '../../stores/useAuthStore';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 import { replyScopeModes } from '../../services/replyScopeModes';

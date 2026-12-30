@@ -1,7 +1,6 @@
 import { useContext, useState } from 'react';
 import { Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Rating, Stack, Typography } from '@mui/material';
-import ArrowUpwardIcon from '@mui/icons-material/ArrowUpward';
-import ArrowDownwardIcon from '@mui/icons-material/ArrowDownward';
+import { ArrowUpIcon as ArrowUpwardIcon, ArrowDownIcon as ArrowDownwardIcon } from '../../icons';
 import { choiceFeedback } from '../../services/replyPlanning';
 import { ReplyContext } from './replyContext';
 

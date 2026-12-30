@@ -13,20 +13,23 @@ import { characterVoiceStyle } from '../../services/characterVoiceStyle';
 import OfficeDialog from './OfficeDialog';
 import { ReplyContext } from './replyContext';
 import { sanitizeUserFacingText } from '../../services/displayTextSanitizer';
-import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
+import {
+  FileTextIcon as DescriptionOutlinedIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  CopyIcon as ContentCopyIcon,
+  Trash2Icon as DeleteIcon,
+  PencilIcon as EditIcon,
+  ImagePlusIcon as AddPhotoAlternateIcon,
+  ChartNoAxesCombinedIcon as InsightsIcon,
+  SlidersHorizontalIcon as TuneIcon,
+  AtSignIcon as AlternateEmailIcon,
+  UserIcon as PersonOutlineIcon,
+  NotebookPenIcon as RateReviewIcon,
+  Volume2Icon as VolumeUpIcon,
+} from '../../icons';
 import { memo, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Box, Typography, Avatar, Dialog, DialogContent, DialogTitle, DialogActions, Menu, MenuItem, Tooltip, Divider, Button, TextField, Stack, IconButton, ListItemIcon, CircularProgress } from '@mui/material';
-import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
-import ChevronRightIcon from '@mui/icons-material/ChevronRight';
-import ContentCopyIcon from '@mui/icons-material/ContentCopy';
-import DeleteIcon from '@mui/icons-material/Delete';
-import EditIcon from '@mui/icons-material/Edit';
-import AddPhotoAlternateIcon from '@mui/icons-material/AddPhotoAlternate';
-import InsightsIcon from '@mui/icons-material/Insights';
-import TuneIcon from '@mui/icons-material/Tune';
-import AlternateEmailIcon from '@mui/icons-material/AlternateEmail';
-import PersonOutlineIcon from '@mui/icons-material/PersonOutlined';
-import RateReviewIcon from '@mui/icons-material/RateReview';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { Message, MessageAttachment } from '../../types/message';
 import { resolveMessageNodeId, type MessageBranchVersionInfo } from '../../services/messageBranching';
@@ -49,7 +52,6 @@ import { getNarrativeDisplayBlocks, hasNarrativeReaderBlocks, isNarrativeParagra
 import { DefaultUserAvatarIcon, TopicGuideAvatarIcon } from '../common/IdentityIcons';
 import AssistantHtmlMessageBlock from '../../features/assistantHtml/AssistantHtmlMessageBlock';
 import ChatTimelineFrame from './ChatTimelineFrame';
-import VolumeUpIcon from '@mui/icons-material/VolumeUp';
 import { api } from '../../services/api';
 import { speechTextFromMessage, usesManagedSpeechProfile } from '../../services/speech';
 import { synthesizeSpeechWithAdapter } from '../../services/aiGenerationAdapter';

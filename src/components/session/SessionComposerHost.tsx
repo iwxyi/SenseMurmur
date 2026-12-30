@@ -1,5 +1,5 @@
 import { Box, Button, Checkbox, Collapse, FormControlLabel, FormLabel, IconButton, MenuItem, Radio, RadioGroup, Stack, TextField, Typography } from '@mui/material';
-import CloseIcon from '@mui/icons-material/Close';
+import { XIcon as CloseIcon } from '../../icons';
 import { useTranslation } from 'react-i18next';
 import { composerGlass } from '../chat/composerGlass';
 import { useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';

@@ -1,6 +1,4 @@
-import KeyboardArrowDownRounded from '@mui/icons-material/KeyboardArrowDownRounded';
-import VideocamOutlined from '@mui/icons-material/VideocamOutlined';
-import CallOutlined from '@mui/icons-material/CallOutlined';
+import { ChevronDownIcon as KeyboardArrowDownRounded, VideoIcon as VideocamOutlined, PhoneIcon as CallOutlined } from '../../icons';
 import { Box, Stack, Typography } from '@mui/material';
 import { useEffect, useState, type ReactNode } from 'react';
 import { api } from '../../services/api';

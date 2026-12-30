@@ -4,10 +4,12 @@ import { currentImageIds, mediaOrigin, origins, rangeStart, resourceType, resour
   type FileItem, type Origin, type ResourceType, type StorageState } from '../services/resourceCatalog';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Alert, Box, Button, CircularProgress, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, TextField, MenuItem, FormControlLabel, IconButton, Stack, Switch, Tab, Tabs, Tooltip, Typography } from '@mui/material';
-import Refresh from '@mui/icons-material/Refresh';
-import Tune from '@mui/icons-material/Tune';
-import Download from '@mui/icons-material/Download';
-import DeleteOutline from '@mui/icons-material/DeleteOutlineOutlined';
+import {
+  RefreshCwIcon as Refresh,
+  SlidersHorizontalIcon as Tune,
+  DownloadIcon as Download,
+  Trash2Icon as DeleteOutline,
+} from '../icons';
 import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../stores/useAuthStore';
 import { useAssistantArtifactStore } from '../stores/useAssistantArtifactStore';

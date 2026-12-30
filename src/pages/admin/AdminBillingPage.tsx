@@ -1,13 +1,15 @@
 import type { ReactNode } from 'react';
 import { useEffect, useMemo, useState } from 'react';
-import AddIcon from '@mui/icons-material/Add';
-import CloseIcon from '@mui/icons-material/Close';
-import DeleteIcon from '@mui/icons-material/Delete';
-import EventBusyIcon from '@mui/icons-material/EventBusy';
-import PaidIcon from '@mui/icons-material/Paid';
-import RefreshIcon from '@mui/icons-material/Refresh';
-import ReceiptLongIcon from '@mui/icons-material/ReceiptLong';
-import SaveIcon from '@mui/icons-material/Save';
+import {
+  PlusIcon as AddIcon,
+  XIcon as CloseIcon,
+  Trash2Icon as DeleteIcon,
+  CalendarXIcon as EventBusyIcon,
+  CircleDollarSignIcon as PaidIcon,
+  RefreshCwIcon as RefreshIcon,
+  ReceiptTextIcon as ReceiptLongIcon,
+  SaveIcon,
+} from '../../icons';
 import {
   Alert,
   Box,

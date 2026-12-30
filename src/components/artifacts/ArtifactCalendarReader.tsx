@@ -2,10 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { TouchEvent } from 'react';
 import { Box, Button, Card, CardContent, Chip, CircularProgress, IconButton, Popper, Typography } from '@mui/material';
 import type { Theme } from '@mui/material/styles';
-import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
-import ChevronRightIcon from '@mui/icons-material/ChevronRight';
-import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
-import DeleteIcon from '@mui/icons-material/Delete';
+import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  SparklesIcon as AutoAwesomeIcon,
+  Trash2Icon as DeleteIcon,
+} from '../../icons';
 import type { CharacterArtifactEntry } from '../../stores/useCharacterArtifactStore';
 import type { PaperSurfaceVariant } from '../../types/artifactAppearance';
 import MarkdownText from '../common/MarkdownText';
