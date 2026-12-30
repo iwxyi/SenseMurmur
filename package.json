@@ -7,7 +7,7 @@
   "main": "electron/main.cjs",
   "scripts": {
     "world:inspect": "node --import tsx scripts/inspectWorld.mjs",
-    "world:recover": "node --import tsx scripts/recoverQuietQueue.mjs",
+    "world:recover": "node scripts/launchQuietRecovery.mjs",
     "dev": "vite",
     "dev:desktop": "node scripts/install-native-deps.mjs --desktop && electron electron/main.cjs --dev-server=http://localhost:5173",
     "install:native:desktop": "node scripts/install-native-deps.mjs --desktop",
