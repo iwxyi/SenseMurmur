@@ -696,6 +696,7 @@ function buildChatListSignature(chats: GroupChat[]) {
       chat.messageBranchState?.activeLeafNodeId || '',
       chat.worldRuntimeLoaded ? 1 : 0,
       JSON.stringify(chat.sessionKind || {}),
+      JSON.stringify([chat.scenarioState?.allowQuietPlans, chat.scenarioState?.quietPlanWake]),
       JSON.stringify(chat.modeState || {}),
       JSON.stringify(chat.modeStateSummary || {}),
       chat.runtimeEventsV2?.at(-1)?.id || '',
@@ -1220,6 +1221,21 @@ async function readPersistedChatStoreState(): Promise<PersistedChatState | null>
     ? value.state
     : migrateChatStoreState(value.state as PersistedChatState);
   return migrated as PersistedChatState;
+}
+
+// Called under the execution lock. Bypass detail freshness, pending writes and
+// network fallbacks, all of which may still contain the previous owner's input.
+export async function readCommittedChatForExecution(id: string): Promise<GroupChat | undefined> {
+  if (getChatExecutionFence(id)) {
+    const detail = await api.getChat(id);
+    if (detail.id !== id || detail.deletedAt != null || typeof detail.isActive !== 'boolean'
+      || !Array.isArray(detail.memberIds) || !detail.sessionKind) return;
+    return normalizeConversation(detail as unknown as GroupChat);
+  }
+  const raw = await createChatStorageForKey(getChatStorageKey()).getItem(getChatStoreStorageName());
+  if (!raw) return;
+  const persisted = JSON.parse(raw) as { state?: PersistedChatState };
+  return persisted.state?.chats?.find(chat => chat.id === id && chat.deletedAt == null);
 }
 
 export const useChatStore = create<ChatStore>()(

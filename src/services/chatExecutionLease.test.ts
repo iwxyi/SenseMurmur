@@ -6,12 +6,14 @@ import { api, ApiError } from './api';
 import { getChatExecutionFence } from './chatExecutionFence';
 import { commitChatExecutionCheckpoint, assertChatExecutionLease, refreshChatExecutionLeaseBeforeWrite, runWithChatExecutionLease, runWithChatExecutionLeaseWhenAvailable } from './chatExecutionLease';
 import { useMessageStore } from '../stores/useMessageStore';
-import { useChatStore } from '../stores/useChatStore';
+import { createTestChat } from '../test/fixtures';
+import { sameQuietCheckpoint } from './quietReviewSchedule';
+import { readCommittedChatForExecution, useChatStore } from '../stores/useChatStore';
 
 vi.mock('./api', () => ({
   ApiError: class ApiError extends Error { code?: string; constructor(message: string, options?: { code?: string }) { super(message); this.code = options?.code; } },
   api: {
-    acquireChatExecutionLease: vi.fn(), renewChatExecutionLease: vi.fn(), releaseChatExecutionLease: vi.fn(),
+    getChat: vi.fn(), acquireChatExecutionLease: vi.fn(), renewChatExecutionLease: vi.fn(), releaseChatExecutionLease: vi.fn(),
   },
 }));
 
@@ -55,6 +57,46 @@ afterEach(() => {
 });
 
 describe('chat execution lease', () => {
+  it('sees a previous tab’s durable claim without trusting the in-memory queue', async () => {
+    localStorage.setItem(AUTH_SNAPSHOT_KEY, JSON.stringify({ version: 1, generation: 'local', token: null,
+      refreshToken: null, user: { id: 'second-tab' }, mode: 'local' }));
+    const room = createTestChat({ memberIds: ['a'], scenarioState: { allowQuietPlans: true,
+      quietPlanWake: { actorId: 'a', planId: 'one', at: 10, sourceAt: 1 } } });
+    const key = scopedStorageKey('chats-second-tab');
+    const previous = structuredClone(room);
+    previous.scenarioState!.quietPlanWake!.claimed = true;
+    localStorage.setItem(key, JSON.stringify({ state: { chats: [previous] } }));
+    useChatStore.setState({ chats: [room] });
+    const saved = await readCommittedChatForExecution(room.id);
+    expect(saved?.scenarioState?.quietPlanWake?.claimed).toBe(true);
+    expect(sameQuietCheckpoint(room, saved!)).toBe(false);
+    expect(api.getChat).not.toHaveBeenCalled();
+    useChatStore.setState({ chats: [] });
+  });
+
+  it('compares the committed queue under a new lease even when the cached head still looks valid', async () => {
+    const head = { actorId: 'a', planId: 'one', at: 21, sourceAt: 1 };
+    const room = createTestChat({ memberIds: ['a','b'], scenarioState: { allowQuietPlans: 'follow',
+      quietPlanWake: { ...head, remaining: [{ ...head, actorId: 'b', planId: 'two' }] } } });
+    const saved = structuredClone(room);
+    vi.mocked(api.getChat).mockImplementation(async () => ({ ...saved }));
+    await runWithChatExecutionLease(room.id, async () => {
+      const matches = async () => sameQuietCheckpoint(room, (await readCommittedChatForExecution(room.id))!);
+      expect(await matches()).toBe(true);
+      const wake = saved.scenarioState!.quietPlanWake!;
+      wake.claimed = true;
+      expect(await matches()).toBe(false);
+      wake.claimed = false;
+      wake.remaining![0].notBefore = 22;
+      expect(await matches()).toBe(false);
+      delete wake.remaining![0].notBefore;
+      saved.scenarioState!.allowQuietPlans = 'each';
+      expect(await matches()).toBe(false);
+      vi.mocked(api.getChat).mockRejectedValueOnce(new Error('offline'));
+      await expect(matches()).rejects.toThrow('offline');
+    });
+  });
+
   it.each([new TypeError('Failed to fetch'), Object.assign(new ApiError('Unavailable'), { status: 503 })])(
     'retries a dropped acquisition with the same owner and runs the reply once (%s)', async (error) => {
       const acquire = vi.mocked(api.acquireChatExecutionLease).mockRejectedValueOnce(error);

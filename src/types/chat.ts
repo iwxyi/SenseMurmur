@@ -229,6 +229,8 @@ export interface PersonalTimeRequest {
 }
 
 interface PlanReview {
+  // Keep the original appointment as evidence even when the owner is away.
+  notBefore?: number;
   personalTime?: PersonalTimeRequest;
   practiceSourceId?: string;
   followUpId?: string;

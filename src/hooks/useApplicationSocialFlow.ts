@@ -1,5 +1,5 @@
 import { isOrdinarySocialGroup } from '../services/recallScope';
-import { currentQuietWake, sameQuietReview } from '../services/personalActivity';
+import { currentQuietWake, sameQuietReview, sameQuietCheckpoint } from '../services/quietReviewSchedule';
 import { canContinueConversationsInBackground } from '../services/backgroundExecutionPreferences';
 import { scheduleBackgroundExecution } from '../services/backgroundExecutionScheduler';
 import { commitChatExecutionCheckpoint } from '../services/chatExecutionLease';
@@ -7,7 +7,7 @@ import { runWithConversationExecutionLock } from '../services/conversationExecut
 import { currentWorkflowScope } from '../services/workflowRunRuntime';
 import { getWorkspaceSignal } from '../services/workspaceLifecycle';
 import { useEffect, useRef } from 'react';
-import { useChatStore } from '../stores/useChatStore';
+import { readCommittedChatForExecution, useChatStore } from '../stores/useChatStore';
 import { useCharacterStore } from '../stores/useCharacterStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { createApplicationSocialScheduler } from '../services/worldSocialScheduler';
@@ -69,7 +69,13 @@ async function runScheduledQuietPlan(chat: GroupChat) {
       loadCharacter: useCharacterStore.getState().loadCharacter,
       applyChatRuntimePatch: async (id, build) => {
         if (signal.aborted || !isCurrentSource()) return false;
-        const changed = await useChatStore.getState().applyChatRuntimePatch(id, build);
+        const saved = await readCommittedChatForExecution(id);
+        if (signal.aborted || !isCurrentSource()) return false;
+        if (!saved) throw new Error('无法确认已保存的个人预约');
+        const changed = await useChatStore.getState().applyChatRuntimePatch(id, room => {
+          if (!sameQuietCheckpoint(room, saved)) throw new Error('已保存的个人预约发生变化，请同步后核对');
+          return build(room);
+        });
         if (!changed || !isCurrentSource()) return false;
         await commitChatExecutionCheckpoint(id, signal);
         return isCurrentSource() && !signal.aborted;

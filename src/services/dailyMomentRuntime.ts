@@ -1,3 +1,5 @@
+import { deferQuietReview, quietDueAt } from './quietReviewSchedule';
+import { getEffectiveCharacterPresence } from './characterAvailability';
 import { canResumeQuietQueue, nextQuietReview, sameQuietReview, quietReviewTime, allowsQuietOpening, currentQuietWake, interestContext, quietPlan, readLifeChoice, type QuietPlanWake } from './personalActivity';
 import { buildCharacterRelationshipStance } from './characterMindProjection';
 import { getDominantEmotionLabel, formatLocalizedDriftSummary } from './personalityDrift';
@@ -218,7 +220,7 @@ export async function runDirectLife(chat: GroupChat, actor: AICharacter, ops: Li
 export async function runQuietGroupPlan(chat: GroupChat, ops: LifeOps & Pick<DailyMomentOps, 'loadCharacter'>, signal: AbortSignal,
   onWilling?: (wake: QuietPlanWake) => Promise<boolean | undefined>) {
   const wake = currentQuietWake(chat);
-  if (!wake || Date.now() < wake.at || signal.aborted || !ops.isCurrentSource()
+  if (!wake || Date.now() < quietDueAt(wake) || signal.aborted || !ops.isCurrentSource()
     || runningActors.has(wake.actorId)) return;
   runningActors.add(wake.actorId);
   try {
@@ -234,6 +236,17 @@ export async function runQuietGroupPlan(chat: GroupChat, ops: LifeOps & Pick<Dai
     if (quietReviewTime(now) !== now) return;
     if (signal.aborted || !ops.isCurrentSource()) return;
     if (actor && actor.id !== wake.actorId) throw new Error('独处计划的角色与预约不匹配');
+    if (actor && actor.deletedAt == null && isCharacterFeatureEnabled(actor, 'diaries')) {
+      const presence = getEffectiveCharacterPresence(actor, now);
+      if (presence.status === 'away' && presence.unavailableUntil) {
+        const until = presence.unavailableUntil;
+        if (deferQuietReview(chat, wake, until, now)) {
+          await ops.applyChatRuntimePatch(chat.id, room => ops.isCurrentSource() && !signal.aborted
+            ? deferQuietReview(room, wake, until, now) : null);
+          return;
+        }
+      }
+    }
     // Persist the claim before inference. Never retry a possibly billed request after a crash.
     const claimed = await ops.applyChatRuntimePatch(chat.id, latest => {
       const current = currentQuietWake(latest);
@@ -367,7 +380,7 @@ async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops: LifeOp
       event.payload = { ...event.payload, reviewAt };
       const follow = { at: reviewAt, actorId: actor.id, planId: plan.id, sourceAt: claim.sourceAt,
         personalTime: claim.personalTime, practiceSourceId: claim.practiceSourceId, branchName: claim.branchName, branchHead: claim.branchHead, followUpId: event.id };
-      const remaining = [...(claim.remaining || []), follow].sort((a,b) => a.at - b.at);
+      const remaining = [...(claim.remaining || []), follow].sort((a,b) => quietDueAt(a) - quietDueAt(b));
       return { runtimeEventsV2: retainRuntimeEvents([...(latest.runtimeEventsV2 || []), event], 160),
         scenarioState: { ...latest.scenarioState, quietPlanWake: { ...checkpoint, remaining } } };
     }

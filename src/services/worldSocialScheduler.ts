@@ -1,5 +1,5 @@
 import { isOrdinarySocialGroup } from './recallScope';
-import { currentQuietWake, canResumeQuietQueue, quietReviewTime } from './personalActivity';
+import { currentQuietWake, canResumeQuietQueue, quietReviewTime, quietDueAt } from './quietReviewSchedule';
 import type { GroupChat } from '../types/chat';
 
 const AUTO_SOCIAL_EVENT_KINDS = new Set([
@@ -51,15 +51,28 @@ export function getAutoSocialFlowDelayMs(chat: GroupChat, now = Date.now()) {
   return WORLD_SOCIAL_TICK_MIN_IDLE_MS - idleMs;
 }
 
-function getSchedule(chat: GroupChat | undefined, nextWorldAt?: number, skipCandidates = false) {
-  if (!chat || !isOrdinarySocialGroup(chat)) return null;
+function getSchedule(chat: GroupChat | undefined, now: number, nextWorldAt?: number, skipCandidates = false) {
+  if (!chat || chat.deletedAt != null || !isOrdinarySocialGroup(chat)) return null;
   const pendingIds = getPendingCandidateIds(chat);
   if (pendingIds.length && !skipCandidates) {
     return { mode: 'candidate', key: JSON.stringify([chat.id, pendingIds]), delayMs: PENDING_AUTO_SOCIAL_DELAY_MS };
   }
   if (!chat.isActive) return null;
   return { mode: 'world', key: JSON.stringify([chat.id, nextWorldAt ?? 0]),
-    delayMs: nextWorldAt === undefined ? WORLD_SOCIAL_TICK_READY_DELAY_MS : Math.max(0, nextWorldAt - Date.now()) };
+    delayMs: nextWorldAt === undefined ? WORLD_SOCIAL_TICK_READY_DELAY_MS : Math.max(0, nextWorldAt - now) };
+}
+
+export function selectSocialSchedule(chat: GroupChat | undefined, now: number, quietEnabled: boolean,
+  nextWorldAt?: number, lastAttemptKey?: string, lastPersonalKey?: string) {
+  const plan = getSchedule(chat, now, nextWorldAt);
+  const wake = chat && quietEnabled && currentQuietWake(chat);
+  if (wake && (!wake.claimed || canResumeQuietQueue(wake)) && (quietDueAt(wake) <= now || !plan || plan.key === lastAttemptKey)) {
+    const key = JSON.stringify([chat?.id, 'personal', wake.actorId, wake.planId, wake.at, wake.notBefore, wake.sourceAt, wake.practiceSourceId, wake.followUpId, !!wake.claimed]);
+    const due = wake.claimed ? now : quietReviewTime(Math.max(now, quietDueAt(wake)));
+    if (key !== lastPersonalKey) return { mode: 'personal', key, delayMs: due - now };
+  }
+  return plan?.mode === 'candidate' && plan.key === lastAttemptKey
+    ? getSchedule(chat, now, nextWorldAt, true) : plan;
 }
 
 function scheduleTimer(callback: () => Promise<void>, delay: number) {
@@ -84,18 +97,8 @@ export function createChatAutoSocialScheduler(schedule = scheduleTimer) {
     scheduled = undefined;
   };
 
-  const currentPlan = (chat: GroupChat | undefined) => {
-    const plan = getSchedule(chat, nextWorldAt);
-    const wake = chat && latest?.runQuietPlan && currentQuietWake(chat);
-    if (wake && (!wake.claimed || canResumeQuietQueue(wake)) && (wake.at <= Date.now() || !plan || plan.key === lastAttemptKey)) {
-      const key = JSON.stringify([chat?.id, 'personal', wake.actorId, wake.planId, wake.at, wake.sourceAt, wake.practiceSourceId, wake.followUpId, !!wake.claimed]);
-      const now = Date.now();
-      const due = wake.claimed ? now : quietReviewTime(Math.max(now, wake.at));
-      if (key !== lastPersonalKey) return { mode: 'personal', key, delayMs: due - now };
-    }
-    return plan?.mode === 'candidate' && plan.key === lastAttemptKey
-      ? getSchedule(chat, nextWorldAt, true) : plan;
-  };
+  const currentPlan = (chat: GroupChat | undefined) =>
+    selectSocialSchedule(chat, Date.now(), !!latest?.runQuietPlan, nextWorldAt, lastAttemptKey, lastPersonalKey);
 
   const reconcile = () => {
     const chat = latest?.chat;

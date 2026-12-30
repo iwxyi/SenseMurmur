@@ -312,7 +312,7 @@ describe('daily moments from character memories', () => {
     } finally { useMessageStore.setState(previous); }
   });
 
-  it.each(['crash', 'opening unknown', 'legacy claim', 'order', 'skip', 'trimmed', 'unavailable', 'published', 'new-message', 'manual', 'revoked', 'single', 'invalid'])('limits independent choices to one per actor until the room changes (%s)', async mode => {
+  it.each(['crash', 'opening unknown', 'legacy claim', 'away', 'order', 'skip', 'trimmed', 'unavailable', 'published', 'new-message', 'manual', 'revoked', 'single', 'invalid'])('limits independent choices to one per actor until the room changes (%s)', async mode => {
     const previous = useMessageStore.getState();
     const room = chats[0];
     const actors = [actor, { ...actor, id: 'b', name: '乙' }];
@@ -352,6 +352,28 @@ describe('daily moments from character memories', () => {
     try {
       useMessageStore.setState({ messages: rows });
       vi.setSystemTime(Date.now() + 2 * 86400000);
+      if (mode === 'away') {
+        const due = Date.now();
+        actor.presence = { status: 'away', updatedAt: due, unavailableUntil: due + 9 * 3600000 };
+        await run(room);
+        expect(generateJsonWithAdapter).not.toHaveBeenCalled();
+        expect(chats[0].scenarioState?.quietPlanWake?.actorId).toBe('b');
+        await run(chats[0]);
+        chats[0] = JSON.parse(JSON.stringify(chats[0]));
+        const morning = due + 18 * 3600000;
+        expect(chats[0].scenarioState?.quietPlanWake).toMatchObject({ actorId: 'a', at: due, notBefore: morning });
+        vi.setSystemTime(morning - 1);
+        await run(chats[0]);
+        expect(generateJsonWithAdapter).toHaveBeenCalledTimes(1);
+        vi.setSystemTime(morning);
+        await run(room);
+        expect(generateJsonWithAdapter).toHaveBeenCalledTimes(1);
+        await run(chats[0]);
+        expect(generateJsonWithAdapter).toHaveBeenCalledTimes(2);
+        expect(chats[0].runtimeEventsV2?.filter(e => 'artifactType' in e.payload && e.payload.artifactType === 'life_step')
+          .map(e => e.actorIds?.[0])).toEqual(['b','a']);
+        return;
+      }
       if (['crash', 'opening unknown', 'legacy claim'].includes(mode)) {
         await expect(run(room)).rejects.toThrow(mode === 'opening unknown' ? 'unknown publication' : 'unknown invoice');
         const restored = structuredClone(chats[0]);

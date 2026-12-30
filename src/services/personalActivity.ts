@@ -4,7 +4,11 @@ import { storedBranchHead } from './messageBranching';
 import { retainRuntimeEvents } from './runtimeEventRetention';
 import { commonInterestOpening, sharedDiary } from './sharedOuting';
 import { diaryExchanges, experienceBoundary, type ActivitySource } from './experienceEvidence';
-import type { GroupChat, PersonalTimeRequest } from '../types/chat';
+import { quietDueAt, allowsIndividualReviews, allowsQuietOpening, allowsQuietPlans, clearQuietWake, currentQuietWake,
+  quietReviewTime, sameQuietReview, validPersonalTime, type QuietPlanWake } from './quietReviewSchedule';
+export { allowsIndividualReviews, allowsQuietOpening, allowsQuietPlans, allowsQuietReply, clearQuietWake, currentQuietWake,
+  quietReviewTime, sameQuietReview, canResumeQuietQueue, nextQuietReview, requestPersonalTime, type QuietPlanWake } from './quietReviewSchedule';
+import type { GroupChat } from '../types/chat';
 import type { Message } from '../types/message';
 import type { RuntimeEventV2 } from '../types/runtimeEvent';
 import type { MemoryItem } from './memoryTypes';
@@ -367,99 +371,12 @@ export function diaryActivities(chats: GroupChat[], actor: string, now: number,
   return result.sort((a,b) => a.updatedAt - b.updatedAt).slice(-24);
 }
 
-// One quiet opportunity per outstanding solo plan. A generated reflection
-// never becomes a calendar patch and therefore cannot schedule itself.
-export type QuietPlanWake = NonNullable<NonNullable<GroupChat['scenarioState']>['quietPlanWake']>;
-
-export function allowsQuietReply(chat?: GroupChat) {
-  const mode = chat?.scenarioState?.allowQuietPlans;
-  return mode === 'exchange' || mode === 'follow';
-}
-
-export function allowsIndividualReviews(chat: GroupChat) {
-  return chat.scenarioState?.allowQuietPlans === 'each' || allowsQuietReply(chat);
-}
-
-export function allowsQuietOpening(chat: GroupChat | undefined) {
-  return !!chat && (chat.scenarioState?.allowQuietPlans === 'offer' || allowsIndividualReviews(chat));
-}
-
-export function allowsQuietPlans(chat: GroupChat) {
-  return chat.type === 'group' && chat.mode === 'open_chat' && chat.deletedAt == null
-    && chat.sessionKind?.scenarioId === 'open-chat' && chat.sessionKind.family === 'conversation'
-    && (chat.scenarioState?.allowQuietPlans === true || allowsQuietOpening(chat));
-}
-
-function validPersonalTime(chat: GroupChat, request: PersonalTimeRequest, now: number) {
-  return allowsQuietPlans(chat) && chat.scenarioState?.allowQuietPlans === 'follow'
-    && chat.memberIds.includes(request.actorId) && request.actorId !== 'user' && !!request.id
-    && request.branchName === (chat.messageBranchState?.activeBranchName || 'main')
-    && Number.isSafeInteger(request.requestedAt) && request.requestedAt <= now && now - request.requestedAt <= 14 * day
-    && Number.isInteger(request.days) && request.days >= 2 && request.days <= 12;
-}
-
-// A private time request contains no generated prose and no inferred assignment.
-export function requestPersonalTime(chat: GroupChat, actorId: string, days: number, now: number, id: string) {
-  const request = { id, actorId, days, requestedAt: now, branchName: chat.messageBranchState?.activeBranchName || 'main' };
-  if (!chat.isActive || !validPersonalTime(chat, request, now)) return;
-  const pending = chat.scenarioState?.personalTimeRequests || [];
-  if (pending.some(item => item.actorId === actorId)) return;
-  return { scenarioState: { ...chat.scenarioState, personalTimeRequests: [...pending, request] } };
-}
-
-export function sameQuietReview(a: QuietPlanWake, b: QuietPlanWake) {
-  return a.planId === b.planId && a.actorId === b.actorId && a.sourceAt === b.sourceAt && a.at === b.at
-    && a.followUpId === b.followUpId && a.practiceSourceId === b.practiceSourceId
-    && a.personalTime?.id === b.personalTime?.id && a.personalTime?.days === b.personalTime?.days
-    && a.personalTime?.requestedAt === b.personalTime?.requestedAt && a.personalTime?.actorId === b.personalTime?.actorId
-    && a.personalTime?.branchName === b.personalTime?.branchName
-    && (a.branchName ?? 'main') === (b.branchName ?? 'main') && (a.branchHead ?? null) === (b.branchHead ?? null);
-}
-
-export function currentQuietWake(chat: GroupChat) {
-  const wake = chat.scenarioState?.quietPlanWake;
-  if (!wake || !allowsQuietPlans(chat) || ((wake.personalTime || wake.followUpId || wake.practiceSourceId) && chat.scenarioState?.allowQuietPlans !== 'follow') || chat.isActive || !chat.memberIds.includes(wake.actorId)
-    || (wake.branchName ?? 'main') !== (chat.messageBranchState?.activeBranchName || 'main')
-    || (wake.branchHead ?? null) !== storedBranchHead(chat.messageBranchState)
-    || !Number.isSafeInteger(wake.at) || chat.lastMessageAt !== wake.sourceAt) return;
-  return wake;
-}
-
-// Only the private stage is known not to have attempted a public send.
-// Older claims and interrupted openings stay closed until the outcome is known.
-export function canResumeQuietQueue(wake: QuietPlanWake) {
-  return wake.claimed && wake.claimStage === 'private' && !!wake.remaining?.length;
-}
-
-export function nextQuietReview(room: GroupChat, wake: QuietPlanWake): Partial<GroupChat> | null {
-  const done = currentQuietWake(room);
-  if (!allowsIndividualReviews(room) || !done?.claimed || !sameQuietReview(done, wake) || (wake.claimed && !canResumeQuietQueue(done))) return null;
-  const [next, ...remaining] = (done.remaining || []).filter(item => room.memberIds.includes(item.actorId)
-    && item.sourceAt === done.sourceAt && (item.actorId !== wake.actorId
-      || (item.followUpId && !wake.followUpId && item.planId === wake.planId)));
-  if (!next) return null;
-  return { scenarioState: { ...room.scenarioState, quietPlanWake: { ...next, remaining } } };
-}
-
-export function clearQuietWake(chat: GroupChat | undefined): Partial<GroupChat> {
-  return chat?.scenarioState?.quietPlanWake || chat?.scenarioState?.personalTimeRequests?.length
-    ? { scenarioState: { ...chat.scenarioState, quietPlanWake: null, personalTimeRequests: undefined } } : {};
-}
-
 function soloEvidence(text: string) {
   return !/你|我们|他|她|大家|朋友|同事|家人|一起|用户/.test(text);
 }
 
 function planReviewTime(step: Step) {
   return step.reviewAt ?? step.time + 2 * day;
-}
-
-// The same local daylight rule applies both when booking and after sleep.
-export function quietReviewTime(timestamp: number) {
-  const due = new Date(timestamp);
-  if (due.getHours() >= 22) due.setDate(due.getDate() + 1);
-  if (due.getHours() < 8 || due.getHours() >= 22) due.setHours(8, 0, 0, 0);
-  return due.getTime();
 }
 
 // Freeze eligible plans at a natural stop. Never infer authorization from inactivity.
@@ -513,7 +430,7 @@ export function afterGroupSilence(chat: GroupChat, now: number): Partial<GroupCh
 export function quietPlan(chat: GroupChat, actor: string, now: number, read: (source?: Pick<Step, 'messageId' | 'quote'>) => Message[], wake?: QuietPlanWake): Step | PersonalTimeStep | undefined {
   if (wake) {
     const current = currentQuietWake(chat);
-    if (!current?.claimed || current.actorId !== actor || !sameQuietReview(current, wake) || now < current.at) return;
+    if (!current?.claimed || current.actorId !== actor || !sameQuietReview(current, wake) || now < quietDueAt(current)) return;
   } else if (chat.type === 'group' ? !chat.isActive : chat.type !== 'direct' || chat.memberIds.length !== 1 || chat.isActive) return;
   if (now - chat.lastMessageAt < 18 * 60000) return;
   const request = wake?.personalTime;
@@ -679,7 +596,7 @@ export function directLifeShare(chat: GroupChat, actor: string, now: number, row
 export function quietOpening(chat: GroupChat, wake: QuietPlanWake, rows: Message[], available: Set<string>, now: number) {
   const current = currentQuietWake(chat);
   if (!allowsQuietOpening(chat) || !current?.claimed || wake.personalTime || !sameQuietReview(current, wake)
-    || now < wake.at || now - chat.lastMessageAt < 6 * 3600000 || !available.has(wake.actorId)) return;
+    || now < quietDueAt(wake) || now - chat.lastMessageAt < 6 * 3600000 || !available.has(wake.actorId)) return;
   const actor = wake.actorId;
   const history = quietActivities(chat, actor);
   const step = history && [...history.values()].map(steps => steps.at(-1)).find(item => item?.id === wake.planId);

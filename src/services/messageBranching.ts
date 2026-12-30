@@ -1,3 +1,5 @@
+import { normalizeId, storedBranchHead } from './storedBranchHead';
+export { storedBranchHead } from './storedBranchHead';
 import type { GroupChat, MessageBranchState } from '../types/chat';
 import type { Message, MessageMetadata } from '../types/message';
 import { formatDeveloperDiagnosticLine } from './developerDiagnostics';
@@ -57,10 +59,6 @@ function compareNodeOrder(left: ResolvedBranchingNode, right: ResolvedBranchingN
 function compareMessageOrder(left: Message, right: Message) {
   if (left.timestamp !== right.timestamp) return left.timestamp - right.timestamp;
   return String(left.id || '').localeCompare(String(right.id || ''));
-}
-
-function normalizeId(value: unknown) {
-  return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
 function normalizeBranchState(state: MessageBranchState | null | undefined): MessageBranchState {
@@ -148,11 +146,6 @@ function nodeLookup(nodes: ResolvedBranchingNode[]) {
 
 function defaultHead(nodes: ResolvedBranchingNode[]) {
   return nodes.slice().sort(compareNodeOrder).at(-1)?.nodeId || null;
-}
-
-export function storedBranchHead(state: MessageBranchState | null | undefined) {
-  const ref = state?.refs?.[state.activeBranchName || 'main'];
-  return ref ? normalizeId(ref.headNodeId) : normalizeId(state?.activeLeafNodeId);
 }
 
 // The message create transaction advances this exact parent-to-child edge.
