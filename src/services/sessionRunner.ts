@@ -12,7 +12,7 @@ import { resolveSessionFamilyKey } from './sessionEngineKeys';
 import { getCurrentSessionPhase } from './sessionStateMachine';
 import { getPreferredAIProfile } from '../types/settings';
 import { resolveUserInputHold, type UserDraftActivity } from './userInputBuffer';
-import { isGenerationCancelledError } from './generationCancellation';
+import { GenerationCancelledError, isGenerationCancelledError } from './generationCancellation';
 import { isDeveloperDiagnosticScopeEnabled, logDeveloperDiagnostic } from './developerDiagnostics';
 import { isAutoRunnableSessionAction } from './conversationCapabilities';
 import { applyAnalysisRunPolicy, buildAnalysisRunPolicyEvent, type SessionLoopDecision } from './analysisRunPolicy';
@@ -689,6 +689,8 @@ export async function runSessionLoop(params: {
         }
       };
       const { runOneRound } = await import('./chatEngine');
+      const reading = currentChat.sessionKind?.scenarioId === 'roundtable-review'
+        ? (await import('./roundtableReading')).currentReading(currentChat) : undefined;
       await runOneRound(
         currentChat,
         effectiveCharacters,
@@ -758,6 +760,7 @@ export async function runSessionLoop(params: {
             params.onDiscardStreamingMessage();
           },
           onMessageComplete: async (message) => {
+            if (reading && !reading.current()) throw new GenerationCancelledError();
             if (!isActiveLoop(params)) return;
             logDeveloperDiagnostic('chat-run:message-complete', {
               chatId: params.chatId,
@@ -800,7 +803,7 @@ export async function runSessionLoop(params: {
                 aiProfiles: Array.isArray(params.api) ? params.api : undefined,
                 getCurrentChat: params.getCurrentChat,
                 getCurrentCharacters: params.getCurrentCharacters,
-                shouldContinue: () => isActiveLoop(params),
+                shouldContinue: () => isActiveLoop(params) && (!reading || reading.current()),
               });
               previewContentLength = 0;
               for (const result of committedTurn.results) params.onCommittedMessage?.(result.persistedMessage);
@@ -871,11 +874,13 @@ export async function runSessionLoop(params: {
             }
           },
           onError: (error) => {
+            if (reading && !reading.current()) throw new GenerationCancelledError();
             if (!isActiveLoop(params)) return;
             reportDiscardedPreview('generation_failed', error);
             params.onEngineError(error);
           },
-          signal: params.signal,
+          reading,
+          signal: reading ? params.signal ? AbortSignal.any([params.signal, reading.signal]) : reading.signal : params.signal,
         },
         undefined,
         engine.buildGenerationPromptContext

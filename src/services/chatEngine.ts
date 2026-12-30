@@ -515,7 +515,10 @@ function buildRecentContextSignalSummary(messages: Message[]) {
 export const getEmotion = (characterId: string): number => emotionMap[characterId] || 0;
 export const setEmotion = (characterId: string, value: number): void => { emotionMap[characterId] = value; };
 
+type MeetingReading = ReturnType<typeof import('./roundtableReading').currentReading>;
+
 export interface ChatEngineCallbacks {
+  reading?: MeetingReading;
   onSpeakerSelected: (characterId: string, speaker?: AICharacter) => void;
   ensureSpeakerDetail?: (characterId: string, speaker?: AICharacter) => Promise<AICharacter | null | undefined>;
   onMessageChunk: (content: string) => void;
@@ -3143,6 +3146,7 @@ function buildJsonProtocolReminder(chat: Pick<GroupChat, 'type' | 'mode' | 'sess
 }
 
 async function generateWithPrompt(params: {
+  reading?: MeetingReading;
   diagnostics?: ReplyTrace;
   chat: GroupChat;
   listening: { system: string; task?: string };
@@ -3220,6 +3224,7 @@ async function generateWithPrompt(params: {
     messageCount: requestMessages.length, droppedHistory: dropped, inputOverflow: overflow,
   }, 'debug', 'chat-run');
   const meter = measureModel(params.diagnostics, '生成回复', jsonPrompt, requestMessages);
+  if (params.reading && !params.reading.current()) throw new GenerationCancelledError();
   const response = await observed(generateResponse(
     params.resolvedApi,
     jsonPrompt,
@@ -3237,6 +3242,7 @@ async function generateWithPrompt(params: {
       },
     },
   ), meter, () => firstVisibleMs);
+  if (params.reading && !params.reading.current()) throw new GenerationCancelledError();
   if (typeof response !== 'string') {
     const receivedType = response === null ? 'null' : typeof response;
     throw new TypeError(`AI generation returned ${receivedType}; expected a text response.`);
@@ -3395,6 +3401,7 @@ async function generateWithPrompt(params: {
 }
 
 async function generateNonDuplicateResponse(params: {
+  reading?: MeetingReading;
   diagnostics?: ReplyTrace;
   historyBefore?: number;
   initialHistory?: HistoryRequest | null;
@@ -3601,7 +3608,7 @@ async function generateNonDuplicateResponse(params: {
       generated = await generateWithPrompt({ ...params, listening, characters: params.characters || [], systemPrompt: prompt,
         attempt: attempt + 1, onChunk: shouldStreamAttempt ? params.onChunk : undefined });
     }
-    const webSearchRequest = !params.proactiveOpening && !generated.protocolError && attempt === 0 && !isStoryReader && params.chat.modeState.assistantCapabilities?.webSearch
+    const webSearchRequest = !params.reading && !params.proactiveOpening && !generated.protocolError && attempt === 0 && !isStoryReader && params.chat.modeState.assistantCapabilities?.webSearch
       ? normalizeWebSearchToolRequest(generated.parsedEnvelope?.toolRequest)
       : null;
     if (webSearchRequest) {
@@ -4220,6 +4227,7 @@ function resolveRoundtableTurnSpeaker(chat: GroupChat, chatMembers: AICharacter[
 }
 
 type GenerateSpeakerMessageParams = {
+  reading?: MeetingReading;
   chat: GroupChat;
   speaker: AICharacter;
   characters: AICharacter[];
@@ -4745,6 +4753,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     ? currentGroupTexts(params.chat, params.speaker.id) : undefined;
   const systemPrompt = [baseSystemPrompt, recallInstruction, skillPrompt, simulationTimePrompt(simulationMinute),
     groupWorks && groupTextPrompt(groupWorks),
+    params.reading?.prompt(params.chat, params.speaker.id),
     canLeave && '发完后你还会留在群里看后续吗？在 JSON 顶层用 attention 记录自己的选择。还有话想聊或在等答复用 stay，准备去做自己的事或说完就走用 leave。不用向群里告别。离开只影响你本人，之后有人明确找你时仍能回来。若选择 no_send 则不填此项。',
     canLeave && '发送时也在顶层回答 revisit：这次说到的事里，你自己过两天还想再琢磨哪一件？没有就填 null。有就逐字摘取本次发言里的一个短语（2 至 32 字）。这只给自己看，不表示承诺。不要为此编造话题或发言。'].filter(Boolean).join('\n\n');
   const promptPrepElapsedMs = Number((nowMs() - promptPrepStartedAt).toFixed(2));
@@ -4771,7 +4780,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     elapsedMs: Number((nowMs() - startedAt).toFixed(2)),
   }, 'debug', 'chat-run');
   const generate = (onChunk?: (text: string) => void) => generateNonDuplicateResponse({
-    diagnostics, quietGroup: allowNoSend && scope === 'history' && visibleRecall && params.chat.type === 'group'
+    reading: params.reading, diagnostics, quietGroup: allowNoSend && scope === 'history' && visibleRecall && params.chat.type === 'group'
       && params.chat.isActive && !contextTurn && !userGuidance && Date.now() - params.chat.lastMessageAt >= 6 * 3600000
       && (!latest || latest.type === 'ai' && !latest.replyDebtTargetIds?.length && Date.now() - latest.timestamp >= 6 * 3600000
         && decideRecallOpportunity({turn:latest, messages:activeMessages, explicit:false, publicRoom:true})?.mode === 'open'),
@@ -4802,6 +4811,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
   });
   let generated = await generateDuringTyping(speakAt - nowMs(), params.signal,
     params.reviewAvatarSpeech ? undefined : params.onChunk, generate);
+  if (params.reading && !params.reading.current()) throw new GenerationCancelledError();
   if (generated.parsedEnvelope?.delivery === 'no_send') {
     if (params.signal?.aborted) throw new GenerationCancelledError();
     return { delivery: 'no_send', speakerId: params.speaker.id };
@@ -5392,7 +5402,8 @@ export const runOneRound = async (
         speakerSelection,
         speakerScore: selectedSpeakerScore || null,
         generationContext,
-        onChunk: callbacks.onMessageChunk,
+        reading: callbacks.reading,
+        onChunk: callbacks.reading ? undefined : callbacks.onMessageChunk,
         onLocalInterception: callbacks.onLocalInterception,
         signal: callbacks.signal,
         allowNoSend,
@@ -5454,7 +5465,8 @@ export const runOneRound = async (
         speakerSelection,
         speakerScore: rotatedCandidate?.scoreBreakdown || null,
         generationContext,
-        onChunk: callbacks.onMessageChunk,
+        reading: callbacks.reading,
+        onChunk: callbacks.reading ? undefined : callbacks.onMessageChunk,
         onLocalInterception: callbacks.onLocalInterception,
         signal: callbacks.signal,
         allowNoSend,

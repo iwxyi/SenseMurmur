@@ -11,7 +11,7 @@ export interface TextContribution {
   parent?: string;
 }
 
-type Version = AssistantArtifactVersion & { author: string };
+type Version = AssistantArtifactVersion & { author: string; revision: number };
 export type GroupText = { title: string; versions: Version[] };
 
 export function acceptsGroupText(chat: GroupChat) {

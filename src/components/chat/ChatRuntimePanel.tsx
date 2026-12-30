@@ -1,3 +1,5 @@
+import RoundtableReadingPanel from './RoundtableReadingPanel';
+import { isReadingRoom } from '../../services/roundtableReading';
 import QuietPlanControl from './QuietPlanControl';
 import { currentGroupTexts } from '../../services/factualMemory';
 import { useFactArchiveStore } from '../../stores/useFactArchiveStore';
@@ -396,6 +398,7 @@ export default function ChatRuntimePanel({ chat, members, messages = [], private
         </SurfaceCard>
 
         <QuietPlanControl key={chat.id} chat={chat} />
+        {isReadingRoom(chat) ? <RoundtableReadingPanel key={chat.id} chat={chat} /> : null}
         {works.length ? <SurfaceCard>
           <SectionHeader title="群内共创" dense />
           <Stack spacing={1.5} sx={{ overflowWrap: 'anywhere', minWidth: 0 }}>

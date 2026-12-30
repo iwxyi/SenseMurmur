@@ -30,6 +30,7 @@ import { DEFAULT_AI_PROFILE } from '../src/types/settings';
 import { createReviewAudit } from './societyEvidence.mjs';
 import { model, openWorldAcceptanceLedger, outputLimit } from './societyBudget.mjs';
 let ledger;
+let readingBoundary;
 const interestRegression = process.env.SOCIETY_SCENARIO === 'interest-regression';
 let offeredInterest = false;
 const maxCalls = process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
@@ -76,6 +77,14 @@ async function request(prompt, messages, format, onUsage) {
   if (process.env.SOCIETY_SCENARIO === 'simulation') {
     expect(prompt).toContain('当前是模拟世界的');
     expect(messages.at(-1).content).toContain('场景现在是');
+  }
+  if (readingBoundary) {
+    const outgoing = JSON.stringify([prompt, messages]);
+    const hasVersion = prompt.includes(readingBoundary.selected);
+    expect(hasVersion).toBe(readingBoundary.allowed);
+    if (!readingBoundary.allowed) expect(outgoing).not.toContain(JSON.stringify(readingBoundary.original).slice(1,-1));
+    expect(outgoing).not.toContain(JSON.stringify(readingBoundary.later).slice(1,-1));
+    console.log('READING_INPUT', hasVersion);
   }
   if (meter.calls >= maxCalls || meter.input >= 400000) throw Error('Trial budget exhausted');
   const reservation = ledger.reserve((process.env.SOCIETY_SCENARIO || 'windows') + '-' + (process.env.SOCIETY_SEED || '17'));
@@ -166,7 +175,8 @@ it.skipIf(!interestRegression && process.env.SOCIETY_LIVE !== '1')('observes syn
     name,
     background
   }));
-  const textControl = process.env.SOCIETY_SCENARIO === 'text-control';
+  const readingControl = process.env.SOCIETY_SCENARIO === 'reading-control';
+  const textControl = readingControl || process.env.SOCIETY_SCENARIO === 'text-control';
   const night = process.env.SOCIETY_SCENARIO === 'night-control';
   if (night) actors.splice(4);
   const engine = night ? WEREWOLF_ENGINE : openChatEngine;
@@ -336,11 +346,53 @@ it.skipIf(!interestRegression && process.env.SOCIETY_LIVE !== '1')('observes syn
       applyPatch: ops.applyChatRuntimePatch
     });
   }
+  async function checkReading(first) {
+    const { authorizeReading, currentReading, revokeReading, useReadings } = await import('../src/services/roundtableReading');
+    const { generateSpeakerMessage } = await import('../src/services/chatEngine');
+    const { useAuthStore } = await import('../src/stores/useAuthStore');
+    const [one, two] = first.versions;
+    expect(two).toBeDefined();
+    const meeting = createTestChat({ id: 'reading', mode: 'roundtable', name: '编辑圆桌',
+      topic: '讨论开篇是否清晰。有材料就说明依据，没有就指出缺少什么。',
+      sessionKind: getRoomTemplate('roundtable_review').sessionKind, memberIds: room.memberIds.slice(0,3) });
+    useAuthStore.setState({ authMode: 'local' });
+    useChatStore.setState({ chats: [room, meeting] });
+    const lifetime = new AbortController();
+    try {
+      expect(authorizeReading(room, meeting, first.title, one, lifetime.signal)).toBe(true);
+      readingBoundary = { original: one.content, selected: JSON.stringify({ title: first.title, revision: 1, text: one.content }),
+        later: two.content.slice(one.content.length + 1), allowed: true };
+      const discuss = () => generateSpeakerMessage({ chat: meeting, speaker: actors[0], characters: actors.slice(0,3),
+        messages: [], apiConfig: [profile], reading: currentReading(meeting) });
+      const review = await discuss();
+      console.log('READING_RESULT', review.content);
+      revokeReading(useReadings.getState().get(meeting.id));
+      readingBoundary.allowed = false;
+      const after = await discuss();
+      console.log('AFTER_REVOKE', after.content);
+    } finally {
+      lifetime.abort();
+      readingBoundary = undefined;
+    }
+  }
   if (!interestRegression) ledger = openWorldAcceptanceLedger();
   console.log('CONFIG', JSON.stringify({ synthetic: true, model: interestRegression ? 'offline' : model,
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, start, maxCalls, softLimit, inputStop: 400000,
     quietPlans: room.scenarioState?.allowQuietPlans ?? false, ...(interestRegression ? {} : { temperature: 0.35, outputLimit }) }));
   try {
+    if (process.env.SOCIETY_SCENARIO === 'reading-fixture') {
+      const rows = ['雨刚停，站牌上的末班车时刻被水洇成了一团蓝。', '她把黄色纸船推向排水沟。'].map((content, i) => ({
+        id: 'draft-' + i, chatId: room.id, senderId: actors[i].id, senderName: actors[i].name, type: 'ai',
+        content, timestamp: start - 1000 + i, emotion: 0, isDeleted: false,
+        metadata: { memoryAudience: ['user', ...room.memberIds], groupText: {
+          title: '雨夜', evidenceText: content, baseVersion: i, parent: i ? 'draft-0' : undefined } },
+      }));
+      useMessageStore.setState({ messages: rows });
+      await checkReading(currentGroupTexts(room, actors[0].id)[0]);
+      expect(meter.calls).toBeGreaterThanOrEqual(2);
+      expect(meter.receipts).toBe(meter.calls);
+      return;
+    }
     if (process.env.SOCIETY_SCENARIO === 'mixed-control') {
       vi.useRealTimers();
       const { observeMixedWorld } = await import('../src/test/mixedWorld');
@@ -511,6 +563,7 @@ it.skipIf(!interestRegression && process.env.SOCIETY_LIVE !== '1')('observes syn
           vi.setSystemTime(start + 86400000);
           useMessageStore.setState({ messages: [], messageWindowsByChatId: {} });
           expect(currentGroupTexts(room, actors[1].id)).toEqual(works);
+          if (readingControl) await checkReading(first);
           useMessageStore.setState({ messages: [{ ...source, isDeleted: true }] });
           expect(currentGroupTexts(room, actors[1].id).some(w => w.title === first.title)).toBe(false);
           console.log('ARCHIVE_READ_AND_REVOKE', first.versions.length);
