@@ -2,12 +2,21 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { avatarCallAudioNeedsReplay, avatarCallListeningCueDue, avatarCallPcmDurationMs, avatarCallPlayoutMetrics, avatarCallReplyPlayout, monitorInterruptedAudioTail } from './avatarCallPlayout';
 
 describe('listening gesture timing', () => {
-  it('leads the end of audible speech by at most a second and never precedes the midpoint', () => {
-    expect(avatarCallListeningCueDue(38_046, 2_064, 36_983, 38_020)).toBe(false);
-    expect(avatarCallListeningCueDue(38_050, 2_064, 36_983, 38_020)).toBe(true);
-    expect(avatarCallListeningCueDue(39_047, 2_064, 36_983, 39_020)).toBe(false);
+  it('can use the upload acknowledgement when the short reply is already audible', () => {
+    // In the two-turn recording the gesture took another 2.7 s to appear.
+    expect(avatarCallListeningCueDue(21_775, 2_064, 21_445, 21_761)).toBe(true);
+    expect(avatarCallListeningCueDue(21_775, 2_064, 21_445, 21_445)).toBe(false);
+    expect(avatarCallListeningCueDue(23_509, 2_064, 21_445, 23_500)).toBe(false);
+  });
+
+  it('allows a short audible start and stays within the final 1.8 seconds of a longer line', () => {
+    expect(avatarCallListeningCueDue(1_299, 2_064, 1_000, 1_250)).toBe(false);
+    expect(avatarCallListeningCueDue(1_300, 2_064, 1_000, 1_250)).toBe(true);
+    expect(avatarCallListeningCueDue(7_199, 8_000, 1_000, 7_150)).toBe(false);
+    expect(avatarCallListeningCueDue(7_200, 8_000, 1_000, 7_150)).toBe(true);
     expect(avatarCallListeningCueDue(1_299, 600, 1_000, 1_250)).toBe(false);
     expect(avatarCallListeningCueDue(1_300, 600, 1_000, 1_250)).toBe(true);
+    expect(avatarCallListeningCueDue(1_200, 400, 1_000, 1_200)).toBe(true);
   });
 
   it('waits for handoff on silence, a pause or a stopped output', () => {

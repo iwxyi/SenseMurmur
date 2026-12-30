@@ -57,8 +57,11 @@ export function avatarCallListeningCueDue(now: number, durationMs: number,
   firstAudibleAt?: number, lastAudibleAt?: number, outputStoppedAt?: number) {
   if (firstAudibleAt === undefined || lastAudibleAt === undefined || outputStoppedAt !== undefined ||
     lastAudibleAt <= firstAudibleAt || now - lastAudibleAt > AVATAR_PLAYING_PROBE_MS) return false;
-  const remaining = firstAudibleAt + durationMs - now;
-  return remaining > 0 && remaining <= Math.min(1_000, durationMs / 2);
+  // The gaze change took over two seconds to appear. Confirm speech has started,
+  // but don't spend half a normal reply waiting to submit an approved gesture.
+  const elapsed = now - firstAudibleAt;
+  const remaining = durationMs - elapsed;
+  return elapsed >= Math.min(300, durationMs / 2) && remaining > 0 && remaining <= 1_800;
 }
 
 export function avatarCallReplyPlayout(now: number, acknowledgedAt: number, durationMs: number,

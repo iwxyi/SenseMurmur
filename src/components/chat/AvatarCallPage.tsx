@@ -895,7 +895,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     if (actionSent === false && playbackRequest.current?.turnId !== action.id) activeAction.current = null;
     if (actionSent !== true || action.submitted) return;
     action.submitted = true;
-    recentAction.current = { text, at: Date.now(), branchName: action.branchName };
+    recentAction.current = { text, at: performance.now(), branchName: action.branchName };
     logDeveloperDiagnostic('avatar-call:action-submitted', { trigger }, 'debug', 'avatar-call');
   }, [callVideoAvailable, cancelCurrentAction, readBranchName]);
 
@@ -1316,7 +1316,8 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         planned?.actionStillRelevant?.(ownSpeechClientKey) !== false;
       const isRepeatingAction = () => {
         const lastAction = recentAction.current;
-        return Boolean(lastAction?.branchName === branchName && lastAction.text === expression.action && Date.now() - lastAction.at < 5_000);
+        // Waiting for the model and audio must not age out a gesture between adjacent turns.
+        return Boolean(lastAction?.branchName === branchName && lastAction.text === expression.action && replyStartedAt - lastAction.at < 5_000);
       };
       const listening = isUserReply && expression.actionTiming === 'listening';
       if (!playbackSuppressed.current && !planned && !existingReply && !listening && !takeReviewedAction && expression.action && !expression.actionRequiresScene &&
@@ -1535,7 +1536,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         if (transport.actionSent === true && !currentAction.submitted) {
           currentAction.submitted = true;
           const { text } = currentAction;
-          recentAction.current = { text, at: Date.now(), branchName };
+          recentAction.current = { text, at: performance.now(), branchName };
           logDeveloperDiagnostic('avatar-call:action-submitted', { trigger: planned ? 'proactive-reply' : 'user-reply' }, 'debug', 'avatar-call');
         }
       }
@@ -1919,7 +1920,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         const lastAction = recentAction.current;
         if (actionId || voiceReady || pendingReaction.current !== preparation || !approvedAction || !actionReady() ||
           !audioEnabled.current || autoplayBlocked.current || !audio.current ||
-          (lastAction?.branchName === readBranchName() && lastAction.text === approvedAction && Date.now() - lastAction.at < 5_000)) return;
+          (lastAction?.branchName === readBranchName() && lastAction.text === approvedAction && performance.now() - lastAction.at < 5_000)) return;
         const id = uuidv4();
         actionId = id;
         const actionSignal = AbortSignal.any([signal, AbortSignal.timeout(2_000)]);
