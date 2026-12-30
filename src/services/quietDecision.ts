@@ -32,10 +32,19 @@ export interface QuietDecisionOps {
   }) => Promise<string | undefined>;
 }
 
-export function recentlyDecidedElsewhere(chats: GroupChat[], roomId: string, actorId: string, now: number) {
-  return chats.some(other => !other.deletedAt && other.id !== roomId && other.memberIds.includes(actorId)
-    && other.runtimeEventsV2?.some(e => e.actorIds?.[0] === actorId && e.kind === 'artifact'
-      && 'artifactType' in e.payload && e.payload.artifactType === 'life_step' && now - e.createdAt < 2 * 86400000));
+export function otherRoomDecisionUntil(chats: GroupChat[], roomId: string, actorId: string, now: number) {
+  let until = now;
+  for (const other of chats) {
+    if (other.deletedAt || other.id === roomId || !other.memberIds.includes(actorId)) continue;
+    for (const event of other.runtimeEventsV2 ?? []) {
+      if (event.actorIds?.[0] === actorId && event.kind === 'artifact'
+        && 'artifactType' in event.payload && event.payload.artifactType === 'life_step') {
+        const end = event.createdAt + 2 * 86400000;
+        if (end > until) until = end;
+      }
+    }
+  }
+  return until > now ? until : undefined;
 }
 
 // The host owns the execution lock, source visibility and durable writes.
@@ -53,9 +62,12 @@ export async function processQuietGroupPlan(chat: GroupChat,
       authorized(room) ? nextQuietReview(room, wake) : null);
     return;
   }
-  const until = ops.quietDeferredUntil;
+  // A local decision may not have reached the server yet. Defer before
+  // claiming so the queue can keep this appointment behind its peers.
   const checkedAt = ops.now();
-  if (until !== undefined && until > checkedAt) {
+  const until = Math.max(ops.quietDeferredUntil ?? 0,
+    otherRoomDecisionUntil(ops.getChats(), chat.id, wake.actorId, checkedAt) ?? 0);
+  if (until > checkedAt) {
     await ops.applyChatRuntimePatch(chat.id, room => authorized(room)
       ? deferQuietReview(room, wake, until, checkedAt) : null);
     return;
@@ -103,7 +115,7 @@ export async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops:
     || quietReviewTime(now) !== now) return;
   if (signal?.aborted || !ops.isCurrentSource() || actor.deletedAt != null) return;
   if (wake && (wake.claimed || currentQuietWake(chat)?.claimStage !== 'private')) return;
-  const pending = (room: GroupChat) => recentlyDecidedElsewhere(ops.getChats(), room.id, actor.id, ops.now())
+  const pending = (room: GroupChat) => otherRoomDecisionUntil(ops.getChats(), room.id, actor.id, ops.now())
     ? undefined : quietPlan(room, actor.id, ops.now(),
     source => ops.read(room, actor.id, ops.now() + 1, false, source), wake);
   const plan = pending(chat);

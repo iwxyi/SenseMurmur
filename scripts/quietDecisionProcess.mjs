@@ -5,7 +5,7 @@ import { DEFAULT_PERSONALITY, DEFAULT_EMOTIONAL_STATE } from '../src/types/chara
 import { isDeepStrictEqual } from 'node:util';
 import { currentQuietWake, sameQuietCheckpoint } from '../src/services/quietReviewSchedule.ts';
 import { quietPlan, interestContext } from '../src/services/personalActivity.ts';
-import { processQuietGroupPlan, recentlyDecidedElsewhere } from '../src/services/quietDecision.ts';
+import { processQuietGroupPlan, otherRoomDecisionUntil } from '../src/services/quietDecision.ts';
 import { storedBranchHead } from '../src/services/storedBranchHead.ts';
 
 const pick = (object, keys) => Object.fromEntries(keys.filter(key => object?.[key] !== undefined).map(key => [key, object[key]]));
@@ -25,7 +25,7 @@ const wire = value => JSON.parse(JSON.stringify(value));
 export function decisionSnapshot(room, actor, ops, now) {
   const claim = currentQuietWake(room);
   if (!claim?.claimed || claim.claimStage !== 'private' || claim.actorId !== actor.id
-    || !ops.diariesEnabled(actor) || recentlyDecidedElsewhere(ops.getChats(), room.id, actor.id, now)) return;
+    || !ops.diariesEnabled(actor) || otherRoomDecisionUntil(ops.getChats(), room.id, actor.id, now)) return;
   const visible = new Map();
   const read = (peers, source) => {
     const rows = ops.read(room, actor.id, now + 1, peers, source);
