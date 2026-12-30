@@ -1,6 +1,6 @@
 // Explicit opt-in. Synthetic room only, in-memory database, text transport only.
 import { createHash } from 'node:crypto';
-import { waitForCharacterWork } from '../src/services/characterAvailability';
+import { tryBeginCharacterWork, waitForCharacterWork } from '../src/services/characterAvailability';
 import { buildOpenAICompatibleMessages } from '../src/services/aiClient';
 import { projectCurrentChatMessages } from '../src/services/currentChatMessages';
 import { buildChatRuntimeDeltaPatch } from '../src/services/chatRuntimeDelta';
@@ -180,7 +180,7 @@ async function transport(prompt, messages, format, onUsage, decision) {
         followUpCalls++;
         if (feedback === 'during') withdrawAnswer();
         expect(request.previousPlan).toBe('我想整理秘密录音。');
-        if (process.env.SOCIETY_DECLINE === '1') expect(request.exchange).toBeUndefined();
+        if (feedback === 'busy' || process.env.SOCIETY_DECLINE === '1') expect(request.exchange).toBeUndefined();
         else {
           expect(request.exchange).toEqual({ invitation: restatementRegression ? '你喜欢安静的闹钟吗？' : '小汐，你觉得安静的时候也有这种陪伴感吗？',
             response: responseText });
@@ -281,6 +281,7 @@ async function transport(prompt, messages, format, onUsage, decision) {
     }
     if (prompt.includes('顶层回答 revisit')) {
       expect(prompt).toContain('只摘自己的动作或关注的事物');
+      expect(prompt).toContain('以你最后选的可用原话为准');
       if (inspirationRegression && !offeredAdvice) {
         offeredAdvice = true;
         return JSON.stringify({ delivery: 'send', messages: [{ content: '别离得太近，声音会炸。' }], attention: 'leave' });
@@ -827,8 +828,18 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       vi.setSystemTime(wake.at);
       const stages = {};
       const signal = new AbortController().signal;
-      await runReview(room, signal, claimed => publish(claimed, signal,
-        (turn, stage) => { stages[turn] = stage; }));
+      const busy = discussionRegression && feedback === 'busy';
+      const finishOtherRoom = busy ? tryBeginCharacterWork(peer.id) : undefined;
+      if (busy) expect(finishOtherRoom).toBeDefined();
+      try {
+        await runReview(room, signal, claimed => publish(claimed, signal, (turn, stage) => {
+          stages[turn] = stage;
+          if (turn === 'response' && ['generating', 'committing', 'persisted'].includes(stage)) {
+            expect(waitForCharacterWork(peer.id)).toBeDefined();
+          }
+        }));
+        expect(Boolean(waitForCharacterWork(peer.id))).toBe(busy);
+      } finally { finishOtherRoom?.(); }
       await flushFactRecording();
       const saved = useChatStore.getState().getChat(room.id);
       const visible = currentActivityMessages(saved, peer.id, Date.now() + 1, true);
@@ -861,8 +872,8 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       }
       if (process.env.SOCIETY_RETRY === '1') expect(invitationAttempts).toBe(2);
       expect(stages.invitation).toBe('persisted');
-      expect(responseAttempts).toBe(interruption === 'unlinked' ? 0 : 1);
-      expect(stages.response).toBe(interruption === 'unlinked' ? 'ineligible' : interruption ? 'stale' : process.env.SOCIETY_DECLINE === '1' ? 'no_send' : 'persisted');
+      expect(responseAttempts).toBe(busy || interruption === 'unlinked' ? 0 : 1);
+      expect(stages.response).toBe(busy ? 'busy' : interruption === 'unlinked' ? 'ineligible' : interruption ? 'stale' : process.env.SOCIETY_DECLINE === '1' ? 'no_send' : 'persisted');
       expect(sent.map(m => m.senderId)).toEqual(stages.response === 'persisted' ? [actor.id, peer.id] : [actor.id]);
       expect(sent.some(m => m.metadata?.outingReport || m.metadata?.activityUpdate || m.content.includes('秘密录音'))).toBe(false);
       if (!interruption) {

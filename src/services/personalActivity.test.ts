@@ -598,10 +598,14 @@ it('binds only a unique visible inspiration and never uses it as an invitation',
   const retain = (row: Message) => rememberInterest(room, 'a', [own], '手机架远一点', source, [row])!.runtimeEventsV2.upserts;
   expect(retain({ ...peer, content: '别离得太近，改主意了。' })[0].evidenceMessageIds).toEqual(['own']);
   expect(retain({ ...peer, isDeleted: true })[0].evidenceMessageIds).toEqual(['own']);
-  room.runtimeEventsV2 = retain(peer);
-  expect(room.runtimeEventsV2[0].evidenceMessageIds).toEqual(['own','peer']);
-  Object.assign(room, afterGroupSilence(room, start + 2000));
+  const earlier = { ...own, id: 'earlier', timestamp: start - 1000, content: '想把手机架近一点。' };
+  room.runtimeEventsV2 = rememberInterest(room, 'a', [earlier], '手机架近一点')!.runtimeEventsV2.upserts;
+  room.runtimeEventsV2.push(...retain(peer));
+  expect(room.runtimeEventsV2[1].evidenceMessageIds).toEqual(['own','peer']);
+  Object.assign(room, afterGroupSilence(room, start + 2000, () => [earlier, peer, own]));
   const wake = room.scenarioState!.quietPlanWake!;
+  expect(wake.planId).toBe('interest-own');
+  expect(wake.remaining).toBeUndefined();
   room.scenarioState!.quietPlanWake = { ...wake, claimed: true, claimStage: 'opening' };
   room.runtimeEventsV2.push({ id: 'choice', conversationId: room.id, kind: 'artifact', createdAt: wake.at,
     actorIds: ['a'], evidenceMessageIds: [own.id, peer.id], visibility: 'role_private', summary: '私人选择',

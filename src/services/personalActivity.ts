@@ -437,6 +437,7 @@ export function afterGroupSilence(chat: GroupChat, now: number,
     if (actorId === 'user') continue;
     let wake: QuietPlanWake | undefined;
     let priority = Infinity;
+    let interestAt = -Infinity;
     const history = quietActivities(chat, actorId);
     const prior = (chat.runtimeEventsV2 || []).filter(e => e.kind === 'artifact' && e.actorIds?.[0] === actorId
       && 'artifactType' in e.payload && e.payload.artifactType === 'life_step');
@@ -461,13 +462,17 @@ export function afterGroupSilence(chat: GroupChat, now: number,
       if (didWork(plan) && !earlier) continue;
       // Explicit choices outrank an opportunity inferred from repeated work.
       const rank = earlier ? 3 : plan.reviewKind === 'interest' ? 2 : 0;
-      if (wake && (rank > priority || (rank === priority && at >= wake.at))) continue;
+      // A later choice of topic can reflect a change of mind. An explicit
+      // appointment still takes precedence and keeps its original deadline.
+      if (rank > priority) continue;
+      if (wake && rank === priority && (rank === 2 ? plan.time <= interestAt : at >= wake.at)) continue;
       // Apply the same evidence checks as the eventual decision before
       // displacing another booking. A frozen wake never changes its source.
       if (practiceByTitle(history).get(plan.title)?.at(-1)?.stage === 'cancelled') continue;
       if (read && ![plan, earlier].every(step => !step || read(chat, actorId, now + 1, false, step).some(row =>
         row.id === step.messageId && row.type === 'ai' && row.senderId === actorId && row.content.includes(step.quote)))) continue;
       priority = rank;
+      if (rank === 2) interestAt = plan.time;
       wake = { at, actorId, planId: plan.id, sourceAt: chat.lastMessageAt,
         ...(earlier ? { practiceSourceId: earlier.id } : {}),
         branchName: chat.messageBranchState?.activeBranchName || 'main', branchHead: storedBranchHead(chat.messageBranchState) };

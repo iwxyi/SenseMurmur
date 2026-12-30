@@ -3,6 +3,7 @@ import { characterVoice } from './personalityDrift';
 import { semanticText } from './memoryHistory';
 import { isChatMemberMuted } from './scheduler';
 import { allowsQuietOpening, allowsQuietReply, quietOpening, type OpeningBlock, type QuietPlanWake } from './personalActivity';
+import { tryBeginCharacterWork } from './characterAvailability';
 import { isCharacterAvailableForScheduling } from './characterPresence';
 import { useChatStore } from '../stores/useChatStore';
 import { useCharacterStore } from '../stores/useCharacterStore';
@@ -150,7 +151,7 @@ export async function runDirectLifeTick(signal: AbortSignal) {
   }
 }
 
-type OpeningStage = OpeningBlock | 'ineligible' | 'no_profile' | 'generating' | 'no_send' | 'invalid_message'
+type OpeningStage = OpeningBlock | 'busy' | 'ineligible' | 'no_profile' | 'generating' | 'no_send' | 'invalid_message'
   | 'stale' | 'checking' | 'unsupported' | 'committing' | 'not_persisted' | 'persisted';
 
 // Called once by the worker that claimed a private plan, inside its existing
@@ -198,7 +199,7 @@ export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake
     const opening = quietOpening(chat, wake, rows, available, Date.now(), onBlocked, readDiscussion);
     if (opening) return { chat, actor, characters, rows, opening };
   };
-  let declined = false;
+  let noAnswer = false;
   const send = async (invitation?: Parameters<typeof source>[0]) => {
     const record = (stage: OpeningStage) => { observe?.(invitation ? 'response' : 'invitation', stage); };
     let blocked: OpeningStage = 'ineligible';
@@ -222,7 +223,7 @@ export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake
     });
     if (timeout.aborted || !source(invitation)) return record('stale');
     if ('delivery' in reply) {
-      declined = reply.delivery === 'no_send';
+      noAnswer = reply.delivery === 'no_send';
       return record('no_send');
     }
     const parts = splitGeneratedRoundMessage(reply);
@@ -261,8 +262,19 @@ export async function offerQuietGroupMessage(chatId: string, wake: QuietPlanWake
   const before = useChatStore.getState().getChat(chatId);
   const sent = await send();
   if (!sent) return;
-  const answer = allowsQuietReply(useChatStore.getState().getChat(chatId)) ? await send(sent) : undefined;
-  if (before && (answer || declined) && !signal.aborted && isCurrent() && useChatStore.getState().currentChatId !== chatId) {
+  let answer: Awaited<ReturnType<typeof send>> = undefined;
+  if (allowsQuietReply(useChatStore.getState().getChat(chatId))) {
+    // The initiator is already occupied. Never wait on another room while
+    // holding that person, or treat an unavailable peer as having declined.
+    const finish = tryBeginCharacterWork(sent.peerId);
+    if (!finish) {
+      noAnswer = true;
+      observe?.('response', 'busy');
+    } else {
+      try { answer = await send(sent); } finally { finish(); }
+    }
+  }
+  if (before && (answer || noAnswer) && !signal.aborted && isCurrent() && useChatStore.getState().currentChatId !== chatId) {
     await useChatStore.getState().applyChatRuntimePatch(chatId, room =>
       afterQuietExchange(before, room, wake, answer ? [sent.message, answer.message] : [sent.message]));
   }

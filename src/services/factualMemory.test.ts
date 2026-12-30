@@ -1066,7 +1066,7 @@ describe('opt-in ACE private callbacks', () => {
   });
 });
 
-it('freezes a readable interest without borrowing a withdrawn source or switching after the stop', async () => {
+it('freezes the latest readable choice without borrowing a withdrawn source or switching after the stop', async () => {
   const { afterGroupSilence, rememberInterest, quietPlan } = await import('./personalActivity');
   const { createTestChat } = await import('../test/fixtures');
   const saved = mocks.messages;
@@ -1086,6 +1086,10 @@ it('freezes a readable interest without borrowing a withdrawn source or switchin
     room.runtimeEventsV2.push(...rememberInterest(room, 'a', [second], '画画翅膀')!.runtimeEventsV2.upserts);
     mocks.messages = [first, second];
     const freeze = () => afterGroupSilence(room, now, currentActivityMessages);
+    expect(freeze().scenarioState?.quietPlanWake?.planId).toBe('interest-second');
+    room.runtimeEventsV2.reverse();
+    expect(freeze().scenarioState?.quietPlanWake?.planId).toBe('interest-second');
+    mocks.messages = [first, { ...second, isDeleted: true }];
     expect(freeze().scenarioState?.quietPlanWake?.planId).toBe('interest-first');
     mocks.messages = [{ ...first, metadata: { memoryAudience: ['a'] } }, second];
     expect(freeze().scenarioState?.quietPlanWake?.planId).toBe('interest-second');
