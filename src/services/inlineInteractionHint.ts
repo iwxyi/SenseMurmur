@@ -14,6 +14,7 @@ import { isHumanDirectedMessage } from './chatMessageSemantics';
 import { buildConversationContinuityContext, normalizeConversationUpdate, usesConversationContinuity } from './conversationContinuity';
 import type { ConversationUpdate } from '../types/conversationContinuity';
 import { sanitizeUserFacingText } from './displayTextSanitizer';
+import { safeExcerpt } from './memoryHistory';
 import { currentGroupCalendar, dormantSoloActivity } from './worldEventPrompt';
 import { projectWorldCalendar } from './worldRuntimeProjection';
 import { buildPendingSocialIntentContext } from './socialIntentArtifact';
@@ -527,6 +528,7 @@ type InteractionContractParams = {
   webSearchResultInjected?: boolean;
   allowNoSend?: boolean;
   avatarCall?: boolean | 'voice';
+  shareRecentActivity?: boolean;
 };
 
 export function buildInlineInteractionContract(params: InteractionContractParams) {
@@ -739,19 +741,26 @@ settled={"scope":"room","evidenceText":"short exact quote from this turn"} stops
     : ordinaryDirect && params.chat.memberIds.includes('user')
       ? 'Per send, addressedTargets and replyDebtTargets are null or {"targetIds":["user"],"primaryTargetId":"user","confidence":0.9,"reason":"why"}. Use addressedTargets for a direct address, replyDebtTargets only when expecting an answer. Leave both null for a personal aside.'
       : `Each messages[] item has its own addressedTargets and replyDebtTargets; use null when absent. addressedTargets records who this send is actually directed to, even without expecting an answer: {"targetIds":["member-id"],"primaryTargetId":"member-id","confidence":0.9,"reason":"why this send is directed to this member"}. Include primaryTargetId in targetIds. Merely mentioning or affecting someone is not addressing them. replyDebtTargets uses the same shape only when this send actually expects that member to answer next; agreement, a brief reaction, or a goodbye alone need not create a debt. Use valid member ids below, never the speaker. Personal expression may have both fields null. Top-level routing is legacy only; leave null.`;
-  const speakerCalendar = currentGroupCalendar(projectWorldCalendar([params.chat], params.characters, { inferTemporalStatus: false, publicOnly: true }).items, Date.now())
+  const now = Date.now();
+  const speakerCalendar = currentGroupCalendar(projectWorldCalendar([params.chat], params.characters, { inferTemporalStatus: false, publicOnly: true }).items, now)
     .filter((item) => !item.derivedFromItemId && item.participantIds.includes(params.speaker.id))
-    .filter(item => !ordinaryDirect || !dormantSoloActivity(item, Date.now())
+    .filter(item => !ordinaryDirect || !dormantSoloActivity(item, now)
       || item.id === params.speaker.presence?.calendarItemId
       || params.recentMessages.at(-1)?.content.includes(item.title)
       || /你.{0,10}那[个件幅本张首盆次场趟]|你.{0,6}(后来|进展|怎么样了|想不想)/.test(params.recentMessages.at(-1)?.content || ''))
     .slice(0, 8);
+  // Calls already get completed activities in their scene. A title alone can leave chat guessing what happened.
+  const recent = params.shareRecentActivity && speakerCalendar.find(item => item.participantIds.length === 1 &&
+    item.status === 'completed' && item.updatedAt <= now && now - item.updatedAt <= 86_400_000 &&
+    item.summary && item.summary !== item.title && canUpdateSpeakerActivity(params.chat, params.speaker, item.id));
+  const detail = recent && safeExcerpt(sanitizeUserFacingText(recent.summary, params.characters)).slice(0, 160);
   const ownActivityContext = speakerCalendar.map((item) => ({
       calendarItemId: item.id,
       writebackChannel: canUpdateSpeakerActivity(params.chat, params.speaker, item.id) ? 'activityUpdate' : 'socialEventHints',
       title: item.title,
       kind: item.kind,
       status: item.status,
+      ...(item === recent && detail ? { detail } : {}),
       ...(isOrdinaryConversation && item.participantIds.length === 1 ? { lastReport: new Date(item.updatedAt).toLocaleDateString('zh-CN') } : {}),
       startAt: item.startAt ?? null,
       endAt: item.endAt ?? null,
@@ -828,7 +837,7 @@ ${isOrdinaryConversation ? '闲聊时可以有自己的兴趣和新打算。说�
 ${split ? '' : interactionRule}
 Address people naturally from context. No forced names, @ mentions or invented familiarity.
 ${split ? '' : addressedTargetRule}
-${params.avatarCall ? avatarCallSpeakingBoundaryPrompt + ' 本轮台词只是在打招呼、表达当下感受、倾听或自然追问时，填 reactionOnly:true。只要涉及事实、回忆、约定、隐私、地点或活动进展，或不确定，就填 false。' : ''}
+${params.avatarCall ? avatarCallSpeakingBoundaryPrompt + ' 写完后只看整段台词判断 reactionOnly，不看对方的意图或另填的表情动作。只有纯问候、倾听、当下感受或不预设事实的追问才填 reactionOnly:true。哪怕只顺带一句提到地点、手头的事、回忆、约定、隐私或其他事实，也填 false。不确定填 false。' : ''}
 ${params.avatarCall === true ? '先判断动作是在回应哪一刻。对刚听到的内容有反应、表达自己的话或应对方要求做动作，都随台词，actionTiming 留空。只有你明确让对方接着讲、想安静听下文，才用 "actionTiming":"listening"，在自己说完、把话交给对方时切换到倾听。此时 action 只写一次符合心情的短暂眼神或眉眼变化，不预判下文。两种时机只选一次，也可以不动。' : ''}
 ${params.avatarCall === 'voice' ? avatarCallVoiceDeliveryPrompt : params.avatarCall ? 'avatarPerformance is optional and independent of spoken words. For a visible response or a suitable gesture requested by the caller, use action. Keep the action out of content. ' + avatarCallExpressionPrompt + ' voiceStyle describes speech delivery. If a current activity or an explicit agreement makes a visible change appropriate, use scene for a short description of what to show and referenceKind for background, garment, object, or appearance. Use appearance only for a reason to change the same character’s full visual appearance. For an agreed introduction clip, describe it with the appearance intent. The application selects the files separately; do not output asset or transition numbers. If there is no reason to change what is shown, leave scene and referenceKind empty. Do not say a new image or clip is already visible. If the action needs the proposed image, set actionRequiresScene to true. All fields can be null. ' + avatarCallVoiceDeliveryPrompt + ' ' + avatarCallVisualEffectPrompt : ''}
 ${split && !continuityContext ? '' : continuityRule}${split ? '' : roomRules}

@@ -40,12 +40,14 @@ describe('envelope rejection diagnostics', () => {
     expect(ordinaryContract).not.toContain('角色此刻愿意分享的部分');
     const voiceContract = buildInlineInteractionContract({ ...options, avatarCall: 'voice' });
     expect(voiceContract).toContain('"reactionOnly":false');
+    expect(voiceContract).toContain('只看整段台词判断 reactionOnly');
     expect(voiceContract).toContain('"avatarPerformance":{"voiceStyle":null,"voiceDelivery":null}');
     expect(voiceContract).toContain('角色此刻愿意分享的部分');
     expect(voiceContract).not.toContain('actionRequiresScene');
     expect(voiceContract).not.toContain('visualEffect');
     const callContract = buildInlineInteractionContract({ ...options, avatarCall: true });
     expect(callContract).toContain('reactionOnly:true');
+    expect(callContract).toContain('不看对方的意图或另填的表情动作');
     expect(callContract).toContain('"avatarPerformance":{"action":null');
     expect(callContract).toContain('"actionTiming":null');
     expect(callContract).toContain('"actionTiming":"listening"');

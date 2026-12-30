@@ -579,16 +579,20 @@ describe('runDirectUserReplyFlow', () => {
     { activityClaim: false, locationOnly: false, moveBeforeCommit: false, reactionOnly: undefined },
     { activityClaim: true, locationOnly: false, moveBeforeCommit: false, reactionOnly: false },
     { activityClaim: false, locationOnly: true, moveBeforeCommit: false, reactionOnly: false },
+    { activityClaim: true, locationOnly: false, moveBeforeCommit: false, reactionOnly: true },
+    { activityClaim: false, locationOnly: true, moveBeforeCommit: false, reactionOnly: true },
     { activityClaim: false, locationOnly: false, moveBeforeCommit: false, reactionOnly: true },
     { activityClaim: false, locationOnly: false, moveBeforeCommit: true, reactionOnly: true },
   ])('rechecks speech and expression before playback ($activityClaim, $locationOnly, $moveBeforeCommit, $reactionOnly)', async ({ activityClaim, locationOnly, moveBeforeCommit, reactionOnly }) => {
     const directChat = chat('direct');
     const userMessage = message('方便说话吗？');
+    const shorthand = activityClaim && reactionOnly;
     const actor = { ...character(),
       emotionalState: { irritation: 0, affection: 0, insecurity: 0, excitement: 32, embarrassment: 0 },
-      presence: { status: 'online' as const, activity: locationOnly ? undefined : '收琴包', locationHint: '排练室', updatedAt: 10 },
+      presence: { status: 'online' as const, activity: locationOnly ? undefined : '正在收拾琴包', locationHint: '排练室', updatedAt: 10 },
     };
-    const line = activityClaim ? '我还在排练室收琴包。' : locationOnly ? '我现在在排练室。' : '你说，我听着。';
+    const line = shorthand ? '听得见，我正收琴包呢，你说。'
+      : activityClaim ? '我还在排练室收琴包。' : locationOnly ? '我现在在排练室。' : '你说，我听着。';
     const previous = {
       characters: useCharacterStore.getState().characters,
       chats: useChatStore.getState().chats,
@@ -600,7 +604,7 @@ describe('runDirectUserReplyFlow', () => {
     const onVoiceReply = vi.fn();
     generateJsonResponseMock.mockResolvedValueOnce(JSON.stringify({
       verdict: 'keep', history: false,
-      activityClaims: activityClaim ? [{ text: '收琴包', status: 'ongoing', source: 'ongoing', quote: '收琴包' }] : [],
+      activityClaims: activityClaim ? [{ text: '收琴包', status: 'ongoing', source: 'ongoing', quote: '收拾琴包' }] : [],
     }));
     directFlowMocks.generateAndCommitAiMessage.mockImplementationOnce(async (generation: Parameters<typeof generateAndCommitAiMessage>[0]) => {
       await generation.reviewAvatarSpeech?.({ draft: line, api: DEFAULT_API_CONFIG, reactionOnly });
@@ -646,7 +650,7 @@ describe('runDirectUserReplyFlow', () => {
       expect(delivery.stillCurrent()).toBe(true);
       expect(delivery.voiceStillCurrent()).toBe(false);
       useCharacterStore.setState({ characters: [{ ...actor, presence: { ...actor.presence, locationHint: '门厅', updatedAt: 20 } }] });
-      expect(delivery.stillCurrent()).toBe(!activityClaim && !locationOnly);
+      expect(delivery.stillCurrent()).toBe(!line.includes('排练室'));
       expect(delivery.voiceStillCurrent()).toBe(false);
       useCharacterStore.setState({ characters: [{ ...actor, presence: {
         ...actor.presence, activity: '核对展品', updatedAt: 25,
@@ -657,7 +661,7 @@ describe('runDirectUserReplyFlow', () => {
         characterId: 'user', warmth: 50, trust: 50, competence: 50, threat: 0, note: '先不和对方聊排练的事。',
       }] }] });
       expect(delivery.stillCurrent()).toBe(false);
-      expect(generateJsonResponseMock).toHaveBeenCalledTimes(reactionOnly ? 0 : 1);
+      expect(generateJsonResponseMock).toHaveBeenCalledTimes(reactionOnly && !activityClaim && !locationOnly ? 0 : 1);
     } finally {
       useCharacterStore.setState({ characters: previous.characters });
       useChatStore.setState({ chats: previous.chats });

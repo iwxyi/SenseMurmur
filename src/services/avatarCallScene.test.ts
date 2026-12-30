@@ -80,11 +80,13 @@ describe('avatar call reactions', () => {
     expect(plan.action || plan.asset || plan.visualEffect).toBeUndefined();
     const request = model.mock.lastCall![0];
     expect(request.systemPrompt).toContain(directConversationInitiative);
+    expect(request.systemPrompt).toContain('想聊的日常小事');
     const context = JSON.parse(request.messages[0].content);
     expect(context.recentDialogue.map((line: { text: string }) => line.text)).toEqual(['我在桥头看日落。', '真想和你一起看。']);
     expect(context).not.toHaveProperty('assets');
     expect(context).not.toHaveProperty('camera');
     await expect(plan.reviewPerformance?.(options.signal)).resolves.toEqual({ speech: true, action: false });
+    expect(model.mock.lastCall![0].systemPrompt).toContain('刚做的决定和邀请');
   });
 
   it.each([
@@ -205,6 +207,7 @@ describe('avatar call reactions', () => {
     generate.mockResolvedValueOnce(JSON.stringify({ verdict: 'revise', history: false, line: '我在收工具，进来看看吧。',
       activityClaims: [{ text: '在收工具', status: 'ongoing', source: 'ongoing', quote: '收工具' }] }));
     await expect(reviewAvatarCallReply(options)).resolves.toEqual({ line: '我在收工具，进来看看吧。', currentActivityStillSupported: expect.any(Function) });
+    expect(generate.mock.lastCall![1]).toContain('"verdict":"keep","line":null');
     expect(JSON.parse(generate.mock.lastCall![2][0].content)).toMatchObject({
       scene: { currentPresence: { activity: '收工具', location: '工坊' } },
       draft: options.draft,

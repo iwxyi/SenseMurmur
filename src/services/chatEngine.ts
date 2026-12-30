@@ -4662,6 +4662,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
   }
   const interaction = isStoryReader ? { prefix: '', contract: '' } : buildInlineInteractionSections({ chat: params.chat, speaker: params.speaker, characters: effectiveMembers, recentMessages: activeMessages, turnPlan: finalTurnPlan, mediaCapabilities, richDelivery, mediaRequested: Boolean(userGuidance?.mediaRequest), webSearchEnabled, allowNoSend,
     avatarCall: params.audioOnlyCall ? 'voice' : Boolean(params.onAvatarPerformance),
+    shareRecentActivity: !call && params.chat.type === 'direct' && scope === 'history' && visibleRecall && opportunity?.mode === 'open',
   });
   const promptBlocks: PromptBlock[] = isStoryReader ? [] : [
     { id: 'chat_protocol', layer: 'core', priority: -50, content: interaction.prefix },

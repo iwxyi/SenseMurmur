@@ -10,6 +10,7 @@ import { accumulateCharacterRuntime } from './characterRuntime';
 import { getCharacterGroupLabel } from '../types/character';
 import { projectCurrentChatMessages } from './currentChatMessages';
 import { messagesShareIdentity } from './messageIdentity';
+import { historyTerms } from './memoryHistory';
 import { collectActiveBranchEvidence, isMessageBranchingEnabled } from './messageBranching';
 import { useMessageStore } from '../stores/useMessageStore';
 import { useChatStore } from '../stores/useChatStore';
@@ -276,9 +277,15 @@ export async function runDirectUserReplyFlow(params: {
         return withHistory(current);
       };
       const situation = readSpeechSituation();
-      const canUseDraft = !situation.callerRelationshipNote && sceneStillCurrent?.(situation);
-      const legacyFirstExchange = reactionOnly === undefined && !situation.memoryEvidence.length && !situation.scene.latestRecordedActivity &&
-        !situation.scene.currentPresence.activity && !situation.scene.currentPresence.location &&
+      const { currentPresence, latestRecordedActivity } = situation.scene;
+      // A greeting can still name a place or refer to the task in shorthand.
+      const line = reply.draft.toLowerCase();
+      const mentionsScene = reactionOnly && [currentPresence.location, latestRecordedActivity?.location,
+        currentPresence.activity, latestRecordedActivity?.title].some(text => text &&
+          (line.includes(text.toLowerCase()) || historyTerms(text, false, true).some(term => line.includes(term))));
+      const canUseDraft = !mentionsScene && !situation.callerRelationshipNote && sceneStillCurrent?.(situation);
+      const legacyFirstExchange = reactionOnly === undefined && !situation.memoryEvidence.length && !latestRecordedActivity &&
+        !currentPresence.activity && !currentPresence.location &&
         !situation.generationInputs.messages.some((message) => message.type === 'ai');
       if (canUseDraft && !reply.action && (reactionOnly || legacyFirstExchange)) return;
       const { reviewAvatarCallReply } = await import('./avatarCallScene');
@@ -335,12 +342,11 @@ export async function runDirectUserReplyFlow(params: {
           ...context,
           additionalConstraints: [
             ...(context?.additionalConstraints || []),
-            '这轮回复会在通话中朗读。使用适合说出口的自然句子，通常一到两句。需要细节时再展开。',
+            '这轮回复会在通话中朗读。用一个气泡自然接住对方刚说的话，通常一到两句，需要细节时再展开。',
             '来电者只提供语音或文字。没有对方摄像头画面，不说看到了对方、对方的画面或表情。',
-            '尽量只输出一个发言气泡。结合你的性格、关系、刚发生的事和当前处境决定如何表现。',
             params.avatarSceneContext ? '安静交流是合理选择，避免重复动作。保持角色当前场景，在活动或视角确实发生变化时才建议换景。'
               : '这轮是语音通话。台词只写角色说的话，语气、语速和音量另填 avatarPerformance。',
-            '从角色可知的记忆、双方的真实关系和最新处境里选有实际影响的线索，一起决定台词和动作。不要为每一类线索硬加动作，也不要把过去的事情或未来的日程演成现在正在发生。',
+            '性格、关系、共同记忆和处境可以只体现在语气和神态里。打招呼、听对方倾诉时不必顺带交代地点和手头的事。想分享自己的生活，就聊自己在意的细节。可以当场拿主意，已有安排的时间只说到确定的程度。',
             '来电者问你刚才说过什么时，先找可见聊天里相关的原话并按当时的处境回答。日程和背景可以补充说明，不能充作你刚才说过的内容。',
             ...(callSituation ? [`通话此刻的处境（以最新的有效记录为准）：${JSON.stringify(callSituation.scene)}`] : []),
             ...(callSituation ? [`角色在通话中的表达习惯、行为倾向和当前情绪：${JSON.stringify(callSituation.expressionProfile)}。结合本轮关系与处境决定台词、声音和动作；这些线索不规定固定表现。`] : []),

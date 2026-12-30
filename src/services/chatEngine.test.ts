@@ -4171,18 +4171,35 @@ describe('chatEngine streaming preview', () => {
 
   it.each(['text', 'voice', 'video'])('shares conversational initiative and listening boundaries in %s', async (medium) => {
     const speaker = buildCharacter('friend', '小茶');
-    const chat = buildChat({ type: 'direct', memberIds: [speaker.id] });
+    const now = Date.now();
+    const activity: RuntimeEventV2 = {
+      id: 'music', conversationId: 'chat-1', kind: 'calendar_item_patch', createdAt: now - 60_000,
+      actorIds: [speaker.id], visibility: 'public', summary: '把副歌改成三拍子，试弹了一遍。',
+      payload: { calendarItemId: 'music', title: '改编老歌', status: 'completed', kind: 'activity', participantIds: [speaker.id] },
+    };
+    const chat = buildChat({ type: 'direct', memberIds: [speaker.id], runtimeEventsV2: [activity] });
     const promptFor = async (text: string) => {
       generateResponseMock.mockReset().mockResolvedValueOnce('{"delivery":"send","messages":[{"content":"我在呢。"}]}');
-      await generateSpeakerMessage({ chat, speaker, characters: [speaker], messages: [buildUserMessage(text, 1)],
+      await generateSpeakerMessage({ chat, speaker, characters: [speaker], messages: [buildUserMessage(text, now)],
         apiConfig: buildProfiles(), voiceCall: medium !== 'text', audioOnlyCall: medium === 'voice',
         onAvatarPerformance: medium === 'text' ? undefined : vi.fn() });
       expect(generateResponseMock).toHaveBeenCalledOnce();
       const [, system, records] = generateResponseMock.mock.calls[0];
       return system + records.at(-1).content;
     };
-    expect(await promptFor('我在河边看落日。')).toContain(directConversationInitiative);
-    expect(await promptFor('陪我安静一会儿。')).not.toContain(directConversationInitiative);
+    const open = await promptFor('我还挺喜欢老歌重新编的。');
+    expect(open).toContain(directConversationInitiative);
+    // Voice and video receive their own scene via directUserReplyFlow.
+    expect(open.includes('改成三拍子')).toBe(medium === 'text');
+    const quiet = await promptFor('陪我安静一会儿。');
+    expect(quiet).not.toContain(directConversationInitiative);
+    expect(quiet).not.toContain('改成三拍子');
+    if (medium === 'text') {
+      chat.runtimeEventsV2 = [{ ...activity, visibility: 'role_private' }];
+      expect(await promptFor('我还挺喜欢老歌重新编的。')).not.toContain('改成三拍子');
+      chat.runtimeEventsV2 = [{ ...activity, createdAt: now - 2 * 86_400_000 }];
+      expect(await promptFor('我还挺喜欢老歌重新编的。')).not.toContain('改成三拍子');
+    }
   });
 
   it('keeps the casual listening choice next to the final contract without cutting an invited question', async () => {

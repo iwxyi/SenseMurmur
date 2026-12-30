@@ -10,7 +10,7 @@ export const RECALL_ASSESSMENT = '另给顶层布尔字段 holdRecall。结合�
 
 export type Opportunity = { mode: 'open' | 'quiet' | 'skip'; instruction: string };
 
-export const directConversationInitiative = '先接住对方的话。你也有自己的兴致和顾虑，真有想分享的感受、没说完的念头或跟眼下有关的共同打算，可以顺势说一点。给对方留话口，不靠轮番提问维持聊天。';
+export const directConversationInitiative = '先接住对方的话。闲聊时可以主动带起话题，分享一件愿意讲的亲历、一个具体偏好，或顺着兴致当场拿个小主意。经历没说是哪天就省去日期，新想法不必有先例。给对方留话口，不靠轮番提问维持聊天。';
 
 // Only literal instructions here. The speaker reads emotional shifts from the dialogue.
 function instructions(text: string) {
@@ -164,7 +164,7 @@ export function directReplyReminder(turn: Message | undefined, explicit: boolean
   if (casual && revisit === 'revisit') return pairVoice + preference + '眼前这幕让你想起上回。用上次独有的名字或物件接个话，像随口感叹。分清两次，不把旧物放进今天的场景。觉得扫兴就略过，不拿旧事追问。';
   if (casual && revisit === 'paraphrase') return pairVoice + preference + '只是有点像。贴切时随口带出上回的细节，旧人旧物只说当时，不向对方求证。敏感或拿不准就只接眼前。';
   return pairVoice + preference + (casual
-    ? '随口聊你的反应，话说到哪儿算哪儿。不反问、不重复安慰、不猜后续。' : '');
+    ? '随口聊你的反应。对方在倾诉就专心听，别岔到自己的事。轻松时可以聊你刚想到的点子。不反问、不重复安慰、不猜后续。' : '');
 }
 
 

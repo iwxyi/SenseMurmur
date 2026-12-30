@@ -61,8 +61,8 @@ function collectActivityEvidence(scene: CallSituation['scene'], dialogue: Return
   };
 }
 
-const currentCallActivityPrompt = '把当前处境与历史分开。角色本身的地点或活动以最新有效记录和之后角色明确确认的进展为准。来电者的问题、转述、假设和猜测不能更新角色的在场状态，之前的话和记忆可以用来回顾或解释。区分角色自己作出的选择与无法行动的现实限制。正在做某件事只说明当前活动，可以自然请对方先等一会儿。若说自己出不去、对方进不来或必须留在原地，需要有直接支持该限制的记录，不能从忙碌、地点、取景或对方的提问推断。';
-const callSpeechExpressionPrompt = '角色可以表达此刻自己的感受、口语夸张、意图和邀请，这些本身不需要外部事实证明，也不列入活动进度。例如核对清单时说「眼睛都快花了」可以是自嘲，「我这就放下清单」是接下来准备做的事。「到了？」和「你到门口了吗？」是在询问未知事实，允许对方回答还没到，无需先证明对方到了；「到了以后怎么没进来？」已经把对方到了当成前提，这个前提需要证据。若同句另有明确断言，逐项核对。';
+const currentCallActivityPrompt = '把当前处境与历史分开。角色本身的地点或活动以最新有效记录和之后角色明确确认的进展为准。经历和既有安排按已知时间说，别把记录日期当发生日期，或把大致时段细化到具体某天。角色仍可当场提出新安排。来电者的问题、转述、假设和猜测不能更新角色的在场状态，之前的话和记忆可以用来回顾或解释。区分角色自己作出的选择与无法行动的现实限制。正在做某件事只说明当前活动，可以自然请对方先等一会儿。若说自己出不去、对方进不来或必须留在原地，需要有直接支持该限制的记录，不能从忙碌、地点、取景或对方的提问推断。';
+const callSpeechExpressionPrompt = '角色自己的感受、偏好、口语夸张、想象、刚做的决定和邀请，本身不需要过去的记录证明，也不列入活动进度。保留这些主动表达。例如核对清单时说「眼睛都快花了」可以是自嘲，「我这就放下清单」是接下来准备做的事。「到了？」和「你到门口了吗？」是在询问未知事实，允许对方回答还没到，无需先证明对方到了；「到了以后怎么没进来？」已经把对方到了当成前提，这个前提需要证据。若同句另有明确断言，逐项核对。';
 const activityClaimEvidencePrompt = '列出角色当下正在进行或已经完成的活动断言，包括隐含进度。过去在做什么的回忆、以后要做什么的计划、单纯求证及邀请都不是正在进行或完成的断言。每项填写 {"text":"台词中原样的片段","status":"ongoing 或 completed","source":"ongoing、completed 或 dialogue","quote":"从 activityEvidence 原样引用的片段"}。引文须支持台词实际说出的接近完成、完成比例或剩余数量。「还有一点没核完」也声称只剩少量工作，只有正在核对的记录不够。已经处理的数量不能证明还剩多少。ongoing 与 completed 只支持对应的状态。进行中的断言若引用 dialogue，只能从 currentDialogue 引用角色在最新处境之后确认的原话；完成的断言可引用 dialogue 中明确确认完成的内容。只说出状态或证据明确的内容。无活动状态断言返回空数组。';
 const groundedRewriteCompletionPrompt = '只回答来电者关心的事，省去无关的刚才做过什么、为什么会这样以及完成进展。一种结果或身体状态不能推出导致它的动作。若回答确实需要依靠某句对话说明发生过一件事，照用原话中明确说过的动作及其完成限定。核对时该完成断言的 text 必须原样出现在对应的 dialogue 引文 quote 中。';
 
@@ -432,7 +432,7 @@ export async function reviewAvatarCallReply(options: AvatarCallReplyDraft & {
   let needsHistoryReview = false;
   for (let attempt = 0; attempt < 2; attempt++) {
     const actionCandidate = attempt === 0 ? options.action : undefined;
-    const reviewExample = { verdict: 'keep', history: false, recallRequested: false, activityClaims: [],
+    const reviewExample = { verdict: 'keep', line: null, history: false, recallRequested: false, activityClaims: [],
       ...(options.activityUpdate ? { activityUpdateAllowed: false } : {}),
       ...(actionCandidate ? { actionGrounded: false, actionActivityClaims: [] } : {}),
     };
@@ -448,7 +448,7 @@ export async function reviewAvatarCallReply(options: AvatarCallReplyDraft & {
         '用 renderContext 核对当前取景。拒绝动作本身不需要改写正确的台词。',
         '允许动作时 actionGrounded 为 true，有进度断言时填写 actionActivityClaims。',
       ] : []),
-      `完整示例 ${JSON.stringify(reviewExample)}。`,
+      `原样保留示例 ${JSON.stringify(reviewExample)}。需要修改时，verdict 填 revise，必须在同一份 JSON 的 line 中写出改好的完整台词，activityClaims 只引用改后的台词。`,
       ...(attempt === 0 ? [] : [
         '上次回答的台词与证据未通过核对。此轮只审核台词。若提供 rejected，保留其中有证据的内容，删掉 unsupportedParts 所列片段，也不要换一种说法重复它们。若来电者追问过去，找问题所指时间或话题在 recentDialogue 中最直接的角色原话，保留当时的进度，得不到后续进展就省略。',
         '只有可按原样朗读的原稿才返回 keep。选择 keep 时只为 draft 中逐字出现的进展主张填 activityClaims，处境里的其他活动不必列出来。选 revise 时须给出一条不同且完整的台词，并只为修改后的台词填写引文。',
@@ -695,7 +695,7 @@ export async function reviewAvatarCallReference(options: {
 
 const pausePrompt = [
   directConversationInitiative,
-  '你已经回应过，先把话口留给对方。只在确实想到有分量的新内容时补一句。换个说法再赞美、复述、解释或索要回应都可以省掉。场合需要安静、正在等对方回答、对方想独处或已经道别时省略 utterance，轻声说也会打扰。',
+  '你已经回应过，等对方说完。自然停顿时，有想聊的日常小事或没说完的念头就说一句，没话也可以安静相伴。换个说法再赞美、复述、解释或索要回应都可以省掉。场合需要安静、正在等对方回答、对方想独处或已经道别时省略 utterance，轻声说也会打扰。',
 ].join('');
 
 export async function planAvatarScene(options: {
