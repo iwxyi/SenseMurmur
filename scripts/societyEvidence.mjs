@@ -13,14 +13,17 @@ export function createReviewAudit() {
     freeze(room) {
       captured = true;
       const wake = room.scenarioState?.quietPlanWake;
-      queue = wake ? [wake, ...wake.remaining || []].map(item => item.planId) : [];
+      const reviews = wake ? [wake, ...wake.remaining || []] : [];
+      queue = reviews.map(item => item.planId);
       sources = (room.runtimeEventsV2 || []).flatMap(event => {
-        const kind = event.payload?.artifactType === 'personal_interest' ? (event.payload.commitmentKey ? 'commitment' : 'interest')
+        const pair = reviews.find(item => item.planId === event.id)?.practiceSourceId;
+        const kind = pair ? 'practice' : event.payload?.artifactType === 'personal_interest' ? (event.payload.commitmentKey ? 'commitment' : 'interest')
           : event.kind === 'calendar_item_patch' && event.payload?.source === 'actor_activity'
             && event.payload.status === 'planned' ? 'plan' : null;
         if (!kind) return [];
         const index = queue.indexOf(event.id);
-        return [{ kind, message: messages.get(event.evidenceMessageIds?.[0]) ?? null, slot: index < 0 ? null : index + 1 }];
+        const earlier = pair && room.runtimeEventsV2.find(e => e.id === pair);
+        return [{ kind, ...(pair ? { earlierMessage: messages.get(earlier?.evidenceMessageIds?.[0]) ?? null } : {}), message: messages.get(event.evidenceMessageIds?.[0]) ?? null, slot: index < 0 ? null : index + 1 }];
       });
     },
     start(wake, sourceLoaded, eligible) {

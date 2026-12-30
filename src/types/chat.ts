@@ -221,6 +221,7 @@ export function quietPlanPermission(value: unknown): QuietPlanPermission {
 }
 
 interface PlanReview {
+  practiceSourceId?: string;
   followUpId?: string;
   at: number;
   actorId: string;

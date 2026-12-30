@@ -119,6 +119,72 @@ describe('daily moments from character memories', () => {
     } finally { useMessageStore.setState(previous); }
   });
 
+  it.each(['return', 'same day', 'cancelled', 'old permission', 'revoked', 'removed', 'late removal',
+    'source changed', 'different activity', 'explicit plan', 'shared', 'stale', 'prompt copy'])('reviews repeated solo work without a pending goal (%s)', async mode => {
+    const previous = useMessageStore.getState();
+    const day = 86400000;
+    const now = Date.now();
+    const room = chats[0];
+    room.memberIds = ['a', 'b'];
+    room.lastMessageAt = now;
+    room.scenarioState = { allowQuietPlans: mode === 'old permission' ? 'exchange' : 'follow' };
+    actor = createTestCharacter({ id: 'a', generationPreferences: { diaries: 'on', moments: 'off' } });
+    const rows: Message[] = [];
+    function report(id: string, timestamp: number, content: string, title: string, status: 'completed' | 'planned' | 'cancelled') {
+      const message: Message = { id, timestamp, chatId: room.id, senderId: 'a', senderName: '甲', type: 'ai',
+        content, emotion: 0, isDeleted: false, metadata: { memoryAudience: ['user','a','b'],
+          activityUpdate: { kind: 'activity', title, status, evidenceText: content,
+            ...(mode === 'shared' && id === 'first' ? { participantIds: ['b'] } : {}) } } };
+      rows.push(message);
+      Object.assign(room, applyPresenceUpdateToTransition({ chat: room, message, characters: [actor], now: timestamp,
+        transition: { chatPatch: {}, characterPatches: [], runtimeEvents: [] } }).chatPatch);
+    }
+    report('first', now - (mode === 'same day' ? 60000 : mode === 'stale' ? 15 * day : day), '我给薄荷换了盆。', '阳台园艺', 'completed');
+    if (mode === 'cancelled') report('stop', now - 60000, '我不种了。', '阳台园艺', 'cancelled');
+    report('last', now, '我把小苗移到了窗边。', mode === 'different activity' ? '整理书房' : '阳台园艺', 'completed');
+    if (mode === 'explicit plan') report('plan', now, '我明天想整理照片。', '整理照片', 'planned');
+    Object.assign(room, afterGroupSilence(room, now));
+    const wake = room.scenarioState!.quietPlanWake;
+    if (mode === 'explicit plan') {
+      expect(wake?.planId).toBe('actor-activity-event-plan');
+      return;
+    }
+    if (['old permission', 'cancelled', 'same day', 'different activity', 'shared', 'stale'].includes(mode)) {
+      expect(wake).toBeFalsy();
+      return;
+    }
+    expect(wake).toMatchObject({ actorId: 'a', practiceSourceId: 'actor-activity-event-first', at: now + 2 * day });
+    expect(JSON.stringify(wake)).not.toContain('薄荷');
+    const run = () => runQuietGroupPlan(chats[0], ops(), new AbortController().signal);
+    try {
+      useMessageStore.setState({ messages: mode === 'removed' ? rows.slice(1) : rows });
+      if (mode === 'revoked') room.scenarioState!.allowQuietPlans = 'exchange';
+      vi.setSystemTime(now + 2 * day);
+      vi.mocked(generateJsonWithAdapter).mockImplementation(async params => {
+        const input = JSON.stringify(params.messages);
+        expect(input).toContain('薄荷');
+        expect(input).toContain('小苗');
+        if (mode === 'late removal') useMessageStore.setState({ messages: rows.slice(1) });
+        if (mode === 'source changed') chats[0].runtimeEventsV2 = chats[0].runtimeEventsV2?.slice(1);
+        if (input.includes('previousPlan')) return JSON.stringify({ choice: 'draft', text: '朝南的窗台，留半边给新芽。', discuss: true });
+        return JSON.stringify({ choice: 'plan', text: mode === 'prompt copy' ? rows[0].content : '我想写点种植笔记。', returnInDays: 2 });
+      });
+      await run();
+      const decisions = () => chats[0].runtimeEventsV2?.filter(e => 'artifactType' in e.payload && e.payload.artifactType === 'life_step');
+      expect(generateJsonWithAdapter).toHaveBeenCalledTimes(['removed','revoked'].includes(mode) ? 0 : 1);
+      if (mode === 'prompt copy') {
+        expect(decisions()?.[0].payload).toMatchObject({ choice: 'rejected' });
+      } else if (mode === 'return') {
+        expect(decisions()?.[0]).toMatchObject({ visibility: 'role_private', evidenceMessageIds: ['last','first'], payload: { choice: 'plan' } });
+        vi.setSystemTime(now + 4 * day);
+        await run();
+        expect(decisions()?.[1]).toMatchObject({ visibility: 'role_private', evidenceMessageIds: ['last','first'], payload: { choice: 'draft', discuss: false } });
+        expect(chats[0].isActive).toBe(false);
+        expect(useMessageStore.getState().messages).toHaveLength(2);
+      } else expect(decisions()).toHaveLength(0);
+    } finally { useMessageStore.setState(previous); }
+  });
+
   it.each(['return', 'old permission', 'not requested', 'invalid', 'skip', 'withdrawn', 'revoked', 'peer withdrawn',
     'changed plan', 'public reply', 'room changed', 'replayed', 'draft', 'copied', 'unsafe'])('only follows the author’s chosen date once (%s)', async mode => {
     const previous = useMessageStore.getState();

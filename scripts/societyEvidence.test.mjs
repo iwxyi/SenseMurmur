@@ -49,3 +49,15 @@ it('attributes a return only to its exact parent and omits private writing', () 
     { followUp: true, outcome: 'no_commit' }, { followUp: true, outcome: 'draft' }]);
   expect(JSON.stringify(audit.report())).not.toContain('hidden');
 });
+
+it('identifies both public reports underpinning a private practice review', () => {
+  const audit = createReviewAudit();
+  audit.commit({ id: 'first' });
+  audit.commit({ id: 'latest' });
+  const wake = { planId: 'hidden-new', practiceSourceId: 'hidden-old', actorId: 'hidden-actor' };
+  audit.freeze({ scenarioState: { quietPlanWake: wake }, runtimeEventsV2: [
+    { id: 'hidden-old', evidenceMessageIds: ['first'] }, { id: 'hidden-new', evidenceMessageIds: ['latest'] },
+  ] });
+  expect(audit.report().sources).toEqual([{ kind: 'practice', earlierMessage: 1, message: 2, slot: 1 }]);
+  expect(JSON.stringify(audit.report())).not.toContain('hidden');
+});

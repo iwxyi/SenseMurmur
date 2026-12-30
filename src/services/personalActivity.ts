@@ -12,7 +12,7 @@ import { historyTerms, semanticText } from './memoryHistory';
 import { recallScope } from './recallScope';
 
 const stages = { planned: '打算做', in_progress: '当时在做', completed: '明确做完了', cancelled: '已取消' };
-type Step = { messageId: string; id: string; title: string; stage: keyof typeof stages; time: number; quote: string; reviewAt?: number; reviewKind?: 'interest' | 'commitment'; previousPlan?: string };
+type Step = { messageId: string; id: string; title: string; stage: keyof typeof stages; time: number; quote: string; reviewAt?: number; reviewKind?: 'interest' | 'commitment'; previousPlan?: string; earlierPractice?: Pick<Step, 'messageId' | 'quote' | 'time'> };
 const cache = new WeakMap<RuntimeEventV2[], Map<string, Map<string, Step[]>>>();
 
 // Use committed first-person calendar updates, never a calendar's estimated
@@ -139,6 +139,19 @@ function practiceByTitle(history: Map<string, Step[]>) {
   for (const group of result.values()) group.sort((a, b) => a.time - b.time);
   practiceCache.set(history, result);
   return result;
+}
+
+// Only the latest episode can prompt a new choice. A later cancellation
+// breaks the chain even if its message is no longer in the recent window.
+function earlierPractice(history: Map<string, Step[]>, step: Step, at: number) {
+  const attempts = practiceByTitle(history).get(step.title);
+  if (!didWork(step) || attempts?.at(-1) !== step) return;
+  for (let i = attempts.length - 2; i >= 0; i--) {
+    const earlier = attempts[i];
+    if (earlier.stage === 'cancelled' || at - earlier.time > 14 * day) break;
+    if (didWork(earlier) && earlier.messageId !== step.messageId && soloEvidence(earlier.quote)
+      && new Date(earlier.time).toDateString() !== new Date(step.time).toDateString()) return earlier;
+  }
 }
 
 function effortDays(steps: Step[], until: number, visible: Map<string, string>, windowDays = 30) {
@@ -360,7 +373,7 @@ export function allowsQuietPlans(chat: GroupChat) {
 
 export function currentQuietWake(chat: GroupChat) {
   const wake = chat.scenarioState?.quietPlanWake;
-  if (!wake || !allowsQuietPlans(chat) || (wake.followUpId && chat.scenarioState?.allowQuietPlans !== 'follow') || chat.isActive || !chat.memberIds.includes(wake.actorId)
+  if (!wake || !allowsQuietPlans(chat) || ((wake.followUpId || wake.practiceSourceId) && chat.scenarioState?.allowQuietPlans !== 'follow') || chat.isActive || !chat.memberIds.includes(wake.actorId)
     || (wake.branchName ?? 'main') !== (chat.messageBranchState?.activeBranchName || 'main')
     || (wake.branchHead ?? null) !== storedBranchHead(chat.messageBranchState)
     || !Number.isSafeInteger(wake.at) || chat.lastMessageAt !== wake.sourceAt) return;
@@ -377,7 +390,7 @@ export function nextQuietReview(room: GroupChat, wake: QuietPlanWake): Partial<G
   const done = currentQuietWake(room);
   if (!allowsIndividualReviews(room) || !done?.claimed || done.planId !== wake.planId
     || done.actorId !== wake.actorId || done.at !== wake.at || done.sourceAt !== wake.sourceAt
-    || done.followUpId !== wake.followUpId || (wake.claimed && !canResumeQuietQueue(done))) return null;
+    || done.practiceSourceId !== wake.practiceSourceId || done.followUpId !== wake.followUpId || (wake.claimed && !canResumeQuietQueue(done))) return null;
   const [next, ...remaining] = (done.remaining || []).filter(item => room.memberIds.includes(item.actorId)
     && item.sourceAt === done.sourceAt && (item.actorId !== wake.actorId
       || (item.followUpId && !wake.followUpId && item.planId === wake.planId)));
@@ -413,26 +426,29 @@ export function afterGroupSilence(chat: GroupChat, now: number): Partial<GroupCh
   for (const actorId of new Set(chat.memberIds)) {
     if (actorId === 'user') continue;
     let wake: QuietPlanWake | undefined;
-    let fromInterest = false;
+    let priority = Infinity;
     const history = quietActivities(chat, actorId);
     if (!history) continue;
     const prior = (chat.runtimeEventsV2 || []).filter(e => e.kind === 'artifact' && e.actorIds?.[0] === actorId
       && 'artifactType' in e.payload && e.payload.artifactType === 'life_step');
     for (const steps of history.values()) {
       const plan = steps.at(-1);
-      if (!plan || plan.stage !== 'planned' || !soloEvidence(plan.quote + plan.title) || prior.some(e => 'planId' in e.payload && e.payload.planId === plan.id)) continue;
-      const at = quietReviewTime(Math.max(now, chat.lastMessageAt + 18 * 60000, planReviewTime(plan),
+      if (!plan || !soloEvidence(plan.quote + plan.title) || prior.some(e => 'planId' in e.payload && e.payload.planId === plan.id)) continue;
+      if (plan.stage !== 'planned' && (chat.scenarioState?.allowQuietPlans !== 'follow' || !didWork(plan))) continue;
+      const at = quietReviewTime(Math.max(now, chat.lastMessageAt + 18 * 60000, didWork(plan) ? plan.time + 2 * day : planReviewTime(plan),
         ...prior.map(e => e.createdAt + 2 * day)));
       if (!Number.isSafeInteger(at) || at > plan.time + 14 * day) continue;
-      // A prior commitment takes priority over revisiting a topic.
-      const interest = plan.reviewKind === 'interest';
-      if (wake && !fromInterest && interest) continue;
-      if (wake && fromInterest === interest && at >= wake.at) continue;
-      fromInterest = interest;
+      const earlier = didWork(plan) ? earlierPractice(history, plan, at) : undefined;
+      if (didWork(plan) && !earlier) continue;
+      // Explicit choices outrank an opportunity inferred from repeated work.
+      const rank = earlier ? 2 : plan.reviewKind === 'interest' ? 1 : 0;
+      if (wake && (rank > priority || (rank === priority && at >= wake.at))) continue;
+      priority = rank;
       wake = { at, actorId, planId: plan.id, sourceAt: chat.lastMessageAt,
+        ...(earlier ? { practiceSourceId: earlier.id } : {}),
         branchName: chat.messageBranchState?.activeBranchName || 'main', branchHead: storedBranchHead(chat.messageBranchState) };
     }
-    if (wake) options.push({ review: wake, interest: fromInterest });
+    if (wake) options.push({ review: wake, interest: priority === 1 });
   }
   const each = allowsIndividualReviews(chat);
   options.sort((a, b) => (each ? 0 : Number(a.interest) - Number(b.interest)) || a.review.at - b.review.at);
@@ -445,7 +461,7 @@ export function quietPlan(chat: GroupChat, actor: string, now: number, read: (so
   if (wake) {
     const current = currentQuietWake(chat);
     if (!current?.claimed || current.at !== wake.at || current.planId !== wake.planId || current.actorId !== actor
-      || current.followUpId !== wake.followUpId || current.sourceAt !== wake.sourceAt || now < current.at) return;
+      || current.followUpId !== wake.followUpId || current.practiceSourceId !== wake.practiceSourceId || current.sourceAt !== wake.sourceAt || now < current.at) return;
   } else if (chat.type === 'group' ? !chat.isActive : chat.type !== 'direct' || chat.memberIds.length !== 1 || chat.isActive) return;
   if (now - chat.lastMessageAt < 18 * 60000) return;
   const history = quietActivities(chat, actor);
@@ -479,6 +495,13 @@ export function quietPlan(chat: GroupChat, actor: string, now: number, read: (so
     const attempts = practice.get(step.title)!;
     if (attempts.at(-1)?.stage === 'cancelled') continue;
     if (previous && previous.messageId !== step.messageId) continue;
+    if (wake && (didWork(step) || wake.practiceSourceId)) {
+      const earlier = earlierPractice(history, step, now);
+      if (!earlier || earlier.id !== wake.practiceSourceId) return;
+      if (!visible.get(earlier.messageId)?.includes(earlier.quote)
+        && !read(earlier).some(m => m.senderId === actor && m.type === 'ai' && m.id === earlier.messageId && m.content.includes(earlier.quote))) return;
+      return { ...step, earlierPractice: earlier, previousPlan: previous?.text };
+    }
     if (step.stage === 'planned') return previous ? { ...step, previousPlan: previous.text } : step;
     if (attempts.at(-1) !== step || effortDays(attempts, now, visible) < 2) continue;
     return step;
@@ -544,6 +567,10 @@ function lifeAfter(chat: GroupChat, actor: string, step: Step, before: number, v
     const history = activities(chat, actor);
     const attempts = history && practiceByTitle(history).get(step.title);
     if (!attempts || effortDays(attempts, event.createdAt, visible) < 2) return;
+    if (event.evidenceMessageIds?.[1]) {
+      const earlier = attempts.find(a => a.messageId === event.evidenceMessageIds?.[1]);
+      if (!earlier || !visible.get(earlier.messageId)?.includes(earlier.quote)) return;
+    }
   }
   const data = readLifeChoice(event.payload, 'followUpId' in event.payload && typeof event.payload.followUpId === 'string');
   if (!data.text) return;
@@ -597,7 +624,8 @@ export function quietOpening(chat: GroupChat, wake: QuietPlanWake, rows: Message
   const actor = wake.actorId;
   const history = quietActivities(chat, actor);
   const step = history && [...history.values()].map(steps => steps.at(-1)).find(item => item?.id === wake.planId);
-  if (!step || step.stage !== 'planned') return;
+  if (!step || (step.stage !== 'planned' && (!history || !wake.practiceSourceId
+    || earlierPractice(history, step, now)?.id !== wake.practiceSourceId))) return;
   const recent = rows.filter(m => m.type === 'ai' && m.chatId === chat.id && !m.isDeleted && !m.isStreaming && !m.isOptimistic
     && !m.metadata?.withdrawal?.withdrawn && (!m.metadata?.visibility || m.metadata.visibility === 'public')
     && m.timestamp <= now && now - m.timestamp <= 14 * day && chat.memberIds.includes(m.senderId))
@@ -614,5 +642,5 @@ export function quietOpening(chat: GroupChat, wake: QuietPlanWake, rows: Message
   const comment = semanticText(suggestion.peer.content, 300);
   if (!comment) return;
   return { key: life.id, peerId: suggestion.peer.senderId, peerMessageId: suggestion.peer.id, instruction: suggestion.instruction,
-    evidence: JSON.stringify({ [step.reviewKind === 'interest' ? 'ownTopic' : 'ownPlan']: step.quote, peer: suggestion.peer.senderName, comment }) };
+    evidence: JSON.stringify({ [step.reviewKind === 'interest' || didWork(step) ? 'ownTopic' : 'ownPlan']: step.quote, peer: suggestion.peer.senderName, comment }) };
 }

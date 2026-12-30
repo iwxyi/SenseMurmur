@@ -60,7 +60,9 @@ async function runScheduledQuietPlan(chat: GroupChat) {
     const { runQuietGroupPlan } = await import('../services/dailyMomentRuntime');
     const loaded = await useChatStore.getState().loadChat(chat.id);
     const current = loaded && currentQuietWake(loaded);
-    if (!loaded || !current || current.planId !== wake.planId || current.at !== wake.at || !isCurrentSource()) return;
+    if (!loaded || !current || current.planId !== wake.planId || current.at !== wake.at
+      || current.actorId !== wake.actorId || current.practiceSourceId !== wake.practiceSourceId
+      || current.followUpId !== wake.followUpId || current.sourceAt !== wake.sourceAt || !isCurrentSource()) return;
     await runQuietGroupPlan(loaded, {
       isCurrentSource,
       getChats: () => useChatStore.getState().chats,

@@ -238,7 +238,7 @@ export async function runQuietGroupPlan(chat: GroupChat, ops: LifeOps & Pick<Dai
     const claimed = await ops.applyChatRuntimePatch(chat.id, latest => {
       const current = currentQuietWake(latest);
       if (!current || current.claimed || current.planId !== wake.planId || current.actorId !== wake.actorId
-        || current.at !== wake.at || current.followUpId !== wake.followUpId || current.sourceAt !== wake.sourceAt || !ops.isCurrentSource() || signal.aborted) return null;
+        || current.at !== wake.at || current.practiceSourceId !== wake.practiceSourceId || current.followUpId !== wake.followUpId || current.sourceAt !== wake.sourceAt || !ops.isCurrentSource() || signal.aborted) return null;
       return { scenarioState: { ...latest.scenarioState, quietPlanWake: { ...current, claimed: true, claimStage: 'private' } } };
     });
     const latest = ops.getChats().find(item => item.id === chat.id);
@@ -275,7 +275,7 @@ async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops: LifeOp
   if (plan.reviewKind && !context) return;
   if (wake?.followUpId) {
     const parent = chat.runtimeEventsV2?.find(e => e.id === wake.followUpId);
-    if (!parent || parent.evidenceMessageIds?.[1] !== context?.replyId) return;
+    if (!parent || parent.evidenceMessageIds?.[1] !== (plan.earlierPractice?.messageId ?? context?.replyId)) return;
   }
   // Only the decision maker's outlook and their own stance toward a
   // witnessed speaker. Never include relationship notes or the peer's mind.
@@ -313,6 +313,8 @@ async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops: LifeOp
       + 'plan 只写一句60字内的意愿，skip 留空。只有愿意以后在原会话谈起才将 discuss 设为 true，不代表现在发言。',
     messages: [{ role: 'user', content: JSON.stringify({ background: sanitizeUserFacingText(actor.background, members).slice(0, 400),
       ...outlook,
+      ...(plan.earlierPractice ? { earlierPractice: sanitizeUserFacingText(plan.earlierPractice.quote, members),
+        earlierDate: new Date(plan.earlierPractice.time).toLocaleDateString('zh-CN') } : {}),
       ...(plan.previousPlan ? { previousPlan: plan.previousPlan } : {}),
       ...(context ? { original: sanitizeUserFacingText(context.original, members),
         reply: context.reply ? sanitizeUserFacingText(context.reply, members) : undefined } : {}),
@@ -323,7 +325,7 @@ async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops: LifeOp
   const days = maySchedule && response && typeof response === 'object' && 'returnInDays' in response
     ? response.returnInDays : undefined;
   const choice = (plan.previousPlan || plan.reviewKind || goal || missingMaterial)
-    && (decision.choice === 'action' || decision.text === plan.quote || decision.text === plan.previousPlan
+    && (decision.choice === 'action' || decision.text === plan.quote || decision.text === plan.earlierPractice?.quote || decision.text === plan.previousPlan
       || (decision.choice === 'draft' && (context?.reply?.includes(decision.text) || context?.original.includes(decision.text))))
     ? readLifeChoice({ choice: 'rejected' }) : decision;
   if (!ops.isCurrentSource()) return;
@@ -333,7 +335,9 @@ async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops: LifeOp
       || !isCharacterAvailableForScheduling(current, Date.now()) || current.background !== actor.background
       || JSON.stringify(perspective(current, latest)) !== outlookKey) return null;
     const freshPlan = pending(latest);
-    if (freshPlan?.id !== plan.id || freshPlan.previousPlan !== plan.previousPlan) return null;
+    if (freshPlan?.id !== plan.id || freshPlan.previousPlan !== plan.previousPlan || freshPlan.quote !== plan.quote
+      || freshPlan.earlierPractice?.messageId !== plan.earlierPractice?.messageId
+      || freshPlan.earlierPractice?.quote !== plan.earlierPractice?.quote) return null;
     if (context) {
       const fresh = contextFor(latest);
       if (!fresh || fresh.original !== context.original || fresh.reply !== context.reply
@@ -342,8 +346,9 @@ async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops: LifeOp
     const createdAt = Date.now();
     const reviewAt = choice.choice === 'plan' && typeof days === 'number' && Number.isInteger(days) && days >= 2 && days <= 12
       ? quietReviewTime(createdAt + days * 86400000) : undefined;
+    const secondSource = plan.earlierPractice?.messageId ?? context?.replyId;
     const event: RuntimeEventV2 = { id: createRuntimeEventId(), kind: 'artifact', conversationId: chat.id,
-      actorIds: [actor.id], visibility: 'role_private', evidenceMessageIds: context?.replyId ? [plan.messageId, context.replyId] : [plan.messageId], createdAt,
+      actorIds: [actor.id], visibility: 'role_private', evidenceMessageIds: secondSource ? [plan.messageId, secondSource] : [plan.messageId], createdAt,
       summary: choice.choice === 'draft' ? '本人留下私人草稿' : choice.choice === 'rejected' ? '未采纳无效的生活决定' : goal ? '角色考虑新的个人目标' : '角色对个人计划作出选择', payload: { artifactType: 'life_step', planId: plan.id,
         ...choice, ...(wake?.followUpId ? { followUpId: wake.followUpId } : {}), text: sanitizeUserFacingText(choice.text, members) } };
     const claim = wake && currentQuietWake(latest);
@@ -356,7 +361,7 @@ async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops: LifeOp
     if (schedule && checkpoint) {
       event.payload = { ...event.payload, reviewAt };
       const follow = { at: reviewAt, actorId: actor.id, planId: plan.id, sourceAt: claim.sourceAt,
-        branchName: claim.branchName, branchHead: claim.branchHead, followUpId: event.id };
+        practiceSourceId: claim.practiceSourceId, branchName: claim.branchName, branchHead: claim.branchHead, followUpId: event.id };
       const remaining = [...(claim.remaining || []), follow].sort((a,b) => a.at - b.at);
       return { runtimeEventsV2: retainRuntimeEvents([...(latest.runtimeEventsV2 || []), event], 160),
         scenarioState: { ...latest.scenarioState, quietPlanWake: { ...checkpoint, remaining } } };

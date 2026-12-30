@@ -88,7 +88,7 @@ export function createChatAutoSocialScheduler(schedule = scheduleTimer) {
     const plan = getSchedule(chat, nextWorldAt);
     const wake = chat && latest?.runQuietPlan && currentQuietWake(chat);
     if (wake && (!wake.claimed || canResumeQuietQueue(wake)) && (wake.at <= Date.now() || !plan || plan.key === lastAttemptKey)) {
-      const key = JSON.stringify([chat?.id, 'personal', wake.actorId, wake.planId, wake.at, wake.sourceAt, wake.followUpId, !!wake.claimed]);
+      const key = JSON.stringify([chat?.id, 'personal', wake.actorId, wake.planId, wake.at, wake.sourceAt, wake.practiceSourceId, wake.followUpId, !!wake.claimed]);
       const now = Date.now();
       const due = wake.claimed ? now : quietReviewTime(Math.max(now, wake.at));
       if (key !== lastPersonalKey) return { mode: 'personal', key, delayMs: due - now };
