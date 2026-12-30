@@ -120,8 +120,9 @@ function canActorExecuteAction(chat: GroupChat, action: SessionActionDefinition)
     if (action.type === 'inspect_player' && chat.scenarioState?.lastInspectionTargetId) return false;
     return getWerewolfScenarioRole(chat, actorId) === (action.type === 'wolf_vote' ? 'werewolf' : 'seer');
   }
+  if (action.type === 'choose_story_branch') return chat.sessionKind?.scenarioId === 'story-reader'
+    && action.actorId === 'user' && actorId === 'user';
   if (!actorId) return true;
-  if (action.type === 'choose_story_branch' && actorId === 'user') return true;
   if (action.type === 'mute_member' || action.type === 'unmute_member') {
     if (actorId === 'user') return true;
     if (actorId === chat.governance.ownerCharacterId) return true;
@@ -337,8 +338,9 @@ function handleVotePlayer(chat: GroupChat, action: SessionActionDefinition) {
   };
 }
 
-function handleStoryBranch(chat: GroupChat, action: SessionActionDefinition): SessionActionExecutionResult {
-  const selectedBranchId = typeof action.payload?.branchId === 'string' ? action.payload.branchId : 'main';
+function handleStoryBranch(chat: GroupChat, action: SessionActionDefinition): SessionActionExecutionResult | null {
+  const selectedBranchId = getPayloadText(action, 'branchId');
+  if (!selectedBranchId) return null;
   const prompt = getPrompt(action);
   const existingBranches = chat.scenarioState?.branches || [];
   const currentEpoch = Math.max(Number(chat.scenarioState?.choiceEpoch || 0), 1);
@@ -346,10 +348,12 @@ function handleStoryBranch(chat: GroupChat, action: SessionActionDefinition): Se
     branch.branchId === selectedBranchId
     && Number(branch.choiceEpoch || currentEpoch) === currentEpoch
   ));
-  const isCustom = selectedBranchId === '__custom_story_branch' || !selectedBranch;
+  const isCustom = selectedBranchId === '__custom_story_branch';
+  if (isCustom ? !sanitizeStoryChoicePrompt(prompt) : !selectedBranch || selectedBranch.status === 'locked'
+    || selectedBranch.status === 'completed') return null;
   const branchId = isCustom ? `custom-${Date.now().toString(36)}` : selectedBranchId;
-  const branchPrompt = sanitizeStoryChoicePrompt(prompt || selectedBranch?.prompt || selectedBranch?.description || selectedBranch?.label || '');
-  const summary = `剧情分支：${isCustom ? '自定义走向' : branchId}${branchPrompt ? ` · ${truncate(branchPrompt, 36)}` : ''}`;
+  const branchPrompt = sanitizeStoryChoicePrompt(selectedBranch?.prompt || selectedBranch?.description || prompt || selectedBranch?.label || '');
+  const summary = `剧情分支：${isCustom ? '自定义走向' : selectedBranch?.label}${branchPrompt ? ` · ${truncate(branchPrompt, 36)}` : ''}`;
   const alreadySelected = !isCustom && chat.scenarioState?.choiceHistory?.some((choice) => (
     Number(choice.choiceEpoch || 0) === currentEpoch
     && (choice.branchId === branchId || (selectedBranch?.label && choice.label === selectedBranch.label))

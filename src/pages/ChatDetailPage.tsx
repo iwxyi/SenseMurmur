@@ -89,7 +89,7 @@ import { isGenerationCancelledError } from '../services/generationCancellation';
 import { scheduleHistoryIdle } from '../services/historyIdle';
 import { warmPrivateHistory } from '../services/factualMemory';
 import { isCloudSyncEnabled } from '../services/cloudSyncPreference';
-import { getStoryChoiceGateState, resolveStoryReaderRole, sanitizeStoryChoicePrompt } from '../services/storyChoices';
+import { getStoryChoiceGateState, resolveStoryReaderRole, sameStoryDecision, sanitizeStoryChoicePrompt } from '../services/storyChoices';
 import { resolveSessionScrollCapabilities } from '../services/sessionScrollCapabilities';
 import { buildStoryRoomOpeningPreview, type StoryRoomOpeningPreview } from '../services/storyRoomOpeningPreview';
 import { motion, prefersReducedMotion, transition } from '../styles/motion';
@@ -3867,15 +3867,22 @@ export default function ChatDetailPage() {
   const handleChooseStoryBranch = useCallback(async (optionValue: string) => {
     if (!chat || !id) return;
     const option = storyBranchOptions.find((item) => item.value === optionValue);
+    if (!option || !sameStoryDecision(chat, useChatStore.getState().chats.find(item => item.id === id))) {
+      setSnackbar({ open: true, severity: 'error', message: '剧情已变化，请查看当前走向后再选择。' });
+      return;
+    }
     const branches = chat.scenarioState?.branches || [];
-    const currentEpoch = Number(chat.scenarioState?.choiceEpoch || 0);
-    const currentBranches = branches.filter((branch) => Number(branch.choiceEpoch || 0) === currentEpoch);
-    const selectedBranch = currentBranches.find((branch) => branch.branchId === optionValue)
-      || currentBranches.find((branch) => branch.label === option?.label && branch.prompt === option?.prompt)
-      || currentBranches.find((branch) => branch.label === option?.label);
-    const branchId = selectedBranch?.branchId || optionValue;
-    const storyDirection = sanitizeStoryChoicePrompt(selectedBranch?.prompt || selectedBranch?.description || option?.prompt || option?.label || chat.scenarioState?.storyDirection || '');
-    const choiceLabel = option?.label || selectedBranch?.label || storyDirection || branchId;
+    const currentEpoch = Math.max(Number(chat.scenarioState?.choiceEpoch || 0), 1);
+    const selectedBranch = branches.find(branch => branch.branchId === optionValue
+      && Number(branch.choiceEpoch || currentEpoch) === currentEpoch);
+    if ((!selectedBranch && branches.length) || (selectedBranch?.status && selectedBranch.status !== 'available')) {
+      setSnackbar({ open: true, severity: 'error', message: '该选项已失效，请查看当前走向。' });
+      return;
+    }
+    // Older stories can carry options on the message alone.
+    const branchId = selectedBranch?.branchId || '__custom_story_branch';
+    const storyDirection = sanitizeStoryChoicePrompt(selectedBranch?.prompt || selectedBranch?.description || option.prompt || option.label);
+    const choiceLabel = option.label;
     const choiceKey = buildStoryChoicePendingKey({
       chatId: id,
       choiceEpoch: chat.scenarioState?.choiceEpoch,
@@ -3898,15 +3905,6 @@ export default function ChatDetailPage() {
         setPendingStoryChoiceVisual((current) => (current?.key === choiceKey ? null : current));
       }, STORY_CHOICE_COLLAPSE_MS);
     }
-    logDeveloperDiagnostic('story-choice:select', {
-      chatId: id,
-      optionValue,
-      branchId,
-      choiceLabel,
-      choiceEpoch: chat.scenarioState?.choiceEpoch || null,
-      sourceMessageId: storyChoiceSourceMessage?.id || null,
-      gateBeforeAction: storyChoiceGate,
-    }, 'info');
     let actionSucceeded = false;
     try {
       const choiceMessage = await addMessageStable({
@@ -3932,28 +3930,10 @@ export default function ChatDetailPage() {
       });
       void updateChat(id, { lastMessageAt: choiceMessage.timestamp, latestMessage: choiceMessage });
       const actionResult = await runSessionAction({ type: 'choose_story_branch', actorId: 'user' }, { branchId, prompt: storyDirection });
+      if (actionResult?.chatPatch?.scenarioState?.phase !== 'branch') return;
+      const nextChat = useChatStore.getState().chats.find(item => item.id === id);
+      if (!sameStoryDecision({ ...chat, scenarioState: actionResult.chatPatch.scenarioState }, nextChat)) return;
       actionSucceeded = true;
-      logDeveloperDiagnostic('story-choice:action-result', {
-        chatId: id,
-        branchId,
-        choiceEpoch: chat.scenarioState?.choiceEpoch || null,
-        chatPatchPhase: actionResult?.chatPatch?.scenarioState?.phase || null,
-        chatPatchChoiceEpoch: actionResult?.chatPatch?.scenarioState?.choiceEpoch || null,
-        hasChatPatch: Boolean(actionResult?.chatPatch),
-      }, actionResult?.chatPatch?.scenarioState?.phase === 'branch' ? 'info' : 'warn');
-      const nextChat = actionResult?.chatPatch ? {
-        ...chat,
-        ...actionResult.chatPatch,
-        scenarioState: {
-          ...(chat.scenarioState || {}),
-          ...(actionResult.chatPatch.scenarioState || {}),
-        },
-        worldState: {
-          ...chat.worldState,
-          ...(actionResult.chatPatch.worldState || {}),
-        },
-      } : chat;
-      await updateChat(id, actionResult?.chatPatch || {});
       setIsStoryGenerationCancelled(false);
       const startBlockReason = startConversationLoopIfNeeded(nextChat, { ignoreReaderPositionOnce: true, immediate: true });
       if (startBlockReason) {
@@ -3972,7 +3952,7 @@ export default function ChatDetailPage() {
         setPendingStoryChoiceVisual((current) => (current?.key === choiceKey ? null : current));
       }
     }
-  }, [addMessageStable, chat, currentUser?.nickname, getNextMessageTimestamp, id, runSessionAction, setSnackbar, startConversationLoopIfNeeded, storyBranchOptions, storyChoiceGate, storyChoiceSourceMessage?.id, updateChat]);
+  }, [addMessageStable, chat, currentUser?.nickname, getNextMessageTimestamp, id, runSessionAction, setSnackbar, startConversationLoopIfNeeded, storyBranchOptions, storyChoiceSourceMessage?.id, updateChat]);
 
   const handleStoryCustomDirectionSend = useCallback(async (content: string, attachments: MessageAttachment[] = [], mentions: CharacterMention[] = [], onLocalMessage?: (message: Message) => void) => {
     if (!chat || !id) return;
@@ -3986,6 +3966,10 @@ export default function ChatDetailPage() {
       return;
     }
     await enqueueManualInput(async () => {
+      if (!sameStoryDecision(chat, useChatStore.getState().chats.find(item => item.id === id))) {
+        setSnackbar({ open: true, severity: 'error', message: '剧情已变化，请查看当前走向后再选择。' });
+        return;
+      }
       const choiceKey = buildStoryChoicePendingKey({
         chatId: id,
         choiceEpoch: chat.scenarioState?.choiceEpoch,
@@ -4025,27 +4009,10 @@ export default function ChatDetailPage() {
           { type: 'choose_story_branch', actorId: 'user' },
           { branchId: '__custom_story_branch', prompt: storyDirection },
         );
+        if (actionResult?.chatPatch?.scenarioState?.phase !== 'branch') return;
+        const nextChat = useChatStore.getState().chats.find(item => item.id === id);
+        if (!sameStoryDecision({ ...chat, scenarioState: actionResult.chatPatch.scenarioState }, nextChat)) return;
         actionSucceeded = true;
-        logDeveloperDiagnostic('story-choice:custom-action-result', {
-          chatId: id,
-          choiceEpoch: chat.scenarioState?.choiceEpoch || null,
-          chatPatchPhase: actionResult?.chatPatch?.scenarioState?.phase || null,
-          chatPatchChoiceEpoch: actionResult?.chatPatch?.scenarioState?.choiceEpoch || null,
-          hasChatPatch: Boolean(actionResult?.chatPatch),
-        }, actionResult?.chatPatch?.scenarioState?.phase === 'branch' ? 'info' : 'warn');
-        const nextChat = actionResult?.chatPatch ? {
-          ...chat,
-          ...actionResult.chatPatch,
-          scenarioState: {
-            ...(chat.scenarioState || {}),
-            ...(actionResult.chatPatch.scenarioState || {}),
-          },
-          worldState: {
-            ...chat.worldState,
-            ...(actionResult.chatPatch.worldState || {}),
-          },
-        } : chat;
-        await updateChat(id, actionResult?.chatPatch || {});
         setIsStoryGenerationCancelled(false);
         const startBlockReason = startConversationLoopIfNeeded(nextChat, { ignoreReaderPositionOnce: true, immediate: true });
         if (startBlockReason) {

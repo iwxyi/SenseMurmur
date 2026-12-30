@@ -164,6 +164,18 @@ function normalizedVisibleText(events: StoryEvent[]) {
 }
 
 describe('story room user flow', () => {
+  it('never defaults to the main branch or lets an unnamed task select for the reader', () => {
+    const chat = buildStoryChat();
+    chat.scenarioState = { phase: 'choice', choiceEpoch: 2,
+      branches: [{ branchId: 'main', label: '登船', status: 'available', choiceEpoch: 2 }] };
+    const type = 'choose_story_branch';
+    expect(runSessionActionExecutor(chat, { type, actorId: 'user', payload: {} })).toBeNull();
+    expect(runSessionActionExecutor(chat, { type, payload: { branchId: 'main' } })).toBeNull();
+    expect(runSessionActionExecutor(chat, { type, actorId: 'a', payload: { branchId: 'main', actorId: 'user' } })).toBeNull();
+    expect(runSessionActionExecutor(chat, { type, actorId: 'user', payload: { branchId: 'main' } })
+      ?.chatPatch?.scenarioState?.storyDirection).toBe('登船');
+  });
+
   it('keeps choices, selection, consequence, auto-run readiness, and story assets coherent', async () => {
     const chat = buildStoryChat();
     const choiceMessage = storyEventMessage(chat, {

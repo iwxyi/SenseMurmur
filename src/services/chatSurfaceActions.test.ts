@@ -401,24 +401,47 @@ describe('chatSurfaceActions', () => {
     const context = { ...buildContext(), chat, chats: [chat] } satisfies ChatSurfaceActionContext;
     const trigger = vi.fn(async () => null);
     await runSessionActionImpl(context, { type: 'choose_story_branch', actorId: 'user' }, { branchId: 'ask-old', prompt: '用户点到了过期选项' }, trigger);
-    expect(context.updateChat).toHaveBeenCalledWith(chat.id, expect.objectContaining({
-      scenarioState: expect.objectContaining({
-        phase: 'branch',
-        selectedChoiceEpoch: 4,
-        selectedChoice: expect.objectContaining({
-          prompt: '用户点到了过期选项',
-          choiceEpoch: 4,
-        }),
-        branches: expect.arrayContaining([
-          expect.objectContaining({ branchId: 'ask-old', status: 'available', choiceEpoch: 3 }),
-          expect.objectContaining({ branchId: 'ask-current', status: 'completed', choiceEpoch: 4 }),
-          expect.objectContaining({ branchId: 'search-current', status: 'completed', choiceEpoch: 4 }),
-          expect.objectContaining({ source: 'custom', status: 'chosen', choiceEpoch: 4 }),
-        ]),
-      }),
-    }));
+    expect(context.updateChat).not.toHaveBeenCalled();
+    expect(context.appendEventMessage).not.toHaveBeenCalled();
+    expect(context.setSnackbar).toHaveBeenCalledWith(expect.objectContaining({ severity: 'error' }));
   });
 
+  it.each(['new epoch', 'another branch', 'locked', 'removed', 'AI seat'])('does not replace a reader decision after %s', async change => {
+    const chat = normalizeConversation({
+      ...buildChat(), mode: 'scripted_play',
+      sessionKind: { family: 'conversation', scenarioId: 'story-reader', surfaceProfile: 'hybrid', topology: 'group' },
+      scenarioState: { phase: 'choice', choiceEpoch: 3,
+        branches: [{ branchId: 'ask', label: '询问船夫', status: change === 'locked' ? 'locked' : 'available', choiceEpoch: 3 }] },
+    });
+    const live = structuredClone(chat);
+    if (change === 'new epoch') live.scenarioState!.choiceEpoch = 4;
+    if (change === 'another branch') live.messageBranchState = { activeBranchName: 'fork' };
+    const context = { ...buildContext(), chat, chats: [chat], getCurrentChat: () => change === 'removed' ? undefined : live };
+    await runSessionActionImpl(context, { type: 'choose_story_branch', actorId: change === 'AI seat' ? 'a' : 'user' },
+      { branchId: 'ask', prompt: '询问船夫' }, vi.fn());
+    expect(context.updateChat).not.toHaveBeenCalled();
+    expect(context.appendEventMessage).not.toHaveBeenCalled();
+    expect(context.setSnackbar).toHaveBeenCalledWith(expect.objectContaining({ severity: 'error' }));
+  });
+
+  it('accepts a reader message on the same branch and preserves the current story during the save', async () => {
+    const chat = normalizeConversation({
+      ...buildChat(), mode: 'scripted_play',
+      sessionKind: { family: 'conversation', scenarioId: 'story-reader', surfaceProfile: 'hybrid', topology: 'group' },
+      scenarioState: { phase: 'choice', choiceEpoch: 3,
+        branches: [{ branchId: 'ask', label: '询问船夫', prompt: '问船夫去向', status: 'available', choiceEpoch: 3 }] },
+    });
+    const live = normalizeConversation({ ...chat, messageBranchState: { activeBranchName: 'main', activeLeafNodeId: 'reply' },
+      scenarioState: { ...chat.scenarioState, storyBackground: '渡口' } });
+    const context = { ...buildContext(), chat, chats: [chat], getCurrentChat: () => live };
+    await runSessionActionImpl(context, { type: 'choose_story_branch', actorId: 'user' },
+      { branchId: 'ask', prompt: '旧的描述' }, vi.fn());
+    expect(context.updateChat).toHaveBeenCalledTimes(1);
+    expect(context.updateChat).toHaveBeenCalledWith(chat.id, expect.objectContaining({
+      scenarioState: expect.objectContaining({ phase: 'branch', storyDirection: '问船夫去向', storyBackground: '渡口' }),
+    }));
+    expect(context.appendEventMessage).toHaveBeenCalledTimes(1);
+  });
 
   it('records custom story branch direction from free input', async () => {
     const chat = normalizeConversation({

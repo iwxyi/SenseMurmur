@@ -164,6 +164,15 @@ export function hasVisibleStoryChoices(value: unknown) {
   return normalizeStoryChoiceSuggestions(value).length >= 2;
 }
 
+// A reader's own message can advance the leaf while the choice is being saved.
+export function sameStoryDecision(shown: GroupChat, live: GroupChat | undefined): live is GroupChat {
+  return !!live && live.id === shown.id && live.deletedAt == null && live.sessionKind?.scenarioId === 'story-reader'
+    && (live.messageBranchState?.activeBranchName || 'main') === (shown.messageBranchState?.activeBranchName || 'main')
+    && live.scenarioState?.phase === shown.scenarioState?.phase
+    && live.scenarioState?.choiceEpoch === shown.scenarioState?.choiceEpoch
+    && JSON.stringify(live.scenarioState?.branches ?? []) === JSON.stringify(shown.scenarioState?.branches ?? []);
+}
+
 export function getOpenStoryChoiceState(chat: GroupChat | undefined, messages: Message[]) {
   if (chat?.sessionKind?.scenarioId !== 'story-reader') return null;
   if (chat.scenarioState?.phase !== 'choice') return null;

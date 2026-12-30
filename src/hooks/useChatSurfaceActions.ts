@@ -45,6 +45,7 @@ export function useChatSurfaceActions(params: UseChatSurfaceActionsParams) {
   const { handleGuideSend, handleMemberSpeakSend, handleSpeakAs } = params;
   const context: ChatSurfaceActionContext = {
     chat: params.chat,
+    getCurrentChat: id => useChatStore.getState().chats.find(item => item.id === id),
     chats: params.chats,
     characters: params.characters,
     actionSchema: params.actionSchema,

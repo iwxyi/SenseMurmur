@@ -1,3 +1,4 @@
+import { sameStoryDecision } from './storyChoices';
 import { isOrdinarySocialGroup } from './recallScope';
 import type { AICharacter } from '../types/character';
 import type { GroupChat } from '../types/chat';
@@ -16,6 +17,7 @@ import { getLocalDataUserId } from './authStorageScope';
 
 export interface ChatSurfaceActionContext {
   chat: GroupChat | undefined;
+  getCurrentChat?: (id: string) => GroupChat | undefined;
   chats: GroupChat[];
   characters: AICharacter[];
   actionSchema: SessionActionSchema | null;
@@ -344,15 +346,21 @@ export async function runSessionActionImpl(
 
   const { runSessionActionExecutor, hasSessionActionHandler } = await import('./sessionActionExecutors/sessionActionExecutorRegistry');
   const seatAction = ['wolf_vote', 'inspect_player', 'vote_player'].includes(action.type);
-  const executionResult = runSessionActionExecutor(chat, seatAction
+  const storyChoice = action.type === 'choose_story_branch';
+  const live = storyChoice && context.getCurrentChat ? context.getCurrentChat(chat.id) : chat;
+  if (!live || (storyChoice && !sameStoryDecision(chat, live))) {
+    context.setSnackbar({ open: true, severity: 'error', message: '剧情已变化，请查看当前走向后再选择。' });
+    return;
+  }
+  const executionResult = runSessionActionExecutor(live, seatAction
     ? { ...action, actorId: 'user', payload: { ...payload, actorId: 'user' } }
-    : { ...action, payload });
+    : { ...action, actorId: action.actorId ?? (storyChoice ? 'user' : undefined), payload });
   if (executionResult) {
     logDeveloperDiagnostic('session-action:executed', {
       chatId: chat.id,
       actionType: action.type,
       actorId: action.actorId || null,
-      payload: seatAction ? undefined : payload,
+      payload: seatAction || storyChoice ? undefined : payload,
       chatPatchKeys: Object.keys(executionResult.chatPatch || {}),
       scenarioPhase: executionResult.chatPatch?.scenarioState?.phase || null,
       scenarioChoiceEpoch: executionResult.chatPatch?.scenarioState?.choiceEpoch || null,
