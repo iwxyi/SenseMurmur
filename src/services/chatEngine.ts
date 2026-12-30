@@ -3180,7 +3180,7 @@ async function generateWithPrompt(params: {
   const requiresGroupEnvelope = requiresOrdinaryGroupEnvelope(params.chat);
   const requiresConversationUpdate = requiresGroupEnvelope && Boolean(params.chat.worldState?.conversationContinuity?.items?.length);
   const continuityReminder = requiresConversationUpdate
-    ? '\n顶层必须包含 conversationUpdate：先判断本轮是否改变已知公共事项；没有变化写 null，有变化按协议写 items 对象，不可省略，也不要为了填字段制造承诺。'
+    ? '\n仅发言时，顶层必须包含 conversationUpdate：先判断本轮是否改变已知公共事项；没有变化写 null，有变化按协议写 items 对象，不可省略，也不要为了填字段制造承诺。'
     : '';
   const attachmentReminder = requiresGroupEnvelope
     ? '\n正文只能发文字。不能用标签或文件名假装发送附件。语音转述和文字描述不代表你听过原声或看过原件。没有实际材料时可以问、直说没收到或不接话。' : '';
@@ -3729,14 +3729,14 @@ async function generateNonDuplicateResponse(params: {
                     : invalidActivityUpdate ? 'an invalid activityUpdate field in the JSON object'
             : 'no valid JSON envelope';
         const deliveryRule = params.allowPrivateTime
-          ? 'Use send for a visible message, no_send for no action, or private_time only to reserve time for yourself. Follow the original contract for that one choice.'
+          ? 'Use send for a visible message, no_send for no action, or private_time only to reserve time for yourself. Follow the original contract for that one choice. The following content and state rules apply only to send.'
           : params.allowNoSend ? 'You may still return exactly {"delivery":"no_send","messages":[]} when you have nothing to express; no other fields are needed then. For delivery=send, follow these rules.'
           : 'This turn requires delivery=send with visible character speech.';
         const memberErrors = 'memberReferenceErrors' in generated.diagnostic ? generated.diagnostic.memberReferenceErrors : undefined;
         const memberReferenceRule = invalidMemberReference
           ? `\nMember reference correction: conversationUpdate.items[].participantIds and all room member references must contain exact member ids, never display names, nicknames or aliases. The current speaker is allowed in participantIds for their own commitment, but never in outgoing addressedTargets or replyDebtTargets. Use this name-to-id registry:\n${buildMemberReference({ chat: params.chat, characters: params.characters || [], speakerId: params.speaker.id })}\nExact member validation errors: ${JSON.stringify(memberErrors)}. Correct each reported field. Use null routing when the send has no actual member recipient; never invent a recipient. Do not remove a supported update merely to avoid correcting its ids.`
           : '';
-        prompt = `${basePrompt}\n\nOutput protocol retry:\n- The previous attempt returned ${failure}. Return one valid JSON object using the supplied output contract. ${deliveryRule} Preserve the supported structured fields for this turn; use null when there is no supported update. If known public items exist, explicitly include top-level conversationUpdate after checking whether this turn changes them: null or an update object with items; never omit it. State evidenceText must be copied exactly from one visible send in this response, never from the earlier transcript or known records. Do not add spoken confirmations merely to manufacture evidence. Do not invent updates, emit tool-call markup or simulate unavailable tools. Do not repeat or continue the previous plain-text draft; discard it and write the visible content inside the new JSON envelope. The response must begin with the JSON object and contain no prose before or after it. Do not mention this retry to participants.`;
+        prompt = `${basePrompt}\n\nOutput protocol retry:\n- The previous attempt returned ${failure}. Return one valid JSON object using the supplied output contract. ${deliveryRule} Preserve the supported structured fields for this turn; use null when there is no supported update. For a visible send with known public items, explicitly include top-level conversationUpdate after checking whether this turn changes them: null or an update object with items; never omit it. State evidenceText must be copied exactly from one visible send in this response, never from the earlier transcript or known records. Do not add spoken confirmations merely to manufacture evidence. Do not invent updates, emit tool-call markup or simulate unavailable tools. Do not repeat or continue the previous plain-text draft; discard it and write the visible content inside the new JSON envelope. The response must begin with the JSON object and contain no prose before or after it. Do not mention this retry to participants.`;
         prompt += memberReferenceRule;
         const parseFailure = generated.diagnostic.parseFailure;
         if (parseFailure) prompt += `\nExact output validation diagnostic: ${JSON.stringify({
@@ -4684,6 +4684,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     imageAttachmentMode: textInputCapabilities.imageInput ? 'latest-user' : 'none',
     historyFormat: simulationMinute !== undefined || requiresOrdinaryGroupEnvelope(params.chat) || reactionTask ? 'room-record' : undefined,
     simulationMinute,
+    allowNoSend: allowNoSend && !call && params.chat.type === 'group' && simulationMinute === undefined,
     groupTurnAt: simulationMinute === undefined && allowNoSend && params.chat.type === 'group' ? Date.now() : undefined,
     recordTask: reactionTask ? '\n' + reactionTask : undefined,
   } });

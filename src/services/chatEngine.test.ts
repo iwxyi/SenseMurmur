@@ -439,6 +439,25 @@ describe('chatEngine streaming preview', () => {
     summary: '美羊羊交回记录', participantIds: ['mei'], evidenceText: '我回来交记录',
     sourceMessageIds: ['seed'], updatedAt: 1 }] };
 
+  it('keeps silence available when a voluntary send omitted the public state check', async () => {
+    generateResponseMock.mockReset()
+      .mockResolvedValueOnce(JSON.stringify({ messages: [{ content: '我还要再看看。' }] }))
+      .mockResolvedValueOnce(JSON.stringify({ delivery: 'no_send', messages: [] }));
+    const characters = [buildCharacter('mei', '美羊羊'), buildCharacter('hui', '灰太狼')];
+    const result = await generateSpeakerMessage({
+      chat: buildChat({ worldState: { ...DEFAULT_CONVERSATION_WORLD_STATE, conversationContinuity: knownContinuity } }),
+      speaker: characters[0], characters, allowNoSend: true, messages: [buildAiMessage('hui', '灰太狼', '我先去吃饭了。')],
+      apiConfig: buildProfiles(),
+    });
+    expect(result).toMatchObject({ delivery: 'no_send' });
+    expect(generateResponseMock).toHaveBeenCalledTimes(2);
+    for (const [, system, history] of generateResponseMock.mock.calls) {
+      expect(system).toContain('仅发言时，顶层必须包含 conversationUpdate');
+      expect(history.at(-1).content).toContain('Decide whether you want to say anything');
+    }
+    expect(generateResponseMock.mock.calls[1][1]).toContain('For a visible send with known public items');
+  });
+
   it.each([null, { items: [{ key: 'report', kind: 'commitment', status: 'resolved',
     summary: '记录已交回', participantIds: ['mei'], evidenceText: '记录交回来了' }] }])(
     'requires an explicit judgement for known group items and retries the same speaker: %j', async (conversationUpdate) => {

@@ -20,6 +20,7 @@ export interface ConversationProjectionOptions {
   imageAttachmentMode?: 'none' | 'latest-user' | 'all';
   historyFormat?: 'room-record';
   groupTurnAt?: number;
+  allowNoSend?: boolean;
   simulationMinute?: number;
   // Fixed application guidance, never historical text or user data.
   recordTask?: string;
@@ -227,7 +228,9 @@ function projectWindow(input: ConversationProjectionInput, visible: Message[], l
     // Historical sends retain their authors instead of becoming first-person examples.
     projected.push({
       role: 'user',
-      content: (speakerName
+      content: (options.allowNoSend
+        ? `Current turn: ${speakerName || 'the current speaker'} is reading the group chat. Decide whether you want to say anything. Use the system output contract for your choice.`
+        : speakerName
         ? `Current turn: ${speakerName} is deciding what to send in the room now. Generate only this person's next turn using the system output contract.`
         : "Current turn: generate the current speaker's next turn in the room using the system output contract.") + (options.simulationMinute === undefined ? '' :
           '\n场景现在是' + simulationTimeLabel(options.simulationMinute) + (visible.length
