@@ -398,3 +398,16 @@ it('recalls a related public paraphrase without borrowing another topic or a wit
   expect(context({ ...peer, timestamp: start + 1800001 })?.reply).toBeUndefined();
   expect(context({ ...peer, senderId: 'outsider' })?.reply).toBeUndefined();
 });
+
+it('ignores a repeated lead-in when the remembered idea is later in the same sentence', async () => {
+  const { interestContext } = await import('./personalActivity');
+  const room = createTestChat({ memberIds: ['a', 'b'], scenarioState: { allowQuietPlans: true } });
+  const own = { id: 'ride', chatId: room.id, senderId: 'a', type: 'ai', timestamp: start,
+    content: '拍照的骑最后面，那正好，我骑车就爱听轮子压过落叶的声音，停下来还能录一段。' } as Message;
+  const plan = { id: 'p', messageId: own.id, interest: true, time: start, title: '落叶', stage: 'planned',
+    quote: '轮子压过落叶的声音' } as const;
+  const echo = { ...own, id: 'echo', senderId: 'b', timestamp: start + 1, content: '拍照的骑最后面，那前面的人得有人负责喊停。' };
+  const related = { ...echo, id: 'sound', timestamp: start + 2, content: '轮子压过落叶时听得见风声吗？' };
+  expect(interestContext(room, 'a', plan, [own, echo])?.reply).toBeUndefined();
+  expect(interestContext(room, 'a', plan, [own, echo, related])?.reply).toBe(related.content);
+});

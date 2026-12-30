@@ -436,11 +436,11 @@ export function interestContext(chat: GroupChat, actor: string, plan: Step, rows
     && row.timestamp - own.timestamp <= 30 * 60000 && semanticText(row.content, 200))
     .sort((a, b) => a.timestamp - b.timestamp);
   // Prefer a verbatim reference. For paraphrases require shared vocabulary
-  // from the relevant sentence, not a different subject in the same turn.
-  const sentence = original?.split(/[。！？!?；\n]/u).find(s => s.includes(plan.quote));
-  const terms = historyTerms(sentence || plan.quote, false, true);
+  // from the relevant clause. Group replies often echo an unrelated opening.
+  const clause = original.split(/[。！？!?；;，,\n]/u).find(s => s.includes(plan.quote)) || plan.quote;
+  const terms = historyTerms(clause, false, true);
   // Segmenter may split an entire compound into single Han characters.
-  const phrases = Array.from((sentence || plan.quote).matchAll(/(?=(\p{Script=Han}{5}))/gu), m => m[1]);
+  const phrases = Array.from(clause.matchAll(/(?=(\p{Script=Han}{5}))/gu), m => m[1]);
   const reply = replies.find(row => row.content.includes(plan.quote)) ?? replies.find(row => {
     const shared = terms.filter(term => row.content.includes(term));
     return shared.length >= 2 || phrases.some(p => row.content.includes(p)) || shared.some(term => term.length >= 3 && plan.quote.includes(term));
