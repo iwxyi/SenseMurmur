@@ -108,7 +108,7 @@ describe('daily moments from character memories', () => {
     } finally { useMessageStore.setState(previous); }
   });
 
-  it.each(['skip', 'published', 'new-message', 'manual', 'revoked', 'single', 'invalid'])('limits independent choices to one per actor until the room changes (%s)', async mode => {
+  it.each(['skip', 'trimmed', 'unavailable', 'published', 'new-message', 'manual', 'revoked', 'single', 'invalid'])('limits independent choices to one per actor until the room changes (%s)', async mode => {
     const previous = useMessageStore.getState();
     const room = chats[0];
     const actors = [actor, { ...actor, id: 'b', name: '乙' }];
@@ -123,7 +123,9 @@ describe('daily moments from character memories', () => {
       return row;
     });
     Object.assign(room, afterGroupSilence(room, Date.now()));
-    const source = { ...ops(), getCharacters: () => actors, loadCharacter: async (id: string) => actors.find(c => c.id === id)! };
+    if (mode === 'trimmed') room.runtimeEventsV2 = retainRuntimeEvents(room.runtimeEventsV2!, 0);
+    const source = { ...ops(), getCharacters: () => actors,
+      loadCharacter: async (id: string) => mode === 'unavailable' && id === 'a' ? null : actors.find(c => c.id === id)! };
     const run = (chat: GroupChat) => runQuietGroupPlan(chat, source, new AbortController().signal, async () => {
       if (mode === 'new-message') chats[0].lastMessageAt++;
       return mode === 'published';
@@ -141,12 +143,12 @@ describe('daily moments from character memories', () => {
       await run(room);
       await run(chats[0]);
       await run(chats[0]);
-      const count = mode === 'skip' || mode === 'invalid' ? 2 : 1;
+      const count = mode === 'skip' || mode === 'trimmed' || mode === 'invalid' ? 2 : 1;
       expect(generateJsonWithAdapter).toHaveBeenCalledTimes(count);
       const results = chats[0].runtimeEventsV2?.filter(e => 'artifactType' in e.payload && e.payload.artifactType === 'life_step');
       if (mode === 'manual' || mode === 'revoked') expect(results).toHaveLength(0);
       else {
-        expect(results?.map(e => e.actorIds?.[0])).toEqual(room.memberIds.slice(0, count));
+        expect(results?.map(e => e.actorIds?.[0])).toEqual(mode === 'unavailable' ? ['b'] : room.memberIds.slice(0, count));
         if (count === 2) {
           expect(results?.[0].payload).toMatchObject({ choice: mode === 'invalid' ? 'rejected' : 'skip' });
           expect(JSON.stringify(vi.mocked(generateJsonWithAdapter).mock.calls[1][0].messages)).not.toContain('棉纸');

@@ -49,7 +49,9 @@ export function retainRuntimeEvents(events: RuntimeEventV2[], historyLimit: numb
   // Today's processed posts remain evidence for the daily limit and publishing cooldown.
   for (const event of events) {
     const payload = event.payload as { artifactType?: string; eventKind?: string; candidateId?: string; processedAt?: number };
-    if (event.kind === 'artifact' && payload.artifactType === 'life_step'
+    // A pending review needs its original pointer even after ordinary history rolls off.
+    if (event.kind === 'artifact' && (payload.artifactType === 'life_step'
+      || (payload.artifactType === 'personal_interest' && event.visibility === 'role_private'))
       && event.createdAt >= today.getTime() - 14 * 86400000) stateIds.add(event.id);
     if (event.kind === 'artifact' && (payload.artifactType === 'daily_moment_skip' || payload.artifactType === 'daily_moment_schedule')
       && event.createdAt >= today.getTime()) stateIds.add(event.id);

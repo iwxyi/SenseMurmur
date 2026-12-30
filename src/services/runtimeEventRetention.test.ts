@@ -59,3 +59,11 @@ describe('calendar event retention', () => {
     expect(retainRuntimeEvents([reminder, ordinary], 0)).toEqual([reminder]);
   });
 });
+
+it('releases expired private interests when ordinary history is trimmed', () => {
+  const recent: RuntimeEventV2 = { id: 'recent', conversationId: 'chat', kind: 'artifact',
+    createdAt: Date.now() - 13 * 86400000, visibility: 'role_private', actorIds: ['a'], summary: '留意',
+    payload: { artifactType: 'personal_interest', excerpt: '棉纸' } };
+  const expired = { ...recent, id: 'expired', createdAt: Date.now() - 16 * 86400000 };
+  expect(retainRuntimeEvents([expired, recent], 0)).toEqual([recent]);
+});

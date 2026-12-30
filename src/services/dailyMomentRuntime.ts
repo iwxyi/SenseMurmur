@@ -220,17 +220,19 @@ export async function runQuietGroupPlan(chat: GroupChat, ops: LifeOps & Pick<Dai
   runningActors.add(wake.actorId);
   try {
     const actor = await ops.loadCharacter(wake.actorId);
-    if (!actor || actor.deletedAt != null || actor.id !== wake.actorId || signal.aborted || !ops.isCurrentSource()) return;
+    if (signal.aborted || !ops.isCurrentSource()) return;
+    if (actor && actor.id !== wake.actorId) throw new Error('独处计划的角色与预约不匹配');
     // Persist the claim before inference. Never retry a possibly billed request after a crash.
     const claimed = await ops.applyChatRuntimePatch(chat.id, latest => {
       const current = currentQuietWake(latest);
-      if (!current || current.claimed || current.planId !== wake.planId || current.actorId !== actor.id
+      if (!current || current.claimed || current.planId !== wake.planId || current.actorId !== wake.actorId
         || current.at !== wake.at || current.sourceAt !== wake.sourceAt || !ops.isCurrentSource() || signal.aborted) return null;
       return { scenarioState: { ...latest.scenarioState, quietPlanWake: { ...current, claimed: true } } };
     });
     const latest = ops.getChats().find(item => item.id === chat.id);
     if (claimed && latest && ops.isCurrentSource() && !signal.aborted) {
-      const willing = await advanceQuietPlan(latest, actor, ops, Date.now(), signal, wake);
+      // A missing or deleted character cannot decide for the rest of the group.
+      const willing = actor && actor.deletedAt == null && await advanceQuietPlan(latest, actor, ops, Date.now(), signal, wake);
       if (willing && allowsQuietOpening(chat) && allowsQuietOpening(latest)
         && ops.isCurrentSource() && !signal.aborted && await onWilling?.(wake)) return;
       // New messages, manual stops and permission edits invalidate the entire batch.
@@ -238,10 +240,10 @@ export async function runQuietGroupPlan(chat: GroupChat, ops: LifeOps & Pick<Dai
         await ops.applyChatRuntimePatch(chat.id, room => {
           const done = currentQuietWake(room);
           if (!allowsIndividualReviews(room) || !done?.claimed || done.planId !== wake.planId
-            || done.actorId !== actor.id || done.at !== wake.at || done.sourceAt !== wake.sourceAt
+            || done.actorId !== wake.actorId || done.at !== wake.at || done.sourceAt !== wake.sourceAt
             || !ops.isCurrentSource() || signal.aborted) return null;
           const [next, ...remaining] = (done.remaining || []).filter(item => room.memberIds.includes(item.actorId)
-            && item.sourceAt === done.sourceAt && item.actorId !== actor.id);
+            && item.sourceAt === done.sourceAt && item.actorId !== wake.actorId);
           if (!next) return null;
           return { scenarioState: { ...room.scenarioState, quietPlanWake: { ...next, remaining } } };
         });
