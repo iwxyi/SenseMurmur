@@ -1,3 +1,19 @@
+import { invalidStateEvidenceField, parseInlineInteractionEnvelope } from '../src/services/inlineInteractionHint';
+
+// An output check, not proof of a committed message or a calendar change.
+export function activityProposal(raw) {
+  let failure;
+  const reply = parseInlineInteractionEnvelope(raw, {
+    allowNoSend: true, allowPrivateTime: true, validateActivityUpdate: true, allowContentSalvage: false,
+    onFailure: error => { failure = error.stage; },
+  });
+  if (!reply) return failure === 'activity_update' ? 'invalid_activity' : 'unreadable_envelope';
+  if (!reply.activityUpdate) return 'none';
+  const { content, messages, extraMessages, activityUpdate } = reply;
+  if (invalidStateEvidenceField({ content, messages, extraMessages, activityUpdate })) return 'unmatched_quote';
+  return reply.activityUpdate.status;
+}
+
 // Synthetic trials only. Public message ordinals link the steps without exporting
 // private text, database keys, hidden actors or the model's internal reasoning.
 export function createReviewAudit() {

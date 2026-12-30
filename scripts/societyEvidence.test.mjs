@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { createTextAudit, createReviewAudit } from './societyEvidence.mjs';
+import { activityProposal, createTextAudit, createReviewAudit } from './societyEvidence.mjs';
 
 it('distinguishes no source, no wake, interruption and a private decision with public references', () => {
   const audit = createReviewAudit();
@@ -115,4 +115,17 @@ it('separates an unreadable answer from a deliberate omission', () => {
   const audit = createTextAudit();
   audit.begin('person', 1, [], [])(undefined, undefined, false);
   expect(audit.report([])[0].outcome).toBe('unparsed_response');
+});
+
+it('distinguishes an omitted activity from an invalid proposal without returning model text', () => {
+  const content = '明天我去修伞。';
+  const proposal = { title: '修伞', kind: 'activity', status: 'planned', evidenceText: content };
+  const read = activityUpdate => activityProposal(JSON.stringify({ delivery: 'send', messages: [{ content }], activityUpdate }));
+  expect(read(undefined)).toBe('none');
+  expect(read(null)).toBe('none');
+  expect(read({ ...proposal, status: 'untrusted' })).toBe('invalid_activity');
+  expect(read({ ...proposal, evidenceText: '另一条原话' })).toBe('unmatched_quote');
+  expect(read(proposal)).toBe('planned');
+  expect(activityProposal('not JSON')).toBe('unreadable_envelope');
+  expect(activityProposal('{"delivery":"private_time","privateTimeDays":3,"messages":[]}')).toBe('none');
 });
