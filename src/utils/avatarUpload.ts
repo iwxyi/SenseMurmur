@@ -92,7 +92,7 @@ export function readDataUrl(image: Blob) {
   });
 }
 
-function estimateDataUrlBytes(dataUrl: string) {
+export function estimateDataUrlBytes(dataUrl: string) {
   const payload = dataUrl.slice(dataUrl.indexOf(',') + 1);
   const padding = payload.endsWith('==') ? 2 : (payload.endsWith('=') ? 1 : 0);
   return Math.floor((payload.length * 3) / 4) - padding;

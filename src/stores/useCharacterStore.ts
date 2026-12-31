@@ -156,6 +156,7 @@ async function createCharacterRemote(charData: CharacterCreatePayload) {
   const localImages = charData.visualIdentity?.referenceImages?.filter((image) =>
     image.id.startsWith('local-visual-') && image.url.startsWith('data:image/')
   ) || [];
+  const localSheets = charData.visualIdentity?.sheets?.filter(sheet => sheet.url.startsWith('data:image/')) || [];
   const result = await api.createCharacter({
     id: charData.id,
     operationId: charData.operationId,
@@ -172,8 +173,12 @@ async function createCharacterRemote(charData: CharacterCreatePayload) {
     emotionalState: charData.emotionalState,
     soulState: charData.soulState,
     coreProfile: charData.coreProfile,
-    visualIdentity: localImages.length
-      ? { ...charData.visualIdentity, referenceImages: [], primaryReferenceImageId: null }
+    visualIdentity: localImages.length || localSheets.length
+      ? {
+        ...charData.visualIdentity,
+        ...(localImages.length ? { referenceImages: [], primaryReferenceImageId: null } : {}),
+        ...(localSheets.length ? { sheets: [], activeSheetId: undefined } : {}),
+      }
       : charData.visualIdentity,
     speechProfile: charData.speechProfile,
     voiceConfig: charData.voiceConfig,
@@ -189,7 +194,6 @@ async function createCharacterRemote(charData: CharacterCreatePayload) {
     bubbleStyleId: charData.bubbleStyleId,
   });
   const created = normalizeCharacter(result as unknown as AICharacter);
-  const localSheets = charData.visualIdentity?.sheets?.filter(sheet => sheet.url.startsWith('data:image/')) || [];
   if (localSheets.length) {
     const sheets = [];
     for (const sheet of localSheets) {
@@ -198,10 +202,8 @@ async function createCharacterRemote(charData: CharacterCreatePayload) {
     }
     created.visualIdentity = { ...created.visualIdentity, sheets };
     const selected = localSheets.findIndex(sheet => sheet.id === charData.visualIdentity?.activeSheetId);
-    if (selected >= 0) {
-      created.visualIdentity.activeSheetId = sheets[selected].id;
-      await api.updateCharacter(created.id, { visualIdentity: created.visualIdentity });
-    }
+    created.visualIdentity.activeSheetId = (sheets[selected] || sheets[0]).id;
+    await api.updateCharacter(created.id, { visualIdentity: created.visualIdentity });
   }
   if (!localImages.length) return created;
   // The visual asset API needs the server character ID. Let the existing
@@ -214,7 +216,8 @@ async function createCharacterRemote(charData: CharacterCreatePayload) {
     });
     assets.push({ ...saved, assetId: saved.assetId || saved.id, label: saved.label || undefined });
   }
-  return projectLocalCharacterVisualAssets(created, assets, null);
+  const primary = localImages.findIndex(image => image.id === charData.visualIdentity?.primaryReferenceImageId || image.isPrimary);
+  return projectLocalCharacterVisualAssets(created, assets, assets[primary]?.id || null);
 }
 
 function getGuestCharacterStorageKey() {
@@ -260,8 +263,8 @@ async function uploadGuestCharactersToCloud() {
   }
 }
 
-function buildLocalImportedCharacters(chars: AICharacter[]) {
-  return chars.map((character) => applyLocalCharacterCreate({
+function importedCharacterDrafts(chars: AICharacter[]) {
+  return chars.map((character) => ({
     name: character.name,
     avatar: character.avatar,
     personality: character.personality,
@@ -754,7 +757,7 @@ interface CharacterStore extends PersistedCharacterState {
   syncPatch: (entityId: string, patch: Record<string, unknown>, kind?: PendingCharacterOperation['kind']) => Promise<void>;
   loadProjectedVisibleCharacters: () => Promise<AICharacter[]>;
   addCharacter: (char: Omit<AICharacter, 'id' | 'createdAt' | 'updatedAt' | 'isPreset'>) => Promise<AICharacter>;
-  addCharacters: (chars: Array<Omit<AICharacter, 'id' | 'createdAt' | 'updatedAt' | 'isPreset'>>) => Promise<AICharacter[]>;
+  addCharacters: (chars: Array<Omit<AICharacter, 'id' | 'createdAt' | 'updatedAt' | 'isPreset'>>, options?: { imported: boolean }) => Promise<AICharacter[]>;
   updateCharacter: (id: string, updates: Partial<AICharacter>) => Promise<void>;
   applyCharacterSheets: (id: string, sheets: NonNullable<AICharacter['visualIdentity']>['sheets'], activeSheetId?: string) => void;
   applyLocalCharacterVisualAssets: (id: string, assets: CharacterVisualReferenceImage[], primaryReferenceImageId: string | null) => void;
@@ -922,10 +925,6 @@ function restoreCharactersLocally(state: CharacterStore, ids: string[]) {
 
 function updateCharacterLocally(state: CharacterStore, id: string, updates: Partial<AICharacter>) {
   return sortCharacters(state.characters.map((character) => character.id === id ? applyLocalCharacterUpdate(character, updates) : character));
-}
-
-function importCharactersBatchLocally(state: CharacterStore, chars: AICharacter[]) {
-  return sortCharacters(mergeCharacters(state.characters, buildLocalImportedCharacters(chars), []));
 }
 
 async function executeCharacterOperation(operation: PendingCharacterOperation) {
@@ -1599,7 +1598,7 @@ export const useCharacterStore = create<CharacterStore>()(
           return character;
         },
 
-        addCharacters: async (charsData) => {
+        addCharacters: async (charsData, options) => {
           if (!charsData.length) return [];
           assertUniqueCharacterNameBatch(get().characters, charsData);
           const createdCharacters: AICharacter[] = [];
@@ -1635,7 +1634,8 @@ export const useCharacterStore = create<CharacterStore>()(
               pendingEditSyncError: queued.pendingEditSyncError,
             };
           });
-          enqueueBirthLettersForCreation(createdCharacters, get().characters);
+          if (options?.imported) syncCharacterArtifacts(get().characters);
+          else enqueueBirthLettersForCreation(createdCharacters, get().characters);
           if (!shouldSkipCloudSync()) {
             scheduleCharacterFlush(flushPendingOperations, 120);
           }
@@ -1880,20 +1880,9 @@ export const useCharacterStore = create<CharacterStore>()(
         getCustom: () => get().characters.filter((c) => !c.isPreset),
 
         importCharacters: async (chars) => {
-          assertUniqueCharacterNameBatch(get().characters, chars);
-          if (shouldSkipCloudSync()) {
-            set((state) => {
-              const characters = importCharactersBatchLocally(state, chars);
-              syncCharacterArtifacts(characters);
-              return { characters };
-            });
-            return;
-          }
-          const created = await Promise.all(chars.map((c) => createCharacterRemote(c)));
-          set((state) => ({
-            characters: mergeCharacters(state.characters, [...created, ...state.characters], state.pendingOperations).filter((item) => item.deletedAt == null),
-          }));
-          syncCharacterArtifacts(get().characters);
+          // Persist the whole batch locally first. Cloud uploads then use the same
+          // retry and asset ID remapping as normal character creation.
+          await get().addCharacters(importedCharacterDrafts(chars), { imported: true });
         },
 
         initializePresets: async () => undefined,

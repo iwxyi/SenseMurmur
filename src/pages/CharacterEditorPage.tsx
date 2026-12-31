@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Box, Button, IconButton, Menu, MenuItem, Typography } from '@mui/material';
+import { Box, Button, IconButton, Typography } from '@mui/material';
 import { EllipsisVerticalIcon as MoreVertIcon } from '../icons';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -120,7 +120,7 @@ export default function CharacterEditorPage() {
     setHeaderTitle(headerTitle);
     setHeaderBackAction(() => () => goBack());
     setHideMobileBottomNav(true);
-    setHeaderActions(isCreate || (editChar && editId && !editChar.isPreset && marketUploadEntitled) ? (
+    setHeaderActions(isCreate || (editChar && editId && !editChar.isPreset) ? (
       <IconButton
         size="small"
         aria-haspopup="menu"
@@ -137,7 +137,7 @@ export default function CharacterEditorPage() {
       setHeaderBackAction(null);
       setHideMobileBottomNav(false);
     };
-  }, [editChar, editId, goBack, headerTitle, i18n.language, isCreate, marketUploadEntitled, setHeaderActions, setHeaderBackAction, setHeaderTitle, setHideMobileBottomNav, t]);
+  }, [editChar, editId, goBack, headerTitle, i18n.language, isCreate, setHeaderActions, setHeaderBackAction, setHeaderTitle, setHideMobileBottomNav, t]);
 
   const openCharacterMarketUpload = useCallback(() => {
     if (!editChar || !editId) return;
@@ -210,6 +210,10 @@ export default function CharacterEditorPage() {
         existingNames={characters.map((character) => character.name)}
         saveError={saveError}
         onDraftNameChange={handleDraftNameChange}
+        editMenu={!isCreate && headerMenuAnchor ? {
+          anchor: headerMenuAnchor, close: () => setHeaderMenuAnchor(null),
+          onMarket: marketUploadEntitled ? openCharacterMarketUpload : undefined,
+        } : undefined}
         batchMenu={isCreate && headerMenuAnchor ? { anchor: headerMenuAnchor, close: () => setHeaderMenuAnchor(null) } : undefined}
         onDelete={editId ? () => setDeleteOpen(true) : undefined}
         deleteLabel={t('common.delete')}
@@ -259,31 +263,19 @@ export default function CharacterEditorPage() {
       />
 
       {!isCreate && marketUploadEntitled ? (
-        <>
-          <Menu
-            anchorEl={headerMenuAnchor}
-            open={Boolean(headerMenuAnchor)}
-            onClose={() => setHeaderMenuAnchor(null)}
-          >
-            <MenuItem onClick={openCharacterMarketUpload}>
-              提交角色到市场
-            </MenuItem>
-          </Menu>
-
-          <MarketUploadDialog
-            open={Boolean(marketUploadDraft)}
-            draft={marketUploadDraft}
-            onClose={() => setMarketUploadDraft(null)}
-            onUploaded={(item) => {
-              if (!editId) return;
-              void updateCharacter(editId, {
-                sourceMarketItemId: item.id,
-                sourceMarketItemVersion: item.payloadVersion,
-                sourceMarketKind: item.kind,
-              });
-            }}
-          />
-        </>
+        <MarketUploadDialog
+          open={Boolean(marketUploadDraft)}
+          draft={marketUploadDraft}
+          onClose={() => setMarketUploadDraft(null)}
+          onUploaded={(item) => {
+            if (!editId) return;
+            void updateCharacter(editId, {
+              sourceMarketItemId: item.id,
+              sourceMarketItemVersion: item.payloadVersion,
+              sourceMarketKind: item.kind,
+            });
+          }}
+        />
       ) : null}
 
       <ConfirmDialog

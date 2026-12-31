@@ -83,6 +83,28 @@ describe('character runtime persistence', () => {
     localStorage.setItem(storageKey('token'), 'test-token');
   });
 
+  it('imports independent characters with their staged assets in the cloud creation queue', async () => {
+    const helpers = await import('./storeSyncHelpers');
+    const { useCharacterStore } = await import('./useCharacterStore');
+    const enabled = vi.spyOn(helpers, 'shouldSkipCloudSync').mockReturnValue(false);
+    vi.useFakeTimers();
+    try {
+      const image = { id: 'local-visual-card', url: 'data:image/png;base64,AA==', createdAt: 1, isPrimary: true };
+      const original = character({ visualIdentity: { referenceImages: [image] } });
+      await useCharacterStore.getState().importCharacters([original, character({ name: '另一角色' })]);
+      const state = useCharacterStore.getState();
+      expect(state.characters).toHaveLength(2);
+      expect(state.pendingOperations).toHaveLength(2);
+      expect(state.pendingOperations[0].entityId).not.toBe(original.id);
+      expect(state.pendingOperations[0].patch.visualIdentity).toMatchObject({ referenceImages: [image] });
+      expect(new Set(state.pendingOperations.map(op => op.entityId)).size).toBe(2);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+      enabled.mockRestore();
+    }
+  });
+
   it.each(['generated', 'uploaded'] as const)('syncs a %s draft portrait after creation and replaces its temporary ID', async (source) => {
     const { api } = await import('../services/api');
     const images = await import('../utils/avatarUpload');
@@ -126,6 +148,8 @@ describe('character runtime persistence', () => {
       const sheets = ['first', 'second'].map((id, i) => ({ id, label: id, createdAt: i, url: 'data:image/png;base64,AA==' }));
       const saved = await persistence.createCharacterRemote(character({ visualIdentity: { sheets, activeSheetId: 'second' } }));
       expect(upload).toHaveBeenCalledTimes(2);
+      expect(create.mock.calls[0][0].visualIdentity?.sheets).toEqual([]);
+      expect(create.mock.calls[0][0].visualIdentity?.activeSheetId).toBeUndefined();
       expect(saved.visualIdentity?.sheets?.map(item => item.id)).toEqual(['saved-first', 'saved-second']);
       expect(saved.visualIdentity?.activeSheetId).toBe('saved-second');
       expect(saved.visualIdentity?.referenceImages).toEqual([]);

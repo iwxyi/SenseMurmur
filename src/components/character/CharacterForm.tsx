@@ -1,3 +1,6 @@
+import { buildApiErrorUserMessage } from '../../services/apiErrorMessage';
+import AppSnackbar from '../common/AppSnackbar';
+import { copyTextToClipboard } from '../../utils/clipboard';
 import { portraitVisionProfile } from '../../services/characterImageVision';
 import { voicePreviewSource, useVoicePreview } from './useVoicePreview';
 import {
@@ -211,6 +214,7 @@ interface CharacterFormProps {
   existingNames?: string[];
   saveError?: string | null;
   onDraftNameChange?: (name: string) => void;
+  editMenu?: { anchor: HTMLElement; close: () => void; onMarket?: () => void };
   batchMenu?: { anchor: HTMLElement; close: () => void };
   onDelete?: () => void;
   deleteLabel?: string;
@@ -372,7 +376,7 @@ function CharacterExampleRow({ examples, isZh, disabled, onChoose }: {
   );
 }
 
-export default function CharacterForm({ initial, existingNames = [], saveError = null, onDraftNameChange, batchMenu, onDelete, deleteLabel, calendarContext, onDiaryTabOpen, onVisualAssetsChange, onSave }: CharacterFormProps) {
+export default function CharacterForm({ initial, existingNames = [], saveError = null, onDraftNameChange, editMenu, batchMenu, onDelete, deleteLabel, calendarContext, onDiaryTabOpen, onVisualAssetsChange, onSave }: CharacterFormProps) {
   const navigate = useNavigate();
   const modelLabelPrefix = useId();
   const { t, i18n } = useTranslation();
@@ -1377,6 +1381,26 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     bubbleStyleId,
     visualIdentity,
   };
+  const [cardNotice, setCardNotice] = useState<{ severity: 'info' | 'success' | 'error'; message: string } | null>(null);
+  const exportingCard = cardNotice?.severity === 'info';
+  const shareCard = async (copy: boolean) => {
+    editMenu?.close();
+    setCardNotice({ severity: 'info', message: '正在打包角色设定和图片…' });
+    try {
+      const { buildCharacterCard, characterCardPng, downloadCards } = await import('../../services/characterCard');
+      const profile = { ...runtimeCharacter, avatar: customAvatar, generationPreferences, visualReferenceImages: undefined };
+      if (copy) {
+        const { v3 } = await buildCharacterCard(profile, customBubbleStyles);
+        if (!await copyTextToClipboard(JSON.stringify(v3))) throw new Error('无法写入剪贴板，请改用导出 PNG');
+      } else {
+        await downloadCards([{ name, png: await characterCardPng(profile, customBubbleStyles) }]);
+      }
+      setCardNotice({ severity: 'success', message: copy ? '已复制角色卡，可在角色库粘贴导入' : '已生成 PNG 角色卡，请以原文件分享' });
+    } catch (error) {
+      setCardNotice({ severity: 'error', message: buildApiErrorUserMessage(error, '导出角色卡') });
+    }
+  };
+  const shareDisabled = exportingCard || !name.trim() || generating || imageBusy || avatarBusy || readingImages || isSaving;
   const diaryRelatedCharacters = useMemo(() => (runtimeCharacter.relationships || [])
     .map((relation) => characters.find((character) => character.id === relation.characterId))
     .filter((character): character is AICharacter => Boolean(character))
@@ -2404,6 +2428,15 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
           </Box>
         ) : null}
       </AnimatedTabContent>
+      {editMenu && (
+        <Menu anchorEl={editMenu.anchor} open onClose={editMenu.close}>
+          <MenuItem disabled={shareDisabled} onClick={() => void shareCard(false)}>{isZh ? '导出角色卡（PNG）' : 'Export character card (PNG)'}</MenuItem>
+          <MenuItem disabled={shareDisabled} onClick={() => void shareCard(true)}>{isZh ? '复制角色卡' : 'Copy character card'}</MenuItem>
+          {editMenu.onMarket && <MenuItem onClick={editMenu.onMarket}>提交角色到市场</MenuItem>}
+        </Menu>
+      )}
+      <AppSnackbar open={!!cardNotice} message={cardNotice?.message} severity={cardNotice?.severity}
+        autoHideDuration={exportingCard ? null : 3500} onClose={() => { if (!exportingCard) setCardNotice(null); }} />
       {batchMenu && (
         <Menu anchorEl={batchMenu.anchor} open onClose={batchMenu.close}>
           <MenuItem disabled={generating || avatarBusy || imageBusy || readingImages || isSaving} onClick={() => {

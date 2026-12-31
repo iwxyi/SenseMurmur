@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLayoutHeaderActions } from '../components/layout/AppLayoutContext';
-import { Box, Button, Alert, IconButton, Menu, MenuItem, Chip, Dialog, DialogTitle, DialogContent, DialogActions, TextField, Typography, Divider, Tooltip, Checkbox, FormControlLabel, Radio, RadioGroup, FormControl, FormLabel, useMediaQuery } from '@mui/material';
+import { Box, Button, Avatar, LinearProgress, Alert, IconButton, Menu, MenuItem, Chip, Dialog, DialogTitle, DialogContent, DialogActions, TextField, Typography, Divider, Tooltip, Checkbox, FormControlLabel, Radio, RadioGroup, FormControl, FormLabel, useMediaQuery } from '@mui/material';
 import {
   PlusIcon as AddIcon,
   EllipsisVerticalIcon as MoreIcon,
@@ -28,7 +28,7 @@ import AppSnackbar from '../components/common/AppSnackbar';
 import ExpandableFab from '../components/common/ExpandableFab';
 import VipLimitDialog from '../components/common/VipLimitDialog';
 import { usePaneLayout } from '../components/layout/PaneLayoutContext';
-import { getVisualRequirements, canDeleteCharacterGroup, getCharacterGroupList, getCharactersInGroup, normalizeCharacterGroup, normalizeCharacterName, getDuplicateCharacterBannerText, getDuplicateCharacterCount, getDuplicateCharacters } from '../types/character';
+import { getCharacterAvatar, getVisualRequirements, canDeleteCharacterGroup, getCharacterGroupList, getCharactersInGroup, normalizeCharacterGroup, normalizeCharacterName, getDuplicateCharacterBannerText, getDuplicateCharacterCount, getDuplicateCharacters } from '../types/character';
 import { enqueueAvatarGenerationForCharacter } from '../services/avatarGeneration';
 import { avatarGenerationQueue } from '../services/avatarGenerationQueue';
 import { prepareCharacterShot } from '../services/characterSheet';
@@ -153,6 +153,8 @@ function CharacterLibraryHeaderActions({
   onViewChange,
   onImport,
   onExport,
+  onCardExport,
+  cardBusy,
   selectionMode,
   selectedCount,
   onExitSelection,
@@ -172,6 +174,8 @@ function CharacterLibraryHeaderActions({
   onViewChange: (value: CharacterLibraryView) => void;
   onImport: () => void;
   onExport: () => void;
+  onCardExport: () => void;
+  cardBusy: boolean;
   selectionMode: boolean;
   selectedCount: number;
   onExitSelection: () => void;
@@ -305,6 +309,9 @@ function CharacterLibraryHeaderActions({
       <Menu anchorEl={menuAnchorEl} open={Boolean(menuAnchorEl)} onClose={() => setMenuAnchorEl(null)}>
         {selectionMode ? <>
           <MenuItem onClick={() => { onSelectAll(); setMenuAnchorEl(null); }}>{isZh ? '全选' : 'Select all'}</MenuItem>
+          <MenuItem disabled={!selectedCount || cardBusy} onClick={() => { setMenuAnchorEl(null); onCardExport(); }}>
+            {isZh ? '导出所选角色卡' : 'Export selected cards'} ({selectedCount})
+          </MenuItem>
           <MenuItem disabled={selectedCount === 0} onClick={() => { onDeleteSelected(); setMenuAnchorEl(null); }}>{isZh ? '批量删除' : 'Delete selected'}</MenuItem>
           <Divider />
           <MenuItem disabled={selectedCount === 0} onClick={() => { onChangeGroup(); setMenuAnchorEl(null); }}>{isZh ? '更改分组' : 'Change group'}</MenuItem>
@@ -316,11 +323,14 @@ function CharacterLibraryHeaderActions({
         }}>
           批量生成角色
         </MenuItem>
-        <MenuItem onClick={() => {
+        <MenuItem disabled={!customCount || cardBusy} onClick={() => { setMenuAnchorEl(null); onCardExport(); }}>
+          {isZh ? '多选导出角色卡' : 'Select cards to export'}
+        </MenuItem>
+        <MenuItem disabled={cardBusy} onClick={() => {
           setMenuAnchorEl(null);
           onImport();
         }}>
-          {t('character.import')}
+          {isZh ? '导入角色卡（PNG、ZIP、JSON）' : 'Import cards (PNG, ZIP, JSON)'}
         </MenuItem>
         <MenuItem onClick={() => {
           setMenuAnchorEl(null);
@@ -585,11 +595,10 @@ export default function CharacterLibraryPage() {
     resetSelection();
   };
 
-  const handleSelectAllCharacters = () => {
-    const selectable = view === 'list' ? displayChars : visibleDisplayChars;
-    setSelectedIds(selectable.map(character => character.id));
+  const handleSelectAllCharacters = useCallback(() => {
+    setSelectedIds(displayChars.map(character => character.id));
     setSelectionMode(true);
-  };
+  }, [displayChars]);
 
   const isCompletionMissing = (character: AICharacter, field: CharacterCompletionField) => {
     if (field === 'avatar') return !character.visualIdentity?.defaults?.usePrimaryAsAvatar && !isImageAvatar(character.avatar);
@@ -825,35 +834,95 @@ export default function CharacterLibraryPage() {
     URL.revokeObjectURL(url);
   }, [custom]);
 
+  const [cardProgress, setCardProgress] = useState('');
+  const [pendingCards, setPendingCards] = useState<AICharacter[]>([]);
+  const [draggingCards, setDraggingCards] = useState(false);
+  const cardBusy = !!cardProgress;
+  const handleCardExport = useCallback(async () => {
+    if (!selectionMode) {
+      setSelectionMode(true);
+      setSnackbar({ open: true, message: '选择角色后，在右上角菜单中导出所选角色卡', severity: 'info' });
+      return;
+    }
+    if (!selectedCustomCharacters.length || cardBusy) return;
+    setCardProgress('正在准备角色卡…');
+    try {
+      const { characterCardPng, downloadCards } = await import('../services/characterCard');
+      const cards = [];
+      for (const item of selectedCustomCharacters) {
+        setCardProgress(`正在导出角色卡 ${cards.length + 1} / ${selectedCustomCharacters.length}`);
+        const profile = item.characterDetailLoaded ? item : await useCharacterStore.getState().loadCharacter(item.id);
+        if (!profile || profile.characterDetailLoaded === false) throw new Error('未能加载完整角色资料，请联网后重试');
+        cards.push({ name: profile.name, png: await characterCardPng(profile, useSettingsStore.getState().customBubbleStyles) });
+      }
+      await downloadCards(cards);
+      setSnackbar({ open: true, message: `已生成 ${cards.length} 张角色卡，请以原文件分享`, severity: 'success' });
+    } catch (error) {
+      setSnackbar({ open: true, message: buildApiErrorUserMessage(error, '导出角色卡'), severity: 'error' });
+    } finally {
+      setCardProgress('');
+    }
+  }, [cardBusy, selectedCustomCharacters, selectionMode]);
+
+  const stageCards = useCallback(async (files: File[]) => {
+    if (!files.length || cardBusy || pendingCards.length) return;
+    setCardProgress('正在读取角色卡…');
+    try {
+      const { readCharacterCards, uniqueCardNames } = await import('../services/characterCard');
+      const cards = await readCharacterCards(files);
+      setPendingCards(uniqueCardNames(cards, useCharacterStore.getState().characters));
+    } catch (error) {
+      const message = error instanceof SyntaxError || error instanceof DOMException
+        ? '角色卡格式无效，请使用原始 PNG、ZIP 或 JSON 文件' : buildApiErrorUserMessage(error, '读取角色卡');
+      setSnackbar({ open: true, message, severity: 'error' });
+    } finally {
+      setCardProgress('');
+    }
+  }, [cardBusy, pendingCards.length]);
+
   const handleImport = useCallback(() => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.json';
-    input.onchange = async (e) => {
-      const file = (e.target as HTMLInputElement).files?.[0];
-      if (!file) return;
-      try {
-        const text = await file.text();
-        const data = JSON.parse(text);
-        const chars = Array.isArray(data) ? data : [data];
-        if (maxCharacters != null && maxCharacters >= 0 && custom.length + chars.length > maxCharacters) {
-          setVipLimitDialog({
-            title: '导入会超过角色上限',
-            description: `本次准备导入 ${chars.length} 个角色，导入后会超过当前会员的角色数量上限。请减少导入数量，或升级 VIP 后继续导入。`,
-            current: custom.length + chars.length,
-            limit: maxCharacters,
-            helperText: `当前已有 ${custom.length} 个角色。`,
-          });
-          return;
-        }
-        await importCharacters(chars);
-        setSnackbar({ open: true, message: t('character.importSuccess'), severity: 'success' });
-      } catch (error) {
-        setSnackbar({ open: true, message: error instanceof Error ? error.message : t('character.importError'), severity: 'error' });
-      }
-    };
+    input.accept = '.json,.png,.zip';
+    input.multiple = true;
+    input.onchange = () => void stageCards(Array.from(input.files || []));
     input.click();
-  }, [custom, importCharacters, maxCharacters, t]);
+  }, [stageCards]);
+
+  useEffect(() => {
+    const paste = (event: ClipboardEvent) => {
+      if (!event.clipboardData || event.defaultPrevented || document.querySelector('[role="dialog"]')
+        || (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable="true"]'))) return;
+      const value = event.clipboardData.getData('text/plain').trim();
+      const files = value.startsWith('{') || value.startsWith('[') ? [new File([value], 'card.json')] : Array.from(event.clipboardData.files);
+      if (!files.length) return;
+      event.preventDefault();
+      void stageCards(files);
+    };
+    window.addEventListener('paste', paste);
+    return () => window.removeEventListener('paste', paste);
+  }, [stageCards]);
+
+  const confirmImport = async () => {
+    if (cardBusy || !pendingCards.length) return;
+    const count = custom.length + pendingCards.length;
+    if (maxCharacters != null && maxCharacters >= 0 && count > maxCharacters) {
+      setVipLimitDialog({ title: '导入会超过角色上限', description: '请减少导入数量，或升级 VIP 后继续导入。',
+        current: count, limit: maxCharacters, helperText: `当前已有 ${custom.length} 个角色。` });
+      return;
+    }
+    setCardProgress('正在保存角色卡…');
+    try {
+      await importCharacters(pendingCards);
+      setPendingCards([]);
+      setSelectedGroup('all');
+      setSnackbar({ open: true, message: t('character.importSuccess'), severity: 'success' });
+    } catch (error) {
+      setSnackbar({ open: true, message: buildApiErrorUserMessage(error, '保存角色卡'), severity: 'error' });
+    } finally {
+      setCardProgress('');
+    }
+  };
 
   useEffect(() => {
     setHideMobileBottomNav(false);
@@ -872,6 +941,8 @@ export default function CharacterLibraryPage() {
         onViewChange={setView}
         onImport={handleImport}
         onExport={handleExport}
+        onCardExport={handleCardExport}
+        cardBusy={cardBusy}
         selectionMode={selectionMode}
         selectedCount={selectedIds.length}
         onExitSelection={resetSelection}
@@ -882,7 +953,9 @@ export default function CharacterLibraryPage() {
       />
     );
 
-  }, [custom.length, i18n.language, selectedIds.length, selectionMode, sortDirection, sortField, sortGroupFirst, view]);
+  }, [cardBusy, handleCardExport, handleExport, handleImport, handleSelectAllCharacters, custom.length, i18n.language,
+    selectedIds.length, selectionMode, sortDirection, sortField, sortGroupFirst, view, setHeaderActions,
+    setHeaderTitle, setHeaderBackAction, setHideMobileBottomNav]);
 
   useEffect(() => () => {
     setHeaderActions(null);
@@ -892,7 +965,44 @@ export default function CharacterLibraryPage() {
   }, [setHeaderActions, setHeaderTitle, setHeaderBackAction, setHideMobileBottomNav]);
 
   return (
-    <Box sx={{ position: 'relative', containerType: 'inline-size', px: { xs: 1.5, sm: 3 }, py: 3, pt: { xs: 1, sm: 1, md: 3 }, pb: { xs: 'calc(env(safe-area-inset-bottom, 0px) + 82px)', sm: 12 } }}>
+    <Box
+      onDragOver={event => {
+        if (!event.dataTransfer.types.includes('Files')) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'copy';
+        setDraggingCards(true);
+      }}
+      onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDraggingCards(false); }}
+      onDrop={event => {
+        if (!event.dataTransfer.files.length) return;
+        event.preventDefault();
+        setDraggingCards(false);
+        void stageCards(Array.from(event.dataTransfer.files));
+      }}
+      sx={{ minHeight: '100%', position: 'relative', containerType: 'inline-size', px: { xs: 1.5, sm: 3 }, py: 3, pt: { xs: 1, sm: 1, md: 3 }, pb: { xs: 'calc(env(safe-area-inset-bottom, 0px) + 82px)', sm: 12 } }}>
+      {draggingCards && <Alert severity="info" sx={{ position: 'sticky', top: 8, zIndex: 2, pointerEvents: 'none' }}>松开以预览并导入角色卡</Alert>}
+      {cardBusy && <Box role="status" sx={{ mb: 2 }}>{cardProgress}<LinearProgress /></Box>}
+      <Dialog open={pendingCards.length > 0} onClose={() => { if (!cardBusy) setPendingCards([]); }} maxWidth="xs" fullWidth>
+        <DialogTitle>导入角色卡（{pendingCards.length}）</DialogTitle>
+        <DialogContent dividers>
+          <Typography variant="body2" color="text.secondary">将创建新角色。同名角色已自动加上序号，已有角色不会被覆盖。</Typography>
+          {pendingCards.map(card => {
+            const avatar = getCharacterAvatar(card);
+            return <Box key={card.id} sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mt: 2 }}>
+              <Avatar src={avatar.startsWith('data:image/') ? avatar : undefined}>{Array.from(card.name)[0]}</Avatar>
+              <Box sx={{ minWidth: 0 }}>
+                <Typography sx={{ overflowWrap: 'anywhere' }}>{card.name}</Typography>
+                <Typography variant="caption" color="text.secondary">设定图 {card.visualIdentity?.sheets?.length || 0} · 形象图 {card.visualIdentity?.referenceImages?.length || 0}</Typography>
+                {card.background && <Typography variant="body2" noWrap>{card.background}</Typography>}
+              </Box>
+            </Box>;
+          })}
+        </DialogContent>
+        <DialogActions>
+          <Button disabled={cardBusy} onClick={() => setPendingCards([])}>{t('common.cancel')}</Button>
+          <Button disabled={cardBusy} variant="contained" onClick={confirmImport}>{cardBusy ? '正在导入…' : '确认导入'}</Button>
+        </DialogActions>
+      </Dialog>
       {loadError || duplicateCharacterCount > 0 ? (
         <Box sx={buildFloatingTabContainerSx()}>
           {loadError ? (
