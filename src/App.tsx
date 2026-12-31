@@ -1,3 +1,5 @@
+import { useStore as useVideoWorkStore } from 'zustand';
+import { videoWork } from './services/videoWork';
 import { watchResources } from './services/resourceSync';
 import { Activity, createContext, lazy, Suspense, useCallback, useContext, useMemo, useEffect, useRef, useState } from 'react';
 import { BrowserRouter, HashRouter, Routes, Route, Navigate, Outlet, useLocation, useNavigate, useNavigationType, useParams, UNSAFE_LocationContext } from 'react-router-dom';
@@ -861,7 +863,8 @@ function RoutedApp() {
 
 function CodeUpdatePrompts({ ready }: { ready: boolean }) {
   const { pathname, search } = useLocation();
-  const defer = /^\/chats\/[^/]+$/.test(pathname) && new URLSearchParams(search).get('call') === '1';
+  const videoBusy = useVideoWorkStore(videoWork, state => state.busy);
+  const defer = videoBusy || /^\/chats\/[^/]+$/.test(pathname) && new URLSearchParams(search).get('call') === '1';
   return <>
     <DevUpdatePrompt defer={defer} />
     <PwaUpdatePrompt ready={ready} defer={defer} />

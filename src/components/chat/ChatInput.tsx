@@ -156,6 +156,8 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
   const queue = videoOutbox ?? localQueue;
   const draftVideo = useStore(queue.store, state => mode === 'speakAs' ? undefined : state.draft);
   const head = useStore(queue.store, state => state.items[0]);
+  const restoring = useStore(queue.store, state => state.restoring);
+  const storageError = useStore(queue.store, state => state.storageError);
   const delivering = useStore(queue.store, state => state.delivering);
   const replies = useContext(ReplyContext);
   const boardEnabled = replies?.canAttach && replies.enabled('board');
@@ -205,14 +207,14 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
   }, [chatId, onSend, onSendError]);
 
   useEffect(() => {
-    if (head?.phase !== 'waiting' || delivering || disabled || effectiveDisabled || effectivePending || isSending || mode === 'speakAs') return;
+    if (restoring || head?.phase !== 'waiting' || delivering || disabled || effectiveDisabled || effectivePending || isSending || mode === 'speakAs') return;
     const current = getUsablePreferredAIProfile(useSettingsStore.getState().aiProfiles, 'videoUnderstanding');
     const unchanged = head.profile && current && (['id', 'provider', 'model', 'baseUrl', 'apiKey'] as const)
       .every(key => head.profile?.[key] === current[key]);
     void queue.advance((item, committed) => submit(item.content, item.attachments, item.mentions, undefined, committed),
       canAttachVideo && Boolean(unchanged))
       .catch(() => onSendError?.('消息已发送，AI 回复失败'));
-  }, [queue, head, delivering, disabled, effectiveDisabled, effectivePending, isSending, mode, canAttachVideo, submit, onSendError]);
+  }, [queue, head, restoring, delivering, disabled, effectiveDisabled, effectivePending, isSending, mode, canAttachVideo, submit, onSendError]);
   const panelHandleDragRef = useRef<{ startY: number; latestY: number; moved: boolean; lastDirection: 'up' | 'down' | null } | null>(null);
   const textInputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const pendingInsertionCaretRef = useRef<number | null>(null);
@@ -370,6 +372,7 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
   const handleSend = async (commandText?: string) => {
     const { content, mentions: outgoingMentions } = trimMentionDraft(commandText ?? text, commandText === undefined ? mentions : []);
     const outgoingAttachments = attachments;
+    if (restoring) return onSendError?.('正在恢复未发送的消息，请稍候');
     if (effectiveDisabled || (!content && !draftVideo && !attachments.length) || isSending || effectivePending) return;
     if (pendingVideo || draftVideo) {
       if (!canAttachVideo) return onSendError?.('当前无法添加视频');
@@ -834,6 +837,7 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
           {topContent}
         </Box>
         ) : null}
+        {storageError && <Typography role="alert" variant="caption" color="error">{storageError}</Typography>}
         {draftVideo && <Box sx={{ width: 220, maxWidth: '65vw', mb: 0.75 }}>
           <VideoQueueItem item={draftVideo} queue={queue} draft />
         </Box>}

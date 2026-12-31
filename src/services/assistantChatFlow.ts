@@ -1200,9 +1200,9 @@ function toAssistantPromptMessages(messages: Message[], inputCapabilities?: AIMo
     .slice(-MAX_ASSISTANT_HISTORY);
   const imageSourceMessage = selectAssistantImageSource(visible);
   return visible
-    .map((message) => {
+    .map((message, index) => {
       const imageText = buildAssistantImageAttachmentText(message);
-      const content = [message.content, imageText, videoContext(message)].filter(Boolean).join('\n');
+      const content = [message.content, imageText, videoContext(message, index < visible.length - 4)].filter(Boolean).join('\n');
       const attachments = inputCapabilities && imageSourceMessage?.id === message.id
         ? buildAssistantProjectedImageAttachments(message, inputCapabilities)
         : undefined;

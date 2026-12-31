@@ -85,16 +85,16 @@ function buildAudioAttachmentText(message: Message) {
     .join('\n');
 }
 
-function buildOtherAttachmentText(message: Message) {
-  const video = videoContext(message);
+function buildOtherAttachmentText(message: Message, compact: boolean) {
+  const video = videoContext(message, compact);
   const attachments = (message.metadata?.attachments || [])
     .filter((attachment) => attachment.kind === 'sticker' && isDeliveredAttachment(attachment));
   return [video, ...attachments.slice(0, 4)
     .map((attachment) => `[表情] ${attachment.caption || attachment.altText || '表情'}`)].filter(Boolean).join('\n');
 }
 
-function buildTranscriptLine(message: Message, content: string, characters: Map<string, AICharacter>, currentSpeakerId?: string) {
-  return `${buildTranscriptHeader(message, characters, currentSpeakerId)}: ${[content, buildImageAttachmentText(message), buildAudioAttachmentText(message), buildOtherAttachmentText(message)].filter(Boolean).join('\n')}`;
+function buildTranscriptLine(message: Message, content: string, compact: boolean, characters: Map<string, AICharacter>, currentSpeakerId?: string) {
+  return `${buildTranscriptHeader(message, characters, currentSpeakerId)}: ${[content, buildImageAttachmentText(message), buildAudioAttachmentText(message), buildOtherAttachmentText(message, compact)].filter(Boolean).join('\n')}`;
 }
 
 function buildAssistantHistoryPrompt(history: string) {
@@ -189,6 +189,7 @@ function repeatedPeerOpening(recent: Message[], speakerId?: string) {
 }
 
 function projectWindow(input: ConversationProjectionInput, visible: Message[], latest?: Message): ProjectedChatMessage[] {
+  const recent = new Set(visible.slice(-4));
   const contentFor = (message: Message) => {
     const text = message === latest ? stripEmbeddedTranscriptJson(message.content).trim() : compactTranscriptContent(message.content);
     return input.options?.chatType === 'group' && containsAttachmentCard(message.content)
@@ -215,7 +216,7 @@ function projectWindow(input: ConversationProjectionInput, visible: Message[], l
           ...(minute !== undefined ? { time: simulationTimeLabel(minute) } : {}),
           speaker: buildTranscriptHeader(message, input.characters),
           content: [contentFor(message), buildImageAttachmentText(message),
-            buildAudioAttachmentText(message), buildOtherAttachmentText(message)].filter(Boolean).join('\n'),
+            buildAudioAttachmentText(message), buildOtherAttachmentText(message, !recent.has(message))].filter(Boolean).join('\n'),
           ...(images ? { imageNumbers: images.map((_, index) => imageStart + index + 1) } : {}),
         };
       });
@@ -269,14 +270,14 @@ function projectWindow(input: ConversationProjectionInput, visible: Message[], l
     if (message.type === 'ai' && currentSpeakerId && message.senderId === currentSpeakerId) {
       projected.push({
         role: 'assistant',
-        content: buildAssistantHistoryPrompt([contentFor(message), buildImageAttachmentText(message), buildAudioAttachmentText(message), buildOtherAttachmentText(message)].filter(Boolean).join('\n')),
+        content: buildAssistantHistoryPrompt([contentFor(message), buildImageAttachmentText(message), buildAudioAttachmentText(message), buildOtherAttachmentText(message, !recent.has(message))].filter(Boolean).join('\n')),
         ...(attachments ? { attachments } : {}),
       });
       continue;
     }
     projected.push({
       role: 'user',
-      content: buildTranscriptLine(message, contentFor(message), input.characters, currentSpeakerId),
+      content: buildTranscriptLine(message, contentFor(message), !recent.has(message), input.characters, currentSpeakerId),
       ...(attachments ? { attachments } : {}),
     });
   }

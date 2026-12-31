@@ -1175,6 +1175,16 @@ async function executeChatOperation(operation: PendingChatOperation) {
   }
 }
 
+async function purgeLocalVideos(ids: string[], owner: string) {
+  if (!ids.length || typeof indexedDB === 'undefined') return;
+  try {
+    const { purgeVideoOutboxes } = await import('../services/chatVideoOutbox');
+    await purgeVideoOutboxes(ids, owner);
+  } catch {
+    console.warn('会话已删除，本地视频清理失败');
+  }
+}
+
 async function applyChatPurge(ids: string[]) {
   const normalizedIds = Array.from(new Set(ids.filter(Boolean)));
   if (!normalizedIds.length) return;
@@ -2214,13 +2224,16 @@ export const useChatStore = create<ChatStore>()(
         },
 
         purgeChats: async (ids) => {
+          const owner = getLocalDataUserId();
           const normalizedIds = Array.from(new Set(ids.filter(Boolean)));
           if (!normalizedIds.length) return;
           if (shouldSkipCloudSync()) {
             set((state) => ({ chats: applyLocalChatPurge(state.chats, normalizedIds) }));
+            await purgeLocalVideos(normalizedIds, owner);
             return;
           }
           await applyChatPurge(normalizedIds);
+          await purgeLocalVideos(normalizedIds, owner);
           const projectedState = await reloadProjectedChatState(get().pendingOperations);
           set({
             chats: projectedState.visible,
@@ -2231,11 +2244,15 @@ export const useChatStore = create<ChatStore>()(
         },
 
         emptyDeletedChats: async () => {
+          const owner = getLocalDataUserId();
+          const deleted = get().chats.filter(chat => chat.deletedAt != null).map(chat => chat.id);
           if (shouldSkipCloudSync()) {
             set((state) => ({ chats: applyLocalEmptyDeletedChats(state.chats) }));
+            await purgeLocalVideos(deleted, owner);
             return;
           }
           await applyEmptyDeletedChats();
+          await purgeLocalVideos([...new Set([...deleted, ...get().remoteDeletedChatIds])], owner);
           const projectedState = await reloadProjectedChatState(get().pendingOperations);
           set({
             chats: projectedState.visible,

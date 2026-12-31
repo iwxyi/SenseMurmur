@@ -193,7 +193,7 @@ function recentConversation(messages: Message[]) {
       id: message.id,
       role: message.type === 'ai' ? 'assistant' : 'user',
       content: message.content.slice(0, 6000),
-      videoObservation: videoContext(message) || undefined,
+      videoObservation: videoContext(message, true) || undefined,
       imageAttachments: buildCompactImageAttachmentRefs(message),
     }));
 }

@@ -25,11 +25,29 @@ export default function PwaUpdatePrompt({ ready, defer = false }: { ready: boole
       }
       return;
     }
+    let registration: ServiceWorkerRegistration | undefined;
+    let checked = 0;
+    const check = () => {
+      if (!registration || document.visibilityState !== 'visible' || !navigator.onLine) return;
+      if (registration.waiting) { setNeedRefresh(true); return; }
+      if (registration.installing || Date.now() - checked < 60_000) return;
+      checked = Date.now();
+      void registration.update().catch(() => console.warn('暂时无法检查页面更新'));
+    };
     updateSWRef.current = registerSW({
+      immediate: true,
+      onRegisteredSW(_url, current) { registration = current; check(); },
       onNeedRefresh() {
         setNeedRefresh(true);
       },
     });
+    if (typeof document === 'undefined') return;
+    document.addEventListener('visibilitychange', check);
+    window.addEventListener('online', check);
+    return () => {
+      document.removeEventListener('visibilitychange', check);
+      window.removeEventListener('online', check);
+    };
   }, [ready]);
 
   useEffect(() => {

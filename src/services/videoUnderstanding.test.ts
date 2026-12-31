@@ -129,3 +129,24 @@ describe('video understanding', () => {
     expect((await send()).videoDescription).toBe('小狗');
   });
 });
+
+it('accepts formatted color words and distinguishes empty replies from wrong observations', async () => {
+  const send = vi.spyOn(api, 'fetchWithAuth').mockResolvedValueOnce(response('**Red**.')).mockResolvedValueOnce(response(''));
+  const official = { ...config, provider: 'official-moacode', baseUrl: '/api/ai', model: 'gemini-3.8-flash' };
+  expect((await testConnection(official)).success).toBe(true);
+  expect(JSON.parse(String(send.mock.calls[0][1]?.body))).toMatchObject({ provider: 'official-2', max_tokens: 1600 });
+  expect(String((await testConnection(official)).error)).toContain('没有返回视频识别文字');
+});
+
+it('keeps recent observations intact while bounding older video history', () => {
+  const messages: Message[] = Array.from({ length: 5 }, (_, index) => ({
+    id: String(index), chatId: 'room', type: 'user', senderId: 'user', senderName: '我',
+    emotion: 0, timestamp: index, isDeleted: false, content: '配文' + index,
+    metadata: { attachments: [{ ...video, videoDescription: '猫'.repeat(300) + '结尾' + index }] },
+  }));
+  const text = JSON.stringify(projectConversationForModel({ messages, characters: new Map() }));
+  expect(text).not.toContain('结尾0');
+  expect(text).toContain('配文0');
+  expect(text).toContain('结尾4');
+  expect(messages[0].metadata?.attachments?.[0].videoDescription).toContain('结尾0');
+});

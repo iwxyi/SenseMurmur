@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import type { MessageAttachment } from '../../types/message';
 import { getAttachmentDisplayWidth } from './chatMessageContentUtils';
 
+export const chatMediaMaxHeight = 'min(56vh, 520px)';
+
 export function parseAttachmentRatio(attachment: Pick<MessageAttachment, 'kind' | 'width' | 'height' | 'aspectRatio'>) {
   const width = Number(attachment.width || 0);
   const height = Number(attachment.height || 0);

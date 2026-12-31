@@ -24,7 +24,13 @@ describe('ChatMessageContent media layout', () => {
     for (const html of [pending, sent]) {
       expect(html).toContain('视频时长 01:05');
       expect(html).toContain('aspect-ratio:0.5625');
+    }
+    const image = renderToStaticMarkup(createElement(MessageContent, {
+      message: { ...message, metadata: { attachments: [{ ...clip, kind: 'image' }] } },
+    }));
+    for (const html of [image, pending, sent]) {
       expect(html).toContain('width:284px');
+      expect(html).toMatch(/max-height:min\(56vh,\s*520px\)/);
     }
     expect(sent).not.toContain('取消');
   });

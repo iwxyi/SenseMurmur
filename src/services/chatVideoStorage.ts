@@ -22,7 +22,7 @@ export function cloudVideoMetadata(metadata: unknown) {
 export function restoreLocalVideoSources(fetched: Message[], live: Message[]) {
   const sources = new Map<string, MessageAttachment[]>();
   for (const message of live) {
-    const videos = message.metadata?.attachments?.filter(item => isChatVideo(item) && item.url?.startsWith('data:'));
+    const videos = message.metadata?.attachments?.filter(item => isChatVideo(item) && (item.url?.startsWith('data:') || item.url?.startsWith('local-video:')));
     if (videos?.length) for (const key of buildMessageIdentityKeys(message)) sources.set(key, videos);
   }
   if (!sources.size) return fetched;

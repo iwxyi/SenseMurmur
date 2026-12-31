@@ -117,6 +117,31 @@ describe('development code updates', () => {
 });
 
 describe('PWA code updates', () => {
+  it('checks the foreground and reconnects without losing an already waiting worker', () => {
+    vi.stubEnv('DEV', false);
+    const page = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+    const browser = new EventTarget();
+    vi.stubGlobal('window', browser);
+    vi.stubGlobal('document', page);
+    vi.stubGlobal('navigator', { onLine: true });
+    PwaUpdatePrompt({ ready: true });
+    const cleanup = harness.effects[0]();
+    const registration = { update: vi.fn().mockResolvedValue(undefined), waiting: false };
+    harness.registerSW.mock.calls[0][0].onRegisteredSW('/sw.js', registration);
+    page.dispatchEvent(new Event('visibilitychange'));
+    expect(registration.update).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(60_000);
+    browser.dispatchEvent(new Event('online'));
+    expect(registration.update).toHaveBeenCalledTimes(2);
+    registration.waiting = true;
+    page.dispatchEvent(new Event('visibilitychange'));
+    expect(harness.pending).toBe(true);
+    if (typeof cleanup === 'function') cleanup();
+    harness.pending = false;
+    browser.dispatchEvent(new Event('online'));
+    expect(harness.pending).toBe(false);
+  });
+
   it('automatically applies updates for regular users after the call ends', () => {
     vi.stubEnv('DEV', false);
     harness.pending = true;

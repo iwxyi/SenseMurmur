@@ -78,6 +78,7 @@ function reportUsage(report: GenerateResponseOptions['onUsage'], data: object) {
 }
 
 export type GenerateResponseOptions = {
+  videoRequestId?: string;
   callStreamFallback?: boolean;
   onUsage?: (data: unknown) => void;
   onUploadProgress?: (percent: number) => void;
@@ -109,7 +110,7 @@ function resolveOfficialBackendProvider(provider: APIConfig['provider']) {
   return provider;
 }
 
-function usesOfficialProxy(config: APIConfig) {
+export function usesOfficialProxy(config: APIConfig) {
   return isLegacyOfficialProvider(config.provider) || trimTrailingSlashes(config.baseUrl) === '/api/ai';
 }
 
@@ -1311,6 +1312,7 @@ async function generateOfficialResponse(
 ) {
   const requestBody = {
     provider: resolveOfficialBackendProvider(config.provider),
+    ...(options.videoRequestId ? { videoRequestId: options.videoRequestId } : {}),
     model: config.model.trim(),
     messages: buildOfficialMessages(messages, systemPrompt, options.responseFormat === 'json'),
     stream: Boolean(onChunk),
@@ -2023,9 +2025,13 @@ export const testConnection = async (config: MaybeTypedConfig): Promise<AIConnec
       let videoUsage: VideoUsage | undefined;
       const result = await generateResponse(config, '仅根据实际视频回答，无法读取时回答 unknown。',
         [{ role: 'user', content: '视频画面的主色是什么？只返回一个英文颜色名。',
-          attachments: [{ url, mimeType: 'video/mp4' }] }], undefined, { maxTokens: 512, aiUsage: { type: 'model_test', label: '视频理解测试' },
+          attachments: [{ url, mimeType: 'video/mp4' }] }], undefined, { maxTokens: 1600, aiUsage: { type: 'model_test', label: '视频理解测试' },
             onUsage: usage => { videoUsage = readVideoUsage(usage, usesOfficialProxy(config)); } });
-      if (!/^(red|红色)[.。!！]?$/i.test(result.trim())) {
+      if (!result.trim()) {
+        return { success: false, videoUsage, error: new Error('模型已响应，但没有返回视频识别文字，请检查模型的推理设置或更换模型') };
+      }
+      const color = result.trim().replace(/[*_`"“”]/g, '').trim();
+      if (!/^(red|红色)[.。!！]?$/i.test(color)) {
         return { success: false, videoUsage, error: new Error('视频样片识别失败，请检查模型是否支持视频输入') };
       }
       return { success: true, videoUsage };
@@ -2056,13 +2062,19 @@ export const testConnection = async (config: MaybeTypedConfig): Promise<AIConnec
       let reason = '视频理解服务连接失败，请稍后重试';
       if (error instanceof Error && error.message.startsWith('请填写视频理解模型')) reason = error.message;
       else if (isAiBalanceError(error)) reason = '视频理解额度不足';
+      else if (diagnostic?.code === 'AI_MODEL_PRICING_UNAVAILABLE') reason = '服务器暂无此模型的可用价格，请检查渠道价格同步';
+      else if (diagnostic?.code === 'AI_MODEL_DISABLED') reason = '服务器已禁用此模型，请重新选择';
+      else if (diagnostic?.code === 'AI_VIDEO_DESCRIPTION_INVALID') reason = '视频模型返回了无法解析的结果，请检查渠道和模型';
       else if (status === 401) reason = diagnostic?.upstreamStatus || !usesOfficialProxy(config)
         ? '视频理解服务认证失败，请检查渠道 API Key' : '登录已失效，请重新登录';
       else if (status === 403) reason = '当前账号或渠道无权调用此模型';
       else if (status === 404) reason = '未找到所选视频理解模型或接口';
       else if (status === 400 || status === 422) reason = '服务商拒绝了视频请求，请检查模型与输入格式';
+      else if (status === 413) reason = '服务器拒绝了视频样片，请检查代理的请求大小限制';
       else if (status === 429) reason = '视频理解请求过于频繁，请稍后重试';
-      else if (status === 504 || status === 408 || diagnostic?.code === 'AI_UPSTREAM_TIMEOUT') reason = '视频理解请求超时，请稍后重试';
+      else if (status === 504 || status === 408 || diagnostic?.code === 'AI_UPSTREAM_TIMEOUT' || (error instanceof Error && error.message.startsWith('AI 请求超过五分钟'))) reason = '视频理解请求超时，请稍后重试';
+      else if (status && status >= 500) reason = '视频理解渠道暂时不可用（HTTP ' + status + '），请检查服务端渠道配置';
+      else if (isLikelyBrowserCorsError(error)) reason = '无法连接视频理解接口，请检查网络和跨域设置';
       return { success: false, error: new Error(reason) };
     }
     console.error('AI connection test failed:', error);

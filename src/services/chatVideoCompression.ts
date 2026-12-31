@@ -1,18 +1,8 @@
 import { FFmpeg, FFFSType } from '@ffmpeg/ffmpeg';
 import { loadLocalMediaEngine } from './localMediaEngine';
 
-const audioKbps = 80;
-class VideoCompressionError extends Error {}
-
-export function chatVideoEncoding(seconds: number, maxBytes: number) {
-  if (!Number.isFinite(seconds) || seconds <= 0) throw new VideoCompressionError('无法读取视频时长，请换一个视频');
-  // Leave room for the MP4 container and encoder rate control.
-  const kbps = Math.min(2000, Math.floor(maxBytes * 8 * 0.86 / seconds / 1000) - audioKbps);
-  if (kbps < 150) throw new VideoCompressionError('视频过长，请剪短后重试');
-  const [long, short] = kbps >= 800 ? [1280, 720] : kbps >= 400 ? [854, 480] : [640, 360];
-  const scale = `scale=w='min(iw,if(gte(iw,ih),${long},${short}))':h='min(ih,if(gte(iw,ih),${short},${long}))':force_original_aspect_ratio=decrease:force_divisible_by=2`;
-  return { kbps, scale };
-}
+import { audioKbps, chatVideoEncoding, VideoCompressionError } from './chatVideoEncoding';
+export { chatVideoEncoding } from './chatVideoEncoding';
 
 export async function compressChatVideo(file: File, maxBytes: number, signal: AbortSignal, progress: (percent: number) => void) {
   signal.throwIfAborted();
@@ -35,7 +25,7 @@ export async function compressChatVideo(file: File, maxBytes: number, signal: Ab
     const info = await engine.readFile('info.json', 'utf8');
     if (typeof info !== 'string') throw new VideoCompressionError('无法读取视频信息');
     const seconds = Number(JSON.parse(info).format?.duration);
-    const { kbps, scale } = chatVideoEncoding(seconds, maxBytes);
+    const { kbps, scale, fps } = chatVideoEncoding(seconds, maxBytes);
     let previous = 0;
     engine.on('progress', ({ time }) => {
       const percent = Math.min(99, Math.floor(time / 10000 / seconds));
@@ -45,7 +35,7 @@ export async function compressChatVideo(file: File, maxBytes: number, signal: Ab
       }
     });
     const result = await engine.exec(['-xerror', '-i', input, '-map', '0:v:0', '-map', '0:a:0?', '-vf', scale,
-      '-fpsmax', '30', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+      '-fpsmax', String(fps), '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
       '-b:v', kbps + 'k', '-maxrate', kbps + 'k', '-bufsize', kbps + 'k',
       '-c:a', 'aac', '-b:a', audioKbps + 'k', '-ac', '2', '-map_metadata', '-1', 'clip.mp4'], 600_000);
     if (result !== 0) throw new VideoCompressionError('本机压缩失败，请剪短视频或降低分辨率后重试');

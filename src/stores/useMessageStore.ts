@@ -1,3 +1,4 @@
+import { deleteLocalVideo } from '../services/chatVideoDb';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { Message } from '../types/message';
@@ -1727,13 +1728,19 @@ export const useMessageStore = create<MessageStore>()(
       },
 
       deleteMessage: async (id) => {
+        const targetMessage = get().messages.find((message) => message.id === id)
+          || Object.values(get().messageWindowsByChatId).flatMap((window) => window.messages).find((message) => message.id === id);
+        const ref = targetMessage?.metadata?.attachments?.find(row => row.kind === 'video' && row.videoDescription)?.url;
+        const owner = getLocalDataUserId();
+        const clearVideo = () => {
+          if (ref) void deleteLocalVideo(ref, owner).catch(() => console.warn('消息已删除，本地视频清理失败'));
+        };
         if (shouldSkipCloudSync()) {
           set((state) => localMessageDeletionResult(state, id));
+          clearVideo();
           useFactArchiveStore.getState().invalidate([id]);
           return;
         }
-        const targetMessage = get().messages.find((message) => message.id === id)
-          || Object.values(get().messageWindowsByChatId).flatMap((window) => window.messages).find((message) => message.id === id);
         // Optimistic messages do not have a server id yet. Deleting them via
         // DELETE /messages/:id produces a misleading "消息不存在" response;
         // mark locally and remove the pending create instead.
@@ -1742,10 +1749,12 @@ export const useMessageStore = create<MessageStore>()(
             ...localMessageDeletionResult(state, id),
             pendingOperations: state.pendingOperations.filter((operation) => operation.localMessageId !== id),
           }));
+          clearVideo();
           useFactArchiveStore.getState().invalidate([id, targetMessage.clientKey || '']);
           return;
         }
         await api.deleteMessage(targetMessage?.serverId || targetMessage?.id || id);
+        clearVideo();
         useFactArchiveStore.getState().invalidate([id, targetMessage?.serverId || '', targetMessage?.clientKey || '']);
         set((state) => {
           const nextWindows = Object.fromEntries(

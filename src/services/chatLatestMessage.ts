@@ -6,7 +6,11 @@ export function isChatPreviewMessage(message: Message | null | undefined): messa
 }
 
 export function sanitizeChatLatestMessage(message: Message | null | undefined): Message | null {
-  return isChatPreviewMessage(message) ? message : null;
+  if (!isChatPreviewMessage(message)) return null;
+  const attachments = message.metadata?.attachments;
+  if (!attachments?.some(item => item.kind === 'video' && item.videoDescription && item.url)) return message;
+  return { ...message, metadata: { ...message.metadata, attachments: attachments.map(item =>
+    item.kind === 'video' && item.videoDescription ? { ...item, url: undefined } : item) } };
 }
 
 export function getLatestChatPreviewMessage(messages: ReadonlyArray<Message | null | undefined>): Message | null {

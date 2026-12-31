@@ -1,3 +1,4 @@
+import { useLocalVideo } from '../../hooks/useLocalVideo';
 import type { MessageAttachment } from '../../types/message';
 import ImagePointActions, { type PictureActions } from './ImagePointActions';
 import {
@@ -46,6 +47,7 @@ interface ImageLightboxProps {
 const SWIPE_THRESHOLD = 54;
 
 function LightboxVideo({ src, poster, alt, sourceRatio }: { src: string; poster?: string; alt?: string; sourceRatio?: number }) {
+  const playback = useLocalVideo(src);
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
   return (
@@ -61,9 +63,9 @@ function LightboxVideo({ src, poster, alt, sourceRatio }: { src: string; poster?
         overflow: 'hidden',
       }}
     >
-      <Box
+      {playback.src && <Box
         component="video"
-        src={src}
+        src={playback.src}
         poster={poster}
         controls
         autoPlay
@@ -72,10 +74,10 @@ function LightboxVideo({ src, poster, alt, sourceRatio }: { src: string; poster?
         onError={() => setFailed(true)}
         aria-label={alt || '聊天视频'}
         sx={{ display: 'block', width: '100%', height: '100%', maxHeight: '88dvh', objectFit: 'contain' }}
-      />
+      />}
       {!ready ? (
         <Box sx={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', pointerEvents: 'none' }}>
-          {failed ? <Typography color="common.white" variant="body2">视频加载失败</Typography> : <CircularProgress size={28} sx={{ color: 'common.white' }} />}
+          {failed || (!playback.pending && !playback.src) ? <Typography color="common.white" variant="body2">视频加载失败</Typography> : <CircularProgress size={28} sx={{ color: 'common.white' }} />}
         </Box>
       ) : null}
     </Box>

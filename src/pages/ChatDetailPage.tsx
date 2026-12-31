@@ -4365,6 +4365,23 @@ export default function ChatDetailPage() {
     }
     const character = message.type === 'ai' ? characters.find((item) => item.id === message.senderId) : null;
     const attachment = message.metadata?.attachments?.find(item => item.id === attachmentId);
+    if (attachment?.kind === 'video' && attachment.videoDescription && attachment.url && message.type === 'user') {
+      const profile = getPreferredAIProfile(aiProfiles, 'videoUnderstanding');
+      if (!canAttachVideo || !isVerifiedVideoProfile(profile)) {
+        showErrorToast('请先在模型设置中测试视频理解模型');
+        return;
+      }
+      if (!window.confirm('将视频和配文重新发送给当前视频理解模型，可能产生费用。成功后只更新理解结果，不重复发送聊天消息。')) return;
+      try {
+        const { reanalyzeChatVideo } = await import('../services/reanalyzeChatVideo');
+        await reanalyzeChatVideo(message, attachment, profile);
+        setSnackbar({ open: true, message: '视频理解已更新', severity: 'success' });
+      } catch (error) {
+        console.warn('视频重新理解失败', error instanceof Error ? error.name : 'UnknownError');
+        showErrorToast('重新理解未完成，请检查模型、网络和消息同步状态');
+      }
+      return;
+    }
     const replace = attachment?.kind === 'image' && attachment.status === 'ready' && attachment.url;
     if (replace && !window.confirm('使用原提示词重新生成这张图片？成功后将替换原图，可能产生费用。')) return;
     const { retryRichMessageMedia, regenerateChatImage } = await import('../services/richMessageMedia');
@@ -4384,7 +4401,7 @@ export default function ChatDetailPage() {
     }
     await retryRichMessageMedia(params);
     setSnackbar({ open: true, message: '已重新加入生成队列', severity: 'info' });
-  }, [aiProfiles, characters, chatInteractionDisabled, chatReadOnlyReason, currentChatMessages, upsertMessageStable]);
+  }, [aiProfiles, canAttachVideo, characters, chatInteractionDisabled, chatReadOnlyReason, currentChatMessages, showErrorToast, upsertMessageStable]);
 
 
   const handleLoadOlderMessages = useCallback(async () => {

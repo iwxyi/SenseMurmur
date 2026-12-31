@@ -245,7 +245,7 @@ export function captureFactEvidence(chat: GroupChat, messages: Message[], newMes
   const sources: FactEvidence[] = recent.map((message) => ({
       id: idOf(message), serverId: message.serverId, nodeId: message.metadata?.branching?.nodeId || message.clientKey || message.id,
       parentNodeId: message.metadata?.branching?.parentNodeId,
-      content: [message.content, videoContext(message)].filter(Boolean).join('\n'), senderId: message.senderId, senderName: message.senderName, timestamp: message.timestamp,
+      content: [message.content, videoContext(message, true)].filter(Boolean).join('\n'), senderId: message.senderId, senderName: message.senderName, timestamp: message.timestamp,
       ...(acceptsGroupText(chat) && message.type === 'ai' && !message.metadata?.eventRetelling
         && message.metadata?.groupText && message.content.includes(message.metadata.groupText.evidenceText)
         && (!message.metadata.visibility || message.metadata.visibility === 'public')

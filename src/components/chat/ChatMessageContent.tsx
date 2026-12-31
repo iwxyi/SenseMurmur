@@ -1,5 +1,7 @@
+import { useLocalVideo } from '../../hooks/useLocalVideo';
+import { localVideoPrefix, videoRecord } from '../../services/chatVideoDb';
 import { VideoDuration } from './VideoDuration';
-import { getAttachmentKnownSize, getAttachmentMaxWidth, parseAttachmentRatio, useChatMediaWidth, readVideoInfo } from './chatMediaLayout';
+import { chatMediaMaxHeight, getAttachmentKnownSize, getAttachmentMaxWidth, parseAttachmentRatio, useChatMediaWidth, readVideoInfo } from './chatMediaLayout';
 import { formatVideoUsage } from '../../services/videoUsage';
 import { downloadResourceFile, resourceOwner } from '../../services/resourceFiles';
 import { ReplySource } from './replyContext';
@@ -108,19 +110,27 @@ function capturePreviewFrame(video: HTMLVideoElement | null) {
   }
 }
 
-function MessageVideoAttachment({ message, attachment, onOpenMedia }: { message: Message; attachment: MessageAttachment; onOpenMedia?: (message: Message, attachment: MessageAttachment, poster?: string, sourceRect?: DOMRect) => void }) {
-  const videoSource = attachment.url?.startsWith('/') ? backendUrl(attachment.url) : attachment.url;
+function MessageVideoAttachment({ message, attachment, onOpenMedia, onRetry }: { onRetry?: () => void | Promise<void>; message: Message; attachment: MessageAttachment; onOpenMedia?: (message: Message, attachment: MessageAttachment, poster?: string, sourceRect?: DOMRect) => void }) {
+  const source = attachment.url?.startsWith('/') ? backendUrl(attachment.url) : attachment.url;
+  const [analyzing, setAnalyzing] = useState(false);
+  const stored = source?.startsWith(localVideoPrefix);
+  const resolved = useLocalVideo(source, true);
+  const videoSource = resolved.src;
   const [open, setOpen] = useState(false);
   const [frame, setFrame] = useState<{ source: string; poster: string }>();
-  const localSource = videoSource?.startsWith('data:video/') ? videoSource : undefined;
-  const poster = frame && frame.source === localSource ? frame.poster : undefined;
+  const playback = useLocalVideo(open ? source : undefined);
+  const localSource = stored || videoSource?.startsWith('data:video/') ? videoSource : undefined;
+  const poster = resolved.poster ?? (frame && frame.source === localSource ? frame.poster : undefined);
   // Release the decoder after the first frame, including when navigating away mid-load.
   const attachLocalPreview = useCallback((video: HTMLVideoElement | null) => {
     if (!video || !localSource) return;
     // loadeddata can fire before Chrome has presented a drawable frame.
     const capture = () => {
       const preview = capturePreviewFrame(video);
-      if (preview) setFrame({ source: localSource, poster: preview });
+      if (preview) {
+        setFrame({ source: localSource, poster: preview });
+        if (stored && source) void videoRecord('posters', source, preview).catch(() => console.warn('视频封面缓存失败'));
+      }
     };
     const seekPreview = () => {
       video.currentTime = Number.isFinite(video.duration) ? Math.min(0.05, video.duration / 2) : 0.05;
@@ -134,7 +144,7 @@ function MessageVideoAttachment({ message, attachment, onOpenMedia }: { message:
       video.removeAttribute('src');
       video.load();
     };
-  }, [localSource]);
+  }, [localSource, source, stored]);
   const [loaded, setLoaded] = useState<ReturnType<typeof readVideoInfo>>();
   const videoSize = loaded ?? getAttachmentKnownSize(attachment);
   const ratio = videoSize ? videoSize.width / videoSize.height : parseAttachmentRatio(attachment);
@@ -146,7 +156,8 @@ function MessageVideoAttachment({ message, attachment, onOpenMedia }: { message:
   const usage = attachment.videoDescription && <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
     视频理解 · {formatVideoUsage(attachment.videoUsage)}
   </Typography>;
-  if (!videoSource) return (
+  if (resolved.pending) return <Box aria-label="读取视频封面" sx={{ width, maxWidth: '100%', aspectRatio: String(ratio), bgcolor: 'action.hover' }} />;
+  if (!videoSource && !poster) return (
     <>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, border: '1px solid', borderColor: 'divider', borderRadius: 1.5, px: 1.5, py: 1.25, color: 'text.secondary' }}>
         <VideoOffIcon fontSize="small" />
@@ -165,7 +176,7 @@ function MessageVideoAttachment({ message, attachment, onOpenMedia }: { message:
           else setOpen(true);
         }}
         aria-label={`播放${attachment.altText || attachment.caption || '生成的视频'}`}
-        sx={{ position: 'relative', display: 'block', width, maxWidth: '100%', aspectRatio: `${ratio} / 1`, p: 0, border: 0, borderRadius: 1.5, overflow: 'hidden', bgcolor: 'common.black', cursor: 'pointer', justifySelf: message.type === 'user' ? 'end' : 'start' }}
+        sx={{ position: 'relative', display: 'block', width, maxWidth: '100%', maxHeight: chatMediaMaxHeight, aspectRatio: `${ratio} / 1`, p: 0, border: 0, borderRadius: 1.5, overflow: 'hidden', bgcolor: 'common.black', cursor: 'pointer', justifySelf: message.type === 'user' ? 'end' : 'start' }}
       >
         {poster ? <Box component="img" src={poster} alt=""
           sx={{ display: 'block', width: '100%', height: '100%', objectFit: 'contain', pointerEvents: 'none' }} /> : <Box
@@ -185,8 +196,14 @@ function MessageVideoAttachment({ message, attachment, onOpenMedia }: { message:
         </Box>
       </Box>
       {usage}
+      {onRetry && attachment.videoDescription && message.type === 'user' && (
+        <Button size="small" sx={{ justifySelf: 'end' }} disabled={analyzing} onClick={async () => {
+          setAnalyzing(true);
+          try { await onRetry(); } finally { setAnalyzing(false); }
+        }}>{analyzing ? '正在重新理解…' : '重新理解'}</Button>
+      )}
       <Dialog open={open} onClose={() => setOpen(false)} maxWidth="lg" fullWidth slotProps={{ paper: { sx: { bgcolor: 'common.black', maxHeight: '95dvh' } } }}>
-        {open ? <Box component="video" src={videoSource} controls autoPlay playsInline aria-label={attachment.altText || attachment.caption || '生成的视频'} sx={{ display: 'block', width: '100%', maxHeight: '90dvh', objectFit: 'contain' }} /> : null}
+        {open && playback.src ? <Box component="video" src={playback.src} controls autoPlay playsInline aria-label={attachment.altText || attachment.caption || '生成的视频'} sx={{ display: 'block', width: '100%', maxHeight: '90dvh', objectFit: 'contain' }} /> : null}
       </Dialog>
     </>
   );
@@ -293,7 +310,7 @@ function MessageImageAttachment({
               opacity: imageStatus === 'ready' ? 1 : 0,
               transition: 'opacity 120ms ease-out',
               maxWidth: isSticker ? `min(100%, 240px${displaySize ? `, ${displaySize.width}px` : ''})` : '100%',
-              maxHeight: isSticker ? `min(56vh, 240px${displaySize ? `, ${displaySize.height}px` : ''})` : 'min(56vh, 520px)',
+              maxHeight: isSticker ? `min(56vh, 240px${displaySize ? `, ${displaySize.height}px` : ''})` : chatMediaMaxHeight,
               objectFit: 'contain',
               display: imageStatus === 'failed' ? 'none' : 'block',
               WebkitTouchCallout: 'none',
@@ -450,6 +467,7 @@ export function MessageContent({ message, onRetryMedia, onOpenImage, onOpenPromp
       width,
       minWidth: 0,
       maxWidth: '100%',
+      maxHeight: isSticker ? undefined : chatMediaMaxHeight,
       boxSizing: 'border-box' as const,
       justifySelf: 'start',
       aspectRatio: ratio,
@@ -532,7 +550,7 @@ export function MessageContent({ message, onRetryMedia, onOpenImage, onOpenPromp
     }
     if (attachment.kind === 'video') {
       if (attachment.status === 'ready' && (attachment.url || attachment.videoDescription)) {
-        return <MessageVideoAttachment key={attachment.id} message={message} attachment={attachment} onOpenMedia={onOpenImage} />;
+        return <MessageVideoAttachment key={attachment.id} message={message} attachment={attachment} onOpenMedia={onOpenImage} onRetry={onRetryMedia ? () => onRetryMedia(message, attachment.id) : undefined} />;
       }
       const processing = isAttachmentProcessing(attachment.status);
       const frameStyle = getMediaFrameStyle(attachment);

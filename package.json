@@ -102,6 +102,7 @@
     "fflate": "^0.8.3",
     "i18next": "^26.0.4",
     "mdast-util-to-string": "^4.0.0",
+    "mediabunny": "1.66.8",
     "mermaid": "^11.16.0",
     "openai": "^6.34.0",
     "pdfjs-dist": "^6.5.438",

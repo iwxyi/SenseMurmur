@@ -1,5 +1,6 @@
+import { useLocalVideo } from '../../hooks/useLocalVideo';
 import { VideoDuration } from './VideoDuration';
-import { getAttachmentKnownSize, parseAttachmentRatio, readVideoInfo, useChatMediaWidth } from './chatMediaLayout';
+import { chatMediaMaxHeight, getAttachmentKnownSize, parseAttachmentRatio, readVideoInfo, useChatMediaWidth } from './chatMediaLayout';
 import { Box, Button, CircularProgress, Typography } from '@mui/material';
 import { useStore } from 'zustand';
 import { useSettingsStore } from '../../stores/useSettingsStore';
@@ -11,7 +12,7 @@ const labels = { reading: '正在读取', compressing: '正在压缩', waiting: 
 
 export function VideoQueueItem({ item, queue, draft = false }: { item: PendingChatItem; queue: VideoOutbox; draft?: boolean }) {
   const video = item.attachments.find(entry => entry.kind === 'video');
-  const preview = video?.url || item.preview;
+  const { src: preview } = useLocalVideo(video?.url || item.preview);
   const ready = draft && item.phase === 'waiting';
   const progress = item.phase === 'compressing' || item.phase === 'uploading';
   const label = labels[item.phase];
@@ -29,7 +30,7 @@ export function VideoQueueItem({ item, queue, draft = false }: { item: PendingCh
   );
   return <Box sx={{ maxWidth: '100%', minWidth: 0 }}>
     {preview && <Box sx={{ position: 'relative', width: draft ? Math.min(width, 220, 160 * ratio) : width,
-      maxWidth: '100%', ml: 'auto', mr: draft ? 'auto' : undefined, aspectRatio: String(ratio), containerType: 'size',
+      maxWidth: '100%', maxHeight: chatMediaMaxHeight, ml: 'auto', mr: draft ? 'auto' : undefined, aspectRatio: String(ratio), containerType: 'size',
       borderRadius: 1.5, overflow: 'hidden', bgcolor: 'black', color: 'white' }}>
       <Box component="video" key={preview === item.preview ? 'source' : 'prepared'} src={preview} playsInline
         onLoadedMetadata={readMetadata} onDurationChange={readMetadata} controls={ready} muted={!ready} preload="metadata" aria-label="视频预览"
@@ -54,8 +55,10 @@ export function VideoQueueItem({ item, queue, draft = false }: { item: PendingCh
     {item.error && <Typography variant="caption" role="alert" color="error">{item.error}</Typography>}
     <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 0.5 }}>
       {!preview && !item.error && <Typography variant="caption" color="text.secondary">{label}</Typography>}
-      {item.phase === 'failed' && <Button size="small" onClick={() => queue.retry(item,
-        getUsablePreferredAIProfile(useSettingsStore.getState().aiProfiles, 'videoUnderstanding') ?? undefined)}>重试</Button>}
+      {item.phase === 'failed' && <Button size="small" onClick={() => {
+        if (item.unconfirmed && !window.confirm('请先确认聊天记录里没有这条消息，继续可能重复发送。')) return;
+        queue.retry(item, getUsablePreferredAIProfile(useSettingsStore.getState().aiProfiles, 'videoUnderstanding') ?? undefined);
+      }}>{item.restored ? '继续发送' : '重试'}</Button>}
       {(!preview || ready) && cancel}
     </Box>
   </Box>;
