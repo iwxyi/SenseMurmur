@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { prepareCharacterShot } from './characterSheet';
+import { DEFAULT_IMAGE_AI_PROFILE } from '../types/settings';
 import { generateResponse } from './aiClient';
 import { generateCharacterVoiceProfileDraft, buildFallbackCharacterVisualGenerationPlan, generateCharacterVisualGenerationPlan, generateCharacterVisualIdentityDraft, generateCharacterFromDescription, generateCharacterBasicProfileDraft, generateCharacterProfileDraft, parseGeneratedProfile, parseGeneratedProfileMap } from './characterGenerator';
 import { getVisualRequirements, DEFAULT_CHARACTER_BEHAVIOR, DEFAULT_PERSONALITY, visualImageDescription } from '../types/character';
@@ -15,12 +17,29 @@ describe('characterGenerator', () => {
     const draft = await generateCharacterFromDescription({ provider: 'openai', apiKey: '', baseUrl: '', model: 'test' }, ' 深夜开书店的女生 ', 'zh');
     expect(request).toHaveBeenCalledTimes(1);
     expect(request.mock.calls[0][2]).toEqual([{ role: 'user', content: '深夜开书店的女生' }]);
-    expect(request.mock.calls[0][1]).toContain('70–120');
+    expect(request.mock.calls[0][1]).toContain('no fixed headings');
     expect(request.mock.calls[0][1]).not.toMatch(/"negativePrompt"|"seed"/);
     expect(request.mock.calls[0][1]).not.toContain('Include a distinctive visual scene');
     expect(draft.name).toBe('林晚');
     expect(draft.profile.coreProfile.coreFear).toBe('离别');
     expect(draft.profile.voiceConfig).toBeUndefined();
+  });
+
+  it('passes a free-form design from a short idea to the sheet without copying the layout into the portrait', async () => {
+    const request = vi.mocked(generateResponse).mockReset();
+    const description = '眼尾微扬，乌黑卷发高高束起，发间系一枚窄缎带。\n短外套以黑丝绒包边，袖口的珍珠扣与奶咖色小包的搭扣相呼应。';
+    request.mockResolvedValueOnce(JSON.stringify({
+      name: '林晚', background: '珠宝世家长女', speakingStyle: '说话轻快', visualIdentity: { description, styleHint: '暖光胶片摄影' },
+    }));
+    const { name, profile } = await generateCharacterFromDescription({ provider: 'openai', apiKey: '', baseUrl: '', model: 'test' }, '千金风大小姐', 'zh');
+    expect(request.mock.calls[0][2][0].content).toBe('千金风大小姐');
+    expect(request.mock.calls[0][1]).toContain('one-phrase idea');
+    const shot = prepareCharacterShot({ name }, profile.visualIdentity, DEFAULT_IMAGE_AI_PROFILE, 'zh', { create: true });
+    expect(shot.queue.sheet?.prompt).toContain(description);
+    expect(shot.queue.sheet?.prompt).toContain('暖光胶片摄影');
+    expect(shot.queue.sheet?.prompt).toContain('按重要性分配特写');
+    expect(shot.directorInput.visualIdentity).toMatchObject({ description: '', styleHint: '暖光胶片摄影' });
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   it('uses appearance to generate the full voice profile without a voice provider', async () => {
@@ -75,7 +94,7 @@ describe('characterGenerator', () => {
     const draft = await generateCharacterVisualIdentityDraft(
       { provider: 'openai', apiKey: '', baseUrl: '', model: 'test' }, { name: '林晚', visualIdentity }, 'zh',
     );
-    expect(request.mock.calls[0][1]).toContain('70–120');
+    expect(request.mock.calls[0][1]).toContain('no fixed headings');
     expect(request.mock.calls[0][1]).not.toMatch(/"negativePrompt"|"seed"/);
     expect(request.mock.calls[0][2][0].content).toContain(visualIdentity.description);
     expect(JSON.stringify(request.mock.calls[0])).not.toContain('private-asset');

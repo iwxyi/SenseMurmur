@@ -22,13 +22,18 @@ export function prepareCharacterShot<T extends CharacterVisualIdentityDraftInput
     previous: active && supportsReference ? { url: active.url, mimeType: active.mimeType } : undefined,
     prompt: [
       zh ? '竖版角色设定卡，整页只展示同一角色。' : 'Vertical character design sheet for one consistent character.',
+      input.name.trim() && (zh ? '角色名：' : 'Name: ') + input.name.trim(),
       active && supportsReference
         ? (zh ? '在参考卡原图上修改。除本次明确的变化外，逐项保持原人物、标志配饰和画面媒介。原图为照片时，每个视图都沿用真人摄影、真实皮肤与布料质感，不转为绘画或描边插画。原图为绘画时沿用原笔触与画风。'
           : 'Edit the supplied sheet in place. Except for requested changes, retain identity, signature accessories and the exact medium in every view. Keep photos photographic with real skin and fabric, never cartoon outlines. Preserve the original technique for artwork.')
         : identity.description?.trim() || input.background?.trim(),
       getVisualRequirements(identity, language),
-      zh ? '根据人物气质统一设计服饰、标志性道具与配色。大幅全身立绘为主，辅以等比例正面、侧面、背面三视图，六种不同表情，发型、衣料、配饰与随身物品特写，底部配色板。按角色真实形态排版，所有视图保持脸、年龄、比例和服饰一致。背景简洁，分区清楚，无长文或水印。'
-        : 'Design a coherent outfit, signature props and palette. Large full-body hero, aligned front, side and back views, six distinct expressions, hair, garment, material and accessory details, color swatches. Adapt to the anatomy. Same face, age, proportions and outfit across panels. Clean background, no prose or watermark.',
+      zh ? `按人物轮廓、姿态和随身物件的尺寸决定版式。大幅全身主图留足空间，可偏左、偏右或居中，沿轮廓留白安排等比例正面、侧面、背面三视图和细节区，避免遮挡。各视图的脸、年龄、比例、服饰和配件位置一致。
+挑出最能认出此角色、最值得放大看的特征，按重要性分配特写数量与大小。可以是眉眼神态与不同表情、发饰固定方式、衣料拼接与纹理、手与工具的握持关系、装备结构与磨损，或非人形态的独特构造。只画符合设定的内容，不凑栏目。阶段有变化时重点展示变化处。
+从角色本身提取配色，让背景、光线和细边框呼应其气质与时代。主图可有环境氛围，辅助视图用干净底色。按需加入色样和简短资料，仅使用已知信息，无长文或水印。`
+        : `Compose around the silhouette, pose and size of carried items. Place a large full-body hero left, right or center as space permits. Fit aligned front, side and back views at equal scale and detail panels into open space without overlap. Keep face, age, proportions, outfit and accessory placement consistent.
+Choose and size close-ups by what makes this character recognizable. Consider expressions, hair fastenings, fabric seams, the grip on a tool, equipment wear or distinctive nonhuman structures. Show only relevant features. Emphasize any changes for this stage.
+Derive colors, setting, lighting and fine borders from the character and era. Keep atmosphere around the hero and supporting views uncluttered. Add swatches or short factual labels where useful. No long text or watermark.`,
       options.stage && (zh ? '阶段变化优先于原设定，保留可辨认的身份特征：' : 'Stage changes override the original while preserving identity: ') + label,
     ].filter(Boolean).join('\n'),
   } : undefined;

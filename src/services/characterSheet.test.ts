@@ -16,6 +16,14 @@ it('creates one sheet only when needed and separates shot instructions from appe
   expect(retry.queue.referenceImage?.url).toBe(sheet.url);
 });
 
+it('allows the sheet to feature nonhuman structures without a fixed expression grid', () => {
+  const description = 'A brass survey drone with a folding rangefinder and three uneven landing feet.';
+  const { queue } = prepareCharacterShot({ name: 'Scout' }, { description }, DEFAULT_IMAGE_AI_PROFILE, 'en', { create: true });
+  expect(queue.sheet?.prompt).toContain(description);
+  expect(queue.sheet?.prompt).toContain('distinctive nonhuman structures');
+  expect(queue.sheet?.prompt).not.toContain('six distinct expressions');
+});
+
 it('uses the active stage to design a new sheet without queuing another portrait', () => {
   const next = prepareCharacterShot(character, identity, DEFAULT_IMAGE_AI_PROFILE, 'zh', { stage: '三年后，左眉留疤' });
   expect(next.queue.sheet).toMatchObject({ only: true, previous: { url: sheet.url } });
