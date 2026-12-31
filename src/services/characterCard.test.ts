@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { zipSync } from 'fflate';
 import { buildCharacterCard, parseCharacterCard, readCharacterCards, uniqueCardNames } from './characterCard';
 import { embedCharacterCard, readCharacterPng } from './characterCardPng';
@@ -64,5 +64,35 @@ describe('portable character cards', () => {
     expect(copy.id).not.toBe(character.id);
     const extra = { version: 1, visual: { images: [{ url: 'https://example.invalid/image' }] } };
     expect(() => parseCharacterCard({ ...tavern, extensions: { sensemurmur: extra } })).toThrow('图片无效');
+  });
+});
+
+describe('character card image retrieval', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('requests application-hosted bytes for each type of stored character image', async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 404 }));
+    vi.stubGlobal('fetch', fetch);
+    const profile = parseCharacterCard(tavern);
+    profile.avatar = 'uploads/avatars/me.jpg';
+    await expect(buildCharacterCard(profile)).rejects.toThrow(/头像.*404/);
+    expect(fetch.mock.calls[0][0]).toMatch(/\/uploads\/avatars\/me.jpg\?content=1$/);
+    profile.avatar = '🌙';
+    const image = { id: 'pic', url: '/uploads/visual-identity/pic.webp?v=3', createdAt: 1 };
+    profile.visualIdentity = { sheets: [image] };
+    await expect(buildCharacterCard(profile)).rejects.toThrow(/设定图第 1 张.*404/);
+    expect(fetch.mock.calls[1][0]).toMatch(/pic.webp\?v=3&content=1$/);
+    profile.visualIdentity = { referenceImages: [{ ...image, url }, image] };
+    fetch.mockRejectedValue(new TypeError('Failed to fetch'));
+    await expect(buildCharacterCard(profile)).rejects.toThrow(/形象图第 2 张.*跨域/);
+    expect(fetch.mock.calls[2][0]).toMatch(/pic.webp\?v=3&content=1$/);
+  });
+
+  it('keeps external URLs intact and excludes signed URLs from user-facing errors', async () => {
+    const src = 'https://example.invalid/uploads/avatars/photo.png?signature=private';
+    const fetch = vi.fn().mockRejectedValue(new TypeError('Failed to fetch ' + src));
+    vi.stubGlobal('fetch', fetch);
+    await expect(buildCharacterCard({ ...parseCharacterCard(tavern), avatar: src })).rejects.toThrow(/^头像读取失败，[^?]+$/);
+    expect(fetch.mock.calls[0][0]).toEqual(src);
   });
 });

@@ -1,8 +1,10 @@
+export class ImageReadError extends Error {}
+
 export async function imageBlob(url: string, signal?: AbortSignal) {
   const response = await fetch(url, { signal });
-  if (!response.ok) throw new Error('Image unavailable');
+  if (!response.ok) throw new ImageReadError(response.status === 404 ? '图片不存在或已删除（HTTP 404）' : `图片读取失败（HTTP ${response.status}）`);
   const blob = await response.blob();
-  if (!blob.type.startsWith('image/')) throw new Error('Invalid image');
+  if (!blob.type.startsWith('image/')) throw new ImageReadError('返回的内容不是图片');
   return blob;
 }
 

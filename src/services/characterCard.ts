@@ -9,7 +9,7 @@ import { DEFAULT_BUBBLE_STYLE_FORM, type BubbleStyleDefinition } from '../types/
 import { createCharacterBubbleStyleId, resolveCharacterBubbleStyle } from '../utils/bubbleStyle';
 import { isImageAvatar } from '../utils/avatar';
 import { estimateDataUrlBytes, prepareAvatarUploadDataUrl, readDataUrl } from '../utils/avatarUpload';
-import { downloadBlob, imageBlob } from '../utils/downloadImage';
+import { downloadBlob, imageBlob, ImageReadError } from '../utils/downloadImage';
 import { backendUrl } from './backendUrl';
 import { embedCharacterCard, isPng, readCharacterPng } from './characterCardPng';
 
@@ -62,22 +62,41 @@ function bubble(value: unknown) {
 }
 
 function checkImage(data: string) {
-  if (!inline.test(data)) throw new Error('角色卡中的图片无效，请使用 PNG、JPEG、WebP 或 GIF');
-  if (estimateDataUrlBytes(data) > 8 * 1024 * 1024) throw new Error('角色卡中的单张图片不能超过 8 MB');
+  if (!inline.test(data)) throw new ImageReadError('角色卡中的图片无效，请使用 PNG、JPEG、WebP 或 GIF');
+  if (estimateDataUrlBytes(data) > 8 * 1024 * 1024) throw new ImageReadError('角色卡中的单张图片不能超过 8 MB');
   return data;
 }
 
-async function portableImage(url: string) {
-  if (url.startsWith('data:')) return checkImage(url);
+function cardImageUrl(url: string) {
   const src = url.startsWith('/') || url.startsWith('uploads/') ? backendUrl(url) : url;
-  return checkImage(await readDataUrl(await imageBlob(src, AbortSignal.timeout(60_000))));
+  const root = backendUrl('/uploads/');
+  const localRoot = globalThis.location && new URL(root, globalThis.location.href).href;
+  const prefix = src.startsWith(root) ? root : localRoot && src.startsWith(localRoot) ? localRoot : null;
+  if (!prefix || !/^(avatars|visual-identity)\//.test(src.slice(prefix.length))) return src;
+  const [path, query] = src.split('#')[0].split('?');
+  const params = new URLSearchParams(query);
+  params.set('content', '1');
+  return path + '?' + params;
 }
 
-async function packImages(images: NonNullable<CharacterVisualIdentity['sheets']>) {
+async function portableImage(url: string, label: string) {
+  try {
+    if (url.startsWith('data:')) return checkImage(url);
+    const blob = await imageBlob(cardImageUrl(url), AbortSignal.timeout(60_000));
+    return checkImage(await readDataUrl(blob));
+  } catch (error) {
+    const reason = error instanceof ImageReadError ? error.message
+      : error instanceof Error && error.name === 'TimeoutError' ? '读取图片超过 60 秒'
+      : '无法读取图片，请检查图片服务、跨域设置或浏览器拦截';
+    throw new ImageReadError(`${label}读取失败，${reason}`, { cause: error });
+  }
+}
+
+async function packImages(images: NonNullable<CharacterVisualIdentity['sheets']>, kind: string) {
   const packed = [];
-  for (const image of images) {
+  for (const [index, image] of images.entries()) {
     const { label, createdAt, generationPrompt } = image;
-    packed.push({ label, createdAt, generationPrompt, url: await portableImage(image.url) });
+    packed.push({ label, createdAt, generationPrompt, url: await portableImage(image.url, `${kind}第 ${index + 1} 张`) });
   }
   return packed;
 }
@@ -90,12 +109,12 @@ export async function buildCharacterCard(character: Profile, customStyles: Bubbl
   const sheets = visual?.sheets || [];
   const primary = images.findIndex(item => item.id === getPrimaryVisualReferenceImage(character)?.id);
   const active = sheets.findIndex(item => item.id === activeCharacterSheet(visual)?.id);
-  const avatar = isImageAvatar(character.avatar) ? await portableImage(character.avatar) : character.avatar;
-  const packed = await packImages(images);
+  const avatar = isImageAvatar(character.avatar) ? await portableImage(character.avatar, '头像') : character.avatar;
+  const packed = await packImages(images, '形象图');
   const identity = {
     description: visual?.description, styleHint: visual?.styleHint, negativePrompt: visual?.negativePrompt,
     seed: visual?.seed, defaults: fields({ useReferenceImages: false, usePrimaryAsAvatar: false }, visual?.defaults), appearanceState: visual?.appearanceState,
-    primary, active, sheets: await packImages(sheets),
+    primary, active, sheets: await packImages(sheets, '设定图'),
     images: packed.map((item, index) => ({ ...item, source: images[index].source, visionDescription: images[index].visionDescription })),
   };
   const { background, speakingStyle, personality, behavior, expertise, group, coreProfile, speechProfile, intervention, generationPreferences } = character;
