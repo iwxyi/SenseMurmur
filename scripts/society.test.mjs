@@ -364,7 +364,7 @@ async function transport(prompt, messages, format, onUsage, decision) {
         expect(evidence.inspiration).toBe('别离得太近，声音会炸。');
         expect(evidence).not.toHaveProperty('reply');
         expect(evidence.original).toBe(evictInterest ? '手机架远一点' : '那我把手机架远一点。');
-        return JSON.stringify({ choice: 'plan', text: '我想试试不同距离。', discuss: false });
+        return JSON.stringify({ choice: 'plan', text: '我想试试不同距离。', discuss: true });
       }
       return JSON.stringify({ choice: 'plan', text: '我想再试试软铅笔。', discuss: false });
     }
