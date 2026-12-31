@@ -364,6 +364,7 @@ export async function reviewAvatarCallReply(options: AvatarCallReplyDraft & {
     'history 表示来电者在问以前说过或做过的事，或者最终台词转述了过去的原话、经过或完成情况。无论保留还是改写，都要据来电者的问题和最终台词填写。早些时候正在做某事和后来已经完成是两个不同的事实。',
   ];
   const requestOptions = {
+    callReview: true,
     signal: options.signal,
     maxTokens: 4096,
     aiUsage: { type: 'direct_chat' as const, label: '通话回复事实校验', scope: 'chat' as const, resourceId: options.situation.generationInputs.chat.id },

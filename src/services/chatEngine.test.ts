@@ -4614,24 +4614,18 @@ describe('chatEngine streaming preview', () => {
     expect(reply.content).toBe(draft);
   });
 
-  it.each([true, false])('reuses an exact call preview only after full confirmation (audio %s)', async audioOnlyCall => {
-    const { CallCandidate } = await import('./avatarCallInference');
+  it.each([true, false])('generates and reviews one reply for a finalized call transcript (audio %s)', async audioOnlyCall => {
     const speaker = buildCharacter('actor', '余夏');
-    const candidate = new CallCandidate('我想说说今天的事。');
     const params = { chat: buildChat({ type: 'direct' as const, memberIds: [speaker.id] }), speaker,
-      characters: [speaker], messages: [buildUserMessage(candidate.text, Date.now())], apiConfig: buildProfiles(),
+      characters: [speaker], messages: [buildUserMessage('我想说说今天的事。', Date.now())], apiConfig: buildProfiles(),
       voiceCall: true, audioOnlyCall };
     const text = '我在听，你慢慢说。';
     const raw = JSON.stringify({ messages: [{ content: text }], reactionOnly: true,
       avatarPerformance: { voiceStyle: null, voiceDelivery: null }, delivery: 'send' });
     generateResponseMock.mockReset().mockResolvedValue(raw);
     const reviewAvatarSpeech = vi.fn().mockResolvedValue(undefined);
-    await expect(generateSpeakerMessage({ ...params, signal: candidate.signal,
-      callInference: { phase: 'preview', candidate } })).rejects.toMatchObject({ name: 'GenerationCancelledError' });
-    expect(generateResponseMock).toHaveBeenCalledOnce();
+    const result = await generateSpeakerMessage({ ...params, reviewAvatarSpeech, onAvatarPerformance: vi.fn() });
     expect(generateResponseMock.mock.calls[0][1]).toContain('reactionOnly');
-    const result = await generateSpeakerMessage({ ...params, reviewAvatarSpeech, onAvatarPerformance: vi.fn(),
-      callInference: { phase: 'confirm', candidate } });
     expect(result.content).toBe(text);
     expect(reviewAvatarSpeech).toHaveBeenCalledOnce();
     expect(generateResponseMock).toHaveBeenCalledOnce();

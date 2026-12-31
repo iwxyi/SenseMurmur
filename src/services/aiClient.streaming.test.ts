@@ -98,6 +98,41 @@ describe('call transport negotiation', () => {
   const options = { callStreamFallback: true, responseFormat: 'json' } as const;
   const content = JSON.stringify({ text: '好呀', action: '抬手' });
   const full = () => Response.json({ choices: [{ message: { content } }], usage: { completion_tokens: 7 } });
+  it.each(['reply', 'review'])('releases a stalled call %s even if fetch ignores cancellation', async stage => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let rejectLate!: (error: Error) => void;
+    const send = vi.fn<(url: unknown, init: RequestInit) => Promise<Response>>(() =>
+      new Promise<Response>((_, reject) => { rejectLate = reject; }));
+    vi.stubGlobal('fetch', send);
+    const request = stage === 'reply' ? generateResponse(config, 'role', [], vi.fn(), options)
+      : generateJsonResponse(config, 'review', [], { callReview: true });
+    const failed = expect(request).rejects.toThrow(stage === 'reply' ? '生成超过 30 秒' : '校验超过 30 秒');
+    await vi.advanceTimersByTimeAsync(30_000);
+    await failed;
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0][1].signal?.aborted).toBe(true);
+    rejectLate(new DOMException('cancelled', 'AbortError'));
+    await vi.advanceTimersByTimeAsync(1);
+  });
+
+  it('releases an interrupted call before response headers and accepts the next utterance', async () => {
+    const profile = { ...config, model: 'interrupted' };
+    const controller = new AbortController();
+    const send = vi.fn().mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+    })).mockResolvedValueOnce(full());
+    vi.stubGlobal('fetch', send);
+    const stream = vi.fn();
+    const first = generateResponse(profile, 'role', [], stream, { ...options, signal: controller.signal });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    controller.abort();
+    await expect(first).rejects.toBe(controller.signal.reason);
+    expect(stream).not.toHaveBeenCalled();
+    expect(await generateResponse(profile, 'role', [], stream, options)).toBe(content);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it('retries once on explicit refusal and remembers only that model', async () => {
     const send = vi.fn().mockResolvedValueOnce(Response.json({ error: { message: 'Model does not support streaming' } }, { status: 400 }))
       .mockResolvedValueOnce(full()).mockResolvedValueOnce(full()).mockResolvedValueOnce(full());

@@ -20,7 +20,6 @@ type SpeechInputOptions = {
   onFallbackNotice?: (message: string) => void;
   onStartError?: (message: string) => void;
   onLevel?: (level: number) => void;
-  onCandidate?: (text?: string) => void;
   onVoiceEmotion?: (emotion: string) => void;
   onVoiceSamples?: (samples: Float32Array, rate: number, end: boolean) => void;
   onUtteranceStart?: () => void;
@@ -86,7 +85,7 @@ interface SpeechRecorder {
 
 const microphoneEndedNotice = '麦克风已断开。请重新连接设备后开启麦克风，或先用键盘输入。';
 
-export function useSpeechInput({ profile, disabled, autoStop = false, prepareSeed = false, outputPlaying = false, language = 'zh', getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onCandidate, onUtteranceStart, onVoiceEmotion, onVoiceSamples, takePreparedStream }: SpeechInputOptions) {
+export function useSpeechInput({ profile, disabled, autoStop = false, prepareSeed = false, outputPlaying = false, language = 'zh', getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onUtteranceStart, onVoiceEmotion, onVoiceSamples, takePreparedStream }: SpeechInputOptions) {
   const [isRecording, setIsRecording] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
@@ -100,8 +99,8 @@ export function useSpeechInput({ profile, disabled, autoStop = false, prepareSee
   const transcriptionRef = useRef<AbortController | null>(null);
   const stopRecordingRef = useRef<() => void>(() => undefined);
   const baseTextRef = useRef('');
-  const optionsRef = useRef({ outputPlaying, getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onCandidate, onUtteranceStart, onVoiceEmotion, onVoiceSamples, takePreparedStream });
-  optionsRef.current = { outputPlaying, getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onCandidate, onUtteranceStart, onVoiceEmotion, onVoiceSamples, takePreparedStream };
+  const optionsRef = useRef({ outputPlaying, getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onUtteranceStart, onVoiceEmotion, onVoiceSamples, takePreparedStream });
+  optionsRef.current = { outputPlaying, getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onUtteranceStart, onVoiceEmotion, onVoiceSamples, takePreparedStream };
   const present = useCallback((speech: string) => {
     const text = speech.trim();
     const base = baseTextRef.current.trim();
@@ -262,7 +261,7 @@ export function useSpeechInput({ profile, disabled, autoStop = false, prepareSee
         };
         return next;
       };
-      const detectVoice = createCallVoiceDetector(text => optionsRef.current.onCandidate?.(text));
+      const detectVoice = createCallVoiceDetector();
       let session = autoStop ? null : connectRealtime();
       realtimeRef.current = session;
       const chunks: Float32Array[] = [];
@@ -356,7 +355,6 @@ export function useSpeechInput({ profile, disabled, autoStop = false, prepareSee
     };
     const fallback = () => {
       if (epoch !== recordingEpoch.current || !profile) return;
-      optionsRef.current.onCandidate?.();
       closeRealtime();
       void (async () => {
         const miniMax = usesMiniMaxSpeechInput(profile);

@@ -2,7 +2,6 @@ import { useStore } from 'zustand';
 import { chatVideoOutbox } from '../services/chatVideoOutbox';
 import ChatVideoQueue from '../components/chat/ChatVideoQueue';
 import { performanceTags, type CallExpression } from '../services/callExpression';
-import type { CallInference } from '../services/avatarCallInference';
 import { isWorldSimulation } from '../services/simulationClock';
 import { ReplyCache } from '../services/replyCache';
 import { ReplyContext } from '../components/chat/replyContext';
@@ -3447,7 +3446,6 @@ export default function ChatDetailPage() {
   const handleMemberSpeakSend = useCallback(async (content: string, attachments: MessageAttachment[] = [], mentions: CharacterMention[] = [], onLocalMessage?: (message: Message) => void, callReply?: {
     signal: AbortSignal; onReply: (text: string, delivery?: AvatarCallReplyDelivery) => void; call: NonNullable<Message['metadata']>['avatarCall'];
     onLocalReply?: (text: string) => void;
-    callInference?: CallInference;
     prepareCallVoice?: PrepareCallVoice;
     callExpression?: CallExpression;
     onAvatarPerformance?: (value: unknown, sceneStillCurrent?: () => boolean) => void; sceneContext?: string; previousTone?: string;
@@ -3520,7 +3518,7 @@ export default function ChatDetailPage() {
             voiceCall: Boolean(callReply),
             onVoiceReply: callReply?.onReply,
             onAvatarPerformance: callReply?.onAvatarPerformance,
-            callInference: callReply?.callInference, prepareCallVoice: callReply?.prepareCallVoice,
+            prepareCallVoice: callReply?.prepareCallVoice,
             avatarSceneContext: callReply?.sceneContext,
             previousTone: callReply?.previousTone,
             shouldContinue: () => !replySignal.aborted && directReplyEpochRef.current === directReplyEpoch,
@@ -5600,13 +5598,13 @@ export default function ChatDetailPage() {
                 const messageId = saved?.id;
                 return messageId ? { stillCurrent, withdrawUnplayedReply: () => useMessageStore.getState().withdrawMessage(messageId) } : undefined;
               }}
-              onSend={async (text, signal, call, sceneContext, previousTone, prepareVoice, callInference, callExpression) => {
+              onSend={async (text, signal, call, sceneContext, previousTone, prepareVoice, callExpression) => {
                 let reply = '';
                 let delivery: AvatarCallReplyDelivery | undefined;
                 let performance: unknown;
                 let sceneStillCurrent: (() => boolean) | undefined;
                 await handleMemberSpeakSend(text, [], [], undefined, { signal, call, sceneContext, previousTone,
-                  callExpression, callInference, prepareCallVoice: prepareVoice,
+                  callExpression, prepareCallVoice: prepareVoice,
                   onLocalReply: (line) => {
                     if (sceneStillCurrent?.() !== false) prepareVoice?.(line, readAvatarCallPerformance(performance));
                   },

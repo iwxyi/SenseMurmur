@@ -1,4 +1,3 @@
-import type { CallInference } from './avatarCallInference';
 import type { PrepareCallVoice } from './avatarCallSpeechPrefix';
 import type { APIConfig, AIModelProfile } from '../types/settings';
 import type { AICharacter } from '../types/character';
@@ -55,7 +54,6 @@ export async function runDirectUserReplyFlow(params: {
   voiceCall?: boolean;
   onVoiceReply?: (text: string, delivery?: AvatarCallReplyDelivery) => void;
   onAvatarPerformance?: (value: unknown, sceneStillCurrent?: () => boolean) => void;
-  callInference?: CallInference;
   prepareCallVoice?: PrepareCallVoice;
   avatarSceneContext?: string;
   previousTone?: string;
@@ -255,7 +253,6 @@ export async function runDirectUserReplyFlow(params: {
       .some(text => text && (line.includes(text.toLowerCase()) || historyTerms(text, false, true).some(term => line.includes(term))));
   };
   const committedTurn = await generateAndCommitAiMessage({
-    callInference: params.callInference,
     prepareCallVoice: params.prepareCallVoice && callSituation && !callSituation.callerRelationshipNote && sceneStillCurrent
       ? (draft, tone) => {
         if (params.signal?.aborted || params.shouldContinue?.() === false || mentionsScene(draft, callSituation) || !sceneStillCurrent()) return;
@@ -432,40 +429,4 @@ function callConstraints(callSituation: ReturnType<Situation> | undefined, param
     ...(params.avatarSceneContext ? [params.avatarSceneContext] : []),
     '给对方看眼前的事物或聊你正在做什么时，先以最新有效的在场活动和之后由角色明确确认的进展为依据。来电者的提问或猜测不能改变角色自己所在的地点或正在做的事。画面可能比实际进展晚，素材目录也包含未使用的旧图。不要从图片标签、过往场景或现有画面推断角色现在做过什么或清点了多少。若想聊过去或之后的安排，清楚说出时间或地点的转换。',
   ];
-}
-
-// Build the same projected turn in memory. This path has no store setters,
-// execution queue, message commit, speech callbacks or action callbacks.
-export async function previewDirectCall(input: Parameters<Situation>[0], profiles: AIModelProfile[],
-  call: NonNullable<Message['metadata']>['avatarCall'], candidate: CallInference['candidate'],
-  avatarSceneContext?: string, previousTone?: string, callExpression?: NonNullable<Message['metadata']>['callExpression']) {
-  if (input.chat.type !== 'direct' || input.character.characterDetailLoaded === false || !profiles.length) return;
-  const [{ buildAvatarCallSituation }, { resolveSessionEngine }, { generateSpeakerMessage }, { useAuthStore }] = await Promise.all([
-    import('./avatarCallSituation'), import('./sessionEngineRegistry'), import('./chatEngine'), import('../stores/useAuthStore'),
-  ]);
-  candidate.signal.throwIfAborted();
-  const { directRuntimePatch } = directTurnState(input.character, candidate.text);
-  const character = { ...input.character, ...directRuntimePatch };
-  const user: Message = { chatId: input.chat.id, id: crypto.randomUUID(), type: 'user', senderId: 'user',
-    senderName: useAuthStore.getState().user?.nickname?.trim() || '我', content: candidate.text,
-    metadata: { avatarCall: call, callExpression }, timestamp: Date.now(), isDeleted: false, emotion: 0 };
-  const situation = buildAvatarCallSituation({ ...input, character,
-    characters: input.characters.map(item => item.id === character.id ? character : item),
-    messages: [...input.messages, user] });
-  if (situation.callerRelationshipNote || situation.generationInputs.messages.at(-1) !== user) return;
-  const { chat, characters, messages } = situation.generationInputs;
-  const engine = resolveSessionEngine(chat);
-  await generateSpeakerMessage({
-    ...situation.generationInputs, apiConfig: profiles, profiles, signal: candidate.signal,
-    voiceCall: true, audioOnlyCall: !avatarSceneContext, callInference: { candidate, phase: 'preview' },
-    generationContext: {
-      knownConversations: situation.knownConversations,
-      buildPromptContext(speaker) {
-        const context = engine.buildGenerationPromptContext?.({ conversation: chat, characters, messages, speaker });
-        return { ...context, additionalConstraints: [
-          ...(context?.additionalConstraints || []), ...callConstraints(situation, { previousTone, avatarSceneContext }),
-        ] };
-      },
-    },
-  });
 }

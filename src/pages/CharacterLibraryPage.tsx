@@ -985,10 +985,9 @@ export default function CharacterLibraryPage() {
       <Dialog open={pendingCards.length > 0} onClose={() => { if (!cardBusy) setPendingCards([]); }} maxWidth="xs" fullWidth>
         <DialogTitle>导入角色卡（{pendingCards.length}）</DialogTitle>
         <DialogContent dividers>
-          <Typography variant="body2" color="text.secondary">将创建新角色。同名角色已自动加上序号，已有角色不会被覆盖。</Typography>
-          {pendingCards.map(card => {
+          {pendingCards.map((card, index) => {
             const avatar = getCharacterAvatar(card);
-            return <Box key={card.id} sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mt: 2 }}>
+            return <Box key={card.id} sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mt: index ? 2 : 0 }}>
               <Avatar src={avatar.startsWith('data:image/') ? avatar : undefined}>{Array.from(card.name)[0]}</Avatar>
               <Box sx={{ minWidth: 0 }}>
                 <Typography sx={{ overflowWrap: 'anywhere' }}>{card.name}</Typography>

@@ -1,4 +1,3 @@
-import type { CallInference } from './avatarCallInference';
 import type { PrepareCallVoice } from './avatarCallSpeechPrefix';
 import type { AICharacter } from '../types/character';
 import type { DriverMessageCommitResult, GroupChat } from '../types/chat';
@@ -35,7 +34,6 @@ export async function generateAndCommitAiMessage(params: {
   audioOnlyCall?: boolean;
   onAvatarPerformance?: (value: unknown) => void;
   reviewAvatarSpeech?: AvatarCallReplyReviewer;
-  callInference?: CallInference;
   prepareCallVoice?: PrepareCallVoice;
   onChunk?: (content: string) => void;
   signal?: AbortSignal;
@@ -102,7 +100,7 @@ export async function generateAndCommitAiMessage(params: {
       onLocalInterception: params.onLocalInterception,
       onAvatarPerformance: params.onAvatarPerformance,
       reviewAvatarSpeech: params.reviewAvatarSpeech,
-      callInference: params.callInference, prepareCallVoice: params.prepareCallVoice,
+      prepareCallVoice: params.prepareCallVoice,
       voiceCall: Boolean(params.avatarCall),
       audioOnlyCall: params.audioOnlyCall,
       signal: params.signal,

@@ -7,7 +7,7 @@ it('stops immediately and waits for both the old turn and remote stop before sen
   const old = new Promise<void>(resolve => { settle = resolve; });
   const stop = vi.fn(() => new Promise<boolean>(resolve => { confirm = resolve; }));
   const send = vi.fn();
-  const turn = beginSpokenTurn(old, stop).then(ok => ok && send());
+  const turn = beginSpokenTurn(old, stop, false, vi.fn())().then(ok => ok && send());
   expect(stop).toHaveBeenCalledOnce();
   settle();
   await Promise.resolve();
@@ -19,9 +19,9 @@ it('stops immediately and waits for both the old turn and remote stop before sen
 
 it('does not interrupt silence or start another turn after a failed stop', async () => {
   const stop = vi.fn(async () => false);
-  expect(await beginSpokenTurn(null, stop)).toBe(true);
+  expect(await beginSpokenTurn(null, stop, false, vi.fn())()).toBe(true);
   expect(stop).not.toHaveBeenCalled();
-  expect(await beginSpokenTurn(Promise.resolve(), stop)).toBe(false);
+  expect(await beginSpokenTurn(Promise.resolve(), stop, false, vi.fn())()).toBe(false);
 });
 
 it('ignores weak echo and isolated loud sounds, then keeps listening through a short pause', () => {
@@ -64,28 +64,20 @@ it('does not restart the entire pause for a late syllable, but waits on a correc
   }
 });
 
-it('cancels a speculative turn on renewed speech or correction without starting a second request', () => {
-  for (const [level, text] of [[.03, '我想出门。'], [0, '我不出门。']] as const) {
-    const preview = vi.fn();
-    const detect = createCallVoiceDetector(preview);
-    detect(.03, 180, false, '我想出门。');
-    expect(detect(0, 210, false, '我想出门。')).toBe('speaking');
-    expect(preview).toHaveBeenCalledExactlyOnceWith('我想出门。');
-    detect(level, 40, false, text);
-    expect(preview.mock.calls[1]).toEqual([]);
-    detect(0, 500, false, text);
-    expect(preview).toHaveBeenCalledTimes(2);
-  }
+it('keeps a thinking reply alive through noise and interrupts once on confirmed speech', async () => {
+  const stop = vi.fn(async () => true);
+  const confirm = beginSpokenTurn(Promise.resolve(), stop, true, vi.fn());
+  expect(stop).not.toHaveBeenCalled();
+  const first = confirm();
+  expect(confirm()).toBe(first);
+  expect(await first).toBe(true);
+  expect(stop).toHaveBeenCalledOnce();
 });
 
-it('does not speculate during a hesitation and accepts a late final syllable', () => {
-  const preview = vi.fn();
-  const detect = createCallVoiceDetector(preview);
-  detect(.04, 200, false, '然后');
-  detect(0, 520, false, '然后');
-  detect(.04, 350, false, '我想说说今天的');
-  detect(0, 360, false, '我想说说今天的');
-  expect(preview).not.toHaveBeenCalled();
-  detect(0, 40, false, '我想说说今天的事');
-  expect(preview).toHaveBeenCalledExactlyOnceWith('我想说说今天的事');
+it('handles a rejected stop even if the utterance never produces a final transcript', async () => {
+  const failed = vi.fn();
+  const error = new DOMException('interrupted', 'AbortError');
+  const confirm = beginSpokenTurn(Promise.resolve(), async () => { throw error; }, false, failed);
+  await vi.waitFor(() => expect(failed).toHaveBeenCalledWith(error));
+  expect(await confirm()).toBe(false);
 });

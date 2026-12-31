@@ -1,5 +1,4 @@
 import { videoContext } from './videoContext';
-import type { CallInference } from './avatarCallInference';
 import { readCallSpeechPrefix, type PrepareCallVoice } from './avatarCallSpeechPrefix';
 import { allowsQuietPlans, selectedInspiration } from './personalActivity';
 import { nextSimulationMinute, simulationTimePrompt } from './simulationClock';
@@ -3176,7 +3175,6 @@ async function generateWithPrompt(params: {
   allowNoSend?: boolean;
   allowPrivateTime?: boolean;
   avatarCall?: boolean;
-  callInference?: CallInference;
   prepareCallVoice?: PrepareCallVoice;
 }) {
   const streamBridge = createStreamingDisplayBridge(params.speaker, params.showRoleActions, params.onChunk);
@@ -3254,11 +3252,7 @@ async function generateWithPrompt(params: {
   }, 'debug', 'chat-run');
   const meter = measureModel(params.diagnostics, '生成回复', jsonPrompt, requestMessages);
   if (params.reading && !params.reading.current()) throw new GenerationCancelledError();
-  const inference = params.attempt === 1 && params.avatarCall ? params.callInference : undefined;
-  const generate: typeof generateResponse = inference
-    ? (...args) => inference.candidate.request(inference.phase, generateResponse, ...args)
-    : generateResponse;
-  const response = await observed(generate(
+  const response = await observed(generateResponse(
     params.resolvedApi,
     jsonPrompt,
     requestMessages,
@@ -3477,7 +3471,6 @@ async function generateNonDuplicateResponse(params: {
   allowNoSend?: boolean;
   allowPrivateTime?: boolean;
   avatarCall?: boolean;
-  callInference?: CallInference;
   prepareCallVoice?: PrepareCallVoice;
 }): Promise<GenerationWithGuidanceTrace> {
   const isStoryReader = params.chat.sessionKind?.scenarioId === 'story-reader';
@@ -3557,7 +3550,6 @@ async function generateNonDuplicateResponse(params: {
   let revisit: Parameters<HistoryWitness>[2];
   const choice = params.recallMode === 'open' && params.chat.type === 'direct' && sharesChoice(turn);
   let perspective: ChoicePerspective | undefined;
-  if (params.callInference?.phase === 'preview' && initial) throw new GenerationCancelledError();
   const recallStartedAt = nowMs();
   if (initial) await lookup(initial);
   else if (params.quietGroup && params.allowAssociation && remaining() >= OPTIONAL_CUE_UNITS) {
@@ -4296,7 +4288,6 @@ type GenerateSpeakerMessageParams = {
   onChunk?: (content: string) => void;
   onAvatarPerformance?: (value: unknown) => void;
   reviewAvatarSpeech?: AvatarCallReplyReviewer;
-  callInference?: CallInference;
   prepareCallVoice?: PrepareCallVoice;
   onLocalInterception?: (event: LocalInterceptionEvent) => void | Promise<void>;
   voiceCall?: boolean;
@@ -4311,9 +4302,7 @@ export function generateSpeakerMessage(params: GenerateSpeakerMessageParams & { 
 export function generateSpeakerMessage(params: GenerateSpeakerMessageParams & { allowNoSend: boolean }): Promise<GeneratedRoundMessage | GeneratedNoSend>;
 export async function generateSpeakerMessage(params: GenerateSpeakerMessageParams & { allowNoSend?: boolean }): Promise<GeneratedRoundMessage | GeneratedNoSend> {
   const startedAt = nowMs();
-  const preview = params.callInference?.phase === 'preview';
-  if (preview && (!params.voiceCall || params.chat.type !== 'direct' || params.signal?.aborted)) throw new GenerationCancelledError();
-  const diagnostics = preview ? undefined : beginReplyTrace(params.chat, params.speaker.id);
+  const diagnostics = beginReplyTrace(params.chat, params.speaker.id);
   const chatMembers = resolveEffectiveChatMembers(params.chat, params.characters);
   const effectiveMembers = chatMembers.length ? chatMembers : params.characters;
   const activeMessages = params.messages.filter((message) => message.chatId === params.chat.id && !message.isDeleted && !message.metadata?.withdrawal?.withdrawn);
@@ -4550,7 +4539,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
   const mediaCapabilities = params.opening ? { image: false, audio: false, video: false, sticker: false }
     : buildMediaCapabilities(params.chat, params.speaker, mediaProfiles);
   const userGuidance = effectiveDirectorIntent?.userGuidance || null;
-  if ((params.onAvatarPerformance || preview) && !userGuidance?.voiceRequest) mediaCapabilities.audio = false;
+  if (params.onAvatarPerformance && !userGuidance?.voiceRequest) mediaCapabilities.audio = false;
   const richDelivery = resolveRichDeliveryPolicy(enginePromptContext?.styleProfile || resolveDefaultStyleProfile({ scenarioId: params.chat.sessionKind?.scenarioId, family: params.chat.sessionKind?.family }));
   const responseSurface = resolveResponseSurface(params.chat, enginePromptContext, activeMessages, params.speaker);
   const showRoleActions = resolveShowRoleActions(params.chat);
@@ -4641,7 +4630,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
   const call = Boolean(params.voiceCall || params.onAvatarPerformance || params.reviewAvatarSpeech);
   const roomScope = recallScope(params.chat);
   const scope = params.opening || (call && params.chat.type !== 'direct') ? 'off' : roomScope;
-  const callHistory = call && (params.reviewAvatarSpeech || preview) ? callHistoryEvidence(params.speaker.id, params.speaker.memory?.secrets) : undefined;
+  const callHistory = call && params.reviewAvatarSpeech ? callHistoryEvidence(params.speaker.id, params.speaker.memory?.secrets) : undefined;
   const visibleRecall = memoryConfig.enabled && memoryConfig.maxCuesPerTurn > 0 && memoryConfig.visibleRecallMode !== 'implicit';
   const recallTurn = scope !== 'off' && visibleRecall ? historyTurn(params.chat, activeMessages) : undefined;
   // A second group speaker shares the current user's boundary, but does
@@ -4705,8 +4694,6 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
   const meetingTurn = allowDetails && !recallTurn && visibleRecall && scope === 'history' && params.chat.type === 'group'
     && latest?.type === 'ai' ? pendingMeetingQuestion(activeMessages, params.speaker.id) : undefined;
   const historyBefore = scope === 'history' && allowDetails ? recallTurn?.timestamp : undefined;
-  if (preview && (explicit || userGuidance || scope === 'facts' || isStoryReader || !call ||
-    isExplicitRepeatOrAnswerRequest(activeMessages.at(-1)?.content ?? ''))) throw new GenerationCancelledError();
   const eventQuestion = historyBefore && explicit ? recallTurn : meetingTurn?.turn;
   const eventRetelling = Boolean(eventQuestion && isEventRecall(eventQuestion.content));
   const transcript = eventRetelling && eventQuestion
@@ -4736,7 +4723,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
   const allowPrivateTime = allowNoSend && !params.opening && !call && allowsQuietPlans(params.chat)
     && params.chat.scenarioState?.allowQuietPlans === 'follow' && params.chat.isActive;
   const interaction = isStoryReader ? { prefix: '', contract: '' } : buildInlineInteractionSections({ chat: params.chat, speaker: params.speaker, characters: effectiveMembers, recentMessages: activeMessages, turnPlan: finalTurnPlan, mediaCapabilities, richDelivery, mediaRequested: Boolean(userGuidance?.mediaRequest), webSearchEnabled, allowNoSend, allowPrivateTime,
-    avatarCall: params.audioOnlyCall ? 'voice' : Boolean(params.onAvatarPerformance || preview),
+    avatarCall: params.audioOnlyCall ? 'voice' : Boolean(params.onAvatarPerformance),
     shareRecentActivity: !call && params.chat.type === 'direct' && scope === 'history' && visibleRecall && opportunity?.mode === 'open',
   });
   const promptBlocks: PromptBlock[] = isStoryReader ? [] : [
@@ -4786,7 +4773,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
   ];
   let skillPrompt = '';
   const turn = activeMessages.findLast(message => message.type !== 'system' && message.type !== 'event');
-  if (!preview && !params.opening && turn && isHumanDirectedMessage(turn) && typeof localStorage !== 'undefined') {
+  if (!params.opening && turn && isHumanDirectedMessage(turn) && typeof localStorage !== 'undefined') {
     const { runAssistantToolTurn } = await import('./assistantSkillTurn');
     const result = await runAssistantToolTurn({
       chat: () => params.chat, message: turn, api: resolvedApi, signal: params.signal,
@@ -4839,7 +4826,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     chatMessages: window.messages.length,
     elapsedMs: Number((nowMs() - startedAt).toFixed(2)),
   }, 'debug', 'chat-run');
-  const caller = call && (params.reviewAvatarSpeech || preview) ? recallTurn ?? historyTurn(params.chat, activeMessages) : undefined;
+  const caller = call && params.reviewAvatarSpeech ? recallTurn ?? historyTurn(params.chat, activeMessages) : undefined;
   const needsCallEvidence = () => !caller || callHistory?.used || isExplicitRepeatOrAnswerRequest(caller.content) || explicitHistoryRequest(caller);
   const generate = (onChunk?: (text: string) => void) => generateNonDuplicateResponse({
     reading: params.reading, diagnostics, quietGroup: allowNoSend && scope === 'history' && visibleRecall && params.chat.type === 'group'
@@ -4851,7 +4838,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     pairVoice: !params.opening && (call || responseSurface.kind === 'chat') ? privateVoice : undefined,
     casualReaction,
     discussion: params.opening?.discussionEvidence ? { instruction: params.opening.instruction, evidence: params.opening.discussionEvidence } : undefined,
-    allowAssociation: !preview && !params.opening?.discussionEvidence && !invited && !care && !roomCare && memoryTrace.injectedIds.length < memoryConfig.maxCuesPerTurn,
+    allowAssociation: !params.opening?.discussionEvidence && !invited && !care && !roomCare && memoryTrace.injectedIds.length < memoryConfig.maxCuesPerTurn,
     chat: params.chat,
     resolvedApi,
     systemPrompt,
@@ -4868,7 +4855,6 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     mediaCapabilities,
     onChunk,
     avatarCall: call,
-    callInference: params.callInference,
     prepareCallVoice: params.prepareCallVoice && caller && !userGuidance && params.chat.type === 'direct'
       ? (line, tone) => { if (!needsCallEvidence()) params.prepareCallVoice?.(line, tone); } : undefined,
     onLocalInterception: params.onLocalInterception,

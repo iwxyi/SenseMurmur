@@ -82,6 +82,7 @@ function reportUsage(report: GenerateResponseOptions['onUsage'], data: object) {
 export type GenerateResponseOptions = {
   videoRequestId?: string;
   callStreamFallback?: boolean;
+  callReview?: boolean;
   onUsage?: (data: unknown) => void;
   onUploadProgress?: (percent: number) => void;
   responseFormat?: 'text' | 'json';
@@ -1908,11 +1909,24 @@ async function withTextRequestDeadline<T>(
   options: GenerateResponseOptions,
   task: (options: GenerateResponseOptions) => Promise<T>,
 ): Promise<T> {
-  const timeoutMs = 300_000;
-  const timed = withTimeoutSignal(options.signal, timeoutMs, 'AI 请求超过五分钟未完成，已停止，请重试');
+  const call = options.callStreamFallback || options.callReview;
+  const timeoutMs = call ? 30_000 : 300_000;
+  const timed = withTimeoutSignal(options.signal, timeoutMs, call
+    ? `通话回复${options.callReview ? '校验' : '生成'}超过 30 秒未完成，已停止，请重试`
+    : 'AI 请求超过五分钟未完成，已停止，请重试');
+  const signal = timed.signal;
+  let onAbort: (() => void) | undefined;
   const startedAt = Date.now();
   try {
-    return await task({ ...options, signal: timed.signal });
+    if (!call || !signal) return await task({ ...options, signal });
+    // A wrapped fetch may not settle on abort. Free the turn even in that case,
+    // while observing any later rejection and keeping the provider signal aborted.
+    signal.throwIfAborted();
+    const stopped = new Promise<never>((_, reject) => {
+      onAbort = () => reject(signal.reason);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    return await Promise.race([task({ ...options, signal }), stopped]);
   } catch (error) {
     if (timed.signal?.aborted && !options.signal?.aborted) {
       console.error('[ai-request:timeout]', { provider: config.provider, model: config.model, timeoutMs });
@@ -1932,6 +1946,7 @@ async function withTextRequestDeadline<T>(
     }
     throw error;
   } finally {
+    if (onAbort) signal?.removeEventListener('abort', onAbort);
     timed.cleanup();
   }
 }
@@ -1964,6 +1979,7 @@ export const generateResponse = async (
     let emitted = false;
     const deliver = async (stream: boolean) => {
       const result = await request(stream ? chunk => {
+        timedOptions.signal?.throwIfAborted();
         emitted = true;
         onChunk(chunk);
       } : undefined);

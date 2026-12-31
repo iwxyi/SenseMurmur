@@ -1,5 +1,4 @@
 import { consumeVoiceCallRequest, hasVoiceCallRequest } from '../../services/avatarCallDial';
-import { CallCandidate, expectedCallText, type CallInference } from '../../services/avatarCallInference';
 import { isGenerationCancelledError } from '../../services/generationCancellation';
 import { useAvatarCallCaption } from '../../hooks/useAvatarCallCaption';
 import { captionLines } from '../../services/avatarCallCaptions';
@@ -202,7 +201,7 @@ interface Props {
   messages: Message[];
   language: string;
   onSend: (text: string, signal: AbortSignal, call: CallRecord, sceneContext?: string, previousTone?: string,
-    prepareVoice?: (text: string, expression: AvatarCallPerformance) => void, inference?: CallInference, callExpression?: CallExpression) =>
+    prepareVoice?: (text: string, expression: AvatarCallPerformance) => void, callExpression?: CallExpression) =>
     Promise<{ text: string; sceneStillCurrent?: () => boolean; delivery?: AvatarCallReplyDelivery } & AvatarCallPerformance>;
   onCharacterSpeech: (text: string, signal: AbortSignal, call: CallRecord,
     clientKey: string, stillCurrent: () => boolean, expression?: AvatarCallPerformance) => Promise<AvatarCallReplyDelivery | undefined>;
@@ -1172,15 +1171,6 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
   // Only prepare audio here. Caption, playback and action submission wait for the
   // final reviewed message, and require an exact match of line and delivery.
   type PreparedVoice = ReturnType<typeof import('../../services/avatarCallAudio').prepareCallAudio>;
-  const candidateRef = useRef<CallCandidate | null>(null);
-  const cancelCandidate = useCallback(() => {
-    candidateRef.current?.cancel();
-    candidateRef.current = null;
-  }, []);
-  useEffect(() => {
-    if (!inCall || !micEnabled || textInputOpen || transportPaused) cancelCandidate();
-    return cancelCandidate;
-  }, [cancelCandidate, inCall, micEnabled, textInputOpen, transportPaused]);
   const replySceneContext = (branchName: string) => {
     const recent = activityHistory.recent(branchName);
     const observedReferences = appliedReferences.current;
@@ -1206,11 +1196,6 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
   const requestReply = async (prompt: string, signal: AbortSignal, record: CallRecord, branch: string, scene?: string, heard?: CallExpression) => {
     const startedAt = performance.now();
     let prepared: { key: string; abort: AbortController; takeAudio: () => Promise<PreparedVoice> } | undefined;
-    const candidate = candidateRef.current;
-    candidateRef.current = null;
-    const inference = candidate && !candidate.signal.aborted && candidate.text === prompt
-      ? { phase: 'confirm' as const, candidate } : undefined;
-    if (!inference) candidate?.cancel();
     const speechTrace = newSpeechTrace();
     const result = await onSend(prompt, signal, speechTrace ? { ...record, speechTrace } : record, scene, previousTone(branch), (line, expression) => {
       const text = speechTextFromMessage(line).slice(0, 1600);
@@ -1233,7 +1218,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         if (outcome.status === 'rejected') throw outcome.reason;
         return outcome.value;
       } };
-    }, inference, heard).finally(() => candidate?.cancel()).catch((error: unknown) => {
+    }, heard).catch((error: unknown) => {
       prepared?.abort.abort();
       throw error;
     });
@@ -2159,8 +2144,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     void import('../../services/callSound').then(({ observeCallSound }) => {
       if (closed) return;
       sound.current = observeCallSound(value => {
-        // Keep measured ranges stable while a preview runs. New events still invalidate it.
-        if (!candidateRef.current || value.sound) cues.current = { ...cues.current, ...value };
+        cues.current = { ...cues.current, ...value };
       }, failed);
     }).catch(failed);
     return () => { closed = true; sound.current?.close(); sound.current = undefined; };
@@ -2291,7 +2275,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     lastUserReply.current = undefined;
     pendingReaction.current?.abort();
   };
-  const spokenTurn = useRef<{ record: CallRecord; branch: string; ready: Promise<boolean> } | null>(null);
+  const spokenTurn = useRef<{ record: CallRecord; branch: string; interrupt: () => Promise<boolean> } | null>(null);
   const [waitingForStop, setWaitingForStop] = useState(false);
   const microphoneBlocked = !inCall || !readyForInput || transportPaused || interrupting || sendingText ||
     waitingForStop || stopNeedsRetry || !micEnabled || textInputOpen;
@@ -2301,27 +2285,8 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     takePreparedStream,
     getBaseText: () => '',
     onTranscript: (text) => {
-      if (candidateRef.current && candidateRef.current.text !== expectedCallText(text)) cancelCandidate();
       setLiveTranscript(text);
-    },
-    onCandidate: (text) => {
-      cancelCandidate();
-      const turn = spokenTurn.current;
-      if (!text || !turn || controller.current || pendingInterrupt.current || chat.type !== 'direct' ||
-        microphoneBlocked || callRecord.current !== turn.record || turn.branch !== readBranchName()) return;
-      const candidate = new CallCandidate(expectedCallText(text));
-      candidateRef.current = candidate;
-      const local = phaseRef.current === 'connecting' || connectedAt.current == null;
-      const context = local ? undefined : replySceneContext(turn.branch);
-      void import('../../services/directUserReplyFlow').then(({ previewDirectCall }) =>
-        previewDirectCall(situationInput(), profiles, local ? { ...turn.record, mode: 'voice' } : turn.record,
-          candidate, context, previousTone(turn.branch), cues.current)).catch((error: unknown) => {
-        if (!candidate.signal.aborted && !isGenerationCancelledError(error)) {
-          candidate.cancel();
-          logDeveloperDiagnostic('avatar-call:preview-unavailable',
-            { errorType: error instanceof Error ? error.name : 'unknown' }, 'debug', 'avatar-call');
-        }
-      });
+      if (text.trim()) spokenTurn.current?.interrupt();
     },
     onVoiceSamples: (samples, rate, end) => sound.current?.push(samples, rate, end),
     onVoiceEmotion: emotion => { cues.current = { ...cues.current, emotion }; },
@@ -2347,19 +2312,16 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       }
       cues.current = undefined;
       presenceCue.confirmSpeech(Date.now(), Boolean(carried));
-      cancelCandidate();
       takeUserTurn();
       clearCaption();
       const record = callRecord.current;
       spokenTurn.current = record ? {
         record, branch: readBranchName(),
-        // A corrected or empty transcript may never reach onFinalized.
-        ready: beginSpokenTurn(replySettled.current, interruptReply).catch((failure: unknown) => {
+        interrupt: beginSpokenTurn(replySettled.current, interruptReply, replyStage === 'thinking', (failure: unknown) => {
           if (!isGenerationCancelledError(failure) && mounted.current && callRecord.current === record) {
             logDeveloperDiagnostic('avatar-call:interrupt-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
             setError('未能确认上一轮回复已停止，请重试。');
           }
-          return false;
         }),
       } : null;
       if (!carried && session.current && (!activeAction.current?.listening || activeAction.current.presence === 'waiting')) cancelCurrentAction(session.current, true);
@@ -2372,7 +2334,6 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       recordAudioLevel('mic', level);
     },
     onFinalized: (text) => {
-      if (candidateRef.current?.text !== text.trim()) cancelCandidate();
       setLiveTranscript('');
       const turn = spokenTurn.current;
       if (!text.trim() || !turn) return;
@@ -2380,7 +2341,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       logDeveloperDiagnostic('avatar-call:transcript-final', { fromVoiceEndMs: Date.now() - voiceEnd }, 'debug', 'avatar-call');
       showCaption(text, 1400, true);
       setWaitingForStop(true);
-      void turn.ready.then((stopped) => {
+      void turn.interrupt().then((stopped) => {
         if (!mounted.current || spokenTurn.current !== turn || callRecord.current !== turn.record ||
           readBranchName() !== turn.branch || textSubmission.current) return;
         if (!stopped || unconfirmedStop.current || controller.current || !readyForInput || transportPaused) {
@@ -2397,7 +2358,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         if (mounted.current) setWaitingForStop(false);
       });
     },
-    onError: (message) => { cancelCandidate(); setError(message); },
+    onError: setError,
     onFallbackNotice: setSpeechNotice,
     onStartError: (message) => {
       releasePreparedMicrophone();

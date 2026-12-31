@@ -360,6 +360,9 @@ export default defineConfig(({ mode }) => {
     build: {
       rollupOptions: {
         output: {
+          // The audio worker imports this asset as a module. Some hosts serve .mjs as binary.
+          assetFileNames: asset => asset.names.includes('audio_bundle.mjs')
+            ? 'assets/[name]-[hash].js' : 'assets/[name]-[hash][extname]',
           manualChunks(id) {
             if (id.includes('node_modules')) {
               if (id.includes('/@pixi/') || id.includes('/pixi.js/')) return 'vendor-live2d'
