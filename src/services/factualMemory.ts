@@ -1,3 +1,4 @@
+import { videoContext } from './videoContext';
 import { currentQuietWake } from './quietReviewSchedule';
 import { workflowJsonDigest } from './workflowToolRequest';
 import { acceptsGroupText, projectGroupTexts } from './groupText';
@@ -239,12 +240,12 @@ export function captureFactEvidence(chat: GroupChat, messages: Message[], newMes
   const publicAudience = [...new Set(['user', ...chat.memberIds])];
   const recent = [...messages.filter((message) => idOf(message) !== idOf(newMessage)), newMessage]
     .filter((message) => !message.isDeleted && !message.isStreaming && !message.isOptimistic
-      && !message.metadata?.withdrawal?.withdrawn && ['user', 'ai'].includes(message.type) && message.content.trim())
+      && !message.metadata?.withdrawal?.withdrawn && ['user', 'ai'].includes(message.type) && (message.content.trim() || videoContext(message)))
     .slice(-12);
   const sources: FactEvidence[] = recent.map((message) => ({
       id: idOf(message), serverId: message.serverId, nodeId: message.metadata?.branching?.nodeId || message.clientKey || message.id,
       parentNodeId: message.metadata?.branching?.parentNodeId,
-      content: message.content, senderId: message.senderId, senderName: message.senderName, timestamp: message.timestamp,
+      content: [message.content, videoContext(message)].filter(Boolean).join('\n'), senderId: message.senderId, senderName: message.senderName, timestamp: message.timestamp,
       ...(acceptsGroupText(chat) && message.type === 'ai' && !message.metadata?.eventRetelling
         && message.metadata?.groupText && message.content.includes(message.metadata.groupText.evidenceText)
         && (!message.metadata.visibility || message.metadata.visibility === 'public')

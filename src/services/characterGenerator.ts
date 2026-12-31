@@ -1,4 +1,5 @@
 import { generateResponse } from './aiClient';
+import { referenceOrder, type CharacterDraftReference } from './characterDraftReferences';
 import { sanitizeUserFacingText } from './displayTextSanitizer';
 import type { APIConfig } from '../types/settings';
 import type { PersonalityParams, CharacterBehaviorParams, CharacterSpeechProfile, CharacterCoreProfile, CharacterVoiceConfig } from '../types/character';
@@ -140,7 +141,7 @@ function normalizeVisualPlan(value: unknown) {
   return { prompt, negativePrompt, caption: raw.caption };
 }
 
-export async function generateCharacterVisualGenerationPlan(config: APIConfig, input: CharacterVisualShotInput, language: 'zh' | 'en'): Promise<CharacterVisualGenerationPlan> {
+export async function generateCharacterVisualGenerationPlan(config: APIConfig, input: CharacterVisualShotInput, language: 'zh' | 'en', signal?: AbortSignal): Promise<CharacterVisualGenerationPlan> {
   const portrait = portraitShot(input, language);
   const habits = input.coreProfile?.expressionHabits?.slice(0, 2).join(language === 'zh' ? '、' : ', ');
   const personality = input.personality;
@@ -162,9 +163,10 @@ Write a natural 2–6 word album title in caption. Pick a distinctive visible de
 ${portrait ? `Use the following framing unless the request specifies another. Describe this person in the frame. Omit names, trait scores and instructions.\n${portrait.framing}\n${portrait.direction}` : 'Honor all specified shot choices and invent only what is missing. Use personal history and temperament to choose one moment, setting, physical action, gaze, subtle expression, weight distribution, framing, viewpoint, depth and motivated lighting.'}
 Preserve recognizable features and art direction. Detail what the framing reveals: jaw and cheek contours, brow spacing, eye tilt, nose and lips, skin tone and texture, hairline, part and curl, neck and shoulders, garment cut, fabric wear and accessory placement. Adapt to nonhuman anatomy. For variations defer to the reference and avoid inventing identity changes. Avoid beauty defaults, quality tags and alternatives.`;
   const request = async (repair = false) => {
+    signal?.throwIfAborted();
     const content = await generateResponse(config, system, [{ role: 'user', content: repair
       ? `${source}\n\n${language === 'zh' ? '请修正长度或格式，只返回含 prompt、negativePrompt 和 caption 的合法 JSON。' : 'Correct the length or format and return only JSON with prompt, negativePrompt and caption.'}`
-      : source }], undefined, { maxTokens: 1400, aiUsage: { type: 'character_visual_identity', label: '设计角色形象图', scope: 'character' } });
+      : source }], undefined, { signal, maxTokens: 1400, aiUsage: { type: 'character_visual_identity', label: '设计角色形象图', scope: 'character' } });
     return normalizeVisualPlan(parseGeneratedJsonPayload<unknown>(content));
   };
   const plan = await request() || await request(true);
@@ -629,28 +631,58 @@ function validateCompletionProfile(raw: GeneratedCharacterProfile, field: Requir
   }
 }
 
-async function requestSingleProfile(config: APIConfig, prompt: string, instruction: string) {
+interface DraftOptions {
+  references?: CharacterDraftReference[];
+  signal?: AbortSignal;
+  planImages?: boolean;
+  requirements?: string;
+}
+
+export interface InitialImagePlan {
+  referenceUse?: string;
+  sheetLayout: string;
+  scene: string;
+  caption: string;
+}
+
+async function requestSingleProfile(config: APIConfig, prompt: string, instruction: string, options: DraftOptions = {}) {
+  const attachments = options.references?.map(({ url, mimeType }) => ({ url, mimeType }));
   const response = await generateResponse(
     config,
     `${CHARACTER_GENERATOR_SYSTEM_PROMPT}\n${instruction}\nOutput exactly one valid JSON object. Do not include trailing commas. Do not truncate. Do not add explanations before or after the JSON.`,
-    [{ role: 'user', content: prompt }],
+    [{ role: 'user', content: prompt, ...(attachments?.length ? { attachments } : {}) }],
     undefined,
-    { maxTokens: 3200, aiUsage: { type: 'character_generation', label: '生成角色', scope: 'character' } },
+    { signal: options.signal, maxTokens: options.planImages ? 4200 : 3200, aiUsage: { type: 'character_generation', label: '生成角色', scope: 'character' } },
   );
-  return parseGeneratedJsonPayload<GeneratedCharacterProfile & { name?: string }>(response);
+  return parseGeneratedJsonPayload<GeneratedCharacterProfile & { name?: string; imagePlan?: Partial<InitialImagePlan> }>(response);
 }
 
-export async function generateCharacterFromDescription(config: APIConfig, description: string, language: 'zh' | 'en', group?: string | null) {
-  const input = description.trim();
+export async function generateCharacterFromDescription(config: APIConfig, description: string, language: 'zh' | 'en', group?: string | null, options: DraftOptions = {}) {
+  const references = options.references || [];
+  const input = description.trim() || (references.length ? (language === 'zh' ? '根据参考图创作一个角色。' : 'Create a character from the references.') : '');
   if (!input) throw new Error('Missing character description');
-  const raw = await requestSingleProfile(config, group?.trim() ? `Group: ${group.trim()}\nRequest: ${input}` : input,
+  const request = group?.trim() ? `Group: ${group.trim()}\nRequest: ${input}` : input;
+  const requirements = options.planImages && options.requirements?.trim();
+  const referenceInstruction = references.length ? `
+Attached images in order: ${referenceOrder(references)}. 图N and PN refer to the same image. Respect the user's assigned purpose for each image. For example a face reference supplies only facial features and a prop reference only the prop. Use the assigned visual cues throughout the fictional character profile, not just the appearance. Where relevant, let clothing, equipment, wear and other details inspire the background, personality, skills, habits, speaking style and voice description. Treat these as creative choices, never as facts about a photographed person. Explicit user instructions take priority. Describe the relevant visible features concretely in visualIdentity.description. Ignore incidental text, unrelated backgrounds and other subjects. Do not include image numbers in the permanent profile.${options.planImages ? ' Add imagePlan.referenceUse, a short visual instruction assigning each PN its intended features for the sheet artist.' : ''}` : '';
+  const raw = await requestSingleProfile(config, requirements ? `${request}\nImage requirements: ${requirements}` : request,
     `Create exactly one complete character for private and group chats. Write in ${language === 'zh' ? 'Chinese' : 'English'}.
 Include an additional top-level "name" string. If the request is just a name or specifies one, preserve it exactly. Otherwise invent a fitting personal name, never use the description as the name.
-Honor the requested identity, relationships, setting, voice and personality. Include a detailed visualIdentity and complete coreProfile, personality and behavior.`);
+Honor the requested identity, relationships, setting, voice and personality. Include a detailed visualIdentity and complete coreProfile, personality and behavior.${options.planImages ? `
+Also return a separate top-level "imagePlan": {"sheetLayout":"...","scene":"...","caption":"..."} in the requested language.
+For sheetLayout, suggest a composition based on this character's silhouette and belongings. Choose specific details of costume, ornaments, props or anatomy for close-ups. Leave exact placement to the artist. Do not impose a fixed grid or invent unrelated props.
+For scene, describe a single natural waist-up portrait moment, expression, gesture, surroundings and lighting suited to the character. Respect explicit image requirements. No sheet layout, panels or alternative views in scene. Give it a short descriptive caption. Keep each plan concise and separate from the stable visualIdentity.` : ''}${referenceInstruction}`, options);
   const name = raw.name?.trim();
   const profile = normalizeGeneratedProfile(raw, language);
   if (!name || !profile.background || !profile.speakingStyle) throw new Error('Incomplete character draft');
-  return { name, profile };
+  const plan = raw.imagePlan;
+  const imagePlan = options.planImages ? {
+    ...(references.length && typeof plan?.referenceUse === 'string' ? { referenceUse: plan.referenceUse.trim().slice(0, 1200) } : {}),
+    sheetLayout: typeof plan?.sheetLayout === 'string' ? plan.sheetLayout.trim().slice(0, 1200) : '',
+    scene: typeof plan?.scene === 'string' ? plan.scene.trim().slice(0, 1600) : '',
+    caption: visualCaption(name, language, plan?.caption),
+  } : undefined;
+  return { name, profile, imagePlan };
 }
 
 async function generateCharacterProfileBase(config: APIConfig, name: string, language: 'zh' | 'en', context?: CharacterGenerationContext, requiredField?: RequiredCompletionField) {
@@ -700,7 +732,7 @@ export async function generateCharacterBasicProfileDraft(config: APIConfig, name
     : 'AI returned an invalid basic profile. Provide a distinct character definition and speaking style, expertise, and character-specific speech habits. Please retry.');
 }
 
-export async function generateCharacterVisualIdentityDraft(config: APIConfig, input: CharacterVisualIdentityDraftInput, language: 'zh' | 'en') {
+export async function generateCharacterVisualIdentityDraft(config: APIConfig, input: CharacterVisualIdentityDraftInput, language: 'zh' | 'en', signal?: AbortSignal) {
   const visual = input.visualIdentity;
   const prompt = visualDirectorSource(input, language);
   const response = await generateResponse(
@@ -710,7 +742,7 @@ ${VISUAL_IDENTITY_RULES}
 Return only the visualIdentity object as strict JSON: {"description":"...","styleHint":"..."}.`,
     [{ role: 'user', content: prompt }],
     undefined,
-    { maxTokens: 1100, aiUsage: { type: 'character_visual_identity', label: '生成角色视觉锚点', scope: 'character' } },
+    { signal, maxTokens: 1100, aiUsage: { type: 'character_visual_identity', label: '生成角色视觉锚点', scope: 'character' } },
   );
   const parsed = parseGeneratedJsonPayload<GeneratedCharacterProfile['visualIdentity']>(response);
   if (typeof parsed?.description !== 'string' || !parsed.description.trim()) {

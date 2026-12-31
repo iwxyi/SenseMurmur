@@ -1,3 +1,4 @@
+import { referenceOrder, type CharacterDraftReference } from './characterDraftReferences';
 import { activeCharacterSheet, getVisualRequirements, type CharacterVisualIdentity } from '../types/character';
 import type { AIModelProfile } from '../types/settings';
 import type { CharacterVisualIdentityDraftInput } from './characterGenerator';
@@ -6,19 +7,22 @@ export interface SheetRequest {
   prompt: string;
   label: string;
   only?: boolean;
+  references?: CharacterDraftReference[];
   previous?: { url: string; mimeType?: string };
 }
 
 export function prepareCharacterShot<T extends CharacterVisualIdentityDraftInput>(
   input: T, identity: CharacterVisualIdentity, profile: AIModelProfile, language: 'zh' | 'en',
-  options: { create?: boolean; stage?: string; variation?: boolean } = {},
+  options: { create?: boolean; stage?: string; variation?: boolean; sheetLayout?: string; references?: CharacterDraftReference[]; referenceUse?: string } = {},
 ) {
   const zh = language === 'zh';
   const active = activeCharacterSheet(identity);
   const label = options.stage?.trim() || (zh ? '初始设定' : 'Original');
   const supportsReference = !!profile.imageCapabilities?.referenceImage;
+  const references = options.create && !active && !options.stage && options.references?.length ? options.references : undefined;
   const sheet: SheetRequest | undefined = options.stage || (options.create && !active) ? {
     label, only: !!options.stage,
+    references,
     previous: active && supportsReference ? { url: active.url, mimeType: active.mimeType } : undefined,
     prompt: [
       zh ? '竖版角色设定卡，整页只展示同一角色。' : 'Vertical character design sheet for one consistent character.',
@@ -34,6 +38,10 @@ export function prepareCharacterShot<T extends CharacterVisualIdentityDraftInput
         : `Compose around the silhouette, pose and size of carried items. Place a large full-body hero left, right or center as space permits. Fit aligned front, side and back views at equal scale and detail panels into open space without overlap. Keep face, age, proportions, outfit and accessory placement consistent.
 Choose and size close-ups by what makes this character recognizable. Consider expressions, hair fastenings, fabric seams, the grip on a tool, equipment wear or distinctive nonhuman structures. Show only relevant features. Emphasize any changes for this stage.
 Derive colors, setting, lighting and fine borders from the character and era. Keep atmosphere around the hero and supporting views uncluttered. Add swatches or short factual labels where useful. No long text or watermark.`,
+      references && (zh ? '附件顺序：' : 'Attached images in order: ') + referenceOrder(references),
+      references && (zh ? '按指定用途参考各图，只取相关特征，不照搬背景、文字或排版。' : 'Use each reference only for its assigned features. Ignore backgrounds, text and layout.'),
+      references && options.referenceUse,
+      options.sheetLayout && (zh ? '本角色的构图与特写建议：' : 'Composition and detail suggestions for this character: ') + options.sheetLayout,
       options.stage && (zh ? '阶段变化优先于原设定，保留可辨认的身份特征：' : 'Stage changes override the original while preserving identity: ') + label,
     ].filter(Boolean).join('\n'),
   } : undefined;

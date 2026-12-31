@@ -351,6 +351,23 @@ describe('useSettingsStore', () => {
     expect(getChatSendAnimation()).toBe('lift');
   });
 
+  it('clears the video test result after changing the endpoint or credentials', async () => {
+    const { useSettingsStore } = await import('./useSettingsStore');
+    const { addAIProfile, updateAIProfile } = useSettingsStore.getState();
+    addAIProfile();
+    const id = useSettingsStore.getState().aiProfiles.at(-1)!.id;
+    const read = () => useSettingsStore.getState().aiProfiles.find(item => item.id === id);
+    updateAIProfile(id, { type: 'videoUnderstanding', provider: 'google', model: 'gemini-2.5-flash' });
+    updateAIProfile(id, { videoInputVerified: true });
+    updateAIProfile(id, { name: '视频' });
+    expect(read()?.videoInputVerified).toBe(true);
+    updateAIProfile(id, { apiKey: 'changed' });
+    expect(read()?.videoInputVerified).toBeFalsy();
+    updateAIProfile(id, { videoInputVerified: true });
+    updateAIProfile(id, { baseUrl: 'https://example.test' });
+    expect(read()?.videoInputVerified).toBeFalsy();
+  });
+
   it('keeps a newly configured video profile when a stale cloud read arrives before saving', async () => {
     const { useSettingsStore } = await import('./useSettingsStore');
     const oldProfiles = useSettingsStore.getState().aiProfiles;

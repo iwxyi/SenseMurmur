@@ -21,6 +21,16 @@ function buildMessage(patch: Partial<Message> = {}): Message {
 }
 
 describe('mergeMessages rich media metadata', () => {
+  it('retains playback in either merge order when the cloud video has no source', () => {
+    const video = { id: 'v', kind: 'video', status: 'ready', altText: '视频', createdAt: 1, updatedAt: 2, videoDescription: '观察' } as const;
+    const url = 'data:video/mp4;base64,AAA';
+    const local = buildMessage({ metadata: { attachments: [{ ...video, updatedAt: 1, url }] } });
+    const cloud = buildMessage({ metadata: { attachments: [video] } });
+    for (const [first, second] of [[local, cloud], [cloud, local]]) {
+      expect(mergeMessages([first], [second])[0].metadata?.attachments?.[0].url).toBe(url);
+    }
+  });
+
   it('keeps a newer local video poll result over an older cloud placeholder', () => {
     const local = buildMessage({ metadata: {
       generation: { status: 'failed', updatedAt: 300 },

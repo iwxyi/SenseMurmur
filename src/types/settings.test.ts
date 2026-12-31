@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_TTS_AI_PROFILE, DEFAULT_STT_AI_PROFILE, DEFAULT_IMAGE_AI_PROFILE, buildTextInputCapabilityPatch, getInputCapabilityLockState, getUsablePreferredAIProfile, inferTextInputCapabilities, normalizeAIProfiles, resolveAIModelInputCapabilities } from './settings';
+import { draftReferenceLimit } from '../services/characterDraftReferences';
+import { DEFAULT_AI_PROFILE, getAttachmentUiCapabilitySummary, DEFAULT_TTS_AI_PROFILE, DEFAULT_STT_AI_PROFILE, DEFAULT_IMAGE_AI_PROFILE, buildTextInputCapabilityPatch, getInputCapabilityLockState, getUsablePreferredAIProfile, inferTextInputCapabilities, normalizeAIProfiles, resolveAIModelInputCapabilities } from './settings';
 
 it.each(['minimax', 'volcengine'])('selects the managed %s STT profile without a client key', (provider) => {
   const profile = {
@@ -164,4 +165,20 @@ it('renames only legacy official speech presets and preserves custom titles', ()
   expect(profiles.find(p => p.type === 'tts')?.name).toBe('官方语音合成');
   expect(profiles.find(p => p.type === 'stt')?.name).toBe('官方语音识别');
   expect(normalizeAIProfiles([{ ...DEFAULT_TTS_AI_PROFILE, name: '我的声音' }])[0].name).toBe('我的声音');
+});
+
+it.each(['deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp'])('allows %s to read character references through direct and official providers', model => {
+  for (const provider of ['deepseek', 'official-1', 'official-deepseek'] as const) {
+    const profile = { ...DEFAULT_AI_PROFILE, provider, model };
+    expect(draftReferenceLimit(profile)).toBe(10);
+    expect(getAttachmentUiCapabilitySummary(profile)).toContain('多图');
+    expect(draftReferenceLimit({ ...profile, inputCapabilities: { imageInput: true, multiImageInput: false } })).toBe(1);
+    expect(draftReferenceLimit({ ...profile, inputCapabilities: { imageInput: false } })).toBe(0);
+  }
+});
+
+it('keeps V4 Pro out of reference image generation and resolves migrated Flash aliases', () => {
+  expect(draftReferenceLimit({ ...DEFAULT_AI_PROFILE, model: 'deepseek-v4-pro' })).toBe(0);
+  const [migrated] = normalizeAIProfiles([{ ...DEFAULT_AI_PROFILE, model: 'deepseek-chat' }]);
+  expect(draftReferenceLimit(migrated)).toBe(10);
 });

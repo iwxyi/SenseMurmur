@@ -1,3 +1,4 @@
+import { videoContext } from './videoContext';
 import { committedSimulationMinute, simulationTimeLabel } from './simulationClock';
 import { CHAT_INPUT_UNITS, messageUnits, textUnits } from './chatContextBudget';
 import type { AICharacter } from '../types/character';
@@ -85,12 +86,11 @@ function buildAudioAttachmentText(message: Message) {
 }
 
 function buildOtherAttachmentText(message: Message) {
+  const video = videoContext(message);
   const attachments = (message.metadata?.attachments || [])
     .filter((attachment) => attachment.kind === 'sticker' && isDeliveredAttachment(attachment));
-  return attachments
-    .slice(0, 4)
-    .map((attachment) => `[表情] ${attachment.caption || attachment.altText || '表情'}`)
-    .join('\n');
+  return [video, ...attachments.slice(0, 4)
+    .map((attachment) => `[表情] ${attachment.caption || attachment.altText || '表情'}`)].filter(Boolean).join('\n');
 }
 
 function buildTranscriptLine(message: Message, content: string, characters: Map<string, AICharacter>, currentSpeakerId?: string) {

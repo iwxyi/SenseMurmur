@@ -694,6 +694,10 @@ export const useSettingsStore = create<SettingsStore>()(
                 ...config,
                 id: profile.id,
                 type: nextType,
+                videoInputVerified: nextType === 'videoUnderstanding'
+                  && !(['provider', 'model', 'baseUrl', 'apiKey', 'type'] as const).some(key =>
+                    config[key] !== undefined && config[key] !== profile[key])
+                  ? config.videoInputVerified ?? profile.videoInputVerified : undefined,
                 isDefault: shouldBecomeDefault ? true : (config.isDefault === false ? false : profile.isDefault),
               };
             }

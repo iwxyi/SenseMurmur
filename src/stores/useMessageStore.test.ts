@@ -868,6 +868,24 @@ describe('useMessageStore', () => {
     expect(useMessageStore.getState().messages).toEqual([other]);
   });
 
+  it('retains local video playback across a complete cloud snapshot and leaves other videos unavailable', async () => {
+    localStorage.setItem(storageKey('auth-mode'), 'cloud');
+    const { useMessageStore } = await import('./useMessageStore');
+    const chatId = 'video-chat';
+    const video = { id: 'v', kind: 'video', status: 'ready', altText: '视频', videoDescription: '观察', createdAt: 1, updatedAt: 1 } as const;
+    const url = 'data:video/mp4;base64,AAA';
+    const messages = [{ ...buildMessage(1, chatId), metadata: { attachments: [{ ...video, url }] } }];
+    getSyncChangesMock.mockResolvedValueOnce({ status: 'modified', changes: [] });
+    getMessagesMock.mockResolvedValueOnce([1, 2].map(i => ({ ...buildMessage(i, chatId), metadata: { attachments: [video] } })));
+    useMessageStore.setState({ messages, activeChatId: chatId, pendingOperations: [], isLoading: false,
+      messageWindowsByChatId: { [chatId]: { messages, lastSyncedAt: Date.now() - 60_000, updatedAt: 1 } } });
+    await useMessageStore.getState().loadMessages(chatId, { limit: 40 });
+    const state = useMessageStore.getState();
+    for (const rows of [state.messages, state.messageWindowsByChatId[chatId].messages]) {
+      expect(rows.map(row => row.metadata?.attachments?.[0]?.url)).toEqual([url, undefined]);
+    }
+  });
+
   it('replaces a stale local window when the complete cloud conversation fits in one response', async () => {
     localStorage.setItem(storageKey('auth-mode'), 'cloud');
     const { useMessageStore } = await import('./useMessageStore');

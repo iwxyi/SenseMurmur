@@ -380,8 +380,8 @@ class AdminApiClient {
     return this.request<{ items: Array<Record<string, unknown>>; requestOrigin?: string }>('GET', '/platform/integrations');
   }
 
-  getPlatformTtsVoices(providerCode: string) {
-    return this.request<{ provider: string; voices: Array<{ id: string; name: string; language?: string; gender?: string; styles?: string[] }> }>('GET', `/platform/integrations/tts/${encodeURIComponent(providerCode)}/voices`);
+  getPlatformTtsVoices(providerCode: string, refresh = false) {
+    return this.request<{ provider: string; voices: Array<{ id: string; name: string; heat?: number; trialUrl?: string; language?: string; gender?: string; styles?: string[] }> }>('GET', `/platform/integrations/tts/${encodeURIComponent(providerCode)}/voices${refresh ? '?refresh=1' : ''}`);
   }
 
   updatePlatformIntegration(category: string, providerCode: string, payload: Record<string, unknown>) {

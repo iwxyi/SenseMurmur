@@ -184,15 +184,16 @@ export function buildFallbackAvatarGenerationPlan(character: AvatarPromptCharact
   };
 }
 
-export async function generateAvatarGenerationPlan(config: APIConfig, character: AvatarPromptCharacterInput, language: 'zh' | 'en', settings: AvatarGenerationSettings): Promise<AvatarGenerationPlan> {
+export async function generateAvatarGenerationPlan(config: APIConfig, character: AvatarPromptCharacterInput, language: 'zh' | 'en', settings: AvatarGenerationSettings, signal?: AbortSignal): Promise<AvatarGenerationPlan> {
   const source = avatarDirectorSource(character, language, settings);
   const system = language === 'zh'
     ? `你是聊天头像的视觉导演。只返回严格 JSON：{"prompt":"...","negativePrompt":"..."}。prompt 必须是精简、可直接交给图片模型的中文提示词，约 120-260 字。头像的第一目标是缩小到 40px 后仍能识别：只选一个主体，使用面部或最具识别性的核心物件做近景/半身构图，主体占中心大面积；轮廓、主色块和主体与背景的明度分离必须清楚。先决定角色会用什么做头像，再遵守全局画风偏好设计轮廓和主色。仅在选择本人时参考稳定外貌、眼神和微表情。非写实不等于杂乱；不得使用远景、多人、复杂场景、大片暗部、泛滥特效或文字。`
     : `You are a visual director for chat avatars. Return strict JSON only: {"prompt":"...","negativePrompt":"..."}. The prompt must be a compact image-ready English prompt, about 90-170 tokens. The primary goal is recognition at 40px: choose one subject, use a close or bust composition around the face or one unmistakable symbolic subject, and let it occupy most of the center. Silhouette, major color block, and value separation from the background must be clear. Choose the subject the character would use, then apply the global style preference. Use stable appearance, eyes and micro-expression only for self-portraits. Non-photoreal must not become cluttered. Never use distant shots, multiple people, busy scenery, large dark areas, excessive effects, or text.`;
   const request = async (repair = false) => {
+    signal?.throwIfAborted();
     const content = await generateResponse(config, system, [{ role: 'user', content: repair
       ? `${source}\n\n上次输出不符合 JSON 或提示词长度。请重新输出仅含 prompt 和 negativePrompt 的合法 JSON。`
-      : `${source}\n\n请设计本次头像，并输出最终精简提示词。` }], undefined, { maxTokens: 700, aiUsage: { type: 'character_visual_identity', label: '设计角色头像', scope: 'character' } });
+      : `${source}\n\n请设计本次头像，并输出最终精简提示词。` }], undefined, { signal, maxTokens: 700, aiUsage: { type: 'character_visual_identity', label: '设计角色头像', scope: 'character' } });
     return normalizeAvatarPlan(parseGeneratedJsonPayload<unknown>(content));
   };
   const plan = await request() || await request(true);
@@ -209,7 +210,7 @@ export async function enqueueAvatarGenerationForCharacter(
   aiProfiles: AIModelProfile[],
   language: 'zh' | 'en',
   settings: AvatarGenerationSettings,
-  options?: { getSavedId?: () => string | undefined; targetKey?: string; characterId?: string | null; errorReporting?: 'queue' | 'caller' },
+  options?: { signal?: AbortSignal; getSavedId?: () => string | undefined; targetKey?: string; characterId?: string | null; errorReporting?: 'queue' | 'caller' },
 ): Promise<string> {
   const imageProfile = getPreferredAIProfile(aiProfiles, 'image');
   if (!isAIProfileUsable(imageProfile)) {
@@ -222,11 +223,12 @@ export async function enqueueAvatarGenerationForCharacter(
     fallbackReason = language === 'zh' ? '请先配置文本 AI 模型' : 'Configure a text AI model first.';
   } else {
     try {
-      plan = await generateAvatarGenerationPlan(textProfile, character, language, settings);
+      plan = await generateAvatarGenerationPlan(textProfile, character, language, settings, options?.signal);
     } catch (error) {
       fallbackReason = error instanceof Error ? error.message : String(error);
     }
   }
+  options?.signal?.throwIfAborted();
   if (plan.fallbackUsed) {
     notifyDiagnosticToast({
       message: language === 'zh'

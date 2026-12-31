@@ -34,6 +34,7 @@ export function providerSupportsType(option: AIProviderOption, type: AIModelType
   const defaults = option.defaults[catalogType];
   // Switching types writes the provider's default model into the profile.
   // A recommended-model list alone cannot produce a usable profile.
+  if (type === 'videoUnderstanding' && option.key === 'custom') return Boolean(defaults);
   return Boolean(defaults?.model?.trim());
 }
 

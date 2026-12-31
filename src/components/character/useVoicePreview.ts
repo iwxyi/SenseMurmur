@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../services/api';
 
+// undefined uses the existing synthesis endpoint. A missing Doubao sample must never trigger synthesis.
+export function voicePreviewSource(provider: string | undefined, trialUrl?: string) {
+  return provider === 'volcengine' ? trialUrl?.trim() || null : undefined;
+}
+
 export function useVoicePreview(provider: string, model: string, expanded: boolean) {
   const current = useRef<{ voice: string; controller: AbortController; audio?: HTMLAudioElement } | null>(null);
   const [state, setState] = useState<{ voice: string; phase: 'loading' | 'playing' | 'paused' | 'error' }>();
@@ -13,9 +18,9 @@ export function useVoicePreview(provider: string, model: string, expanded: boole
   }, []);
   useEffect(() => stop, [stop, provider, model, expanded]);
 
-  async function toggle(voice: string) {
+  async function toggle(voice: string, trialUrl?: string) {
     if (current.current?.voice !== voice) stop();
-    const entry: NonNullable<typeof current.current> = current.current ?? { voice, controller: new AbortController() };
+    let entry: NonNullable<typeof current.current> = current.current ?? { voice, controller: new AbortController() };
     current.current = entry;
     const update = (phase: 'loading' | 'playing' | 'paused' | 'error') => {
       if (current.current === entry) setState({ voice, phase });
@@ -26,16 +31,22 @@ export function useVoicePreview(provider: string, model: string, expanded: boole
         update('paused');
         return;
       }
-      if (!entry.audio) {
+      let audio = entry.audio;
+      if (!audio) {
         update('loading');
-        const result = await api.previewSpeechVoice(provider, model, voice, entry.controller.signal);
+        const src = trialUrl || (await api.previewSpeechVoice(provider, model, voice, entry.controller.signal)).audioDataUrl;
         if (current.current !== entry) return;
-        entry.audio = new Audio(result.audioDataUrl);
-        entry.audio.onended = () => update('paused');
-        entry.audio.onerror = () => update('error');
+        audio = new Audio(src);
+        audio.onended = () => update('paused');
+        audio.onerror = () => {
+          update('error');
+          if (current.current === entry) current.current = null;
+        };
+        entry = { ...entry, audio };
+        current.current = entry;
       }
-      await entry.audio.play();
-      if (current.current !== entry) entry.audio.pause();
+      await audio.play();
+      if (current.current !== entry) audio.pause();
       else update('playing');
     } catch {
       if (current.current === entry) {

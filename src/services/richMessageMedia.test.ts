@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AICharacter } from '../types/character';
 import type { Message } from '../types/message';
 import type { AIModelProfile } from '../types/settings';
-import { getRecentRichMediaGenerationErrors, getRichMediaQueueSnapshot, processRichMessageMedia, resetRichMediaQueueForTests, regenerateChatImage, retryRichMessageMedia, scrubLocalMediaUrlsForCloud, subscribeRichMediaQueue } from './richMessageMedia';
+import { hasLocalDataUrlMedia, uploadLocalMessageMediaToCloud, getRecentRichMediaGenerationErrors, getRichMediaQueueSnapshot, processRichMessageMedia, resetRichMediaQueueForTests, regenerateChatImage, retryRichMessageMedia, scrubLocalMediaUrlsForCloud, subscribeRichMediaQueue } from './richMessageMedia';
 import { generateAudioWithAdapter, generateImageWithAdapter, generateVideoWithAdapter, synthesizeSpeechWithAdapter } from './aiGenerationAdapter';
 import { submitPreparedAiMediaTask, waitForAiMediaTask } from './aiClient';
 import { readApprovedWorkflowMedia } from './workflowApprovedMedia';
@@ -228,6 +228,24 @@ describe('processRichMessageMedia', () => {
     artifactStoreState.createImageArtifactFromAttachment.mockReset();
     vi.mocked(api.updateMessageMetadata).mockResolvedValue({});
     vi.mocked(api.getAiMediaTaskByRequestKey).mockRejectedValue(new ApiError('任务不存在', { status: 404 }));
+  });
+
+  it('keeps chat video local even alongside a generated video', async () => {
+    const video = { id: 'local', kind: 'video', status: 'ready', altText: '视频', url: 'data:video/mp4;base64,AAA',
+      videoDescription: '观察文本', createdAt: 1, updatedAt: 1 } as const;
+    const message = buildQueuedImageMessage({ metadata: { attachments: [video] } });
+    expect(hasLocalDataUrlMedia(message)).toBe(false);
+    expect(scrubLocalMediaUrlsForCloud(message)?.attachments?.[0]).toMatchObject({ videoDescription: '观察文本', url: undefined });
+    await uploadLocalMessageMediaToCloud({ localMessage: message, cloudMessage: message });
+    expect(api.updateMessageMetadata).not.toHaveBeenCalled();
+    const generated = { ...video, id: 'generated', videoDescription: undefined, url: 'data:video/mp4;base64,BBB' };
+    const mixed = buildQueuedImageMessage({ metadata: { attachments: [video, generated] } });
+    vi.mocked(api.createMediaAsset).mockResolvedValueOnce({ id: 'asset', url: '/generated', mimeType: 'video/mp4', sizeBytes: 3 });
+    await uploadLocalMessageMediaToCloud({ localMessage: mixed, cloudMessage: mixed });
+    expect(api.createMediaAsset).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.createMediaAsset).mock.calls[0][0].dataUrl).toBe(generated.url);
+    expect(JSON.stringify(vi.mocked(api.updateMessageMetadata).mock.calls)).not.toContain('data:video');
+    expect(message.metadata?.attachments?.[0].url).toBe(video.url);
   });
 
   it.each(['image', 'video', 'audio'] as const)('submits the approved %s capture without consulting a removed profile', async (kind) => {

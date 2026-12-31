@@ -6,7 +6,7 @@ import { DEFAULT_CHAT_REPLY_PREFERENCES, type ChatReplyPreferences } from './cha
 export type OfficialAIProvider = 'official' | `official-${string}`;
 export type BuiltInAIProvider = OfficialAIProvider | 'openai' | 'anthropic' | 'google' | 'xai' | 'deepseek' | 'alibaba' | 'zhipu' | 'moonshot' | 'minimax' | 'bytedance' | 'microsoft' | 'custom';
 export type AIProvider = BuiltInAIProvider | (string & {});
-export type AIModelType = 'text' | 'image' | 'video' | 'call' | 'tts' | 'stt' | 'audio' | 'document' | 'embedding';
+export type AIModelType = 'text' | 'image' | 'video' | 'videoUnderstanding' | 'call' | 'tts' | 'stt' | 'audio' | 'document' | 'embedding';
 export type AudioModelCapability = 'tts' | 'stt' | 'both';
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type ThemePresetId = 'rednote' | 'jade' | 'reader' | 'imperial' | 'night' | 'mirage' | 'aurora' | 'paper' | 'sakura' | 'ember' | 'graphite' | 'dopamine' | 'morandi';
@@ -77,6 +77,7 @@ export interface AIModelProfile extends APIConfig {
   isQuickImage?: boolean;
   imageCapabilities?: Partial<AIModelImageCapabilities>;
   defaultImageSize?: ImageGenerationSize;
+  videoInputVerified?: boolean;
   videoDefaults?: VideoGenerationDefaults;
   inputCapabilities?: Partial<AIModelInputCapabilities>;
   advancedOptions?: Partial<AIModelAdvancedOptions>;
@@ -518,8 +519,8 @@ export function normalizeAIProfiles(aiProfiles?: AIModelProfile[], api?: APIConf
       && profile.provider === 'official-nanobanana' && profile.baseUrl === '/api/ai'
       && profile.model === 'gemini-3-pro-image-preview';
     const provider = migrateDefaultImage ? DEFAULT_IMAGE_AI_PROFILE.provider : profile.provider || DEFAULT_AI_PROFILE.provider;
-    const baseUrl = profile.baseUrl || DEFAULT_AI_PROFILE.baseUrl;
-    const model = normalizeDeepSeekModelName(provider, baseUrl, migrateDefaultImage ? DEFAULT_IMAGE_AI_PROFILE.model : profile.model || DEFAULT_AI_PROFILE.model);
+    const baseUrl = profile.baseUrl || (type === 'videoUnderstanding' ? '' : DEFAULT_AI_PROFILE.baseUrl);
+    const model = normalizeDeepSeekModelName(provider, baseUrl, migrateDefaultImage ? DEFAULT_IMAGE_AI_PROFILE.model : profile.model || (type === 'videoUnderstanding' ? '' : DEFAULT_AI_PROFILE.model));
     return {
       ...DEFAULT_AI_PROFILE,
       ...profile,
@@ -535,7 +536,7 @@ export function normalizeAIProfiles(aiProfiles?: AIModelProfile[], api?: APIConf
       imageCapabilities: type === 'image' ? normalizeImageCapabilities(profile.imageCapabilities) : undefined,
       defaultImageSize: type === 'image' ? normalizeImageGenerationSize(profile.defaultImageSize) : undefined,
       videoDefaults: type === 'video' ? normalizeVideoGenerationDefaults(profile.videoDefaults) : undefined,
-      inputCapabilities: type === 'text' ? resolveAIModelInputCapabilities(profile) : undefined,
+      inputCapabilities: type === 'text' ? resolveAIModelInputCapabilities({ ...profile, provider, model, type }) : undefined,
       advancedOptions: type === 'text' ? normalizeAIModelAdvancedOptions(provider, model, profile.advancedOptions) : undefined,
     };
   });
@@ -550,7 +551,7 @@ export function normalizeAIProfiles(aiProfiles?: AIModelProfile[], api?: APIConf
     normalized.push({ ...DEFAULT_STT_AI_PROFILE });
   }
 
-  for (const type of ['text', 'image', 'call', 'tts', 'stt', 'audio', 'document', 'embedding'] as AIModelType[]) {
+  for (const type of ['text', 'image', 'videoUnderstanding', 'call', 'tts', 'stt', 'audio', 'document', 'embedding'] as AIModelType[]) {
     const items = normalized.filter((profile) => profile.type === type);
     if (items.length === 1) items[0].isDefault = true;
   }
@@ -1206,6 +1207,10 @@ export function isAIProfileUsable<T extends Pick<APIConfig, 'apiKey' | 'model'>>
 export function getUsablePreferredAIProfile(aiProfiles: AIModelProfile[], type: AIModelType) {
   const profile = getPreferredAIProfile(aiProfiles, type);
   return isAIProfileUsable(profile) ? profile : null;
+}
+
+export function isVerifiedVideoProfile(profile: AIModelProfile | null): profile is AIModelProfile {
+  return profile?.type === 'videoUnderstanding' && profile.videoInputVerified === true && isAIProfileUsable(profile);
 }
 
 export function getUsableDefaultTextAIProfile(aiProfiles: AIModelProfile[]) {

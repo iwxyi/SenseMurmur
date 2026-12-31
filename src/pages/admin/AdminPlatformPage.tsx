@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { RefreshCwIcon as RefreshIcon, XIcon as CloseIcon, CopyIcon as ContentCopyIcon } from '../../icons';
-import { Alert, Autocomplete, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, MenuItem, Stack, Tab, Table, TableBody, TableCell, TableHead, TableRow, Tabs, TextField, Switch, Tooltip, Typography } from '@mui/material';
+import AdminVoicePicker from '../../components/admin/AdminVoicePicker';
+import { RefreshCwIcon as RefreshIcon, XIcon as CloseIcon } from '../../icons';
+import { Alert, Box, Button, Chip, Dialog, DialogContent, DialogTitle, FormControlLabel, IconButton, MenuItem, Stack, Tab, Table, TableBody, TableCell, TableHead, TableRow, Tabs, TextField, Switch, Tooltip, Typography } from '@mui/material';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import AdminRequestState, { getAdminErrorMessage } from '../../components/admin/AdminRequestState';
 import { AdminMetricGrid, AdminSection, AdminTableFrame, type AdminMetricItem } from '../../components/admin/AdminSurface';
@@ -8,7 +9,7 @@ import { ADMIN_PERMISSION_CODES, adminHasPermission } from '../../constants/admi
 import { adminApi } from '../../services/adminApi';
 import { useAdminAuthStore } from '../../stores/useAdminAuthStore';
 import { readPersistentUiValue, writePersistentUiValue } from '../../utils/persistentUiState';
-import { copyTextToClipboard } from '../../utils/clipboard';
+import AdminSecretCopyButton from '../../components/admin/AdminSecretCopyButton';
 import AdminAIPage from './AdminAIPage';
 
 type FieldDef = {
@@ -104,7 +105,7 @@ const FIELD_DEFS: Record<string, FieldDef[]> = {
   ],
   'tts:volcengine': [
     { key: 'defaultVoice', label: '默认发音人' },
-    { key: 'listSpeakersEndpoint', label: '音色目录 OpenAPI Endpoint' }, { key: 'openApiRegion', label: 'OpenAPI Region' }, { key: 'apiKey', label: '语音专用 API Key（可选）', secret: true }, { key: 'accessKeyId', label: 'IAM Access Key ID（同步音色）', secret: true }, { key: 'secretAccessKey', label: 'IAM Secret Access Key（同步音色）', secret: true },
+    { key: 'listSpeakersEndpoint', label: '音色目录 OpenAPI Endpoint' }, { key: 'openApiRegion', label: 'OpenAPI Region' }, { key: 'apiKey', label: '豆包语音 API Key', secret: true, required: true }, { key: 'accessKeyId', label: 'IAM Access Key ID（同步音色）', secret: true }, { key: 'secretAccessKey', label: 'IAM Secret Access Key（同步音色）', secret: true },
   ],
   'tts:openai': [
     { key: 'apiBaseUrl', label: 'API Base URL' }, { key: 'model', label: '模型 ID', required: true }, { key: 'defaultVoice', label: '默认音色' }, { key: 'outputFormat', label: '输出格式' }, { key: 'apiKey', label: 'API Key', secret: true, required: true },
@@ -116,7 +117,7 @@ const FIELD_DEFS: Record<string, FieldDef[]> = {
     { key: 'apiBaseUrl', label: 'API Base URL' }, { key: 'model', label: '模型 ID' }, { key: 'defaultVoice', label: '默认 Voice ID', required: true }, { key: 'outputFormat', label: '输出格式' }, { key: 'apiKey', label: 'API Key', secret: true, required: true },
   ],
   'stt:volcengine': [
-    { key: 'endpoint', label: 'V3 WebSocket Endpoint' }, { key: 'resourceId', label: 'Resource ID' }, { key: 'language', label: '语言' }, { key: 'timeoutMs', label: '超时毫秒', type: 'number' }, { key: 'apiKey', label: 'API Key', secret: true, required: true },
+    { key: 'endpoint', label: 'V3 WebSocket Endpoint' }, { key: 'resourceId', label: 'Resource ID' }, { key: 'language', label: '语言' }, { key: 'timeoutMs', label: '超时毫秒', type: 'number' }, { key: 'apiKey', label: '豆包语音 API Key', secret: true, required: true },
   ],
   'stt:minimax': [
     { key: 'apiBaseUrl', label: '语音专用 API 地址（使用专用密钥时生效）', defaultTemplate: 'https://api.minimaxi.com/v1' },
@@ -493,12 +494,10 @@ export default function AdminPlatformPage() {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [ttsVoices, setTtsVoices] = useState<Array<{ id: string; name: string; language?: string; gender?: string }>>([]);
+  const [ttsVoices, setTtsVoices] = useState<Awaited<ReturnType<typeof adminApi.getPlatformTtsVoices>>['voices']>([]);
   const [ttsVoicesLoading, setTtsVoicesLoading] = useState(false);
   const [ttsVoicesError, setTtsVoicesError] = useState<string | null>(null);
-  const [copiedSecretField, setCopiedSecretField] = useState<string | null>(null);
-  const [secretCopyFallback, setSecretCopyFallback] = useState<{ label: string; value: string } | null>(null);
-  const secretCopyFallbackRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
+
   const [error, setError] = useState<string | null>(null);
   const visibleTabs = useMemo(
     () => CATEGORY_TABS.filter((item) => !['tts', 'stt'].includes(item.value) && (item.value === 'ai' ? canReadAi || canReadPlatform : canReadPlatform)),
@@ -554,33 +553,6 @@ export default function AdminPlatformPage() {
     if (canReadPlatform) void load();
     else setItems([]);
   }, [canReadPlatform]);
-
-  useEffect(() => {
-    if (!secretCopyFallback) return;
-    const timer = window.setTimeout(() => {
-      secretCopyFallbackRef.current?.focus();
-      secretCopyFallbackRef.current?.select();
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [secretCopyFallback]);
-
-  const copySecretField = async (key: string, label: string, value: unknown) => {
-    const text = String(value ?? '');
-    if (!text) return;
-
-    try {
-      const copied = await copyTextToClipboard(text);
-      if (copied) {
-        setCopiedSecretField(key);
-        return;
-      }
-    } catch {
-      setSecretCopyFallback({ label, value: text });
-      return;
-    }
-
-    setSecretCopyFallback({ label, value: text });
-  };
 
   const refreshSearchBalance = async (item: Record<string, unknown>) => {
     const key = integrationKey(item);
@@ -644,16 +616,19 @@ export default function AdminPlatformPage() {
   }, [category, searchParams, setSearchParams, visibleTabs]);
 
   const catalogRequest = useRef(0);
-  const loadTtsVoices = async (providerCode: string) => {
+  const loadTtsVoices = async (providerCode: string, refresh = false) => {
     const request = ++catalogRequest.current;
     setTtsVoicesLoading(true);
     setTtsVoicesError(null);
     try {
-      const result = await adminApi.getPlatformTtsVoices(providerCode);
-      if (request === catalogRequest.current) setTtsVoices(result.voices || []);
+      const result = await adminApi.getPlatformTtsVoices(providerCode, refresh);
+      if (request === catalogRequest.current) {
+        const voices = result.voices || [];
+        if (providerCode === 'volcengine') voices.sort((a, b) => (b.heat ?? 0) - (a.heat ?? 0));
+        setTtsVoices(voices);
+      }
     } catch (voiceError) {
       if (request !== catalogRequest.current) return;
-      setTtsVoices([]);
       setTtsVoicesError(getAdminErrorMessage(voiceError));
     } finally {
       if (request === catalogRequest.current) setTtsVoicesLoading(false);
@@ -664,9 +639,11 @@ export default function AdminPlatformPage() {
     setProvider(String(item.providerCode));
   };
 
+  const doubaoKeyDraft = useRef<string | undefined>(undefined);
   const speechDrafts = useRef(new Map<string, { editor: Record<string, unknown>; status: string; isDefault: boolean }>());
   const closeEditor = () => {
     speechDrafts.current.clear();
+    doubaoKeyDraft.current = undefined;
     setSpeechKind(null);
     setProvider(null);
     if (searchParams.has('provider')) {
@@ -683,7 +660,6 @@ export default function AdminPlatformPage() {
       if (selectedKey) {
         setSelectedKey('');
         setEditor({});
-        setSecretCopyFallback(null);
         catalogRequest.current += 1;
       }
       return;
@@ -696,10 +672,11 @@ export default function AdminPlatformPage() {
     const draft = speechDrafts.current.get(integrationKey(item));
     setStatus(capabilities.runtimeSupported ? draft?.status ?? String(item.status || 'inactive') : 'inactive');
     setIsDefault(capabilities.runtimeSupported ? draft?.isDefault ?? Boolean(item.isDefault) : false);
-    setEditor(draft?.editor ?? toEditorState(item));
+    const values = draft?.editor ?? toEditorState(item);
+    setEditor(provider === 'volcengine' && (editorCategory === 'tts' || editorCategory === 'stt') && doubaoKeyDraft.current !== undefined
+      ? { ...values, apiKey: doubaoKeyDraft.current } : values);
     setTestResult(null);
     setBalanceResult(null);
-    setCopiedSecretField(null);
     setTtsVoices([]);
     setTtsVoicesError(null);
     if (String(item.category || '') === 'tts') void loadTtsVoices(String(item.providerCode || ''));
@@ -832,10 +809,10 @@ export default function AdminPlatformPage() {
                   sx={{ m: 0 }}
                 />
               </Stack>
-              {selected.category === 'tts' && (selected.providerCode === 'volcengine' || selected.providerCode === 'minimax') && (
+              {((selected.category === 'tts' && selected.providerCode === 'minimax') || (selected.providerCode === 'volcengine' && (selected.category === 'tts' || selected.category === 'stt'))) && (
                 <Alert severity="info">
                   {selected.providerCode === 'volcengine'
-                    ? '语音专用密钥留空时使用火山引擎 AI 平台密钥。若方舟密钥无语音权限，请填写豆包语音密钥。同步音色仍需 IAM 凭证。'
+                    ? '语音识别和合成共用豆包语音密钥，修改或清空会同时生效。'
                     : '语音专用密钥留空时，使用 MiniMax AI 平台的 API Key 和地址。'}
                 </Alert>
               )}
@@ -865,30 +842,12 @@ export default function AdminPlatformPage() {
                     ['language', 'outputFormat', 'region', 'emotionMode'].includes(field.key) ? 'auto' : '1 / -1' }}>
                   {field.key === 'defaultVoice' && String(selected.category || '') === 'tts' ? (
                   <Stack key={field.key} direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'flex-start' } }}>
-                    <Autocomplete
-                      freeSolo
-                      fullWidth
-                      loading={ttsVoicesLoading}
-                      options={ttsVoices}
-                      value={ttsVoices.find((voice) => voice.id === String(editor[field.key] || '')) || String(editor[field.key] || '') || null}
-                      getOptionLabel={(option) => typeof option === 'string' ? option : `${option.name}（${option.id}）`}
-                      isOptionEqualToValue={(option, value) => typeof value !== 'string' && option.id === value.id}
-                      onChange={(_event, value) => setEditor((prev) => ({ ...prev, [field.key]: typeof value === 'string' ? value : value?.id || '' }))}
-                      onInputChange={(_event, value, reason) => {
-                        if (reason === 'input') setEditor((prev) => ({ ...prev, [field.key]: value }));
-                      }}
-                      renderInput={(params) => (
-                        <TextField
-                          {...params}
-                          label="默认发音人"
-                          required={field.required}
-                          placeholder="搜索或输入发音人 ID"
-                          helperText={ttsVoicesError || (ttsVoicesLoading ? '正在读取当前平台的音色目录…' : '可搜索音色名称，或直接输入发音人 ID')}
-                          error={Boolean(ttsVoicesError)}
-                        />
-                      )}
+                    <AdminVoicePicker
+                      provider={String(selected.providerCode)} voices={ttsVoices} loading={ttsVoicesLoading}
+                      error={ttsVoicesError} required={field.required} value={String(editor[field.key] || '')}
+                      onChange={value => setEditor(prev => ({ ...prev, [field.key]: value }))}
                     />
-                    <Button variant="outlined" startIcon={<RefreshIcon />} disabled={ttsVoicesLoading || !selected} onClick={() => void loadTtsVoices(String(selected.providerCode || ''))} sx={{ minWidth: 112, height: 56 }}>
+                    <Button variant="outlined" startIcon={<RefreshIcon />} disabled={ttsVoicesLoading || !selected} onClick={() => void loadTtsVoices(String(selected.providerCode || ''), true)} sx={{ minWidth: 112, height: 56 }}>
                       {ttsVoicesLoading ? '读取中' : '刷新音色'}
                     </Button>
                   </Stack>
@@ -918,21 +877,7 @@ export default function AdminPlatformPage() {
                       minRows={field.multiline ? 4 : undefined}
                       slotProps={field.secret ? {
                         input: {
-                          endAdornment: (
-                            <Tooltip title={copiedSecretField === field.key ? '已复制' : '复制'}>
-                              <span>
-                                <IconButton
-                                  size="small"
-                                  aria-label={`复制${field.label}`}
-                                  disabled={!String(fieldValue ?? '')}
-                                  onClick={() => void copySecretField(field.key, field.label, fieldValue)}
-                                  edge="end"
-                                >
-                                  <ContentCopyIcon fontSize="small" />
-                                </IconButton>
-                              </span>
-                            </Tooltip>
-                          ),
+                          endAdornment: <AdminSecretCopyButton label={field.label} value={String(fieldValue ?? '')} />,
                         },
                       } : undefined}
                       sx={field.secret && field.multiline ? {
@@ -1105,7 +1050,10 @@ export default function AdminPlatformPage() {
           <AdminAIPage canReadAi={canReadAi} speechItems={canReadPlatform ? items : []}
             speechKind={speechKind} speechProvider={provider} speechBusy={saving || testing}
             onSpeech={(kind, code) => {
-              if (speechKind && selectedKey && code) speechDrafts.current.set(selectedKey, { editor, status, isDefault });
+              if (speechKind && selectedKey && code) {
+                speechDrafts.current.set(selectedKey, { editor, status, isDefault });
+                if (provider === 'volcengine') doubaoKeyDraft.current = String(editor.apiKey ?? '');
+              }
               if (!code) { closeEditor(); return; }
               setError(null);
               setSpeechKind(kind);
@@ -1205,27 +1153,6 @@ export default function AdminPlatformPage() {
           <IconButton size="small" aria-label="关闭" disabled={saving || testing} onClick={closeEditor}><CloseIcon /></IconButton>
         </DialogTitle>
         {editorContent}
-      </Dialog>
-      <Dialog open={Boolean(secretCopyFallback)} onClose={() => setSecretCopyFallback(null)} maxWidth="sm" fullWidth>
-        <DialogTitle>手动复制敏感内容</DialogTitle>
-        <DialogContent>
-          <Alert severity="warning" sx={{ mb: 1.5 }}>
-            当前访问方式不允许网页直接写入系统剪贴板。内容仅在此窗口中临时显示，请按 <strong>Ctrl/Cmd + C</strong> 复制后立即关闭。
-          </Alert>
-          <TextField
-            inputRef={secretCopyFallbackRef}
-            label={secretCopyFallback?.label || '敏感内容'}
-            value={secretCopyFallback?.value || ''}
-            onFocus={(event) => event.target.select()}
-            multiline
-            minRows={3}
-            fullWidth
-            autoFocus
-          />
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setSecretCopyFallback(null)}>关闭</Button>
-        </DialogActions>
       </Dialog>
     </Stack>
   );

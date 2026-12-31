@@ -31,6 +31,7 @@ import { prepareCharacterShot } from '../services/characterSheet';
 import { buildFallbackCharacterVisualGenerationPlan, generateCharacterBasicProfileDraft, generateCharacterProfileDraft, generateCharacterVisualGenerationPlan, generateCharacterVisualIdentityDraft, generateCharacterVoiceProfileDraft } from '../services/characterGenerator';
 import { buildCharacterProfileCompletionPatch, isCharacterProfileCompletionMissing } from '../services/characterProfileCompletion';
 import { characterVoiceTraits } from '../services/characterVoiceStyle';
+import { selectVoiceModel, usedCharacterVoiceIds, voiceKey } from '../services/modelVoice';
 import { assignGeneratedVoiceProfile } from '../services/speechVoiceAssignment';
 import { enqueueCharacterCompletionTask, type CharacterCompletionKind } from '../services/characterCompletionQueue';
 import { isImageAvatar } from '../utils/avatar';
@@ -639,8 +640,11 @@ export default function CharacterLibraryPage() {
             if (!isAIProfileUsable(profile)) throw new Error('请先配置文本 AI 模型');
             const generated = await generateCharacterVoiceProfileDraft(profile, { traits: completionMode === 'empty' ? characterVoiceTraits(character.voiceConfig) : undefined, name: character.name, appearance: character.visualIdentity?.description, background: character.background, speakingStyle: character.speakingStyle, expertise: character.expertise, group: character.group, coreProfile: character.coreProfile, speechProfile: character.speechProfile }, i18n.language.startsWith('zh') ? 'zh' : 'en');
             const tts = getPreferredAIProfile(aiProfiles, 'tts');
-            const assigned = await assignGeneratedVoiceProfile(generated, character.id, [], tts?.provider, tts?.model);
-            await useCharacterStore.getState().updateCharacter(character.id, { voiceConfig: { ...(character.voiceConfig || {}), ...assigned.voiceConfig, style: completionMode === 'empty' ? character.voiceConfig?.style : undefined, voiceProfile: generated } });
+            const used = usedCharacterVoiceIds(useCharacterStore.getState().characters.filter(item => item.id !== character.id), tts ?? undefined);
+            const assigned = await assignGeneratedVoiceProfile(generated, character.id, used, tts?.provider, tts?.model);
+            const previous = character.voiceConfig ?? { enabled: false };
+            const selected = tts ? selectVoiceModel(previous, voiceKey(tts)) : previous;
+            await useCharacterStore.getState().updateCharacter(character.id, { voiceConfig: { ...selected, ...assigned.voiceConfig, style: completionMode === 'empty' ? character.voiceConfig?.style : undefined, voiceProfile: generated } });
             return;
           }
           if (field === 'visual') {

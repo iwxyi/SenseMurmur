@@ -86,7 +86,7 @@ import { usePaneLayout } from '../components/layout/PaneLayoutContext';
 import type { LocalInterceptionEvent } from '../services/chatEngine';
 import { api, type ChatShareState } from '../services/api';
 import { copyTextToClipboard } from '../utils/clipboard';
-import { getInputCapabilityWarning, getUsablePreferredAIProfile, resolveAIModelInputCapabilities } from '../types/settings';
+import { getInputCapabilityWarning, getPreferredAIProfile, getUsablePreferredAIProfile, isVerifiedVideoProfile, resolveAIModelInputCapabilities } from '../types/settings';
 import { isDeveloperDiagnosticScopeEnabled, logDeveloperDiagnostic } from '../services/developerDiagnostics';
 import { isGenerationCancelledError } from '../services/generationCancellation';
 import { scheduleHistoryIdle } from '../services/historyIdle';
@@ -2145,6 +2145,9 @@ export default function ChatDetailPage() {
       : textInputCapabilities;
   }, [effectiveSpeakAsChar, isStoryRoom, textInputCapabilities]);
   const interactionMode = chat ? replyMode(chat) : '';
+  const canAttachVideo = !isStoryRoom && !effectiveSpeakAsChar && !!chat
+    && (!isAssistantAgentEnabled(chat) || allowsAssistantSkill(chat, 'attachments'))
+    && isVerifiedVideoProfile(getPreferredAIProfile(aiProfiles, 'videoUnderstanding'));
   const canAttachSnapshot = effectiveTextInputCapabilities.imageInput && !!chat
     && (!isAssistantAgentEnabled(chat) || allowsAssistantSkill(chat, 'attachments'));
   const interactionCache = useMemo<ReplyCache | null>(() => id && skillOwner ? new ReplyCache({ owner: skillOwner, chatId: id }) : null, [id, skillOwner]);
@@ -5342,8 +5345,8 @@ export default function ChatDetailPage() {
             onCloseSpeakAs={effectiveSpeakAsChar && chat.type !== 'ai_direct' ? () => setSpeakAsCharacter(null) : undefined}
             sendingLabel="等待角色发言结束"
             composerState={isDirectReplyPending || isDirectBackgroundActive(chat.id) || isAssistantBackgroundPending || (isRunning && !isPaused && (thinkingId || hasPendingTurnWork()))
-              ? { phase: 'generating', label: 'AI 正在处理…', canSend: false, canDraft: true, canCancel: !isAssistantBackgroundPending }
-              : { phase: 'idle', canSend: true, canDraft: true, canCancel: false }}
+              ? { phase: 'generating', label: 'AI 正在处理…', canSend: false, canDraft: true, canAttachVideo, canCancel: !isAssistantBackgroundPending }
+              : { phase: 'idle', canSend: true, canDraft: true, canAttachVideo, canCancel: false }}
             hideSpeakAsChip={chat.type === 'ai_direct'}
             inputCapabilities={effectiveTextInputCapabilities}
             inputCapabilityWarning={effectiveTextInputCapabilityWarning}

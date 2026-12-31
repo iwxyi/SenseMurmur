@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { avatarGenerationQueue } from './avatarGenerationQueue';
 import { generateImageWithAdapter } from './aiGenerationAdapter';
 import { api } from './api';
+import { generateResponse } from './aiClient';
+vi.mock('./aiClient', () => ({ generateResponse: vi.fn() }));
 import { initializeWorkspaceLifecycle, stopWorkspace } from './workspaceLifecycle';
 import { DEFAULT_AI_PROFILE, DEFAULT_IMAGE_AI_PROFILE } from '../types/settings';
 
@@ -9,7 +11,7 @@ vi.mock('./aiGenerationAdapter', () => ({ generateImageWithAdapter: vi.fn() }));
 const store = vi.hoisted(() => ({
   characters: [{ id: 'character-a' }, { id: 'linked', visualIdentity: {
     defaults: { usePrimaryAsAvatar: true, useReferenceImages: true }, primaryReferenceImageId: 'saved',
-  } }], pendingOperations: [], updateCharacter: vi.fn(), applyLocalCharacterVisualAssets: vi.fn(),
+  } }], pendingOperations: [], applyCharacterSheets: vi.fn(), updateCharacter: vi.fn(), applyLocalCharacterVisualAssets: vi.fn(),
 }));
 vi.mock('../stores/useCharacterStore', () => ({ useCharacterStore: { getState: () => store } }));
 vi.mock('../stores/storeSyncHelpers', () => ({ shouldSkipCloudSync: () => true }));
@@ -31,6 +33,20 @@ it('binds running and queued images to the created character without an editor s
   expect(store.applyLocalCharacterVisualAssets).toHaveBeenCalledWith('character-a',
     [expect.objectContaining({ url: portrait.dataUrl, isPrimary: true, generationPrompt: 'portrait' })], expect.any(String));
   expect(avatarGenerationQueue.getLatestTaskForTarget('draft-a')).toBeNull();
+});
+
+it('keeps the generation plan without analyzing unused portraits', async () => {
+  const image = { dataUrl: 'data:image/png;base64,AQID', mimeType: 'image/png' };
+  vi.mocked(generateImageWithAdapter).mockResolvedValueOnce([image]);
+  const task = avatarGenerationQueue.enqueue(DEFAULT_IMAGE_AI_PROFILE, '全身照', {
+    galleryCharacterId: 'character-a', targetKey: 'character-visual:character-a', description: '街边',
+  });
+  const result = await avatarGenerationQueue.waitForTask(task);
+  expect(result).not.toHaveProperty('visionProfile');
+  expect(result).not.toHaveProperty('visionDescription');
+  expect(generateResponse).not.toHaveBeenCalled();
+  expect(store.applyLocalCharacterVisualAssets).toHaveBeenCalledWith('character-a',
+    [expect.objectContaining({ label: '街边', generationPrompt: '全身照' })], expect.any(String));
 });
 
 it('switches to the separate avatar only when manual generation succeeds', async () => {
@@ -136,6 +152,54 @@ describe('character sheet pipeline', () => {
   const portrait = { ...sheet, dataUrl: 'data:image/png;base64,BAUG' };
   const options = { targetKey: 'character-form:visual-draft:sheet', sheet: { prompt: 'design sheet', label: '初始设定' } };
 
+  it('aborts abandoned drafts and never starts their portrait or queued sheet', async () => {
+    vi.mocked(generateImageWithAdapter).mockResolvedValueOnce([sheet]);
+    const id = avatarGenerationQueue.enqueue(DEFAULT_IMAGE_AI_PROFILE, 'portrait', options);
+    const other = avatarGenerationQueue.enqueue(DEFAULT_IMAGE_AI_PROFILE, 'other', { targetKey: 'other-draft', sheet: { ...options.sheet, only: true } });
+    const waiting = [id, other].map(task => expect(avatarGenerationQueue.waitForTask(task)).rejects.toThrow());
+    avatarGenerationQueue.discardDraft(options.targetKey, 'other-draft');
+    expect(vi.mocked(generateImageWithAdapter).mock.calls[0][0].signal?.aborted).toBe(true);
+    await Promise.all(waiting);
+    expect(generateImageWithAdapter).toHaveBeenCalledTimes(1);
+    expect(avatarGenerationQueue.getLatestTaskForTarget(options.targetKey)).toBeNull();
+    expect(store.applyCharacterSheets).not.toHaveBeenCalled();
+  });
+
+  it('delivers a sheet completed during save and the following portrait to the saved role', async () => {
+    vi.mocked(generateImageWithAdapter).mockResolvedValueOnce([sheet]).mockResolvedValueOnce([portrait]);
+    const id = avatarGenerationQueue.enqueue(DEFAULT_IMAGE_AI_PROFILE, 'portrait', options);
+    const resume = avatarGenerationQueue.beginDraftSave(options.targetKey);
+    await Promise.resolve();
+    expect(generateImageWithAdapter).toHaveBeenCalledTimes(1);
+    avatarGenerationQueue.bindDraft('avatar', options.targetKey, 'character-a');
+    resume();
+    avatarGenerationQueue.discardDraft(options.targetKey);
+    await avatarGenerationQueue.waitForTask(id);
+    expect(store.applyCharacterSheets).toHaveBeenCalledWith('character-a', [expect.objectContaining({ url: sheet.dataUrl })]);
+    expect(store.applyLocalCharacterVisualAssets).toHaveBeenCalledWith('character-a', [expect.objectContaining({ url: portrait.dataUrl })], expect.any(String));
+  });
+
+  it('returns a standalone sheet to the open draft when saving fails', async () => {
+    vi.mocked(generateImageWithAdapter).mockResolvedValueOnce([sheet]);
+    const id = avatarGenerationQueue.enqueue(DEFAULT_IMAGE_AI_PROFILE, 'sheet', { ...options, sheet: { ...options.sheet, only: true } });
+    const resume = avatarGenerationQueue.beginDraftSave(options.targetKey);
+    await Promise.resolve();
+    resume();
+    expect((await avatarGenerationQueue.waitForTask(id)).generatedSheet?.url).toBe(sheet.dataUrl);
+    expect(store.applyCharacterSheets).not.toHaveBeenCalled();
+  });
+
+  it('passes creation photos only to the sheet and only the sheet to the portrait', async () => {
+    const references = [{ number: 1, url: '/face' }, { number: 2, url: '/prop' }];
+    vi.mocked(generateImageWithAdapter).mockResolvedValueOnce([sheet]).mockResolvedValueOnce([portrait]);
+    const id = avatarGenerationQueue.enqueue(DEFAULT_IMAGE_AI_PROFILE, 'portrait', { ...options, sheet: { ...options.sheet, references } });
+    const result = await avatarGenerationQueue.waitForTask(id);
+    const calls = vi.mocked(generateImageWithAdapter).mock.calls;
+    expect(calls[0][0].referenceImages).toEqual(references);
+    expect(calls[1][0].referenceImages).toEqual([{ url: sheet.dataUrl, mimeType: sheet.mimeType, sheet: true }]);
+    expect(JSON.stringify(result)).not.toContain('/face');
+  });
+
   it('generates the card first and uses it for a primary portrait', async () => {
     vi.mocked(generateImageWithAdapter).mockResolvedValueOnce([sheet]).mockResolvedValueOnce([portrait]);
     const id = avatarGenerationQueue.enqueue(DEFAULT_IMAGE_AI_PROFILE, 'portrait', options);
@@ -144,7 +208,7 @@ describe('character sheet pipeline', () => {
     expect(generateImageWithAdapter).toHaveBeenNthCalledWith(2, expect.objectContaining({
       prompt: 'portrait', referenceImages: [expect.objectContaining({ url: sheet.dataUrl, sheet: true })],
     }));
-    expect(result).toMatchObject({ generatedSheet: { url: sheet.dataUrl }, imageDataUrl: portrait.dataUrl, isVariation: false });
+    expect(result).toMatchObject({ generatedSheet: { url: sheet.dataUrl, generationPrompt: 'design sheet' }, imageDataUrl: portrait.dataUrl, isVariation: false });
   });
 
   it('keeps the draft sheet after a failed portrait and stops after a failed sheet', async () => {

@@ -1,3 +1,4 @@
+import { videoContext } from './videoContext';
 import { chatImageOptions } from './visualChat';
 import type { GroupChat } from '../types/chat';
 import type { Message, MessageAttachment, MessageMetadata } from '../types/message';
@@ -1201,7 +1202,7 @@ function toAssistantPromptMessages(messages: Message[], inputCapabilities?: AIMo
   return visible
     .map((message) => {
       const imageText = buildAssistantImageAttachmentText(message);
-      const content = [message.content, imageText].filter(Boolean).join('\n');
+      const content = [message.content, imageText, videoContext(message)].filter(Boolean).join('\n');
       const attachments = inputCapabilities && imageSourceMessage?.id === message.id
         ? buildAssistantProjectedImageAttachments(message, inputCapabilities)
         : undefined;
@@ -1237,7 +1238,7 @@ function latestUserMessage(messages: Message[]) {
       !message.isDeleted
       && (message.type === 'user' || message.type === 'god')
       && (
-        message.content.trim()
+        message.content.trim() || videoContext(message)
         || message.metadata?.attachments?.some((attachment) => attachment.kind === 'image' && attachment.status === 'ready' && Boolean(attachment.url))
       )
     )) || null;

@@ -1,3 +1,4 @@
+import { isChatVideo, withoutVideoSource } from './chatVideoStorage';
 import { canRegenerateImage, quickImageProfile } from './visualChat';
 import { modelVoiceName } from './modelVoice';
 import { characterVoiceStyle } from './characterVoiceStyle';
@@ -1282,8 +1283,12 @@ export async function retryRichMessageMedia(params: {
   });
 }
 
+function shouldUploadMedia(item: MessageAttachment): item is MessageAttachment & { url: string } {
+  return !isChatVideo(item) && item.status === 'ready' && !!item.url?.startsWith('data:');
+}
+
 export function hasLocalDataUrlMedia(message: Message) {
-  return Boolean(message.metadata?.attachments?.some((attachment) => attachment.status === 'ready' && typeof attachment.url === 'string' && attachment.url.startsWith('data:')));
+  return Boolean(message.metadata?.attachments?.some(shouldUploadMedia));
 }
 
 export function scrubLocalMediaUrlsForCloud(message: Message) {
@@ -1291,6 +1296,7 @@ export function scrubLocalMediaUrlsForCloud(message: Message) {
   return {
     ...message.metadata,
     attachments: message.metadata.attachments.map((attachment) => {
+      if (isChatVideo(attachment)) return withoutVideoSource(attachment);
       if (attachment.kind === 'file' && attachment.checksum) return { ...attachment, url: undefined, textContent: undefined };
       if (attachment.status === 'ready' && typeof attachment.url === 'string' && attachment.url.startsWith('data:')) {
         return {
@@ -1310,11 +1316,10 @@ export async function uploadLocalMessageMediaToCloud(params: {
   cloudMessage: Message;
   signal?: AbortSignal;
 }) {
-  const attachments = params.localMessage.metadata?.attachments || [];
-  if (!attachments.length) return params.cloudMessage.metadata;
-  let nextMetadata = params.cloudMessage.metadata || scrubLocalMediaUrlsForCloud(params.localMessage);
+  const attachments = params.localMessage.metadata?.attachments?.filter(shouldUploadMedia);
+  let nextMetadata = scrubLocalMediaUrlsForCloud(params.cloudMessage) || scrubLocalMediaUrlsForCloud(params.localMessage);
+  if (!attachments?.length) return nextMetadata;
   for (const attachment of attachments) {
-    if (attachment.status !== 'ready' || !attachment.url?.startsWith('data:')) continue;
     params.signal?.throwIfAborted();
     const asset = await api.createMediaAsset({
       chatId: params.cloudMessage.chatId,

@@ -1,3 +1,4 @@
+import { describeChatVideo, validateVideoFile, videoMimeTypes } from '../../services/videoUnderstanding';
 import { resourceOwner, saveLibraryFile, syncOptions } from '../../services/resourceFiles';
 import { clipboardImages } from '../../utils/clipboardImages';
 import { FlowEditor } from './ReplyFlow';
@@ -26,7 +27,7 @@ import { bindCompletedMentions, reconcileMentionEdit, replaceMentionText, trimMe
 import { readComposerDraft, saveComposerDraft } from '../../services/composerDrafts';
 import type { AIModelInputCapabilities } from '../../types/settings';
 import { buildImageAttachmentHoverInfo } from '../../services/messageAttachmentHoverInfo';
-import { isShortSendAnimation, normalizeInputCapabilities } from '../../types/settings';
+import { getUsablePreferredAIProfile, isShortSendAnimation, normalizeInputCapabilities } from '../../types/settings';
 import { resolveComposerControls, type ComposerState } from '../../types/composerState';
 import { getChatSendAnimation, useSettingsStore } from '../../stores/useSettingsStore';
 import { readUploadedChatFiles } from '../../services/chatFileTransfer';
@@ -112,7 +113,7 @@ function fileToDataUrl(file: File) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(reader.error || new Error('读取图片失败'));
+    reader.onerror = () => reject(reader.error || new Error('读取媒体文件失败'));
     reader.readAsDataURL(file);
   });
 }
@@ -144,6 +145,12 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
   })));
   const capabilities = normalizeInputCapabilities(inputCapabilities);
   const canAttachImages = capabilities.imageInput;
+  const canAttachVideo = Boolean(composerState?.canAttachVideo);
+  const mediaLabel = canAttachVideo ? (canAttachImages ? '添加图片或视频' : '添加视频') : '添加图片';
+  const pendingVideo = attachments.find(item => item.kind === 'video');
+  const [videoProgress, setVideoProgress] = useState('');
+  const videoRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => videoRequest.current?.abort(), [draftKey]);
   const replies = useContext(ReplyContext);
   const boardEnabled = replies?.canAttach && replies.enabled('board');
   const [imageMenu, setImageMenu] = useState<HTMLElement | null>(null);
@@ -162,7 +169,7 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
   const [officeOpen, setOfficeOpen] = useState(false);
   const [fileMenu, setFileMenu] = useState<HTMLElement | null>(null);
   const uploadRef = useRef<HTMLInputElement>(null);
-  const maxAttachments = capabilities.multiImageInput ? capabilities.maxAttachments : 1;
+  const maxAttachments = !pendingVideo && capabilities.multiImageInput ? capabilities.maxAttachments : 1;
   const imageDisabled = disabled || isSending || attachments.length >= maxAttachments;
   const imagePress = useRef<{ timer: number; x: number; y: number } | null>(null);
   const suppressImageClick = useRef(false);
@@ -333,8 +340,30 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
 
   const handleSend = async (commandText?: string) => {
     const { content, mentions: outgoingMentions } = trimMentionDraft(commandText ?? text, commandText === undefined ? mentions : []);
-    const outgoingAttachments = attachments;
+    let outgoingAttachments = attachments;
     if (effectiveDisabled || (!content && outgoingAttachments.length === 0) || isSending || effectivePending) return;
+    if (pendingVideo) {
+      if (!canAttachVideo) return onSendError?.('当前无法添加视频');
+      if (attachments.length !== 1) return onSendError?.('视频请单独发送，可附带文字');
+      const request = new AbortController();
+      videoRequest.current = request;
+      setIsSending(true);
+      setVideoProgress('正在理解视频…');
+      try {
+        const videoProfile = getUsablePreferredAIProfile(useSettingsStore.getState().aiProfiles, 'videoUnderstanding');
+        outgoingAttachments = [await describeChatVideo(videoProfile, pendingVideo, content, request.signal)];
+      } catch (error) {
+        if (!request.signal.aborted) {
+          console.warn('视频理解失败', error instanceof Error ? error.name : 'UnknownError');
+          onSendError?.('视频理解失败，视频和配文已保留。请检查模型配置或网络后重新发送。');
+        }
+        setIsSending(false);
+        return;
+      } finally {
+        videoRequest.current = null;
+        setVideoProgress('');
+      }
+    }
     let origin: ComposerSendOrigin | undefined;
     const animation = getChatSendAnimation();
     const shortSend = isShortSendAnimation(animation);
@@ -496,7 +525,24 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
   const handlePickImages = async (event: ChangeEvent<HTMLInputElement>) => {
     const selectedFiles = Array.from(event.target.files || []);
     event.target.value = '';
-    await addImageFiles(selectedFiles);
+    const video = selectedFiles.find(file => file.type.startsWith('video/'));
+    if (!video) return addImageFiles(selectedFiles);
+    if (!canAttachVideo || disabled || isSending || showStopReply) return onSendError?.('当前无法添加视频');
+    if (selectedFiles.length > 1 || attachments.length) return onSendError?.('一次只能发送一个视频，可附带文字');
+    try {
+      validateVideoFile(video);
+      setIsSending(true);
+      setVideoProgress('正在读取视频…');
+      const url = await fileToDataUrl(video);
+      const now = Date.now();
+      setAttachments([{ id: buildAttachmentId(), kind: 'video', status: 'ready', url,
+        mimeType: video.type, altText: '视频', sizeBytes: video.size, createdAt: now, updatedAt: now }]);
+    } catch (error) {
+      onSendError?.(error instanceof Error ? error.message : '读取视频失败');
+    } finally {
+      setIsSending(false);
+      setVideoProgress('');
+    }
   };
 
   const dragEventHasFiles = (event: DragEvent) => Array.from(event.dataTransfer.types || []).includes('Files');
@@ -786,6 +832,10 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
           {topContent}
         </Box>
         ) : null}
+        {videoProgress && <Box role="status" sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1 }}>
+          <Typography variant="body2">{videoProgress}</Typography>
+          {videoRequest.current && <Button size="small" onClick={() => videoRequest.current?.abort()}>取消</Button>}
+        </Box>}
         {attachments.length ? (
         <Box
           sx={{
@@ -806,6 +856,21 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
           }}
         >
           {attachments.map((attachment) => {
+            if (attachment.kind === 'video') return (
+              <Box key={attachment.id} sx={{ display: 'flex', alignItems: 'center', gap: 1, maxWidth: '100%' }}>
+                <Box component="video" controls playsInline preload="metadata" src={attachment.url}
+                  aria-label="视频预览" sx={{ width: 220, maxWidth: '65vw', height: 124, bgcolor: 'black', borderRadius: 1.5 }}
+                  onLoadedMetadata={event => {
+                    const duration = event.currentTarget.duration;
+                    if (Number.isFinite(duration)) setAttachments(items => items.map(item =>
+                      item.id === attachment.id ? { ...item, durationMs: Math.round(duration * 1000) } : item));
+                  }}
+                  onError={() => onSendError?.('当前设备无法预览此视频，请检查视频格式')} />
+                <Typography variant="caption">{attachment.durationMs ? Math.ceil(attachment.durationMs / 1000) + 's' : '视频'}</Typography>
+                <IconButton size="small" aria-label="移除视频" disabled={isSending}
+                  onClick={() => setAttachments(items => items.filter(item => item.id !== attachment.id))}><CloseIcon /></IconButton>
+              </Box>
+            );
             const hoverInfo = buildImageAttachmentHoverInfo(attachment);
             return (
               <Tooltip
@@ -863,25 +928,25 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
             sx={{ flexShrink: 0 }}
           />
         ) : null}
-        {canAttachImages ? (
+        {canAttachImages || canAttachVideo ? (
           <>
             <input
               ref={fileInputRef}
               type="file"
-              accept={acceptMimeTypes}
+              accept={[...(canAttachImages ? [acceptMimeTypes || 'image/*'] : []), ...(canAttachVideo ? videoMimeTypes : [])].join(',')}
               multiple={capabilities.multiImageInput}
               hidden
               onChange={handlePickImages}
             />
             {boardEnabled && <Menu anchorEl={imageMenu} open={!!imageMenu} onClose={() => setImageMenu(null)}>
-              <MenuItem onClick={() => { setImageMenu(null); fileInputRef.current?.click(); }}>添加图片</MenuItem>
+              <MenuItem onClick={() => { setImageMenu(null); fileInputRef.current?.click(); }}>{mediaLabel}</MenuItem>
               <MenuItem onClick={() => { setImageMenu(null); setBoardOpen(true); }}>白板与标注</MenuItem>
             </Menu>}
             {boardEnabled && boardOpen && <BoardDialog key={draftKey || chatId} scope={draftKey || chatId || mode} close={() => setBoardOpen(false)} />}
-            <Tooltip disableTouchListener title={boardEnabled ? '添加图片（长按打开菜单）' : '添加图片'}>
+            <Tooltip disableTouchListener title={boardEnabled ? mediaLabel + '（长按打开菜单）' : mediaLabel}>
               <span>
                 <IconButton
-                  aria-label="添加图片"
+                  aria-label={mediaLabel}
                   aria-haspopup={boardEnabled ? 'menu' : undefined}
                   aria-expanded={boardEnabled ? !!imageMenu : undefined}
                   onPointerDown={event => {
@@ -982,7 +1047,7 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
             publishDraftActivity(text, false);
           }}
           inputRef={textInputRef}
-          disabled={disabled || (effectiveDisabled && composerState?.canDraft !== true)}
+          disabled={disabled || Boolean(videoProgress) || (effectiveDisabled && composerState?.canDraft !== true)}
         />
         <Tooltip title={showStopReply ? '停止当前处理' : effectivePending ? (composerState?.label || '处理中') : isSending ? (sendingLabel || '发送中') : ''} disableHoverListener={!showStopReply && !effectivePending && !isSending} arrow>
           <span>

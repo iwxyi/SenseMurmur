@@ -7,6 +7,20 @@ import { MessageContent } from './ChatMessageContent';
 import { getAttachmentDisplayWidth, parseInlineAttachmentPlaceholders, shouldHideGeneratedMediaPlaceholderText } from './chatMessageContentUtils';
 
 describe('ChatMessageContent media layout', () => {
+  it('shows an inert video placeholder with usage on another device', () => {
+    const message: Message = {
+      id: 'm', chatId: 'c', type: 'user', senderId: 'user', senderName: '我',
+      content: '看看这个', timestamp: 1, emotion: 0, isDeleted: false,
+      metadata: { attachments: [{ id: 'v', kind: 'video', status: 'ready', altText: '视频',
+        videoDescription: '隐藏的解析结果', createdAt: 1, updatedAt: 1 }] },
+    };
+    const html = renderToStaticMarkup(createElement(MessageContent, { message }));
+    expect(html).toContain('视频不在此设备上');
+    expect(html).toContain('视频理解');
+    expect(html).toContain('看看这个');
+    expect(html).not.toMatch(/<video|<button|隐藏的解析结果|重试|已生成/);
+  });
+
   it('uses a fixed intrinsic media width so fit-content bubbles can shrink', () => {
     expect(getAttachmentDisplayWidth({
       displaySize: { width: 420, height: 420 },

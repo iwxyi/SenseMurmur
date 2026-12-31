@@ -1,4 +1,4 @@
-import type { CharacterVoiceConfig } from '../types/character';
+import type { AICharacter, CharacterVoiceConfig } from '../types/character';
 
 type Target = { provider: string; model: string };
 
@@ -40,4 +40,19 @@ export function selectVoiceModel(config: CharacterVoiceConfig, key: string): Cha
 
 export function modelVoiceName(config: CharacterVoiceConfig | undefined, profile: Target) {
   return config && selectVoiceModel(config, voiceKey(profile)).voiceName;
+}
+
+export function usedCharacterVoiceIds(characters: Pick<AICharacter, 'voiceConfig'>[], target?: Target) {
+  const used = new Set<string>();
+  for (const { voiceConfig } of characters) {
+    if (!voiceConfig) continue;
+    const id = target ? modelVoiceName(voiceConfig, target) : voiceConfig.voiceName;
+    if (id) used.add(id);
+    if (!target) {
+      for (const saved of Object.values(voiceConfig.modelVoices || {})) {
+        if (saved.voiceName) used.add(saved.voiceName);
+      }
+    }
+  }
+  return [...used];
 }

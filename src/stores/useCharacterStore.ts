@@ -3,7 +3,7 @@ import { connectCharacterDisplay, mergeDisplayChanges } from './characterDisplay
 import { latestEntityChanges } from '../services/syncChanges';
 import { persist } from 'zustand/middleware';
 import type { AICharacter, CharacterVisualReferenceImage } from '../types/character';
-import { getPrimaryVisualReferenceImage, normalizeCharacter, normalizeCharacterGroup } from '../types/character';
+import { activeCharacterSheet, getPrimaryVisualReferenceImage, normalizeCharacter, normalizeCharacterGroup } from '../types/character';
 import { api, type SyncChangeScope } from '../services/api';
 import { prepareGeneratedPortraitUpload } from '../utils/avatarUpload';
 import { buildApiErrorUserMessage } from '../services/apiErrorMessage';
@@ -190,8 +190,8 @@ async function createCharacterRemote(charData: CharacterCreatePayload) {
   if (localSheets.length) {
     const sheets = [];
     for (const sheet of localSheets) {
-      const saved = await api.createCharacterVisualAsset(created.id, { dataUrl: sheet.url, label: sheet.label, source: 'sheet' });
-      sheets.push({ id: saved.id, url: saved.url, mimeType: saved.mimeType, label: sheet.label, createdAt: saved.createdAt });
+      const saved = await api.createCharacterVisualAsset(created.id, { dataUrl: sheet.url, label: sheet.label, generationPrompt: sheet.generationPrompt, source: 'sheet' });
+      sheets.push({ id: saved.id, url: saved.url, mimeType: saved.mimeType, label: sheet.label, generationPrompt: saved.generationPrompt, createdAt: saved.createdAt });
     }
     created.visualIdentity = { ...created.visualIdentity, sheets };
     const selected = localSheets.findIndex(sheet => sheet.id === charData.visualIdentity?.activeSheetId);
@@ -1651,8 +1651,16 @@ export const useCharacterStore = create<CharacterStore>()(
         },
 
         applyCharacterSheets: (id, sheets, activeSheetId) => set(state => ({
-          characters: state.characters.map(character => character.id === id
-            ? { ...character, visualIdentity: { ...character.visualIdentity, sheets, activeSheetId: activeSheetId ?? character.visualIdentity?.activeSheetId } } : character),
+          characters: state.characters.map(character => {
+            if (character.id !== id) return character;
+            const previous = activeCharacterSheet(character.visualIdentity);
+            const removed = previous && !sheets?.some(item => item.id === previous.id);
+            return { ...character, visualIdentity: {
+              ...character.visualIdentity, sheets,
+              activeSheetId: activeSheetId ?? (removed ? undefined : character.visualIdentity?.activeSheetId),
+              ...(removed && !activeSheetId ? { appearanceState: '' } : {}),
+            } };
+          }),
         })),
 
         applyLocalCharacterVisualAssets: (id, assets, primaryReferenceImageId) => {

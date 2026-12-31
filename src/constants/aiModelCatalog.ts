@@ -215,12 +215,14 @@ export const AI_PROVIDER_CATALOG: AIProviderCatalogEntry[] = [
     label: 'Google (Gemini)',
     family: 'Gemini',
     defaults: {
+      videoUnderstanding: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.5-flash' },
       text: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.5-flash' },
       image: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.0-flash-preview-image-generation' },
       audio: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.5-flash-preview-tts' },
       document: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.5-flash' },
     },
     popularModels: {
+      videoUnderstanding: ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.0-flash'],
       text: ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.0-flash'],
       image: ['gemini-2.0-flash-preview-image-generation'],
       audio: ['gemini-2.5-flash-preview-tts', 'gemini-2.0-flash-live-001'],
@@ -251,7 +253,7 @@ export const AI_PROVIDER_CATALOG: AIProviderCatalogEntry[] = [
       document: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-v4-flash' },
     },
     popularModels: {
-      text: ['deepseek-v4-flash', 'deepseek-v4-pro'],
+      text: ['deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-pro'],
       document: ['deepseek-v4-flash', 'deepseek-v4-pro'],
     },
   },
@@ -260,12 +262,14 @@ export const AI_PROVIDER_CATALOG: AIProviderCatalogEntry[] = [
     label: 'Alibaba (Qwen)',
     family: 'Qwen',
     defaults: {
+      videoUnderstanding: { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen3-vl-plus' },
       text: { baseUrl: 'https://dashscope.aliyuncs.com/api/v1', model: 'qwen-plus' },
       image: { baseUrl: 'https://dashscope.aliyuncs.com/api/v1', model: 'wanx2.1-t2i-turbo' },
       audio: { baseUrl: 'https://dashscope.aliyuncs.com/api/v1', model: 'qwen-tts' },
       document: { baseUrl: 'https://dashscope.aliyuncs.com/api/v1', model: 'qwen-long' },
     },
     popularModels: {
+      videoUnderstanding: ['qwen3-vl-plus', 'qwen3-vl-flash'],
       text: ['qwen-max', 'qwen-plus', 'qwen-turbo'],
       image: ['wanx2.1-t2i-plus', 'wanx2.1-t2i-turbo'],
       audio: ['qwen-tts'],
@@ -320,12 +324,14 @@ export const AI_PROVIDER_CATALOG: AIProviderCatalogEntry[] = [
     label: 'ByteDance (Doubao)',
     family: 'Doubao',
     defaults: {
+      videoUnderstanding: { baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-seed-2-2-turbo-261215' },
       text: { baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-pro-32k' },
       image: { baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-seedream-3.0' },
       audio: { baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-voice' },
       document: { baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-pro-32k' },
     },
     popularModels: {
+      videoUnderstanding: ['doubao-seed-2-2-turbo-261215'],
       text: ['doubao-pro-32k', 'doubao-lite-32k', 'doubao-1.5-pro-32k'],
       image: ['doubao-seedream-3.0'],
       audio: ['doubao-voice'],
@@ -349,6 +355,7 @@ export const AI_PROVIDER_CATALOG: AIProviderCatalogEntry[] = [
     family: 'Custom',
     defaults: {
       embedding: { baseUrl: '', model: 'text-embedding-3-small' },
+      videoUnderstanding: { baseUrl: '', model: '' },
       text: { baseUrl: '', model: '' },
       image: { baseUrl: '', model: '' },
       audio: { baseUrl: '', model: '' },

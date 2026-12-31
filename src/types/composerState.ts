@@ -5,6 +5,7 @@ export interface ComposerState {
   hint?: string;
   canSend?: boolean;
   canDraft?: boolean;
+  canAttachVideo?: boolean;
   canCancel?: boolean;
   canSwitchBranch?: boolean;
 }

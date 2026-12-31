@@ -112,10 +112,10 @@ describe('message runtime persistence', () => {
     expect(after.messageWindowsByChatId['chat-1']?.messages[0]?.content).toBe('另一会话的新消息');
   });
 
-  it('keeps ready inline image urls in the local message window cache', async () => {
+  it.each(['image', 'video'] as const)('keeps ready inline %s urls in the local message window cache', async (kind) => {
     const { __messageRuntimePersistenceForTests } = await import('./useMessageStore');
     const { buildPersistedMessageState } = __messageRuntimePersistenceForTests;
-    const dataUrl = `data:image/png;base64,${'b'.repeat(6000)}`;
+    const dataUrl = `data:${kind === 'video' ? 'video/mp4' : 'image/png'};base64,${'b'.repeat(6000)}`;
     const persisted = buildPersistedMessageState({
       messageWindowsByChatId: {
         'chat-1': {
@@ -123,7 +123,8 @@ describe('message runtime persistence', () => {
             metadata: {
               attachments: [{
                 id: 'att-1',
-                kind: 'image',
+                kind,
+                videoDescription: kind === 'video' ? '观察' : undefined,
                 status: 'ready',
                 url: dataUrl,
                 altText: '测试图片',

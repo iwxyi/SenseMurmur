@@ -1,3 +1,4 @@
+import { readVideoUsage, type VideoUsage } from './videoUsage';
 import { isCompleteJson, preferComplete, rejectsStreaming, rememberComplete } from './callStreaming';
 import { withChatPriority, withBackgroundSlot } from './chatRequestBudget';
 import type { APIConfig, AIModelProfile, AIModelType } from '../types/settings';
@@ -22,6 +23,7 @@ export interface ChatMessageImageAttachment {
 type ChatMessage = { role: ChatRole; content: string; attachments?: ChatMessageImageAttachment[] };
 type OpenAICompatibleMessageContent = string | Array<
   | { type: 'text'; text: string }
+  | { type: 'video_url'; video_url: { url: string } }
   | { type: 'image_url'; image_url: { url: string } }
 >;
 type MaybeTypedConfig = APIConfig & Partial<Pick<AIModelProfile, 'type'>>;
@@ -54,6 +56,7 @@ export type AiUsageType =
   | 'image_generation'
   | 'audio_generation'
   | 'video_generation'
+  | 'video_understanding'
   | 'web_search'
   | 'model_test'
   | 'other';
@@ -512,10 +515,9 @@ function buildOpenAICompatibleContent(message: ChatMessage): OpenAICompatibleMes
   if (!attachments.length) return message.content;
   return [
     ...(message.content ? [{ type: 'text' as const, text: message.content }] : []),
-    ...attachments.map((attachment) => ({
-      type: 'image_url' as const,
-      image_url: { url: attachment.url },
-    })),
+    ...attachments.map((attachment) => attachment.mimeType?.startsWith('video/')
+      ? { type: 'video_url' as const, video_url: { url: attachment.url } }
+      : { type: 'image_url' as const, image_url: { url: attachment.url } }),
   ];
 }
 
@@ -1382,7 +1384,7 @@ async function listOpenAICompatibleModels(config: APIConfig) {
 
 function modelFamilyForType(type?: AIModelType) {
   if (!type) return '';
-  if (type === 'text' || type === 'document') return 'chat';
+  if (type === 'text' || type === 'videoUnderstanding' || type === 'document') return 'chat';
   if (type === 'image') return 'images';
   if (type === 'embedding') return 'embeddings';
   if (type === 'tts' || type === 'stt' || type === 'audio') return 'audio';
@@ -2001,11 +2003,27 @@ export async function generateEmbeddings(config: APIConfig, input: string | stri
 export interface AIConnectionTestResult {
   success: boolean;
   embeddingDimensions?: number;
+  videoUsage?: VideoUsage;
   error?: unknown;
 }
 
 export const testConnection = async (config: MaybeTypedConfig): Promise<AIConnectionTestResult> => {
   try {
+    if (config.type === 'videoUnderstanding') {
+      if (!config.model.trim() || (!usesOfficialProxy(config) && (!config.apiKey.trim() || !/^https?:\/\//i.test(config.baseUrl.trim())))) {
+        throw new Error('请填写视频理解模型、接口地址和 API Key');
+      }
+      const { default: url } = await import('../assets/video-input-test.mp4?inline');
+      let videoUsage: VideoUsage | undefined;
+      const result = await generateResponse(config, '仅根据实际视频回答，无法读取时回答 unknown。',
+        [{ role: 'user', content: '视频画面的主色是什么？只返回一个英文颜色名。',
+          attachments: [{ url, mimeType: 'video/mp4' }] }], undefined, { maxTokens: 512, aiUsage: { type: 'model_test', label: '视频理解测试' },
+            onUsage: usage => { videoUsage = readVideoUsage(usage, usesOfficialProxy(config)); } });
+      if (!/^(red|红色)[.。!！]?$/i.test(result.trim())) {
+        return { success: false, videoUsage, error: new Error('视频样片识别失败，请检查模型是否支持视频输入') };
+      }
+      return { success: true, videoUsage };
+    }
     if (config.type === 'embedding') {
       const result = await generateEmbeddings(config, '向量连接测试');
       return { success: true, embeddingDimensions: result.embeddings[0].length };
@@ -2026,6 +2044,21 @@ export const testConnection = async (config: MaybeTypedConfig): Promise<AIConnec
     }
     return { success: true };
   } catch (error) {
+    if (config.type === 'videoUnderstanding') {
+      const diagnostic = error instanceof Error ? (error as PublicAiRequestError).diagnostic : undefined;
+      const status = diagnostic?.upstreamStatus ?? diagnostic?.status;
+      let reason = '视频理解服务连接失败，请稍后重试';
+      if (error instanceof Error && error.message.startsWith('请填写视频理解模型')) reason = error.message;
+      else if (isAiBalanceError(error)) reason = '视频理解额度不足';
+      else if (status === 401) reason = diagnostic?.upstreamStatus || !usesOfficialProxy(config)
+        ? '视频理解服务认证失败，请检查渠道 API Key' : '登录已失效，请重新登录';
+      else if (status === 403) reason = '当前账号或渠道无权调用此模型';
+      else if (status === 404) reason = '未找到所选视频理解模型或接口';
+      else if (status === 400 || status === 422) reason = '服务商拒绝了视频请求，请检查模型与输入格式';
+      else if (status === 429) reason = '视频理解请求过于频繁，请稍后重试';
+      else if (status === 504 || status === 408 || diagnostic?.code === 'AI_UPSTREAM_TIMEOUT') reason = '视频理解请求超时，请稍后重试';
+      return { success: false, error: new Error(reason) };
+    }
     console.error('AI connection test failed:', error);
     return { success: false, error };
   }

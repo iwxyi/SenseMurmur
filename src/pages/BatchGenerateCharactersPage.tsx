@@ -9,6 +9,7 @@ import type { AICharacter } from '../types/character';
 import { enqueuePortraitsForNewCharacters } from '../services/avatarGeneration';
 import { buildDefaultRelationshipSuggestions, initializeDefaultRelationshipsForCreatedCharacters, planDefaultRelationshipPatchesFromSuggestions, type DefaultRelationshipSuggestion, type DefaultRelationshipSuggestionSkipReason } from '../services/defaultRelationshipInitializer';
 import { generateResponse } from '../services/aiClient';
+import { usedCharacterVoiceIds } from '../services/modelVoice';
 import { generateCharacterProfilesSafe } from '../services/characterGenerator';
 import { buildGeneratedCharacterDraft } from '../services/generatedCharacterDraft';
 import AppSnackbar from '../components/common/AppSnackbar';
@@ -212,9 +213,7 @@ async function processCharacterBatch(params: {
     if (params.cancelGenerationRef.current || !creatableNames.length) return;
 
     try {
-      const usedVoiceIds = [...params.characters, ...allCreatedCharacters]
-        .map((character) => character.voiceConfig?.voiceName)
-        .filter((voice): voice is string => Boolean(voice));
+      const usedVoiceIds = usedCharacterVoiceIds([...params.characters, ...allCreatedCharacters]);
       const { success, failed } = await generateCharacterProfilesSafe(params.profile, creatableNames, params.language, {
         theme: params.theme,
         description: [

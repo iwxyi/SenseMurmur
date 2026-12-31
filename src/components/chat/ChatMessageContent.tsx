@@ -1,8 +1,9 @@
+import { formatVideoUsage } from '../../services/videoUsage';
 import { downloadResourceFile, resourceOwner } from '../../services/resourceFiles';
 import { ReplySource } from './replyContext';
 import { useEffect, useState, type MouseEvent } from 'react';
 import { Box, Button, CircularProgress, Dialog, LinearProgress, Typography, keyframes } from '@mui/material';
-import { PlayIcon as PlayArrowIcon } from '../../icons';
+import { PlayIcon as PlayArrowIcon, VideoOffIcon } from '../../icons';
 import type { Message, MessageAttachment, NarrativeBlock } from '../../types/message';
 import type { AICharacter } from '../../types/character';
 import { getAttachmentStatusDetail, getAttachmentStatusLabel } from '../../services/messageAttachmentDisplay';
@@ -120,7 +121,18 @@ function MessageVideoAttachment({ message, attachment, onOpenMedia }: { message:
   const ratio = videoSize ? videoSize.width / videoSize.height : parseAttachmentRatio(attachment);
   const maxHeight = typeof window === 'undefined' ? 520 : Math.min(window.innerHeight * 0.56, 520);
   const width = getAttachmentDisplayWidth({ displaySize: videoSize, ratioValue: ratio, maxWidth: getAttachmentMaxWidth(ratio, 'video'), maxHeight });
-  if (!videoSource) return null;
+  const usage = attachment.videoDescription && <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+    视频理解 · {formatVideoUsage(attachment.videoUsage)}
+  </Typography>;
+  if (!videoSource) return (
+    <>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, border: '1px solid', borderColor: 'divider', borderRadius: 1.5, px: 1.5, py: 1.25, color: 'text.secondary' }}>
+        <VideoOffIcon fontSize="small" />
+        <Typography variant="body2">视频不在此设备上</Typography>
+      </Box>
+      {usage}
+    </>
+  );
   return (
     <>
       <Box
@@ -163,6 +175,7 @@ function MessageVideoAttachment({ message, attachment, onOpenMedia }: { message:
           <PlayArrowIcon sx={{ fontSize: 44, color: 'common.white', filter: 'drop-shadow(0 1px 4px rgba(0,0,0,.7))' }} />
         </Box>
       </Box>
+      {usage}
       <Dialog open={open} onClose={() => setOpen(false)} maxWidth="lg" fullWidth slotProps={{ paper: { sx: { bgcolor: 'common.black', maxHeight: '95dvh' } } }}>
         {open ? <Box component="video" src={videoSource} controls autoPlay playsInline aria-label={attachment.altText || attachment.caption || '生成的视频'} sx={{ display: 'block', width: '100%', maxHeight: '90dvh', objectFit: 'contain' }} /> : null}
       </Dialog>
@@ -518,7 +531,7 @@ export function MessageContent({ message, onRetryMedia, onOpenImage, onOpenPromp
       );
     }
     if (attachment.kind === 'video') {
-      if (attachment.status === 'ready' && attachment.url) {
+      if (attachment.status === 'ready' && (attachment.url || attachment.videoDescription)) {
         return <MessageVideoAttachment key={attachment.id} message={message} attachment={attachment} onOpenMedia={onOpenImage} />;
       }
       const processing = isAttachmentProcessing(attachment.status);

@@ -51,7 +51,7 @@ export default function CharacterEditorPage() {
   const syncedDiaryCharacterIdsRef = useRef(new Set<string>());
   const [loadedEditId, setLoadedEditId] = useState<string | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
-  const [marketMenuAnchor, setMarketMenuAnchor] = useState<HTMLElement | null>(null);
+  const [headerMenuAnchor, setHeaderMenuAnchor] = useState<HTMLElement | null>(null);
   const [marketUploadDraft, setMarketUploadDraft] = useState<MarketUploadDraft | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [draftNameState, setDraftNameState] = useState<{ editId: string | null; name: string }>({ editId: null, name: '' });
@@ -120,10 +120,11 @@ export default function CharacterEditorPage() {
     setHeaderTitle(headerTitle);
     setHeaderBackAction(() => () => goBack());
     setHideMobileBottomNav(true);
-    setHeaderActions(editChar && editId && !editChar.isPreset && marketUploadEntitled ? (
+    setHeaderActions(isCreate || (editChar && editId && !editChar.isPreset && marketUploadEntitled) ? (
       <IconButton
         size="small"
-        onClick={(event) => setMarketMenuAnchor(event.currentTarget)}
+        aria-haspopup="menu"
+        onClick={(event) => setHeaderMenuAnchor(event.currentTarget)}
         aria-label={i18n.language.startsWith('zh') ? '更多操作' : 'More actions'}
       >
         <MoreVertIcon fontSize="small" />
@@ -136,11 +137,11 @@ export default function CharacterEditorPage() {
       setHeaderBackAction(null);
       setHideMobileBottomNav(false);
     };
-  }, [editChar, editId, goBack, headerTitle, i18n.language, marketUploadEntitled, setHeaderActions, setHeaderBackAction, setHeaderTitle, setHideMobileBottomNav, t]);
+  }, [editChar, editId, goBack, headerTitle, i18n.language, isCreate, marketUploadEntitled, setHeaderActions, setHeaderBackAction, setHeaderTitle, setHideMobileBottomNav, t]);
 
   const openCharacterMarketUpload = useCallback(() => {
     if (!editChar || !editId) return;
-    setMarketMenuAnchor(null);
+    setHeaderMenuAnchor(null);
     setMarketUploadDraft({
       kind: 'character_template',
       title: getMarketTitleForCharacter(editChar),
@@ -209,6 +210,7 @@ export default function CharacterEditorPage() {
         existingNames={characters.map((character) => character.name)}
         saveError={saveError}
         onDraftNameChange={handleDraftNameChange}
+        batchMenu={isCreate && headerMenuAnchor ? { anchor: headerMenuAnchor, close: () => setHeaderMenuAnchor(null) } : undefined}
         onDelete={editId ? () => setDeleteOpen(true) : undefined}
         deleteLabel={t('common.delete')}
         calendarContext={editId ? {
@@ -256,12 +258,12 @@ export default function CharacterEditorPage() {
         onCancel={goBack}
       />
 
-      {marketUploadEntitled ? (
+      {!isCreate && marketUploadEntitled ? (
         <>
           <Menu
-            anchorEl={marketMenuAnchor}
-            open={Boolean(marketMenuAnchor)}
-            onClose={() => setMarketMenuAnchor(null)}
+            anchorEl={headerMenuAnchor}
+            open={Boolean(headerMenuAnchor)}
+            onClose={() => setHeaderMenuAnchor(null)}
           >
             <MenuItem onClick={openCharacterMarketUpload}>
               提交角色到市场

@@ -3,7 +3,7 @@ import { isEmbeddingModelInfo } from '../constants/aiModelCatalog';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Box, Typography, TextField, Button,
+  Box, Typography, TextField, Button, ClickAwayListener,
   FormControl, InputLabel, Select, MenuItem, ListSubheader,
   Alert, IconButton, InputAdornment, Autocomplete, Checkbox, Tooltip, FormControlLabel, Divider, ToggleButton, ToggleButtonGroup,
 } from '@mui/material';
@@ -22,6 +22,7 @@ import { useLayoutHeaderActions } from '../components/layout/AppLayoutContext';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { useCharacterStore } from '../stores/useCharacterStore';
 import { useAuthStore } from '../stores/useAuthStore';
+import { formatVideoUsage } from '../services/videoUsage';
 import { isLikelyBrowserCorsError, listAvailableModels, testConnection, type AIConnectionTestResult, type AvailableModelInfo } from '../services/aiClient';
 import { synthesizeSpeechWithAdapter, transcribeAudioWithAdapter } from '../services/aiGenerationAdapter';
 import { api, type OfficialAiProviderInfo } from '../services/api';
@@ -302,6 +303,8 @@ const ModelAutocomplete = memo(function ModelAutocomplete({
   }, [selectedModelLabel]);
 
   return (
+    // Portal options commit on click. Closing on touchend would remove them before that click.
+    <ClickAwayListener touchEvent={false} onClickAway={() => { if (open) onClose(); }}>
     <Autocomplete<ModelDropdownOption, false, false, true>
       freeSolo
       options={options}
@@ -474,6 +477,7 @@ const ModelAutocomplete = memo(function ModelAutocomplete({
       )}
       sx={{ flex: 1, minWidth: 0 }}
     />
+    </ClickAwayListener>
   );
 }, (prev, next) => (
   prev.profileId === next.profileId
@@ -516,6 +520,8 @@ function isImageModelInfo(model: AvailableModelInfo) {
 
 function filterModelsForType(models: AvailableModelInfo[], type: AIModelType) {
   return models.filter((model) => {
+    if (type === 'videoUnderstanding') return /gemini-[23]|doubao-seed-\d|qwen.*vl|^ep-/i.test(model.id)
+      && !/tts|audio|image|live|embedding/i.test(model.id);
     if (isEmbeddingModelInfo(model)) return type === 'embedding';
     if (type === 'embedding') return false;
     const metadata = getModelMetadata(model);
@@ -772,6 +778,7 @@ function buildOnlineOfficialProviderOption(provider: OfficialAiProviderInfo): (A
   const models = {
     text,
     document: text,
+    videoUnderstanding: provider.videoUnderstandingModels?.[0],
     image: provider.defaultModels?.image || provider.imageDefaultModel || (isImageModelName(remote) ? remote : ''),
     video: provider.defaultModels?.video || provider.videoDefaultModel,
     audio: provider.defaultModels?.audio,
@@ -783,7 +790,7 @@ function buildOnlineOfficialProviderOption(provider: OfficialAiProviderInfo): (A
     const model = models[key]?.trim();
     if (!model) continue;
     defaults[key] = { baseUrl: '/api/ai', model };
-    popularModels[key] = [model];
+    popularModels[key] = key === 'videoUnderstanding' ? provider.videoUnderstandingModels : [model];
   }
   return {
     key: providerKey, label: provider.label, family: provider.family,
@@ -1093,7 +1100,12 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
               .then((file) => transcribeAudioWithAdapter({ profile, file, fileName: 'speech-connection-test.wav', intent: 'audio-transcription' }))
           ).then(() => ({ success: true as const }))
           : testConnection(profile));
-      const corsBlocked = isLikelyBrowserCorsError(result.error);
+      if (profile.type === 'videoUnderstanding') {
+        const current = useSettingsStore.getState().aiProfiles.find(item => item.id === profileId);
+        if (!current || (['type', 'provider', 'baseUrl', 'model', 'apiKey'] as const).some(key => current[key] !== profile[key])) return;
+        updateAIProfile(profileId, { videoInputVerified: result.success });
+      }
+      const corsBlocked = profile.type !== 'videoUnderstanding' && isLikelyBrowserCorsError(result.error);
       const shouldSave = result.success || corsBlocked;
       if (shouldSave) {
         await syncCurrentSettingsToServer();
@@ -1109,14 +1121,14 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
         ? (profile.type === 'video' ? '视频模型列表校验通过，配置已保存；实际生成可用性以提交任务结果为准' : '连接测试成功，配置已保存')
         : (profile.type === 'video' ? 'Video model verified in catalog. Config saved; generation availability is checked on submission.' : 'Connection test succeeded. Config saved.');
       const errorMessage = extractConnectionErrorMessage(result.error);
-      const message = result.success
+      const statusMessage = result.success
         ? successMessage
         : corsBlocked
           ? corsHint
           : errorMessage || t('settings.connectionFailed');
       setSnackbar({
         open: true,
-        message,
+        message: result.videoUsage ? statusMessage + ' · ' + formatVideoUsage(result.videoUsage) : statusMessage,
         severity: shouldSave ? 'success' : 'error',
       });
     } catch (error) {
@@ -1224,7 +1236,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
     }
   };
 
-  const fetchAvailableModels = async (profileId: string, silent = false, force = false) => {
+  const fetchAvailableModels = async (profileId: string, force = false) => {
     const profile = aiProfiles.find((item) => item.id === profileId);
     if (!profile) return false;
     const activeType = profile.type || 'text';
@@ -1242,25 +1254,16 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
       const fetchKey = `${effectiveProfile.provider}__${activeType}__speech`;
       setRemoteModelOptions((prev) => ({ ...prev, [profileId]: [] }));
       setFetchedModelKeys((prev) => ({ ...prev, [profileId]: fetchKey }));
-      if (!silent) {
-        setSnackbar({
-          open: true,
-          message: i18n.language.startsWith('zh') ? '语音模型由后台语音平台配置提供，无需拉取文本模型列表' : 'Speech models come from the configured speech platform; text model discovery is not used.',
-          severity: 'success',
-        });
-      }
       return true;
     }
     const profileUsesOfficialProxy = isOfficialProxyProviderKey(effectiveProfile.provider) || effectiveProfile.baseUrl.replace(/\/+$/, '') === '/api/ai';
     if (profileUsesOfficialProxy && !canUseOfficialProviders) {
       setRemoteModelOptions((prev) => ({ ...prev, [profileId]: [] }));
-      if (!silent) {
-        setSnackbar({
-          open: true,
-          message: i18n.language.startsWith('zh') ? '登录后才能获取官方模型列表' : 'Sign in to load official models',
-          severity: 'error',
-        });
-      }
+      setSnackbar({
+        open: true,
+        message: i18n.language.startsWith('zh') ? '登录后才能获取官方模型列表' : 'Sign in to load official models',
+        severity: 'error',
+      });
       return false;
     }
     if (!profileUsesOfficialProxy && !profile.apiKey) {
@@ -1282,7 +1285,10 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
     try {
       const models = await listAvailableModels(effectiveProfile, activeType);
       const uniqueModels = Array.from(new Map(models.filter((item) => Boolean(item.id)).map((item) => [item.id, item])).values());
-      const options = filterModelsForType(uniqueModels, activeType)
+      const videoModels = providerOptions.find(option => option.key === effectiveProvider)?.popularModels.videoUnderstanding;
+      const options = (activeType === 'videoUnderstanding' && profileUsesOfficialProxy
+        ? uniqueModels.filter(model => videoModels?.includes(model.id))
+        : filterModelsForType(uniqueModels, activeType))
         .map((item) => buildRemoteModelOption(item, activeType, effectiveProfile.provider, profileUsesOfficialProxy, i18n.language.startsWith('zh')));
       options.sort((left, right) => {
         if (effectiveProfile.provider === 'official-acedata' || effectiveProfile.provider === 'official-ace') {
@@ -1296,31 +1302,18 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
       });
       setRemoteModelOptions((prev) => ({ ...prev, [profileId]: options }));
       setFetchedModelKeys((prev) => ({ ...prev, [profileId]: fetchKey }));
-      if (!silent) {
-        setSnackbar({
-          open: true,
-          message: i18n.language.startsWith('zh')
-            ? `已拉取 ${options.length} 个模型`
-            : `Loaded ${options.length} models`,
-          severity: 'success',
-        });
-      }
       return true;
     } catch (error) {
       setRemoteModelOptions((prev) => ({ ...prev, [profileId]: [] }));
       setFetchedModelKeys((prev) => ({ ...prev, [profileId]: fetchKey }));
-      if (!silent) {
-        setFetchModelFailedIds((prev) => ({ ...prev, [profileId]: true }));
-      }
-      if (!silent) {
-        setSnackbar({
-          open: true,
-          message: error instanceof Error
-            ? error.message
-            : (i18n.language.startsWith('zh') ? '拉取模型列表失败' : 'Failed to load models'),
-          severity: 'error',
-        });
-      }
+      setFetchModelFailedIds((prev) => ({ ...prev, [profileId]: true }));
+      setSnackbar({
+        open: true,
+        message: error instanceof Error
+          ? error.message
+          : (i18n.language.startsWith('zh') ? '拉取模型列表失败' : 'Failed to load models'),
+        severity: 'error',
+      });
       return false;
     } finally {
       delete fetchingModelKeysRef.current[profileId];
@@ -1333,9 +1326,11 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
   };
 
   const handleFetchModels = async (profileId: string) => {
-    const success = await fetchAvailableModels(profileId, false, true);
+    const success = await fetchAvailableModels(profileId, true);
     if (success) {
-      modelInputRefs.current[profileId]?.focus();
+      if (window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
+        modelInputRefs.current[profileId]?.focus();
+      }
       requestAnimationFrame(() => {
         setOpenModelDropdownIds((prev) => ({ ...prev, [profileId]: true }));
       });
@@ -1420,6 +1415,8 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                       })),
                       ...remoteModels,
                     ];
+                    const videoRate = activeType === 'videoUnderstanding' && usesOfficialProxy
+                      ? fetchedModels.find(option => option.value === profile.model) : undefined;
                     const mediaOptions = officialProviders.find(item => item.code === profile.provider)?.mediaOptions?.[profile.model];
                     const fixedImage = activeType === 'image' ? mediaOptions?.imageOptions : undefined;
                     const selectedVideoOptions = activeType === 'video'
@@ -1484,6 +1481,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                             updateAIProfile(profile.id, {
                               type,
                               provider: nextProvider,
+                              ...(type === 'videoUnderstanding' && profile.provider !== nextProvider ? { apiKey: '' } : {}),
                               baseUrl: nextDefaults.baseUrl,
                               model: nextDefaults.model,
                               videoDefaults: type === 'video' ? undefined : profile.videoDefaults,
@@ -1501,6 +1499,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                           <MenuItem value="text">{modelTypeLabels.text}</MenuItem>
                           <MenuItem value="image">{modelTypeLabels.image}</MenuItem>
                           <MenuItem value="video">{modelTypeLabels.video}</MenuItem>
+                          <MenuItem value="videoUnderstanding">{modelTypeLabels.videoUnderstanding}</MenuItem>
                           <MenuItem value="call">{modelTypeLabels.call}</MenuItem>
                           <MenuItem value="tts">{modelTypeLabels.tts}</MenuItem>
                           <MenuItem value="stt">{modelTypeLabels.stt}</MenuItem>
@@ -1520,7 +1519,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                           label={i18n.language.startsWith('zh') ? '默认' : 'Default'}
                         />
                       </Tooltip>
-                      {activeType !== 'embedding' ? <Button
+                      {activeType !== 'embedding' && activeType !== 'videoUnderstanding' ? <Button
                         size="small"
                         variant="outlined"
                         onClick={() => setConfirmAssignProfileId(profile.id)}
@@ -1562,6 +1561,7 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                         });
                         updateAIProfile(profile.id, {
                           provider,
+                          ...(activeType === 'videoUnderstanding' && profile.provider !== provider ? { apiKey: '' } : {}),
                           baseUrl: nextDefaults.baseUrl,
                           model: nextDefaults.model,
                           videoDefaults: activeType === 'video' ? undefined : profile.videoDefaults,
@@ -1583,67 +1583,59 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                     </Select>
                   </FormControl>
 
-                  <TextField
-                    label={t('settings.apiKey')}
-                    placeholder={usesOfficialProxy
-                      ? (i18n.language.startsWith('zh') ? '使用登录账号，免填 Key' : 'Use account login, no key needed')
-                      : t('settings.apiKeyPlaceholder')}
-                    value={usesOfficialProxy ? '' : (showKey ? maskSecret(profile.apiKey) : profile.apiKey)}
-                    onChange={(e) => {
-                      if (!usesOfficialProxy) updateAIProfile(profile.id, { apiKey: e.target.value });
-                    }}
-                    type={showKey ? 'text' : 'password'}
-                    size="small"
-                    fullWidth
-                    disabled={usesOfficialProxy}
-                    sx={fieldSx()}
-                    slotProps={{
-                      input: {
-                        endAdornment: (
-                          <InputAdornment position="end">
-                            <IconButton size="small" onClick={() => setShowKey(!showKey)}>
-                              {showKey ? <VisibilityOff /> : <Visibility />}
-                            </IconButton>
-                          </InputAdornment>
-                        ),
-                      },
-                      htmlInput: {
-                        readOnly: showKey,
-                        onCopy: blockSecretCopy,
-                        onCut: blockSecretCopy,
-                        onDragStart: blockSecretDrag,
-                        onContextMenu: blockSecretContextMenu,
-                        autoComplete: 'off',
-                        spellCheck: false,
-                        style: {
-                          userSelect: 'none',
-                          WebkitUserSelect: 'none',
+                  {!usesOfficialProxy && <>
+                    <TextField
+                      label={t('settings.apiKey')}
+                      placeholder={t('settings.apiKeyPlaceholder')}
+                      value={showKey ? maskSecret(profile.apiKey) : profile.apiKey}
+                      onChange={(e) => updateAIProfile(profile.id, { apiKey: e.target.value })}
+                      type={showKey ? 'text' : 'password'}
+                      size="small"
+                      fullWidth
+                      sx={fieldSx()}
+                      slotProps={{
+                        input: {
+                          endAdornment: (
+                            <InputAdornment position="end">
+                              <IconButton size="small" onClick={() => setShowKey(!showKey)}>
+                                {showKey ? <VisibilityOff /> : <Visibility />}
+                              </IconButton>
+                            </InputAdornment>
+                          ),
                         },
-                      },
-                    }}
-                  />
+                        htmlInput: {
+                          readOnly: showKey,
+                          onCopy: blockSecretCopy,
+                          onCut: blockSecretCopy,
+                          onDragStart: blockSecretDrag,
+                          onContextMenu: blockSecretContextMenu,
+                          autoComplete: 'off',
+                          spellCheck: false,
+                          style: {
+                            userSelect: 'none',
+                            WebkitUserSelect: 'none',
+                          },
+                        },
+                      }}
+                    />
 
-                  <TextField
-                    label={t('settings.baseUrl')}
-                    placeholder={usesOfficialProxy ? '/api/ai' : (selectedProvider.key === 'custom' ? 'https://example.com/v1' : providerDefaults.baseUrl)}
-                    value={profile.baseUrl}
-                    onChange={(e) => {
-                      if (usesOfficialProxy) return;
-                      setFetchModelFailedIds((prev) => {
-                        const next = { ...prev };
-                        delete next[profile.id];
-                        return next;
-                      });
-                      updateAIProfile(profile.id, { baseUrl: e.target.value });
-                    }}
-                    size="small"
-                    fullWidth
-                    disabled={usesOfficialProxy}
-                    helperText={usesOfficialProxy
-                      ? (i18n.language.startsWith('zh') ? '通过应用服务器转发' : 'Routed through the app server')
-                      : undefined}
-                    sx={fieldSx()}
-                  />
+                    <TextField
+                      label={t('settings.baseUrl')}
+                      placeholder={selectedProvider.key === 'custom' ? 'https://example.com/v1' : providerDefaults.baseUrl}
+                      value={profile.baseUrl}
+                      onChange={(e) => {
+                        setFetchModelFailedIds((prev) => {
+                          const next = { ...prev };
+                          delete next[profile.id];
+                          return next;
+                        });
+                        updateAIProfile(profile.id, { baseUrl: e.target.value });
+                      }}
+                      size="small"
+                      fullWidth
+                      sx={fieldSx()}
+                    />
+                  </>}
 
                   {activeType === 'call' ? (
                     <TextField
@@ -1680,6 +1672,9 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                         open={Boolean(openModelDropdownIds[profile.id])}
                         onOpen={() => {
                           setOpenModelDropdownIds((prev) => ({ ...prev, [profile.id]: true }));
+                          if (activeType === 'videoUnderstanding' && usesOfficialProxy && !selectedProviderUnavailable) {
+                            void fetchAvailableModels(profile.id);
+                          }
                           if (activeType === 'video' && selectedProvider.defaults.call && !selectedProviderUnavailable) {
                             void fetchAvailableModels(profile.id);
                           }
@@ -1711,6 +1706,15 @@ export function AIModelsPanel({ embedded = false }: { embedded?: boolean } = {})
                     </Box>
                   )}
 
+                  {videoRate && (
+                    <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+                      {videoRate.inputPriceLabel && videoRate.outputPriceLabel
+                        ? (i18n.language.startsWith('zh')
+                          ? `参考价 / 万 Token · 视频及文字输入 ${videoRate.inputPriceLabel} · 描述输出 ${videoRate.outputPriceLabel}`
+                          : `Estimated per 10k tokens · Video and text input ${videoRate.inputPriceLabel} · Description output ${videoRate.outputPriceLabel}`)
+                        : videoRate.priceLabel || (i18n.language.startsWith('zh') ? '暂无报价' : 'Price unavailable')}
+                    </Typography>
+                  )}
                   {activeType === 'text' ? (
                     <>
                     <Box sx={{

@@ -156,7 +156,7 @@ export function getVisualRequirements(visual: { styleHint?: unknown; negativePro
   return [style.trim(), instruction].filter(Boolean).join('\n');
 }
 
-export type CharacterSheet = Pick<CharacterVisualReferenceImage, 'id' | 'url' | 'label' | 'mimeType' | 'createdAt'>;
+export type CharacterSheet = Pick<CharacterVisualReferenceImage, 'id' | 'url' | 'label' | 'generationPrompt' | 'mimeType' | 'createdAt'>;
 
 export function activeCharacterSheet(identity?: CharacterVisualIdentity | null) {
   return identity?.sheets?.find(sheet => sheet.id === identity.activeSheetId) ?? identity?.sheets?.[0];
@@ -240,8 +240,8 @@ export function normalizeCharacterVisualIdentity(input?: CharacterVisualIdentity
       }))
     : [];
   return {
-    sheets: Array.isArray(input?.sheets) ? input.sheets.filter(sheet => sheet?.id && sheet.url).map(({ id, url, label, mimeType, createdAt }) =>
-      ({ id, url, label: label || undefined, mimeType, createdAt })) : [],
+    sheets: Array.isArray(input?.sheets) ? input.sheets.filter(sheet => sheet?.id && sheet.url).map(({ id, url, label, generationPrompt, mimeType, createdAt }) =>
+      ({ id, url, label: label || undefined, generationPrompt, mimeType, createdAt })) : [],
     activeSheetId: input?.activeSheetId,
     appearanceState: typeof input?.appearanceState === 'string' ? input.appearanceState.trim() : '',
     description: typeof input?.description === 'string' ? input.description : '',

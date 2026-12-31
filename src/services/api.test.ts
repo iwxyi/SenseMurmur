@@ -146,6 +146,20 @@ describe('message history pagination', () => {
   beforeEach(() => { installLocalStorage(); });
   afterEach(() => { vi.unstubAllGlobals(); });
 
+  it('omits local video sources on both direct import and metadata updates', async () => {
+    const request = vi.fn().mockImplementation(async () => jsonResponse({}));
+    vi.stubGlobal('fetch', request);
+    const video = { kind: 'video', videoDescription: '观察文本', url: 'data:video/mp4;base64,AAA', thumbnailAssetId: 'poster' };
+    const metadata = { attachments: [video] };
+    await api.createMessage('chat', { type: 'user', senderId: 'user', senderName: '我', content: '配文', metadata });
+    await api.updateMessageMetadata('msg', metadata);
+    expect(request).toHaveBeenCalledTimes(2);
+    for (const [, options] of request.mock.calls) {
+      expect(JSON.parse(options.body).metadata.attachments).toEqual([{ kind: 'video', videoDescription: '观察文本' }]);
+    }
+    expect(video.url).toContain('data:video');
+  });
+
   it('sends both parts of the cursor only when an older message ID is supplied', async () => {
     const fetchMock = vi.fn().mockImplementation(async () => jsonResponse([]));
     vi.stubGlobal('fetch', fetchMock);

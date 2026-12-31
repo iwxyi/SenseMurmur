@@ -2,6 +2,7 @@ import { createPortal } from 'react-dom';
 import { useEffect, useState } from 'react';
 import { Alert, Autocomplete, Box, Button, Checkbox, Chip, Dialog, DialogContent, DialogTitle, FormControlLabel, MenuItem, Stack, Switch, Tab, Table, TableBody, TableCell, TableHead, TablePagination, TableRow, Tabs, TextField, Typography } from '@mui/material';
 import { Navigate, useParams } from 'react-router-dom';
+import AdminSecretCopyButton from '../../components/admin/AdminSecretCopyButton';
 import AdminAiUserUsageDialog from '../../components/admin/AdminAiUserUsageDialog';
 import { toAceImageModelsForm } from '../../components/admin/aceImageModelForm';
 import AdminRequestState, { getAdminErrorMessage } from '../../components/admin/AdminRequestState';
@@ -671,6 +672,7 @@ export default function AdminAIProviderPage({ embeddedCode, actionSlot, onSaving
   const canQueryAccountBalance = isApi2d || isDeepSeek || isMoacode || isNanoBanana;
   const accountBalanceTitle = isMoacode ? '主账号余额与用量' : isNanoBanana ? '主账号余额与请求' : '主账号总余额';
   const [tab, setTab] = useState(0);
+  const isArk = providerCode === 'volcengine';
   const separateModels = providerCode === 'volcengine' || providerCode === 'minimax';
   const [policyDraft, setPolicyDraft] = useState<Record<string, { enabled: boolean; multiplier: string }>>({});
   const [providerConfig, setProviderConfig] = useState<Record<string, unknown> | null>(null);
@@ -1592,7 +1594,7 @@ export default function AdminAIProviderPage({ embeddedCode, actionSlot, onSaving
         <Stack spacing={1.25}>
           {saveWarning ? <Alert severity="warning">{saveWarning}</Alert> : null}
           {isAce && aceConnectionSaved ? <Alert severity="success">配置已保存</Alert> : null}
-          <AdminSection title={isAce ? '供应商配置' : '主账号配置'}>
+          <AdminSection title={isArk ? '火山方舟' : isAce ? '供应商配置' : '主账号配置'}>
             <Stack spacing={1.25}>
               <Box sx={configGridSx}>
                 <TextField size="small" label="名称" value={form.name} onChange={(e) => setForm((prev) => ({ ...prev, name: e.target.value }))} sx={compactTextFieldSx} />
@@ -1666,7 +1668,7 @@ export default function AdminAIProviderPage({ embeddedCode, actionSlot, onSaving
                 {isVidu ? <TextField select label="Vidu 接入环境" value={form.baseUrl} onChange={(e) => setForm((prev) => ({ ...prev, baseUrl: e.target.value }))} fullWidth sx={compactTextFieldSx}>
                   <MenuItem value="https://api.vidu.cn">国内版</MenuItem>
                   <MenuItem value="https://api.vidu.com">国际版</MenuItem>
-                </TextField> : <TextField label="AI 调用 Base URL" placeholder={providerCode === 'volcengine' ? 'https://ark.cn-beijing.volces.com/api/v3' : providerCode === 'minimax' ? 'https://api.minimaxi.com/v1' : undefined} value={form.baseUrl} onChange={(e) => setForm((prev) => ({ ...prev, baseUrl: e.target.value }))} fullWidth sx={compactTextFieldSx} />}
+                </TextField> : <TextField label={isArk ? '方舟 Base URL' : 'AI 调用 Base URL'} placeholder={providerCode === 'volcengine' ? 'https://ark.cn-beijing.volces.com/api/v3' : providerCode === 'minimax' ? 'https://api.minimaxi.com/v1' : undefined} value={form.baseUrl} onChange={(e) => setForm((prev) => ({ ...prev, baseUrl: e.target.value }))} fullWidth sx={compactTextFieldSx} />}
                 {isApi2d || isMoacode ? (
                   <TextField
                     label={isMoacode ? '余额/用量 Base URL' : '管理 API Base URL'}
@@ -1685,10 +1687,14 @@ export default function AdminAIProviderPage({ embeddedCode, actionSlot, onSaving
                     sx={compactTextFieldSx}
                   /> : null}
               {!isAceNanoBanana && !isAce ? <TextField
-                label={isVidu ? 'Vidu API Key' : isApi2d ? 'API2D 主账号管理 Token（不是模型调用 Key）' : `${providerDisplayName} 主账号 API Key`}
+                label={isArk ? '方舟 API Key' : isVidu ? 'Vidu API Key' : isApi2d ? 'API2D 主账号管理 Token（不是模型调用 Key）' : `${providerDisplayName} 主账号 API Key`}
                 value={form.adminToken}
                 onChange={(e) => setForm((prev) => ({ ...prev, adminToken: e.target.value }))}
-                type={isVidu ? 'password' : 'text'}
+                type={isVidu || isArk ? 'password' : 'text'}
+                autoComplete={isArk ? 'new-password' : undefined}
+                slotProps={isArk ? { input: {
+                  endAdornment: <AdminSecretCopyButton label="方舟 API Key" value={form.adminToken} />,
+                } } : undefined}
                 helperText={isVidu ? (providerConfig?.adminTokenConfigured ? '已配置，留空保留现有 Key。' : '填写与接入环境对应的 Vidu API Key。') : undefined}
                 fullWidth
                 sx={compactTextFieldSx}
@@ -1890,6 +1896,18 @@ export default function AdminAIProviderPage({ embeddedCode, actionSlot, onSaving
               </Stack>
           </AdminSection>
 
+          {isArk && speechKinds.length > 0 && onSpeechChange && (
+            <AdminSection title="豆包语音">
+              <Stack direction="row" sx={{ gap: 1, flexWrap: 'wrap' }}>
+                {speechKinds.map(kind => (
+                  <Button key={kind} size="small" variant="outlined" disabled={saving || speechBusy}
+                    onClick={() => onSpeechChange(kind)}>
+                    {kind === 'tts' ? '语音合成' : '语音识别'}
+                  </Button>
+                ))}
+              </Stack>
+            </AdminSection>
+          )}
           {isAce ? (
             <AdminSection title="ACE 连接配置">
               <Stack spacing={1.25}>

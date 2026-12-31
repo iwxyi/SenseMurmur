@@ -1,5 +1,6 @@
 // HTTP API client for chat backend
 
+import { cloudVideoMetadata } from './chatVideoStorage';
 import type { BubbleStyleDefinition } from '../types/bubbleStyle';
 import type { AICharacter, CharacterVisualIdentity, CharacterVisualReferenceImage } from '../types/character';
 import type { ConversationMode } from '../types/chat';
@@ -91,6 +92,7 @@ export interface OfficialAiProviderInfo {
   defaultModel: string;
   imageDefaultModel?: string;
   videoDefaultModel?: string;
+  videoUnderstandingModels?: string[];
   defaultModels?: Partial<Record<'chat' | 'image' | 'audio' | 'video' | 'call' | 'embedding', string>>;
   hidden?: boolean;
   sortOrder?: number;
@@ -1499,13 +1501,14 @@ class ApiClient {
   }) {
     return this.request<Record<string, unknown>>('POST', `/chats/${chatId}/messages`, {
       ...data,
+      metadata: cloudVideoMetadata(data.metadata),
       ...(data.executionFence ? {} : getChatExecutionFence(chatId) ? { executionFence: getChatExecutionFence(chatId) } : {}),
     });
   }
 
   async updateMessageMetadata(id: string, metadata: unknown, chatId?: string) {
     return this.request<Record<string, unknown>>('PATCH', `/messages/${id}/metadata`, {
-      metadata,
+      metadata: cloudVideoMetadata(metadata),
       ...(chatId && getChatExecutionFence(chatId) ? { executionFence: getChatExecutionFence(chatId) } : {}),
     });
   }
@@ -1587,7 +1590,7 @@ class ApiClient {
     if (providerCode) query.set('providerCode', providerCode);
     if (modelId) query.set('modelId', modelId);
     const suffix = query.size ? `?${query.toString()}` : '';
-    return this.request<{ provider: string; voices: Array<{ id: string; name: string; language?: string; gender?: string; age?: string; resourceId?: string; source?: string; availability?: string; traits?: string[]; styles?: string[] }> }>('GET', `/speech/voices${suffix}`);
+    return this.request<{ provider: string; voices: Array<{ id: string; name: string; heat?: number; trialUrl?: string; language?: string; gender?: string; age?: string; resourceId?: string; source?: string; availability?: string; traits?: string[]; styles?: string[] }> }>('GET', `/speech/voices${suffix}`);
   }
 
   async assignSpeechVoices(data: {
@@ -1605,8 +1608,8 @@ class ApiClient {
       fetchedAt?: number | null;
       assignments: Array<{
         key: string;
-        selected: { id: string; name: string; language?: string; gender?: string; age?: string; resourceId?: string; source?: string; availability?: string; traits?: string[]; styles?: string[]; score: number; matchedReasons: string[]; alreadyUsed: boolean } | null;
-        candidates: Array<{ id: string; name: string; language?: string; gender?: string; age?: string; resourceId?: string; source?: string; availability?: string; traits?: string[]; styles?: string[]; score: number; matchedReasons: string[]; alreadyUsed: boolean }>;
+        selected: { id: string; name: string; heat?: number; language?: string; gender?: string; age?: string; resourceId?: string; source?: string; availability?: string; traits?: string[]; styles?: string[]; score: number; matchedReasons: string[]; alreadyUsed: boolean } | null;
+        candidates: Array<{ id: string; name: string; heat?: number; language?: string; gender?: string; age?: string; resourceId?: string; source?: string; availability?: string; traits?: string[]; styles?: string[]; score: number; matchedReasons: string[]; alreadyUsed: boolean }>;
       }>;
     }>('POST', '/speech/voices/assign', data);
   }

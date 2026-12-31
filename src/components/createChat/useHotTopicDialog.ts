@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api as backendApi, type TopicAdaptationResult, type TopicItem, type TopicSourceSummary } from '../../services/api';
-import { generateCharacterProfile } from '../../services/characterGenerator';
+import { usedCharacterVoiceIds } from '../../services/modelVoice';
+import { assignGeneratedVoiceProfiles } from '../../services/speechVoiceAssignment';
+import { generateCharacterProfileDraft } from '../../services/characterGenerator';
 import { buildGeneratedCharacterDraft } from '../../services/generatedCharacterDraft';
 import type { AICharacter } from '../../types/character';
 import type { ChatStyle } from '../../types/chat';
@@ -329,7 +331,7 @@ export function useHotTopicDialog(params: {
   }, [getSelectableRecommendedCharacterNames]);
 
   const buildCharacterCreatePayload = useCallback(async (name: string, backgroundHint: string | undefined, config: APIConfig | AIModelProfile) => {
-    const generated = await generateCharacterProfile(config, name, isZh ? 'zh' : 'en', { description: backgroundHint });
+    const generated = await generateCharacterProfileDraft(config, name, isZh ? 'zh' : 'en', { description: backgroundHint });
     return {
       ...buildGeneratedCharacterDraft(name, generated),
       background: backgroundHint || generated.background,
@@ -380,6 +382,7 @@ export function useHotTopicDialog(params: {
     setCreatingCharacters(true);
     try {
       const createdIds: string[] = [];
+      const usedVoices = usedCharacterVoiceIds(params.characters);
       await runInBatches(queue, BATCH_GENERATE_GROUP_SIZE, async (batch) => {
         const payloads = await Promise.all(batch.map(async (candidate) => {
           try {
@@ -389,7 +392,14 @@ export function useHotTopicDialog(params: {
             throw new Error(`${isZh ? '生成角色失败' : 'Failed to generate character'}「${candidate.name}」：${reason}`);
           }
         }));
-        const createdCharacters = await params.addCharacters(payloads);
+        const { assignments } = await assignGeneratedVoiceProfiles(payloads.map(item => ({
+          key: item.name, profile: item.voiceConfig.voiceProfile,
+        })), usedVoices);
+        const voices = new Map(assignments.map(item => [item.key, item.voiceConfig]));
+        const createdCharacters = await params.addCharacters(payloads.map(item => ({
+          ...item, voiceConfig: { ...voices.get(item.name), enabled: Boolean(voices.get(item.name)?.enabled), voiceProfile: item.voiceConfig.voiceProfile },
+        })));
+        usedVoices.push(...usedCharacterVoiceIds(createdCharacters));
         if (!createdCharacters.length) return;
         createdIds.push(...createdCharacters.map((character) => character.id));
         if (params.autoGeneratePortrait) {

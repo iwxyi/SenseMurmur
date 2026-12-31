@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { getCharacterAvatar, getPrimaryVisualReferenceImage, normalizeCharacter, type AICharacter } from '../types/character';
+import { activeCharacterSheet, getCharacterAvatar, getPrimaryVisualReferenceImage, normalizeCharacter, type AICharacter } from '../types/character';
 import type { MemoryItem } from '../services/memoryTypes';
 import { mergeDisplayChanges, selectCharacterActivity } from './characterDisplaySync';
 import { storageKey } from '../constants/brand';
@@ -341,6 +341,23 @@ describe('character runtime persistence', () => {
     useCharacterStore.getState().hydrateCharacterSummaries([summary(3, false)]);
     expect(getCharacterAvatar(current())).toBe('🌙');
     expect(current().visualIdentity?.referenceImages).toHaveLength(2);
+  });
+
+  it('keeps the current appearance through a rename and clears it when the active sheet is deleted', async () => {
+    const { useCharacterStore } = await import('./useCharacterStore');
+    const sheets = ['first', 'second'].map((id, i) => ({ id, label: id, createdAt: i, url: '/sheet-' + id }));
+    const original = character({ visualIdentity: { sheets, activeSheetId: 'second', appearanceState: '雨衣', primaryReferenceImageId: 'portrait' } });
+    useCharacterStore.setState({ characters: [original] });
+    const current = () => useCharacterStore.getState().getCharacter(original.id)?.visualIdentity;
+    const apply = useCharacterStore.getState().applyCharacterSheets;
+    apply(original.id, [sheets[0], { ...sheets[1], label: '成年' }]);
+    expect(activeCharacterSheet(current())?.label).toBe('成年');
+    expect(current()?.appearanceState).toBe('雨衣');
+    apply(original.id, [sheets[0]]);
+    expect(activeCharacterSheet(current())?.id).toBe('first');
+    expect(current()).toMatchObject({ appearanceState: '', primaryReferenceImageId: 'portrait' });
+    apply(original.id, []);
+    expect(activeCharacterSheet(current())).toBeUndefined();
   });
 
   it('projects visual asset changes locally without creating a character sync patch', async () => {

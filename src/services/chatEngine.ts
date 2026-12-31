@@ -1,3 +1,4 @@
+import { videoContext } from './videoContext';
 import type { CallInference } from './avatarCallInference';
 import { readCallSpeechPrefix, type PrepareCallVoice } from './avatarCallSpeechPrefix';
 import { allowsQuietPlans, selectedInspiration } from './personalActivity';
@@ -1261,7 +1262,7 @@ function collectRecentConstraintLines(messages: Message[], speakerId: string) {
 function latestHumanPressure(messages: Message[], speakerName: string) {
   const latestHuman = [...messages]
     .reverse()
-    .find((message) => !message.isDeleted && isHumanDirectedMessage(message) && message.content.trim());
+    .find((message) => !message.isDeleted && isHumanDirectedMessage(message) && (message.content.trim() || videoContext(message)));
   const text = latestHuman?.content || '';
   return {
     text,
@@ -2981,7 +2982,7 @@ function buildWebSearchResultPromptBlock(search: WebEvidence, remaining: number)
 function getLatestHumanTurnId(messages: Message[]) {
   return [...messages]
     .reverse()
-    .find((message) => !message.isDeleted && isHumanDirectedMessage(message) && message.content.trim())
+    .find((message) => !message.isDeleted && isHumanDirectedMessage(message) && (message.content.trim() || videoContext(message)))
     ?.id || 'no-human-turn';
 }
 

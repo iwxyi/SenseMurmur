@@ -25,6 +25,55 @@ describe('characterGenerator', () => {
     expect(draft.profile.voiceConfig).toBeUndefined();
   });
 
+  it('uses stable reference numbers for the draft and first sheet, without storing input photos in the profile', async () => {
+    const request = vi.mocked(generateResponse).mockReset();
+    const references = [{ number: 1, url: 'data:image/png;base64,AQID', mimeType: 'image/png' },
+      { number: 3, url: 'data:image/jpeg;base64,BAUG', mimeType: 'image/jpeg' }];
+    const referenceUse = 'P1 只参考面部，P3 只参考剑柄';
+    request.mockResolvedValueOnce(JSON.stringify({
+      name: '林晚', background: '行侠仗义', speakingStyle: '直率', imagePlan: { referenceUse },
+    }));
+    const draft = await generateCharacterFromDescription({ provider: 'openai', apiKey: '', baseUrl: '', model: 'gpt-4o' },
+      '脸用图1，佩剑用P3', 'zh', null, { references, planImages: true });
+    expect(request.mock.calls[0][1]).toContain('#2 = 图3 = P3');
+    expect(request.mock.calls[0][1]).toContain('background, personality, skills, habits, speaking style and voice description');
+    expect(request.mock.calls[0][2][0].attachments).toEqual(references.map(({ url, mimeType }) => ({ url, mimeType })));
+    expect(JSON.stringify(draft)).not.toContain('data:image');
+    const { queue } = prepareCharacterShot({ name: draft.name }, draft.profile.visualIdentity, DEFAULT_IMAGE_AI_PROFILE, 'zh',
+      { create: true, references, referenceUse: draft.imagePlan?.referenceUse });
+    expect(queue.sheet?.prompt).toContain(referenceUse);
+    expect(queue.sheet?.prompt).toContain('#2 = 图3 = P3');
+    expect(queue.sheet?.references).toEqual(references);
+    expect(queue.referenceImage).toBeUndefined();
+    const later = prepareCharacterShot({ name: draft.name }, { sheets: [{ id: 'sheet', url: '/stage', createdAt: 1 }] },
+      DEFAULT_IMAGE_AI_PROFILE, 'zh', { create: true, stage: '十年后', references, referenceUse });
+    expect(later.queue.sheet?.references).toBeUndefined();
+    expect(later.queue.sheet?.prompt).not.toContain(referenceUse);
+    expect(later.queue.sheet?.previous?.url).toBe('/stage');
+  });
+
+  it('plans the sheet and portrait in the character request and keeps their instructions separate', async () => {
+    const request = vi.mocked(generateResponse).mockReset();
+    const imagePlan = { sheetLayout: '琴弓斜放，右侧特写琴轴', scene: '在夕阳下抬头微笑', caption: '黄昏的琴声' };
+    request.mockResolvedValueOnce(JSON.stringify({
+      name: '林晚', background: '小提琴手', speakingStyle: '轻声细语', imagePlan, visualIdentity: { description: '黑发' },
+    }));
+    const draft = await generateCharacterFromDescription({ provider: 'openai', apiKey: '', baseUrl: '', model: 'test' }, '琴手', 'zh', null,
+      { planImages: true, requirements: '油画风' });
+    expect(request.mock.calls[0][1]).toContain('sheetLayout');
+    expect(request.mock.calls[0][2][0].content).toContain('油画风');
+    expect(draft.imagePlan).toEqual(imagePlan);
+    expect(draft.profile).not.toHaveProperty('imagePlan');
+    const { queue, directorInput } = prepareCharacterShot({ name: draft.name, direction: draft.imagePlan?.scene, callPortrait: true },
+      draft.profile.visualIdentity, DEFAULT_IMAGE_AI_PROFILE, 'zh', { create: true, sheetLayout: draft.imagePlan?.sheetLayout });
+    expect(queue.sheet?.prompt).toContain(imagePlan.sheetLayout);
+    expect(queue.sheet?.prompt).not.toContain(imagePlan.scene);
+    const portrait = buildFallbackCharacterVisualGenerationPlan(directorInput, 'zh');
+    expect(portrait.prompt).toContain(imagePlan.scene);
+    expect(portrait.prompt).not.toContain(imagePlan.sheetLayout);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it('passes a free-form design from a short idea to the sheet without copying the layout into the portrait', async () => {
     const request = vi.mocked(generateResponse).mockReset();
     const description = '眼尾微扬，乌黑卷发高高束起，发间系一枚窄缎带。\n短外套以黑丝绒包边，袖口的珍珠扣与奶咖色小包的搭扣相呼应。';

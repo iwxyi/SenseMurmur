@@ -72,6 +72,7 @@ class AvatarGenerationQueueService {
   private summaryListeners = new Set<QueueSummaryListener>();
   private latestTaskIdByTarget = new Map<string, string>();
   private dismissedErrorIds = new Set<string>();
+  private draftSaves = new Map<string, Promise<void>>();
   private runningTaskId: string | null = null;
 
   enqueue(profile: AIModelProfile, prompt: string, options: { primaryPortrait?: AvatarGenerationTask['primaryPortrait']; sheet?: SheetRequest; isVariation?: boolean; appearanceState?: string; galleryCharacterId?: string; targetKey: string; referenceImage?: ImageReferenceInput; characterId?: string | null; accountAvatar?: boolean; negativePrompt?: string; seed?: string | number | null; description?: string; portrait?: boolean; errorReporting?: 'queue' | 'caller' }) {
@@ -119,6 +120,30 @@ class AvatarGenerationQueueService {
     return id;
   }
 
+  // Results arriving after the form took its save snapshot must go to the new
+  // character, or back to the open draft if saving failed.
+  beginDraftSave(...keys: string[]) {
+    let resume!: () => void;
+    const pending = new Promise<void>(resolve => { resume = resolve; });
+    for (const key of keys) this.draftSaves.set(key, pending);
+    return () => {
+      for (const key of keys) {
+        if (this.draftSaves.get(key) === pending) this.draftSaves.delete(key);
+      }
+      resume();
+    };
+  }
+
+  discardDraft(...keys: string[]) {
+    for (const key of keys) {
+      const id = this.latestTaskIdByTarget.get(key);
+      if (!id) continue;
+      this.cancel(id);
+      this.latestTaskIdByTarget.delete(key);
+      this.tasks.delete(id);
+    }
+  }
+
   bindDraft(avatarKey: string, portraitKey: string, id: string) {
     for (const key of [avatarKey, portraitKey]) {
       const task = this.tasks.get(this.latestTaskIdByTarget.get(key) || '');
@@ -160,13 +185,13 @@ class AvatarGenerationQueueService {
     if (!current()) return;
     if (sheet) {
       const saved = shouldSkipCloudSync() ? sheet : await api.createCharacterVisualAsset(id, {
-        dataUrl: url, label: sheet.label, source: 'sheet',
+        dataUrl: url, label: sheet.label, generationPrompt: sheet.generationPrompt, source: 'sheet',
       });
       signal.throwIfAborted();
       if (!current()) return;
       const sheets = current()?.visualIdentity?.sheets || [];
       useCharacterStore.getState().applyCharacterSheets(id, [...sheets.filter(item => item.id !== saved.id),
-        { id: saved.id, url: saved.url, label: saved.label || undefined, mimeType: saved.mimeType, createdAt: saved.createdAt }]);
+        { id: saved.id, url: saved.url, label: saved.label || undefined, generationPrompt: saved.generationPrompt, mimeType: saved.mimeType, createdAt: saved.createdAt }]);
       return;
     }
     const assets = () => current()?.visualIdentity?.referenceImages || current()?.visualReferenceImages || [];
@@ -283,6 +308,7 @@ class AvatarGenerationQueueService {
     if (task.status === 'queued') {
       this.queue = this.queue.filter((id) => id !== taskId);
       task.status = 'cancelled';
+      task.sheet = undefined;
       this.emit(task);
       return;
     }
@@ -358,12 +384,15 @@ class AvatarGenerationQueueService {
           profile: task.profile, prompt: task.sheet.prompt, count: 1, intent: 'character-reference',
           aiUsage: { type: 'character_visual_identity', label: '角色设定卡生成' },
           ...(/^gpt-image-/i.test(task.profile.model) ? { size: '1024x1536' } : { aspectRatio: '3:4' }),
-          referenceImages: task.sheet.previous ? [task.sheet.previous] : undefined,
+          referenceImages: task.sheet.references ?? (task.sheet.previous ? [task.sheet.previous] : undefined),
           seed: task.seed, signal: task.controller.signal,
         });
         task.controller.signal.throwIfAborted();
         if (!image?.dataUrl) throw new Error('No character sheet returned');
-        const sheet = { id: 'local-sheet-' + task.id, url: image.dataUrl, mimeType: image.mimeType, label: task.sheet.label, createdAt: Date.now() };
+        const saving = this.draftSaves.get(task.targetKey);
+        if (saving) await saving;
+        task.controller.signal.throwIfAborted();
+        const sheet = { id: 'local-sheet-' + task.id, url: image.dataUrl, mimeType: image.mimeType, label: task.sheet.label, generationPrompt: task.sheet.prompt, createdAt: Date.now() };
         if (task.galleryCharacterId) await this.saveVisualAsset(task.galleryCharacterId, task, sheet.url, task.controller.signal, sheet);
         else task.generatedSheet = sheet;
         task.controller.signal.throwIfAborted();
@@ -373,6 +402,8 @@ class AvatarGenerationQueueService {
           this.emit(task);
           return;
         }
+        // The portrait needs only the newly generated sheet, never the creation photos.
+        task.sheet = undefined;
         if (task.profile.imageCapabilities?.referenceImage) {
           task.referenceImage = { url: sheet.url, mimeType: sheet.mimeType, sheet: true };
         }
@@ -393,6 +424,8 @@ class AvatarGenerationQueueService {
         signal: task.controller.signal,
       });
       const firstImage = images[0];
+      const saving = this.draftSaves.get(task.targetKey);
+      if (saving) await saving;
       task.controller.signal.throwIfAborted();
       if (!firstImage?.dataUrl) {
         throw new Error('No image returned');
@@ -428,7 +461,7 @@ class AvatarGenerationQueueService {
       task.status = 'succeeded';
       this.emit(task);
     } catch (error) {
-      const aborted = error instanceof DOMException && error.name === 'AbortError';
+      const aborted = task.controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError');
       task.status = aborted ? 'cancelled' : 'failed';
       task.error = aborted ? null : (error instanceof Error ? error.message : String(error));
       task.imageDataUrl = null;
@@ -448,6 +481,7 @@ class AvatarGenerationQueueService {
       }
       this.emit(task);
     } finally {
+      task.sheet = undefined;
       task.controller = null;
       if (this.runningTaskId === task.id) this.runningTaskId = null;
       void this.processNext();

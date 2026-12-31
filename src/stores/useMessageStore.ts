@@ -23,6 +23,7 @@ import { completeLocalOutboxWorkerOperation, markLocalOutboxWorkerOperation, mir
 import { useSettingsStore } from './useSettingsStore';
 import { compactMessage, compactMessageMetadata } from '../services/messageMetadataCompaction';
 import { logDeveloperDiagnostic } from '../services/developerDiagnostics';
+import { restoreLocalVideoSources } from '../services/chatVideoStorage';
 import { buildMessageIdentityKeys } from '../services/messageIdentity';
 import { redactAiDiagnosticText } from '../services/aiDiagnosticText';
 import {
@@ -1418,11 +1419,14 @@ export const useMessageStore = create<MessageStore>()(
             const activeCurrent = shouldReplaceCompleteCloudWindow
               ? concurrentMessages
               : activeMessagesForChat.length ? activeMessagesForChat : activeMessageWindow(current, limit);
-            const merged = mergeMessages(current, normalizedFetched);
+            const fetchedWindow = shouldReplaceCompleteCloudWindow || isAroundWindow
+              ? restoreLocalVideoSources(normalizedFetched, liveMessages)
+              : normalizedFetched;
+            const merged = mergeMessages(current, fetchedWindow);
             const trimmed = trimMessagesWithBranchContext(merged);
-            const mergedActiveMessages = mergeMessages(activeCurrent, normalizedFetched);
+            const mergedActiveMessages = mergeMessages(activeCurrent, fetchedWindow);
             const nextActiveMessages = isAroundWindow
-              ? normalizedFetched
+              ? fetchedWindow
               : isAppend
               ? trimActiveMessagesForDirection(mergedActiveMessages, isAppendNewer ? 'newer' : 'older')
               : activeMessageWindow(trimmed, limit);

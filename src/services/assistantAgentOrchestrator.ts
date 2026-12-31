@@ -1,3 +1,4 @@
+import { videoContext } from './videoContext';
 import { svgObjectFocus } from '../features/assistantHtml/svgDrawing';
 import type {
   AssistantAgentChangePlan,
@@ -186,12 +187,13 @@ function artifactRegistry(artifacts: AssistantArtifactItem[]) {
 
 function recentConversation(messages: Message[]) {
   return messages
-    .filter((message) => !message.isDeleted && message.type !== 'system' && message.type !== 'event' && message.content.trim())
+    .filter((message) => !message.isDeleted && message.type !== 'system' && message.type !== 'event' && (message.content.trim() || videoContext(message)))
     .slice(-MAX_RECENT_MESSAGES)
     .map((message) => ({
       id: message.id,
       role: message.type === 'ai' ? 'assistant' : 'user',
       content: message.content.slice(0, 6000),
+      videoObservation: videoContext(message) || undefined,
       imageAttachments: buildCompactImageAttachmentRefs(message),
     }));
 }
@@ -1032,6 +1034,7 @@ export async function planAssistantAgentChange(params: {
     userMessage: {
       id: params.userMessage.id,
       content: params.userMessage.content,
+      videoObservation: videoContext(params.userMessage) || undefined,
       imageAttachments: buildCompactImageAttachmentRefs(params.userMessage),
       htmlSubmission: params.userMessage.metadata?.assistantHtmlSubmission,
     },
@@ -1197,6 +1200,7 @@ export async function writeAssistantAgentPatchSet(params: {
     userMessage: {
       id: params.userMessage.id,
       content: params.userMessage.content,
+      videoObservation: videoContext(params.userMessage) || undefined,
       imageAttachments: userImageAttachments,
       htmlSubmission: params.userMessage.metadata?.assistantHtmlSubmission,
     },

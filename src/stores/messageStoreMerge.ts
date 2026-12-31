@@ -143,6 +143,10 @@ function hasUsableMediaUrl(attachment: MessageAttachment | undefined) {
 
 function mergeAttachmentPair(local: MessageAttachment | undefined, incoming: MessageAttachment) {
   if (!local) return incoming;
+  if (local.kind === 'video' && local.videoDescription && local.status === 'ready' && !local.url
+    && incoming.kind === 'video' && incoming.status === 'ready' && incoming.url?.startsWith('data:')) {
+    return { ...(local.updatedAt > incoming.updatedAt ? local : incoming), url: incoming.url };
+  }
   // A cloud response can arrive after a local poll or retry has already
   // advanced the task. Keep the newer attachment, including its task ID.
   if (local.updatedAt > incoming.updatedAt

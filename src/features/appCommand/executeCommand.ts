@@ -3,6 +3,7 @@ import { api } from '../../services/api';
 import { generateResponse } from '../../services/aiClient';
 import { ensureCharacterDirectChat } from '../../services/directChatCreation';
 import { buildAssistantChatDraft, buildGroupChatDraft } from '../../services/chatDraftBuilder';
+import { usedCharacterVoiceIds } from '../../services/modelVoice';
 import { generateCharacterProfilesSafe } from '../../services/characterGenerator';
 import { buildGeneratedCharacterDraft } from '../../services/generatedCharacterDraft';
 import { resolveRoomTemplateCapabilityDefaults } from '../../services/conversationCapabilities';
@@ -113,6 +114,7 @@ async function ensureCharacters(planCharacters: PlannedCharacter[], context: App
     missing.map((item) => item.name),
     'zh',
     { theme: context.input, description: context.input },
+    usedCharacterVoiceIds(existing),
   );
   const profileByName = new Map(generated.success.map((item) => [normalizeName(item.name), item.profile]));
   const created = await useCharacterStore.getState().addCharacters(
