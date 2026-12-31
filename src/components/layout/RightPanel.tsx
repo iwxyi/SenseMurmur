@@ -1,3 +1,4 @@
+import { mobileDrawerPaperSx } from '../../styles/interaction';
 import { Box, Drawer, IconButton, Typography, Divider } from '@mui/material';
 import { XIcon as CloseIcon } from '../../icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -533,6 +534,7 @@ export default function RightPanel({ children, title, hideMobileTitle = false, t
       onClose={() => setRightPanelOpen(false)}
       sx={{
         '& .MuiDrawer-paper': {
+          ...(isMobile && mobileDrawerPaperSx),
           width: panelWidth,
           borderRadius: 0,
           display: 'flex',

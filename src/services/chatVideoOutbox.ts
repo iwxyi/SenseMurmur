@@ -15,6 +15,7 @@ export interface PendingChatItem {
   percent?: number;
   error?: string;
   preview?: string;
+  videoInfo?: { width: number; height: number; durationMs?: number };
   source?: File;
   profile?: AIModelProfile;
   controller: AbortController;
@@ -90,6 +91,12 @@ export function createVideoOutbox() {
     store.setState({ draft: undefined, items: [...items, item] });
   }
 
+  function setVideoInfo(item: PendingChatItem, info: NonNullable<PendingChatItem['videoInfo']>) {
+    const old = item.videoInfo;
+    if (old?.width === info.width && old.height === info.height && old.durationMs === info.durationMs) return;
+    update(item, { videoInfo: info });
+  }
+
   function remove(item: PendingChatItem) {
     release(item);
     if (state().draft?.id === item.id) store.setState({ draft: undefined });
@@ -134,7 +141,8 @@ export function createVideoOutbox() {
       remove(item);
     };
     try {
-      await deliver(item, acknowledge);
+      const outgoing = video && item.videoInfo ? { ...item, attachments: [{ ...video, ...item.videoInfo }] } : item;
+      await deliver(outgoing, acknowledge);
       acknowledge();
     } catch (error) {
       if (!committed) update(item, { phase: 'failed', error: '消息发送失败' });
@@ -150,7 +158,7 @@ export function createVideoOutbox() {
     items.forEach(release);
     store.setState({ draft: undefined, items: [] });
   }
-  return { store, select, enqueue, remove, retry, advance, dispose };
+  return { store, select, enqueue, remove, retry, advance, dispose, setVideoInfo };
 }
 
 export type VideoOutbox = ReturnType<typeof createVideoOutbox>;

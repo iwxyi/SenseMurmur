@@ -1,3 +1,4 @@
+import { mobileDrawerPaperSx } from '../../styles/interaction';
 import React, { type ReactNode } from 'react';
 import {
   Box,
@@ -245,6 +246,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
             onOpen={() => setSidebarOpen(true)}
             sx={{
               '& .MuiDrawer-paper': {
+                ...mobileDrawerPaperSx,
                 width: SIDEBAR_WIDTH,
                 borderRadius: 0,
               },

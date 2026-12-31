@@ -1,12 +1,39 @@
+import { VideoDuration } from './VideoDuration';
 import { describe, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Message } from '../../types/message';
 import { buildImageAttachmentHoverInfo } from '../../services/messageAttachmentHoverInfo';
+import { VideoQueueItem } from './ChatVideoQueue';
+import { createVideoOutbox } from '../../services/chatVideoOutbox';
 import { MessageContent } from './ChatMessageContent';
 import { getAttachmentDisplayWidth, parseInlineAttachmentPlaceholders, shouldHideGeneratedMediaPlaceholderText } from './chatMessageContentUtils';
 
 describe('ChatMessageContent media layout', () => {
+  it('puts cancel below the video status and retains duration after sending', () => {
+    const queue = createVideoOutbox();
+    const clip = { id: 'v', kind: 'video' as const, status: 'ready' as const, altText: '视频', url: 'blob:sample',
+      width: 720, height: 1280, durationMs: 65000, createdAt: 1, updatedAt: 1 };
+    queue.enqueue('v', '看看', [clip], []);
+    const item = { ...queue.store.getState().items[0], phase: 'understanding' as const };
+    const pending = renderToStaticMarkup(createElement(VideoQueueItem, { queue, item }));
+    expect(pending).toMatch(/正在理解视频<.*取消<.*视频时长 01:05.*看看/);
+    const message: Message = { id: 'm', chatId: 'c', type: 'user', senderId: 'user', senderName: '我',
+      content: '看看', timestamp: 1, emotion: 0, isDeleted: false, metadata: { attachments: [clip] } };
+    const sent = renderToStaticMarkup(createElement(MessageContent, { message }));
+    for (const html of [pending, sent]) {
+      expect(html).toContain('视频时长 01:05');
+      expect(html).toContain('aspect-ratio:0.5625');
+      expect(html).toContain('width:284px');
+    }
+    expect(sent).not.toContain('取消');
+  });
+
+  it('formats long clips and omits unknown durations', () => {
+    expect(renderToStaticMarkup(createElement(VideoDuration, { durationMs: 3661000 }))).toContain('1:01:01');
+    expect(renderToStaticMarkup(createElement(VideoDuration, { durationMs: Infinity }))).toBe('');
+  });
+
   it('shows an inert video placeholder with usage on another device', () => {
     const message: Message = {
       id: 'm', chatId: 'c', type: 'user', senderId: 'user', senderName: '我',

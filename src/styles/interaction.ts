@@ -1,6 +1,15 @@
 import type { Theme } from '@mui/material/styles';
 import { motion, reducedMotionSx, transition } from './motion';
 
+// Keep sliding phone drawers independent of video and other changing layers behind them.
+export const mobileDrawerPaperSx = {
+  bgcolor: 'surface.main',
+  '&, & *': {
+    backdropFilter: 'none',
+    WebkitBackdropFilter: 'none',
+  },
+} as const;
+
 interface InteractiveSurfaceOptions {
   selected?: boolean;
   radius?: number;

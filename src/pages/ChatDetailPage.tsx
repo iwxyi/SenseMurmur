@@ -5211,7 +5211,7 @@ export default function ChatDetailPage() {
                   />
                 </Box>
               ) : null}
-              {queuedCount > 0 && <ChatVideoQueue queue={videoOutbox} />}
+              {queuedCount > 0 && <ChatVideoQueue queue={videoOutbox} privateConversation={chat.type !== 'group'} />}
             </> : undefined}
             storyChoiceMessageId={displayedStoryChoiceMessageId}
             storyChoiceOptions={displayedStoryChoiceOptions}

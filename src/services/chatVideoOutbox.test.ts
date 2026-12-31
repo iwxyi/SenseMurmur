@@ -17,6 +17,7 @@ it('holds both the caption and the next message until the video is understood an
   const deliver = vi.fn();
   queue.enqueue('one', '船在哪里？', [clip], [], profile);
   queue.enqueue('two', '还有谁？', [], []);
+  queue.setVideoInfo(queue.store.getState().items[0], { width: 720, height: 1280, durationMs: 65000 });
   const first = queue.advance(deliver, true);
   await queue.advance(deliver, true);
   await first;
@@ -25,7 +26,7 @@ it('holds both the caption and the next message until the video is understood an
   expect(JSON.stringify(JSON.parse(fetch.mock.calls[0][1].body))).not.toContain('还有谁');
   await queue.advance(async (item, committed) => {
     expect(item.content).toBe('船在哪里？');
-    expect(item.attachments[0].videoDescription).toBe('海面有船');
+    expect(item.attachments[0]).toMatchObject({ videoDescription: '海面有船', width: 720, height: 1280, durationMs: 65000 });
     committed();
     expect(queue.store.getState().items.map(row => row.id)).toEqual(['two']);
     await queue.advance(deliver, true);

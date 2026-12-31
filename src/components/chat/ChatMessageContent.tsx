@@ -1,7 +1,9 @@
+import { VideoDuration } from './VideoDuration';
+import { getAttachmentKnownSize, getAttachmentMaxWidth, parseAttachmentRatio, useChatMediaWidth, readVideoInfo } from './chatMediaLayout';
 import { formatVideoUsage } from '../../services/videoUsage';
 import { downloadResourceFile, resourceOwner } from '../../services/resourceFiles';
 import { ReplySource } from './replyContext';
-import { useEffect, useState, type MouseEvent } from 'react';
+import { useCallback, useState, type MouseEvent } from 'react';
 import { Box, Button, CircularProgress, Dialog, LinearProgress, Typography, keyframes } from '@mui/material';
 import { PlayIcon as PlayArrowIcon, VideoOffIcon } from '../../icons';
 import type { Message, MessageAttachment, NarrativeBlock } from '../../types/message';
@@ -64,34 +66,6 @@ export function PendingTypingDots() {
   );
 }
 
-function parseAttachmentRatio(attachment: Pick<MessageAttachment, 'kind' | 'width' | 'height' | 'aspectRatio'>) {
-  const width = Number(attachment.width || 0);
-  const height = Number(attachment.height || 0);
-  if (width > 0 && height > 0) return width / height;
-  const ratioMatch = attachment.aspectRatio?.match(/^(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)$/);
-  if (ratioMatch) {
-    const left = Number(ratioMatch[1]);
-    const right = Number(ratioMatch[2]);
-    if (left > 0 && right > 0) return left / right;
-  }
-  return 4 / 3;
-}
-
-function getAttachmentMaxWidth(ratio: number, kind: MessageAttachment['kind'] = 'image') {
-  if (kind === 'sticker') return 240;
-  if (ratio < 0.82) return 300;
-  if (ratio < 1.2) return 360;
-  if (ratio < 1.7) return 440;
-  return 520;
-}
-
-function getAttachmentKnownSize(attachment: Pick<MessageAttachment, 'width' | 'height'>) {
-  const width = Number(attachment.width || 0);
-  const height = Number(attachment.height || 0);
-  if (width > 0 && height > 0) return { width, height };
-  return null;
-}
-
 function estimateAudioDurationMs(attachment: MessageAttachment) {
   if (attachment.durationMs && attachment.durationMs > 0) return attachment.durationMs;
   const textLength = (attachment.promptText || attachment.altText || '').replace(/\s/g, '').length;
@@ -114,13 +88,61 @@ function MessageAudioAttachment({ attachment, showTranscript, characterId }: { a
   );
 }
 
+function capturePreviewFrame(video: HTMLVideoElement | null) {
+  if (!video || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth || !video.videoHeight) return;
+  const canvas = document.createElement('canvas');
+  const scale = Math.min(1, 720 / Math.max(video.videoWidth, video.videoHeight));
+  canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+  canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+  try {
+    const context = canvas.getContext('2d');
+    if (!context) return;
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.78);
+  } catch (error) {
+    if (!(error instanceof DOMException && error.name === 'SecurityError')) throw error;
+    // A cross-origin video can still play without a captured poster.
+    return undefined;
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
+}
+
 function MessageVideoAttachment({ message, attachment, onOpenMedia }: { message: Message; attachment: MessageAttachment; onOpenMedia?: (message: Message, attachment: MessageAttachment, poster?: string, sourceRect?: DOMRect) => void }) {
   const videoSource = attachment.url?.startsWith('/') ? backendUrl(attachment.url) : attachment.url;
   const [open, setOpen] = useState(false);
-  const [videoSize, setVideoSize] = useState<{ width: number; height: number } | null>(getAttachmentKnownSize(attachment));
+  const [frame, setFrame] = useState<{ source: string; poster: string }>();
+  const localSource = videoSource?.startsWith('data:video/') ? videoSource : undefined;
+  const poster = frame && frame.source === localSource ? frame.poster : undefined;
+  // Release the decoder after the first frame, including when navigating away mid-load.
+  const attachLocalPreview = useCallback((video: HTMLVideoElement | null) => {
+    if (!video || !localSource) return;
+    // loadeddata can fire before Chrome has presented a drawable frame.
+    const capture = () => {
+      const preview = capturePreviewFrame(video);
+      if (preview) setFrame({ source: localSource, poster: preview });
+    };
+    const seekPreview = () => {
+      video.currentTime = Number.isFinite(video.duration) ? Math.min(0.05, video.duration / 2) : 0.05;
+    };
+    video.addEventListener('loadedmetadata', seekPreview, { once: true });
+    video.addEventListener('seeked', capture, { once: true });
+    video.src = localSource;
+    return () => {
+      video.removeEventListener('loadedmetadata', seekPreview);
+      video.removeEventListener('seeked', capture);
+      video.removeAttribute('src');
+      video.load();
+    };
+  }, [localSource]);
+  const [loaded, setLoaded] = useState<ReturnType<typeof readVideoInfo>>();
+  const videoSize = loaded ?? getAttachmentKnownSize(attachment);
   const ratio = videoSize ? videoSize.width / videoSize.height : parseAttachmentRatio(attachment);
-  const maxHeight = typeof window === 'undefined' ? 520 : Math.min(window.innerHeight * 0.56, 520);
-  const width = getAttachmentDisplayWidth({ displaySize: videoSize, ratioValue: ratio, maxWidth: getAttachmentMaxWidth(ratio, 'video'), maxHeight });
+  const width = useChatMediaWidth(videoSize, ratio, 'video');
+  const readMetadata = (event: React.SyntheticEvent<HTMLVideoElement>) => {
+    const info = readVideoInfo(event.currentTarget);
+    if (info) setLoaded(info);
+  };
   const usage = attachment.videoDescription && <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
     视频理解 · {formatVideoUsage(attachment.videoUsage)}
   </Typography>;
@@ -139,39 +161,26 @@ function MessageVideoAttachment({ message, attachment, onOpenMedia }: { message:
         component="button"
         type="button"
         onClick={(event) => {
-          const preview = event.currentTarget.querySelector('video');
-          let poster: string | undefined;
-          if (preview && preview.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && preview.videoWidth && preview.videoHeight) {
-            const canvas = document.createElement('canvas');
-            canvas.width = Math.min(preview.videoWidth, 720);
-            canvas.height = Math.round(canvas.width * preview.videoHeight / preview.videoWidth);
-            try {
-              const context = canvas.getContext('2d');
-              if (context) {
-                context.drawImage(preview, 0, 0, canvas.width, canvas.height);
-                poster = canvas.toDataURL('image/jpeg', 0.78);
-              }
-            } catch { /* Cross-origin media may not allow frame capture. */ }
-          }
-          if (onOpenMedia) onOpenMedia(message, attachment, poster, event.currentTarget.getBoundingClientRect());
+          if (onOpenMedia) onOpenMedia(message, attachment, poster ?? capturePreviewFrame(event.currentTarget.querySelector('video')), event.currentTarget.getBoundingClientRect());
           else setOpen(true);
         }}
         aria-label={`播放${attachment.altText || attachment.caption || '生成的视频'}`}
-        sx={{ position: 'relative', display: 'block', width, maxWidth: '100%', aspectRatio: `${ratio} / 1`, p: 0, border: 0, borderRadius: 1.5, overflow: 'hidden', bgcolor: 'common.black', cursor: 'pointer', justifySelf: 'start' }}
+        sx={{ position: 'relative', display: 'block', width, maxWidth: '100%', aspectRatio: `${ratio} / 1`, p: 0, border: 0, borderRadius: 1.5, overflow: 'hidden', bgcolor: 'common.black', cursor: 'pointer', justifySelf: message.type === 'user' ? 'end' : 'start' }}
       >
-        <Box
+        {poster ? <Box component="img" src={poster} alt=""
+          sx={{ display: 'block', width: '100%', height: '100%', objectFit: 'contain', pointerEvents: 'none' }} /> : <Box
           component="video"
-          src={videoSource}
+          ref={localSource ? attachLocalPreview : undefined}
+          src={localSource ? undefined : videoSource}
           preload="metadata"
           muted
           playsInline
-          onLoadedMetadata={(event: React.SyntheticEvent<HTMLVideoElement>) => {
-            const video = event.currentTarget;
-            if (video.videoWidth > 0 && video.videoHeight > 0) setVideoSize({ width: video.videoWidth, height: video.videoHeight });
-          }}
-          sx={{ width: '100%', height: '100%', objectFit: 'contain', pointerEvents: 'none' }}
-        />
+          onLoadedMetadata={readMetadata}
+          onDurationChange={readMetadata}
+          sx={{ display: 'block', width: '100%', height: '100%', objectFit: 'contain', pointerEvents: 'none' }}
+        />}
         <Box sx={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', bgcolor: 'rgba(0, 0, 0, 0.16)' }}>
+          <VideoDuration durationMs={loaded?.durationMs ?? attachment.durationMs} />
           <PlayArrowIcon sx={{ fontSize: 44, color: 'common.white', filter: 'drop-shadow(0 1px 4px rgba(0,0,0,.7))' }} />
         </Box>
       </Box>
@@ -208,22 +217,13 @@ function MessageImageAttachment({
   const activeImage = loadedImage.source === imageSource
     ? loadedImage
     : { source: imageSource, size: knownSize, status: 'loading' as const };
-  const [viewportHeight, setViewportHeight] = useState(() => (typeof window === 'undefined' ? 900 : window.innerHeight));
   const isSticker = attachment.kind === 'sticker';
   const displaySize = activeImage.size || knownSize;
   const imageStatus = activeImage.status;
   const [loadAttempt, setLoadAttempt] = useState(0);
   const hasDeclaredRatio = Boolean(displaySize || attachment.aspectRatio);
   const ratioValue = displaySize ? displaySize.width / displaySize.height : parseAttachmentRatio(attachment);
-  const maxWidth = getAttachmentMaxWidth(ratioValue, attachment.kind);
-  const maxHeight = Math.min(viewportHeight * 0.56, isSticker ? 240 : 520);
-  const width = getAttachmentDisplayWidth({ displaySize, ratioValue, maxWidth, maxHeight });
-  useEffect(() => {
-    if (typeof window === 'undefined') return undefined;
-    const updateViewportHeight = () => setViewportHeight(window.innerHeight);
-    window.addEventListener('resize', updateViewportHeight);
-    return () => window.removeEventListener('resize', updateViewportHeight);
-  }, []);
+  const width = useChatMediaWidth(displaySize, ratioValue, attachment.kind);
 
   return (
     <Box
