@@ -58,6 +58,7 @@ it('excludes other queue members, unrelated messages and relationship notes befo
   expect(data.traits).toContain('外向性 21');
   expect(data.drift).toContain('+8');
   expect(data.myViewOfReplyAuthor.join('')).toContain('信任 52');
+  expect(data.time).toBe(new Date(input.now).toLocaleString('zh-CN'));
   expect(JSON.stringify(prompt)).not.toMatch(/actor-|message-|私密|peer-booking/);
   ops.getChats = () => [room, { id: 'other', memberIds: [actor.id],
     runtimeEventsV2: [{ kind: 'artifact', actorIds: [actor.id], createdAt: ops.now(), payload: { artifactType: 'life_step' } }] }];

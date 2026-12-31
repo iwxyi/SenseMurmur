@@ -193,7 +193,7 @@ export async function advanceQuietPlan(chat: GroupChat, actor: AICharacter, ops:
         : context ? { original: sanitizeUserFacingText(context.original, members),
         [context.earlierQuote ? 'earlierQuote' : context.preceding ? 'inspiration' : 'reply']: context.reply ? sanitizeUserFacingText(context.reply, members) : undefined } : {}),
       ...(personal ? {} : { [plan.reviewKind === 'interest' ? 'subject' : goal ? 'practice' : 'plan']: sanitizeUserFacingText(plan.quote, members) }),
-      date: new Date(plan.time).toLocaleDateString('zh-CN'), time: new Date(now).toLocaleString() }) }],
+      date: new Date(plan.time).toLocaleDateString('zh-CN'), time: new Date(now).toLocaleString('zh-CN') }) }],
   });
   if (raw === undefined || signal?.aborted || !ops.isCurrentSource()) return;
   const response: unknown = JSON.parse(raw);
