@@ -265,15 +265,11 @@ const seedStoryRoomExpression = String.raw`
       transaction.objectStore('kv').put(JSON.stringify(value), key);
     };
   });
+  // Let the runtime create and migrate every workflow store before clearing the fixture.
+  const workflow = await import('/src/services/workflowRunRuntime.ts');
+  await workflow.indexedDbWorkflowRepository.read(workflow.currentWorkflowScope(), 'group-conversation-story-browser-smoke');
   await new Promise((resolve, reject) => {
-    const request = indexedDB.open('pneumata-workflow-runs', 6);
-    request.onupgradeneeded = () => {
-      const database = request.result;
-      if (!database.objectStoreNames.contains('runs')) database.createObjectStore('runs');
-      if (!database.objectStoreNames.contains('events')) database.createObjectStore('events', { keyPath: 'key' });
-      if (!database.objectStoreNames.contains('outbox')) database.createObjectStore('outbox', { keyPath: 'key' });
-      if (!database.objectStoreNames.contains('outbox_consumers')) database.createObjectStore('outbox_consumers', { keyPath: 'key' });
-    };
+    const request = indexedDB.open('pneumata-workflow-runs');
     request.onerror = () => reject(request.error || new Error('open workflow runs failed'));
     request.onsuccess = () => {
       const database = request.result;
@@ -558,7 +554,15 @@ async function main() {
       assertCondition(item.hasAssetPrompt, 'Story template opening prompt did not include story asset anchors', item);
     });
     await evaluate(cdp, seedStoryRoomExpression, true);
-    await wait(2500);
+    const waitForUI = async (condition) => {
+      const deadline = Date.now() + 60000;
+      while (Date.now() < deadline) {
+        if (await evaluate(cdp, condition)) return;
+        await wait(250);
+      }
+      throw new Error('Story UI did not become ready: ' + condition);
+    };
+    await waitForUI(`document.body.innerText.includes('选择接下来的剧情走向') && document.body.innerText.includes('不要碰那道血迹')`);
 
     const before = JSON.parse(await evaluate(cdp, `JSON.stringify({
       path: location.pathname,
@@ -599,7 +603,8 @@ async function main() {
       useUIStore.setState((state) => ({ ...state, rightPanelOpen: true, rightPanelTab: 'narrative' }));
       return 'developer-story-quality-enabled';
     })`, true);
-    await wait(300);
+    await waitForUI(`Array.from(document.querySelectorAll('button')).some((button) =>
+      button.innerText.trim() === '故事' || button.innerText.includes('叙事线'))`);
     const narrativeTabState = JSON.parse(await evaluate(cdp, `Promise.all([
       import('/src/stores/useUIStore.ts'),
     ]).then(([{ useUIStore }]) => {
@@ -620,7 +625,7 @@ async function main() {
       });
     })`, true));
     assertCondition(narrativeTabState.clicked, 'Story narrative sidebar tab was not available for quality diagnostics', narrativeTabState);
-    await wait(500);
+    await waitForUI(`document.body.innerText.includes('质量 72')`);
     const developerQuality = JSON.parse(await evaluate(cdp, `JSON.stringify({
       text: document.body.innerText,
       hasStoryQuality: document.body.innerText.includes('故事质量') && document.body.innerText.includes('质量 72'),
@@ -688,7 +693,7 @@ async function main() {
     })()`);
     await wait(900);
     await evaluate(cdp, `(() => {
-      const detailsButton = Array.from(document.querySelectorAll('button')).find((item) => item.innerText.trim() === '角色详情');
+      const detailsButton = document.querySelector('.profile-preview-content button[aria-label="编辑角色"]');
       if (!detailsButton) throw new Error('character details action not found');
       detailsButton.click();
       return 'details-clicked';
