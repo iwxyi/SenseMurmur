@@ -1,9 +1,11 @@
 import { useState } from 'react';
-import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, Checkbox, FormControlLabel, Dialog, DialogActions, DialogContent, DialogTitle, Stack, TextField, Typography } from '@mui/material';
 import { useTranslation } from 'react-i18next';
 import { UploadIcon } from '../../icons';
 import { activeCharacterSheet, type CharacterVisualIdentity } from '../../types/character';
 import VisualAssetGallery from './VisualAssetGallery';
+
+export type SheetGeneration = { baseId?: string; stage: string; generatePortrait: boolean };
 
 export default function CharacterSheets({ compact, identity, busy, onChange, onGenerate, onUpload, onRename, onDelete }: {
   compact: boolean;
@@ -12,13 +14,13 @@ export default function CharacterSheets({ compact, identity, busy, onChange, onG
   onChange: (patch: Partial<CharacterVisualIdentity>) => void;
   onRename: (id: string, label: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
-  onGenerate: (stage: string, baseId?: string) => void;
+  onGenerate: (request: SheetGeneration) => void;
   onUpload: (file: File, label: string) => Promise<void>;
 }) {
   const zh = useTranslation().i18n.language.startsWith('zh');
   const current = activeCharacterSheet(identity);
-  const [generation, setGeneration] = useState<{ baseId?: string; stage: string }>();
-  const openGeneration = (baseId?: string) => setGeneration({ baseId, stage: baseId ? '' : zh ? '初始设定' : 'Original' });
+  const [generation, setGeneration] = useState<SheetGeneration>();
+  const openGeneration = (baseId?: string) => setGeneration({ baseId, generatePortrait: false, stage: baseId ? '' : zh ? '初始设定' : 'Original' });
   const [working, setWorking] = useState(false);
   const [error, setError] = useState(false);
   const disabled = busy || working;
@@ -46,11 +48,14 @@ export default function CharacterSheets({ compact, identity, busy, onChange, onG
           value={generation.stage} onChange={event => setGeneration({ ...generation, stage: event.target.value })}
           placeholder={zh ? '例如三年后，短发，左眉留疤，换了佩剑' : 'Three years later, short hair, scar on left brow'}
           slotProps={{ htmlInput: { maxLength: 120 } }} />}
+        {generation && <FormControlLabel sx={{ mt: 0.5 }} label={zh ? '生成形象图' : 'Generate portrait'}
+          control={<Checkbox checked={generation.generatePortrait}
+            onChange={event => setGeneration({ ...generation, generatePortrait: event.target.checked })} />} />}
       </DialogContent>
       <DialogActions>
         <Button onClick={() => setGeneration(undefined)}>{zh ? '取消' : 'Cancel'}</Button>
         <Button variant="contained" disabled={disabled || !generation?.stage.trim()} onClick={() => {
-          if (generation) onGenerate(generation.stage.trim(), generation.baseId);
+          if (generation) onGenerate({ ...generation, stage: generation.stage.trim() });
           setGeneration(undefined);
         }}>{zh ? '生成' : 'Generate'}</Button>
       </DialogActions>

@@ -19,6 +19,7 @@ import { useAuthStore } from '../../stores/useAuthStore';
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
+  ClickAwayListener,
   TextField,
   Button,
   Chip,
@@ -54,10 +55,10 @@ import type { BubbleStyleDefinition } from '../../types/bubbleStyle';
 import { DEFAULT_PERSONALITY, DEFAULT_CHARACTER_BEHAVIOR, DEFAULT_CHARACTER_MEMORY, DEFAULT_CHARACTER_INTERVENTION, DEFAULT_CORE_PROFILE } from '../../types/character';
 import VisualAssetGallery from './VisualAssetGallery';
 import { shouldSkipCloudSync } from '../../stores/storeSyncHelpers';
-import CharacterSheets from './CharacterSheets';
+import CharacterSheets, { type SheetGeneration } from './CharacterSheets';
 import DraftReferenceImages from './DraftReferenceImages';
 import { draftReferenceLimit, type CharacterDraftReference } from '../../services/characterDraftReferences';
-import { prepareCharacterShot } from '../../services/characterSheet';
+import { prepareCharacterShot, sheetFailureMessage } from '../../services/characterSheet';
 import { activeCharacterSheet, type CharacterSheet } from '../../types/character';
 import VisualAssetActions, { type VisualDialogMode } from './VisualAssetActions';
 import { type InitialImagePlan, buildFallbackCharacterVisualGenerationPlan, generateCharacterFromDescription, generateCharacterProfileDraft, generateCharacterVisualGenerationPlan, generateCharacterVisualIdentityDraft, generateCharacterVoiceProfileDraft } from '../../services/characterGenerator';
@@ -547,6 +548,14 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const selectedImageProfile = selectedProfileFor('image');
   const selectedTtsProfile = selectedProfileFor('tts');
   const preview = useVoicePreview(selectedTtsProfile?.provider || '', selectedTtsProfile?.model || '', voiceIdentityExpanded);
+  const voiceInput = useRef<HTMLInputElement>(null);
+  const dismissingKeyboard = useRef(false);
+  const [voiceListOpen, setVoiceListOpen] = useState(false);
+  const closeVoiceList = () => {
+    if (!voiceListOpen || dismissingKeyboard.current) return;
+    setVoiceListOpen(false);
+    preview.stop();
+  };
   const canConfigureVoice = isAIProfileUsable(selectedTtsProfile) && Boolean(selectedTtsProfile.provider);
   const canGenerateImage = isAIProfileUsable(selectedImageProfile) && selectedImageProfile.imageCapabilities?.textToImage !== false;
   const avatarBusy = avatarTaskStatus === 'queued' || avatarTaskStatus === 'running';
@@ -714,8 +723,8 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       setVisualImageTaskStatus(state.status);
       setGeneratingSheet(!!state.generatingSheet);
       if (!initial?.id && state.generatedSheet) addSheet(state.generatedSheet);
-      setVisualImageTaskError(state.error && state.generatingSheet
-        ? (i18n.language.startsWith('zh') ? '设定卡生成或保存失败，请检查模型和存储空间后重试。' : 'Could not generate or save the sheet. Check your model and storage.')
+      setVisualImageTaskError(state.sheetFailure
+        ? sheetFailureMessage(state.sheetFailure, i18n.language.startsWith('zh'))
         : state.error ? (i18n.language.startsWith('zh') ? '形象图生成失败，请检查图片模型后重试。' : 'Portrait generation failed. Check the image model and retry.') : null);
       setVisualImageTaskId(state.status === 'queued' || state.status === 'running' ? state.id : null);
       if (state.status === 'succeeded' && state.imageDataUrl) {
@@ -1118,8 +1127,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     direction = '',
     variation = false,
     callPortrait?: boolean,
-    stage?: string,
-    baseSheetId?: string,
+    sheetRequest?: SheetGeneration,
   ) => {
     if (imageBusy || generatingVisualDescription || (variation && variationDisabledReason)) return;
     const imageProfile = selectedImageProfile;
@@ -1135,7 +1143,8 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     setVisualImageTaskError(null);
     setVisualImagePlanWarning(null);
     const nextVisualIdentity = { ...visualIdentity, ...source.visualIdentity };
-    if (baseSheetId) nextVisualIdentity.activeSheetId = baseSheetId;
+    const stage = sheetRequest?.stage;
+    if (sheetRequest?.baseId) nextVisualIdentity.activeSheetId = sheetRequest.baseId;
     if (!draft && !stage && visualDialog === 'avatar') {
       setVisualIdentityExpanded(true);
       if (!sheet && !nextVisualIdentity.description?.trim()) {
@@ -1153,7 +1162,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       direction: draft?.imagePlan?.scene || direction, variation, callPortrait: draft ? true : callPortrait,
     }, nextVisualIdentity, imageProfile, language, {
       create: draft ? createInitialSheet : !initial && !variation && !visualAssets.length,
-      stage, variation, sheetLayout: draft?.imagePlan?.sheetLayout,
+      stage, generatePortrait: sheetRequest?.generatePortrait, variation, sheetLayout: draft?.imagePlan?.sheetLayout,
       references: draft ? references : undefined, referenceUse: draft?.imagePlan?.referenceUse,
     });
     if (signal?.aborted) return;
@@ -1776,9 +1785,9 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
           </Collapse>
           <CharacterSheets compact={!visualIdentityExpanded} identity={visualIdentity} busy={imageBusy || isSaving || generating}
             onChange={patch => setVisualDraft(prev => ({ ...prev, ...patch }))}
-            onGenerate={(stage, baseId) => {
+            onGenerate={request => {
               setVisualIdentityExpanded(true);
-              void handleGenerateVisualImage(undefined, '', false, false, stage, baseId);
+              void handleGenerateVisualImage(undefined, '', false, false, request);
             }}
             onRename={async (id, label) => {
               if (initial?.id && !shouldSkipCloudSync() && !id.startsWith('local-')) {
@@ -1812,11 +1821,12 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
               {visualImageTaskStatus === 'queued' || visualImageTaskStatus === 'running' ? (
                 <Alert severity="info">{generatingSheet ? (isZh ? '正在生成角色设定卡…' : 'Generating character sheet…') : (isZh ? '正在生成形象图…' : 'Generating portrait…')}</Alert>
               ) : null}
-              <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
-                {uploadingPortrait ? (isZh ? '正在处理形象图…' : 'Processing portrait…') : visionProfile
-                  ? (isZh ? `首次用于视频通话时，未分析的形象图及生成提示词将由「${visionProfile.name}」识别一次，用于通话动作，可能产生模型费用。` : `On first video use, the portrait and its prompt are analyzed once by ${visionProfile.name} for call gestures. Model charges may apply.`)
-                  : (isZh ? '未配置可读图模型，可在形象图菜单中手动填写画面描述。' : 'No vision model available. Add a description from the image menu.')}
-              </Typography>
+              {(uploadingPortrait || !visionProfile) && (
+                <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+                  {uploadingPortrait ? (isZh ? '正在处理形象图…' : 'Processing portrait…')
+                    : (isZh ? '未配置可读图模型，可在形象图菜单中手动填写画面描述。' : 'No vision model available. Add a description from the image menu.')}
+                </Typography>
+              )}
               {visualImagePlanWarning ? <Alert severity="warning">{visualImagePlanWarning}</Alert> : null}
               {visualImageTaskError ? <Alert severity="error">{visualImageTaskError}</Alert> : null}
 
@@ -1880,10 +1890,13 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                   setVoiceConfig((prev) => ({ ...prev, style: undefined, voiceProfile: { ...prev.voiceProfile, traits } }));
                 }}
               />
+              <ClickAwayListener onClickAway={closeVoiceList} mouseEvent="onPointerDown" touchEvent={false}>
               <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', gap: 0.75, alignItems: 'start' }}>
                 <Autocomplete
                   freeSolo
-                  onClose={preview.stop}
+                  open={voiceListOpen}
+                  onOpen={() => setVoiceListOpen(true)}
+                  onClose={closeVoiceList}
                   getOptionKey={option => typeof option === 'string' ? option : option.id}
                   slotProps={{
                     paper: { sx: theme => ({
@@ -1913,7 +1926,16 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                             disabled={source === null}
                             title={source === null ? (isZh ? '暂无官方样音' : 'No official sample available') : action}
                             onMouseDown={event => event.preventDefault()}
-                            onClick={event => { event.stopPropagation(); if (phase !== 'loading' && source !== null) void preview.toggle(option.id, source); }}
+                            onClick={event => {
+                              event.stopPropagation();
+                              // Keep the list open while dismissing the touch keyboard.
+                              if (window.matchMedia('(any-pointer: coarse)').matches) {
+                                dismissingKeyboard.current = true;
+                                voiceInput.current?.blur();
+                                dismissingKeyboard.current = false;
+                              }
+                              if (phase !== 'loading' && source !== null) void preview.toggle(option.id, source);
+                            }}
                             sx={{ width: 28, height: 28, flexShrink: 0, '& svg': { width: 16, height: 16 } }}>
                             {phase === 'loading' ? <CircularProgress size={16} /> : playing ? <VoicePauseIcon /> : <VoicePlayIcon />}
                           </IconButton>
@@ -1940,7 +1962,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                   }}
                   loading={speechVoicesLoading}
                   disabled={!selectedTtsProfile}
-                  renderInput={(params) => <TextField {...params} size="small" label={isZh ? '发音人' : 'Voice'} placeholder={isZh ? '搜索或手动输入' : 'Search or enter ID'} helperText={!selectedTtsProfile ? (i18n.language.startsWith('zh') ? '请先在 AI模型 中选择语音合成模型' : 'Select a speech synthesis model in AI Models first') : undefined} />}
+                  renderInput={(params) => <TextField {...params} inputRef={voiceInput} size="small" label={isZh ? '发音人' : 'Voice'} placeholder={isZh ? '搜索或手动输入' : 'Search or enter ID'} helperText={!selectedTtsProfile ? (i18n.language.startsWith('zh') ? '请先在 AI模型 中选择语音合成模型' : 'Select a speech synthesis model in AI Models first') : undefined} />}
                 />
                 <Button size="small" variant="outlined" sx={{ minHeight: 40 }}
                   startIcon={assigningVoice || generatingVoiceProfile ? <CircularProgress size={14} /> : <AutoAwesomeIcon fontSize="small" />}
@@ -1948,6 +1970,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                   {isZh ? '自动匹配' : 'Match voice'}
                 </Button>
               </Box>
+              </ClickAwayListener>
               {catalogFailed && <Typography variant="caption" color="warning.main">{isZh ? '音色目录加载失败，可手动输入发音人或重新展开重试。' : 'Voice list unavailable. Enter a voice or reopen to retry.'}</Typography>}
               {selectedTtsProfile && !modelKey.endsWith(':seed3') && (
                 <Box>

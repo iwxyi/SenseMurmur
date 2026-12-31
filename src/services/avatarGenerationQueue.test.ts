@@ -17,7 +17,7 @@ vi.mock('../stores/useCharacterStore', () => ({ useCharacterStore: { getState: (
 vi.mock('../stores/storeSyncHelpers', () => ({ shouldSkipCloudSync: () => true }));
 vi.mock('../stores/useAuthStore', () => ({ useAuthStore: { getState: vi.fn() } }));
 vi.mock('./api', () => ({ api: { updateCharacter: vi.fn() } }));
-vi.mock('../utils/avatarUpload', () => ({ prepareAvatarUploadDataUrl: vi.fn(async (url: string) => url) }));
+vi.mock('../utils/avatarUpload', async importOriginal => ({ ...await importOriginal<typeof import('../utils/avatarUpload')>(), prepareAvatarUploadDataUrl: vi.fn(async (url: string) => url) }));
 
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
@@ -151,6 +151,36 @@ describe('character sheet pipeline', () => {
   const sheet = { dataUrl: 'data:image/png;base64,AQID', mimeType: 'image/png' };
   const portrait = { ...sheet, dataUrl: 'data:image/png;base64,BAUG' };
   const options = { targetKey: 'character-form:visual-draft:sheet', sheet: { prompt: 'design sheet', label: '初始设定' } };
+
+  it('converts a remote sheet before saving it and referencing it in the portrait', async () => {
+    const url = 'https://images.example.test/sheet';
+    const download = vi.fn(async () => new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'image/webp' } }));
+    vi.stubGlobal('fetch', download);
+    vi.stubGlobal('FileReader', class {
+      result = '';
+      onload!: () => void;
+      async readAsDataURL(blob: Blob) {
+        this.result = 'data:' + blob.type + ';base64,' + btoa(String.fromCharCode(...new Uint8Array(await blob.arrayBuffer())));
+        this.onload();
+      }
+    });
+    vi.mocked(generateImageWithAdapter).mockResolvedValueOnce([{ ...sheet, dataUrl: url }]).mockResolvedValueOnce([portrait]);
+    const id = avatarGenerationQueue.enqueue(DEFAULT_IMAGE_AI_PROFILE, 'portrait', { ...options, galleryCharacterId: 'character-a' });
+    await avatarGenerationQueue.waitForTask(id);
+    expect(download).toHaveBeenCalledWith(url, expect.objectContaining({ credentials: 'omit' }));
+    const saved = { url: 'data:image/webp;base64,AQID', mimeType: 'image/webp' };
+    expect(store.applyCharacterSheets).toHaveBeenCalledWith('character-a', [expect.objectContaining(saved)]);
+    expect(generateImageWithAdapter).toHaveBeenNthCalledWith(2, expect.objectContaining({ referenceImages: [{ ...saved, sheet: true }] }));
+  });
+
+  it('distinguishes a storage failure from model rejection and does not start a portrait', async () => {
+    store.applyCharacterSheets.mockImplementationOnce(() => { throw Object.assign(new Error('quota'), { code: 'CLOUD_STORAGE_QUOTA_EXCEEDED' }); });
+    vi.mocked(generateImageWithAdapter).mockResolvedValueOnce([sheet]);
+    const id = avatarGenerationQueue.enqueue(DEFAULT_IMAGE_AI_PROFILE, 'portrait', { ...options, galleryCharacterId: 'character-a' });
+    await expect(avatarGenerationQueue.waitForTask(id)).rejects.toThrow('云空间已满');
+    expect(avatarGenerationQueue.getLatestTaskForTarget(options.targetKey)?.sheetFailure).toEqual({ step: 'save', code: 'CLOUD_STORAGE_QUOTA_EXCEEDED' });
+    expect(generateImageWithAdapter).toHaveBeenCalledTimes(1);
+  });
 
   it('aborts abandoned drafts and never starts their portrait or queued sheet', async () => {
     vi.mocked(generateImageWithAdapter).mockResolvedValueOnce([sheet]);

@@ -3,11 +3,11 @@ import type { AIModelProfile } from '../types/settings';
 import { generateImageWithAdapter, type ImageReferenceInput } from './aiGenerationAdapter';
 import { useCharacterStore } from '../stores/useCharacterStore';
 import { useAuthStore } from '../stores/useAuthStore';
-import type { SheetRequest } from './characterSheet';
+import { describeSheetFailure, sheetFailureMessage, type SheetFailure, type SheetRequest } from './characterSheet';
 import type { CharacterSheet, CharacterVisualReferenceImage } from '../types/character';
 import { api } from './api';
 import { logRecoverableError } from './diagnostics';
-import { prepareAvatarUploadDataUrl, prepareGeneratedPortraitUpload } from '../utils/avatarUpload';
+import { prepareAvatarUploadDataUrl, prepareGeneratedPortraitUpload, prepareGeneratedSheet } from '../utils/avatarUpload';
 import { assertWorkspaceActive, isWorkspaceActive, onWorkspaceShutdown } from './workspaceLifecycle';
 
 export type AvatarGenerationStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
@@ -22,6 +22,7 @@ export interface AvatarGenerationTaskState {
   isVariation?: boolean;
   generatedSheet?: CharacterSheet;
   generatingSheet?: boolean;
+  sheetFailure?: SheetFailure;
   generationPrompt?: string;
   characterId?: string | null;
   accountAvatar?: boolean;
@@ -378,6 +379,7 @@ class AvatarGenerationQueueService {
     task.controller = new AbortController();
     this.emit(task);
 
+    let sheetStep: SheetFailure['step'] = 'generate';
     try {
       if (task.sheet) {
         const [image] = await generateImageWithAdapter({
@@ -388,11 +390,15 @@ class AvatarGenerationQueueService {
           seed: task.seed, signal: task.controller.signal,
         });
         task.controller.signal.throwIfAborted();
-        if (!image?.dataUrl) throw new Error('No character sheet returned');
+        if (!image?.dataUrl) throw Object.assign(new Error('No character sheet returned'), { code: 'AI_IMAGE_EMPTY_RESPONSE' });
+        sheetStep = 'prepare';
+        const prepared = await prepareGeneratedSheet(image.dataUrl, task.controller.signal);
+        task.controller.signal.throwIfAborted();
+        sheetStep = 'save';
         const saving = this.draftSaves.get(task.targetKey);
         if (saving) await saving;
         task.controller.signal.throwIfAborted();
-        const sheet = { id: 'local-sheet-' + task.id, url: image.dataUrl, mimeType: image.mimeType, label: task.sheet.label, generationPrompt: task.sheet.prompt, createdAt: Date.now() };
+        const sheet = { id: 'local-sheet-' + task.id, url: prepared.dataUrl, mimeType: prepared.mimeType, label: task.sheet.label, generationPrompt: task.sheet.prompt, createdAt: Date.now() };
         if (task.galleryCharacterId) await this.saveVisualAsset(task.galleryCharacterId, task, sheet.url, task.controller.signal, sheet);
         else task.generatedSheet = sheet;
         task.controller.signal.throwIfAborted();
@@ -465,6 +471,10 @@ class AvatarGenerationQueueService {
       task.status = aborted ? 'cancelled' : 'failed';
       task.error = aborted ? null : (error instanceof Error ? error.message : String(error));
       task.imageDataUrl = null;
+      if (!aborted && task.generatingSheet) {
+        task.sheetFailure = describeSheetFailure(sheetStep, error);
+        task.error = sheetFailureMessage(task.sheetFailure, true);
+      }
       if (!aborted) {
         logRecoverableError({
           location: 'avatar-generation-queue.process',
@@ -509,6 +519,7 @@ class AvatarGenerationQueueService {
       isVariation: task.isVariation,
       generatedSheet: task.generatedSheet,
       generatingSheet: task.generatingSheet,
+      sheetFailure: task.sheetFailure,
       generationPrompt: task.status === 'succeeded' && 'prompt' in task && (task.targetKey.startsWith('character-visual:') || task.targetKey.startsWith('character-form:visual-draft:'))
         ? task.prompt : undefined,
       characterId: task.characterId || null,

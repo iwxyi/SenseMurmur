@@ -18,7 +18,30 @@ export async function prepareGeneratedPortraitUpload(dataUrl: string) {
   return prepareAvatarUploadDataUrl(dataUrl, { maxSize: 1536, quality: 0.9 });
 }
 
-export async function prepareAvatarUploadDataUrl(dataUrl: string, options?: { maxSize?: number; quality?: number }) {
+// The visual asset endpoint accepts base64 images up to 8 MiB. Keep small
+// sheets lossless and retain fine details when encoding larger ones.
+export async function prepareGeneratedSheet(value: string, signal: AbortSignal) {
+  let dataUrl = value;
+  if (!value.startsWith('data:')) {
+    if (!/^https?:\/\//i.test(value)) throw new Error('Invalid sheet URL');
+    const response = await fetch(value, {
+      credentials: 'omit', referrerPolicy: 'no-referrer',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
+    });
+    if (!response.ok) throw Object.assign(new Error('Sheet download failed'), { code: 'SHEET_DOWNLOAD', status: response.status });
+    dataUrl = await readDataUrl(await response.blob());
+  }
+  const maxBytes = 8 * 1024 * 1024;
+  if (estimateDataUrlBytes(dataUrl) > maxBytes) {
+    dataUrl = await prepareAvatarUploadDataUrl(dataUrl, { maxSize: 4096, quality: 0.94, maxBytes });
+  }
+  const mimeType = /^data:(image\/(?:png|jpeg|webp|gif));base64,/i.exec(dataUrl)?.[1];
+  if (!mimeType) throw Object.assign(new Error('Unsupported sheet image'), { code: 'SHEET_FORMAT' });
+  if (estimateDataUrlBytes(dataUrl) > maxBytes) throw Object.assign(new Error('Sheet too large'), { code: 'SHEET_SIZE' });
+  return { dataUrl, mimeType };
+}
+
+export async function prepareAvatarUploadDataUrl(dataUrl: string, options?: { maxSize?: number; quality?: number; maxBytes?: number }) {
   if (!dataUrl.startsWith('data:image/')) {
     return dataUrl;
   }
@@ -52,7 +75,7 @@ export async function prepareAvatarUploadDataUrl(dataUrl: string, options?: { ma
   for (const candidate of candidates) {
     for (const candidateQuality of candidate.qualities) {
       const encoded = await encode(candidate.mimeType, candidateQuality);
-      if (encoded?.size && encoded.size <= DEFAULT_MAX_BYTES) return readDataUrl(encoded);
+      if (encoded?.size && encoded.size <= (options?.maxBytes ?? DEFAULT_MAX_BYTES)) return readDataUrl(encoded);
     }
   }
 

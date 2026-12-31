@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { DEFAULT_IMAGE_AI_PROFILE } from '../types/settings';
-import { prepareCharacterShot } from './characterSheet';
+import { describeSheetFailure, prepareCharacterShot, sheetFailureMessage } from './characterSheet';
 
 const character = { name: '小溪' };
 const sheet = { id: 'later', url: '/later.webp', createdAt: 2 };
@@ -33,18 +33,33 @@ it('uses the active stage to design a new sheet without queuing another portrait
   expect(identity.activeSheetId).toBe('later');
 });
 
+it('queues a portrait from the new stage without carrying over the old appearance override', () => {
+  const options = { stage: '三年后，左眉留疤', generatePortrait: true };
+  const previous = { ...identity, appearanceState: '左眉缠绷带' };
+  const next = prepareCharacterShot(character, previous, DEFAULT_IMAGE_AI_PROFILE, 'zh', options);
+  expect(next.queue.sheet).toMatchObject({ only: false, previous: { url: sheet.url } });
+  expect(next.queue.appearanceState).toBeUndefined();
+  expect(next.directorInput.sheetReference).toBe(true);
+
+  const textOnly = { ...DEFAULT_IMAGE_AI_PROFILE, imageCapabilities: { referenceImage: false } };
+  const fallback = prepareCharacterShot(character, previous, textOnly, 'zh', options);
+  expect(fallback.queue.appearanceState).toBe(options.stage);
+  expect(fallback.queue.referenceImage).toBeUndefined();
+});
+
 it('keeps the text fallback for models without reference support', () => {
   const shot = prepareCharacterShot(character, identity, { ...DEFAULT_IMAGE_AI_PROFILE, imageCapabilities: { referenceImage: false } }, 'zh');
   expect(shot.directorInput.visualIdentity.description).toBe('黑发');
   expect(shot.queue.referenceImage).toBeUndefined();
 });
 
-it('passes the first result through the queue and Gemini adapter as the sole portrait reference', async () => {
+it.each([{ create: true }, { stage: '初始设定', generatePortrait: true }])(
+  'passes the first result through the queue and Gemini adapter as the sole portrait reference for %o', async options => {
   const { vi } = await import('vitest');
   const { avatarGenerationQueue } = await import('./avatarGenerationQueue');
   const { buildFallbackCharacterVisualGenerationPlan } = await import('./characterGenerator');
   const profile = { ...DEFAULT_IMAGE_AI_PROFILE, provider: 'google', model: 'gemini-2.5-flash-image', baseUrl: 'https://example.test/v1beta' };
-  const shot = prepareCharacterShot(character, { description: '黑发，圆眼镜' }, profile, 'zh', { create: true });
+  const shot = prepareCharacterShot(character, { description: '黑发，圆眼镜' }, profile, 'zh', options);
   const plan = buildFallbackCharacterVisualGenerationPlan(shot.directorInput, 'zh');
   const data = ['AQID', 'BAUG'];
   const request = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({
@@ -63,3 +78,25 @@ it('passes the first result through the queue and Gemini adapter as the sole por
     expect(result.imageDataUrl).toBe('data:image/png;base64,BAUG');
   } finally { request.mockRestore(); }
 }, 30000);
+
+it('shows a safe provider reason and status without forwarding raw diagnostics', () => {
+  const error = Object.assign(new Error('secret-token'), {
+    diagnostic: { code: 'AI_IMAGE_UPSTREAM_AUTH_FAILED', status: 502, upstreamStatus: 403,
+      upstreamMessage: 'Model access is disabled', upstreamRequestId: 'private-request' },
+  });
+  const message = sheetFailureMessage(describeSheetFailure('generate', error), true);
+  expect(message).toContain('Model access is disabled');
+  expect(message).toContain('HTTP 403');
+  expect(message).not.toMatch(/secret|private/);
+  error.diagnostic.upstreamMessage = 'https://private.test/data?token=secret';
+  const redacted = sheetFailureMessage(describeSheetFailure('generate', error), true);
+  expect(redacted).toContain('权限校验失败');
+  expect(redacted).not.toMatch(/private|secret/);
+});
+
+it('distinguishes storage, download and model failures', () => {
+  expect(sheetFailureMessage({ step: 'save', code: 'CLOUD_STORAGE_QUOTA_EXCEEDED' }, true)).toContain('云空间已满');
+  expect(sheetFailureMessage({ step: 'prepare', code: 'SHEET_DOWNLOAD', status: 403 }, true)).toContain('图片链接下载失败');
+  expect(sheetFailureMessage({ step: 'generate', code: 'AI_IMAGE_UPSTREAM_BALANCE_INSUFFICIENT' }, true)).toContain('供应商账户余额不足');
+  expect(sheetFailureMessage({ step: 'generate', status: 503 }, true)).toContain('HTTP 503');
+});
