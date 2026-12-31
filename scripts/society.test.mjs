@@ -1340,8 +1340,10 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
           ? afterGroupSilence(room, Date.now(), readForSchedule) : { isActive: false });
         if (autonomous && stopped && ['all_passed','no_listener','settled'].includes(stopReason)) audit.freeze(room);
         console.log('NEXT_PERSONAL', room.scenarioState?.quietPlanWake?.at ?? null);
+        // Finish the last turn's archive request before jumping days. A failed
+        // private review must not close the ledger while that receipt is in flight.
+        if (autonomous && stopped) await flushFactRecording();
         if (evictInterest && stopped) {
-          await flushFactRecording();
           evictedInterestRows = messages();
           useMessageStore.setState({ messages: [], messageWindowsByChatId: {} });
           expect(messages()).toHaveLength(0);
