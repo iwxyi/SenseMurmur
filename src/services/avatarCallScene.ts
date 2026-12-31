@@ -751,7 +751,8 @@ export async function planAvatarScene(options: {
       '这是视频通话中一个无声瞬间。根据性格、表达习惯、当前活动和最近对话，自主决定此刻是否有自然的可见反应。只返回 JSON，不发言、不更衣、不引入新物品。',
       'presence.mode 是 waiting（自然空档）、listening（对方正在说话）或 thinking（正在组织回应）。emphasized 仅代表相对音量上升，转写片段可能不完整，不能据此推断情绪或改变事实。',
       'action 写一个适合 camera 的自然动作，自主选择继续手头活动、收住短动作或把注意力转向对方。手或全身动作需要取景支持，取景未知时限头部和表情。参考图只是瞬间，recentActions 只是近期指令，不能证明已执行。避免换词重演。无动作可留空。',
-      '单独判断是否在持续移动。若 waiting 且 ongoingActivity 或角色近期明确确认仍在移动，按前进方向给出下一段连贯的环境视角 scene 和 referenceKind="background"，保持原有地点、光线与机位。已有停留迹象、没有移动证据或只是计划时省略场景。动作无需依赖新背景。',
+      options.presence?.mode === 'waiting' ? '单独判断是否在持续移动。若 waiting 且 ongoingActivity 或角色近期明确确认仍在移动，按前进方向给出下一段连贯的环境视角 scene 和 referenceKind="background"，保持原有地点、光线与机位。已有停留迹象、没有移动证据或只是计划时省略场景。动作无需依赖新背景。'
+        : '这次是听对方说话到开口前的短空档。选择一个两三秒内自然收住、能衔接说话的可见动作。写清从原姿势向哪个方向移动再放松。半身或全身时让肩颈、上身或重心参与，近景用头部朝向和眼神配合。动作幅度要在手机小窗看得清，避免只描述静止注视、保持不动或只有嘴唇变化。只表现倾听和注意力，不抢先表态、不动嘴说话，不依赖某个词或未经确认的转写。保持取景和场景。',
       avatarCallVisualSharingPrompt,
       '格式 {"action":null,"actionSeconds":null,"nextCheckSeconds":null,"scene":null,"referenceKind":null}。按动作自然时长给 actionSeconds（2～20），nextCheckSeconds 是下次观察间隔（8～60）。',
     ].join('\n') : audioOnly ? [
@@ -853,7 +854,12 @@ export async function planAvatarScene(options: {
     utterance,
     reviewPerformance: utterance || performance.action ? async (signal, visual, isCurrent) => {
       const activityEvidence = collectActivityEvidence(situation);
-      const reviewPrompt = [
+      const reviewPrompt = silent ? [
+        '只审核无声动作。不能根据部分转写判断对方情绪或预先回答。不得发言、换装、换景、引入新物品或透露不愿分享的细节。',
+        avatarActionReviewInstructions,
+        '核对 visual.camera 或 planningCamera 和已确认的物品，近期指令不是已执行证据。重复近期动作、取景不支持或依赖未确认状态时拒绝。',
+        '只返回 JSON {"actionGrounded":false,"actionActivityClaims":[]}。',
+      ] : [
         audioOnly ? '审核语音通话中的候选台词。依据环境、聊天、关系和共同记忆判断原句是否有据、时机是否自然。双方均无画面，台词不能给自己作证。' :
           '审核视频通话的候选台词和可见动作。以提供的环境、聊天、关系和共同记忆为证据，分别判断台词是否有据、时机是否自然，以及动作能否在已知环境和当前取景中执行。候选台词和动作都不能给自己或彼此作证。grounded 和 timely 仅针对传入的原句。',
         'activityClaims 只列出候选台词对现实事务提出的进度断言，例如正在做什么、刚完成某步、还剩多少、快做完、忙完后有空。接听电话、招呼、对来电时机的感受、纯粹的近况询问都不属于活动进展。区分问句询问的未知结果和它已经当作事实的内容。「到了？」和「听得见吗？」只在求证，返回空数组，grounded 不需要到达或听见的证据。「你到了以后见过负责人吗？」才预设已经到达，需要证据。',
@@ -876,7 +882,8 @@ export async function planAvatarScene(options: {
         audioOnly ? '仅返回 JSON {"activityClaims":[],"grounded":false,"timely":false}，事实和发言时机分别判断。' :
           '先列出活动状态及其依据，再独立判断台词事实、发言时机和动作。JSON 格式 {"activityClaims":[],"reason":"依据","grounded":false,"timely":false,"actionActivityClaims":[],"actionGrounded":false}。台词只有事实和时机同时满足才开口；动作单独判断。',
       ];
-      const reviewContext = { ...context, recentActions: options.recentActions, planningCamera: options.camera, visual, activityEvidence };
+      const reviewContext = { ...(silent ? { callerRelationshipNote: opening.callerRelationshipNote,
+        recentDialogue: opening.recentDialogue.slice(-4), callerCamera: false } : context), recentActions: options.recentActions, planningCamera: options.camera, visual, activityEvidence };
       const reviewRequest = {
         profile: options.profile,
         signal,
@@ -884,7 +891,7 @@ export async function planAvatarScene(options: {
       };
       const rawReview = await generateJsonWithAdapter({
         ...reviewRequest,
-        systemPrompt: [...reviewPrompt, options.trigger === 'opening'
+        systemPrompt: silent ? reviewPrompt.join('\n') : [...reviewPrompt, options.trigger === 'opening'
           ? '仅当开场含无依据的活动进度，而且删掉该片段后仍有自然、合乎关系的开场时，额外返回 openingRevision 字段，值为删改后的整句台词。保留角色已有的招呼或话题，不为凑台词增加场景细节、进展或新的发言理由。删掉后只剩无关汇报、涉及分享顾虑或应保持沉默时，省略 openingRevision。不要更改原句的判断字段。'
           : '只判断当前候选，不改写台词。'].join('\n'),
         messages: [{ role: 'user', content: JSON.stringify({ ...reviewContext, utterance, actionCandidate: performance.action }) }],

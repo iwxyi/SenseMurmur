@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { createActivityHistory, createAvatarPresence, createVoiceDynamics } from './avatarCallPresence';
+import { createActivityHistory, createAvatarPresence, createVoiceDynamics, followsListeningTurn } from './avatarCallPresence';
 
 it('paces autonomous requests and lets the model extend the quiet interval', () => {
   const cue = createAvatarPresence();
@@ -29,4 +29,21 @@ it('makes an emphatic passage eligible earlier without prescribing an emotion', 
   expect(voice(.068, 320)).toBe(true);
   expect(cue.due(500, 'listening', voice(0, 500))).toBe(true);
   expect(voice(0, 2500)).toBe(false);
+});
+
+it('starts a quiet reaction within one short pause without repeating on the thinking transition', () => {
+  const cue = createAvatarPresence();
+  expect(cue.due(0, 'listening')).toBe(false);
+  expect(cue.due(320, 'listening')).toBe(true);
+  expect(cue.due(500, 'thinking')).toBe(false);
+  expect(cue.due(900, 'thinking')).toBe(false);
+});
+
+it('allows one caller commit, never a rewritten history, repeated turn or a role answer', () => {
+  const before = Array.from({ length: 12 }, (_, timestamp) => ({ who: '角色', text: '嗯', timestamp }));
+  const caller = { who: '来电者', text: '还有一件事。', timestamp: 12 };
+  expect(followsListeningTurn(before, [...before.slice(1), caller])).toBe(true);
+  expect(followsListeningTurn(before, [...before.slice(2), caller, { ...caller, timestamp: 13 }])).toBe(false);
+  expect(followsListeningTurn([], [{ ...caller, who: '角色' }])).toBe(false);
+  expect(followsListeningTurn(before, [{ ...before[1], text: '改过' }, ...before.slice(2), caller])).toBe(false);
 });

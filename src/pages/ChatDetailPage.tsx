@@ -1,3 +1,4 @@
+import type { CallInference } from '../services/avatarCallInference';
 import { isWorldSimulation } from '../services/simulationClock';
 import { ReplyCache } from '../services/replyCache';
 import { ReplyContext } from '../components/chat/replyContext';
@@ -3444,6 +3445,7 @@ export default function ChatDetailPage() {
   const handleMemberSpeakSend = useCallback(async (content: string, attachments: MessageAttachment[] = [], mentions: CharacterMention[] = [], onLocalMessage?: (message: Message) => void, callReply?: {
     signal: AbortSignal; onReply: (text: string, delivery?: AvatarCallReplyDelivery) => void; call: NonNullable<Message['metadata']>['avatarCall'];
     onLocalReply?: (text: string) => void;
+    callInference?: CallInference;
     prepareCallVoice?: PrepareCallVoice;
     onAvatarPerformance?: (value: unknown, sceneStillCurrent?: () => boolean) => void; sceneContext?: string; previousTone?: string;
   }) => {
@@ -3515,7 +3517,7 @@ export default function ChatDetailPage() {
             voiceCall: Boolean(callReply),
             onVoiceReply: callReply?.onReply,
             onAvatarPerformance: callReply?.onAvatarPerformance,
-            prepareCallVoice: callReply?.prepareCallVoice,
+            callInference: callReply?.callInference, prepareCallVoice: callReply?.prepareCallVoice,
             avatarSceneContext: callReply?.sceneContext,
             previousTone: callReply?.previousTone,
             shouldContinue: () => !replySignal.aborted && directReplyEpochRef.current === directReplyEpoch,
@@ -5578,13 +5580,13 @@ export default function ChatDetailPage() {
                 const messageId = saved?.id;
                 return messageId ? { stillCurrent, withdrawUnplayedReply: () => useMessageStore.getState().withdrawMessage(messageId) } : undefined;
               }}
-              onSend={async (text, signal, call, sceneContext, previousTone, prepareVoice) => {
+              onSend={async (text, signal, call, sceneContext, previousTone, prepareVoice, callInference) => {
                 let reply = '';
                 let delivery: AvatarCallReplyDelivery | undefined;
                 let performance: unknown;
                 let sceneStillCurrent: (() => boolean) | undefined;
                 await handleMemberSpeakSend(text, [], [], undefined, { signal, call, sceneContext, previousTone,
-                  prepareCallVoice: prepareVoice,
+                  callInference, prepareCallVoice: prepareVoice,
                   onLocalReply: (line) => {
                     if (sceneStillCurrent?.() !== false) prepareVoice?.(line, readAvatarCallPerformance(performance));
                   },

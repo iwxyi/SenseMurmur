@@ -63,3 +63,29 @@ it('does not restart the entire pause for a late syllable, but waits on a correc
     expect(detect(0, 40, false, text)).toBe(expected);
   }
 });
+
+it('cancels a speculative turn on renewed speech or correction without starting a second request', () => {
+  for (const [level, text] of [[.03, '我想出门。'], [0, '我不出门。']] as const) {
+    const preview = vi.fn();
+    const detect = createCallVoiceDetector(preview);
+    detect(.03, 180, false, '我想出门。');
+    expect(detect(0, 210, false, '我想出门。')).toBe('speaking');
+    expect(preview).toHaveBeenCalledExactlyOnceWith('我想出门。');
+    detect(level, 40, false, text);
+    expect(preview.mock.calls[1]).toEqual([]);
+    detect(0, 500, false, text);
+    expect(preview).toHaveBeenCalledTimes(2);
+  }
+});
+
+it('does not speculate during a hesitation and accepts a late final syllable', () => {
+  const preview = vi.fn();
+  const detect = createCallVoiceDetector(preview);
+  detect(.04, 200, false, '然后');
+  detect(0, 520, false, '然后');
+  detect(.04, 350, false, '我想说说今天的');
+  detect(0, 360, false, '我想说说今天的');
+  expect(preview).not.toHaveBeenCalled();
+  detect(0, 40, false, '我想说说今天的事');
+  expect(preview).toHaveBeenCalledExactlyOnceWith('我想说说今天的事');
+});

@@ -1,3 +1,4 @@
+import type { CallInference } from './avatarCallInference';
 import type { PrepareCallVoice } from './avatarCallSpeechPrefix';
 import type { APIConfig, AIModelProfile } from '../types/settings';
 import type { AICharacter } from '../types/character';
@@ -54,6 +55,7 @@ export async function runDirectUserReplyFlow(params: {
   voiceCall?: boolean;
   onVoiceReply?: (text: string, delivery?: AvatarCallReplyDelivery) => void;
   onAvatarPerformance?: (value: unknown, sceneStillCurrent?: () => boolean) => void;
+  callInference?: CallInference;
   prepareCallVoice?: PrepareCallVoice;
   avatarSceneContext?: string;
   previousTone?: string;
@@ -139,27 +141,7 @@ export async function runDirectUserReplyFlow(params: {
     })();
   };
 
-  const drift = directCharacter.personalityDrift || {};
-  // The user's words are already visible to the generation model. Do not run a
-  // second, local keyword interpretation before the reply; model-authored
-  // interaction assessment persists the semantic after-effect asynchronously.
-  const emotion = decayEmotionalState(directCharacter.emotionalState || getEmotionalBaseline(), 'target');
-  const directRuntimePatch: Partial<AICharacter> = {
-    personalityDrift: drift,
-    emotionalState: emotion,
-    layeredMemories: updateCharacterLayeredMemories({
-      character: { ...directCharacter, emotionalState: emotion },
-      content: params.content,
-      personalityDrift: drift,
-      sourceEventTag: 'direct_user_message',
-    }),
-    runtimeTimeline: accumulateCharacterRuntime(directCharacter, {
-      type: 'memory',
-      text: `${getCharacterGroupLabel(directCharacter.group) || '单聊'}中与用户互动：${params.content.slice(0, 48)}`,
-    }).concat(
-      Object.keys(drift).length ? [{ type: 'drift' as const, text: '与用户互动后产生性格漂移', createdAt: Date.now() }] : []
-    ).slice(-24),
-  };
+  const { emotion, directRuntimePatch } = directTurnState(directCharacter, params.content);
   const directCharacterForGeneration = { ...directCharacter, ...directRuntimePatch };
   const generationCharactersForTurn = generationCharacters.map((character) =>
     character.id === directCharacter.id ? { ...character, ...directRuntimePatch } : character
@@ -273,6 +255,7 @@ export async function runDirectUserReplyFlow(params: {
       .some(text => text && (line.includes(text.toLowerCase()) || historyTerms(text, false, true).some(term => line.includes(term))));
   };
   const committedTurn = await generateAndCommitAiMessage({
+    callInference: params.callInference,
     prepareCallVoice: params.prepareCallVoice && callSituation && !callSituation.callerRelationshipNote && sceneStillCurrent
       ? (draft, tone) => {
         if (params.signal?.aborted || params.shouldContinue?.() === false || mentionsScene(draft, callSituation) || !sceneStillCurrent()) return;
@@ -349,21 +332,7 @@ export async function runDirectUserReplyFlow(params: {
         if (!params.voiceCall) return context || null;
         return {
           ...context,
-          additionalConstraints: [
-            ...(context?.additionalConstraints || []),
-            '这轮回复会在通话中朗读。用一个气泡自然接住对方刚说的话，通常一到两句，需要细节时再展开。',
-            '来电者只提供语音或文字。没有对方摄像头画面，不说看到了对方、对方的画面或表情。',
-            params.avatarSceneContext ? '安静交流是合理选择，避免重复动作。保持角色当前场景，在活动或视角确实发生变化时才建议换景。'
-              : '这轮是语音通话。台词只写角色说的话，语气、语速和音量另填 avatarPerformance。',
-            '性格、关系、共同记忆和处境可以只体现在语气和神态里。打招呼、听对方倾诉时不必顺带交代地点和手头的事。想分享自己的生活，就聊自己在意的细节。可以当场拿主意，已有安排的时间只说到确定的程度。',
-            '来电者问你刚才说过什么时，先找可见聊天里相关的原话并按当时的处境回答。日程和背景可以补充说明，不能充作你刚才说过的内容。',
-            ...(callSituation ? [`通话此刻的处境（以最新的有效记录为准）：${JSON.stringify(callSituation.scene)}`] : []),
-            ...(callSituation ? [`角色在通话中的表达习惯、行为倾向和当前情绪：${JSON.stringify(callSituation.expressionProfile)}。结合本轮关系与处境决定台词、声音和动作；这些线索不规定固定表现。`] : []),
-            ...(callSituation?.callerRelationshipNote ? [`角色和这位来电者的具体相处记录：${JSON.stringify(callSituation.callerRelationshipNote)}。结合最新对话判断是否仍适用，尤其留意记录里已有的分享意愿。`] : []),
-            ...(params.previousTone ? ['上一轮已播语气，仅供衔接，根据新对话自然变化。' + params.previousTone] : []),
-            ...(params.avatarSceneContext ? [params.avatarSceneContext] : []),
-            '给对方看眼前的事物或聊你正在做什么时，先以最新有效的在场活动和之后由角色明确确认的进展为依据。来电者的提问或猜测不能改变角色自己所在的地点或正在做的事。画面可能比实际进展晚，素材目录也包含未使用的旧图。不要从图片标签、过往场景或现有画面推断角色现在做过什么或清点了多少。若想聊过去或之后的安排，清楚说出时间或地点的转换。',
-          ],
+          additionalConstraints: [...(context?.additionalConstraints || []), ...callConstraints(callSituation, params)],
         };
       },
     },
@@ -419,4 +388,83 @@ export async function runDirectUserReplyFlow(params: {
   scheduleDirectRuntimeAssessment(callSituation?.generationInputs.chat ?? chatForEvidence,
     [...projectedMessagesForGeneration, ...committedMessages], committedMessages);
   return committedMessages.at(-1)?.id;
+}
+
+function directTurnState(directCharacter: AICharacter, content: string) {
+  const drift = directCharacter.personalityDrift || {};
+  // The user's words are already visible to the generation model. Do not run a
+  // second, local keyword interpretation before the reply; model-authored
+  // interaction assessment persists the semantic after-effect asynchronously.
+  const emotion = decayEmotionalState(directCharacter.emotionalState || getEmotionalBaseline(), 'target');
+  const directRuntimePatch: Partial<AICharacter> = {
+    personalityDrift: drift,
+    emotionalState: emotion,
+    layeredMemories: updateCharacterLayeredMemories({
+      character: { ...directCharacter, emotionalState: emotion },
+      content: content,
+      personalityDrift: drift,
+      sourceEventTag: 'direct_user_message',
+    }),
+    runtimeTimeline: accumulateCharacterRuntime(directCharacter, {
+      type: 'memory',
+      text: `${getCharacterGroupLabel(directCharacter.group) || '单聊'}中与用户互动：${content.slice(0, 48)}`,
+    }).concat(
+      Object.keys(drift).length ? [{ type: 'drift' as const, text: '与用户互动后产生性格漂移', createdAt: Date.now() }] : []
+    ).slice(-24),
+  };
+  return { emotion, directRuntimePatch };
+}
+
+type Situation = typeof import('./avatarCallSituation').buildAvatarCallSituation;
+function callConstraints(callSituation: ReturnType<Situation> | undefined, params: { previousTone?: string; avatarSceneContext?: string }) {
+  return [
+    '这轮回复会在通话中朗读。用一个气泡自然接住对方刚说的话，通常一到两句，需要细节时再展开。',
+    '来电者只提供语音或文字。没有对方摄像头画面，不说看到了对方、对方的画面或表情。',
+    params.avatarSceneContext ? '安静交流是合理选择，避免重复动作。保持角色当前场景，在活动或视角确实发生变化时才建议换景。'
+      : '这轮是语音通话。台词只写角色说的话，语气、语速和音量另填 avatarPerformance。',
+    '性格、关系、共同记忆和处境可以只体现在语气和神态里。打招呼、听对方倾诉时不必顺带交代地点和手头的事。想分享自己的生活，就聊自己在意的细节。可以当场拿主意，已有安排的时间只说到确定的程度。',
+    '来电者问你刚才说过什么时，先找可见聊天里相关的原话并按当时的处境回答。日程和背景可以补充说明，不能充作你刚才说过的内容。',
+    ...(callSituation ? [`通话此刻的处境（以最新的有效记录为准）：${JSON.stringify(callSituation.scene)}`] : []),
+    ...(callSituation ? [`角色在通话中的表达习惯、行为倾向和当前情绪：${JSON.stringify(callSituation.expressionProfile)}。结合本轮关系与处境决定台词、声音和动作；这些线索不规定固定表现。`] : []),
+    ...(callSituation?.callerRelationshipNote ? [`角色和这位来电者的具体相处记录：${JSON.stringify(callSituation.callerRelationshipNote)}。结合最新对话判断是否仍适用，尤其留意记录里已有的分享意愿。`] : []),
+    ...(params.previousTone ? ['上一轮已播语气，仅供衔接，根据新对话自然变化。' + params.previousTone] : []),
+    ...(params.avatarSceneContext ? [params.avatarSceneContext] : []),
+    '给对方看眼前的事物或聊你正在做什么时，先以最新有效的在场活动和之后由角色明确确认的进展为依据。来电者的提问或猜测不能改变角色自己所在的地点或正在做的事。画面可能比实际进展晚，素材目录也包含未使用的旧图。不要从图片标签、过往场景或现有画面推断角色现在做过什么或清点了多少。若想聊过去或之后的安排，清楚说出时间或地点的转换。',
+  ];
+}
+
+// Build the same projected turn in memory. This path has no store setters,
+// execution queue, message commit, speech callbacks or action callbacks.
+export async function previewDirectCall(input: Parameters<Situation>[0], profiles: AIModelProfile[],
+  call: NonNullable<Message['metadata']>['avatarCall'], candidate: CallInference['candidate'],
+  avatarSceneContext?: string, previousTone?: string) {
+  if (input.chat.type !== 'direct' || input.character.characterDetailLoaded === false || !profiles.length) return;
+  const [{ buildAvatarCallSituation }, { resolveSessionEngine }, { generateSpeakerMessage }, { useAuthStore }] = await Promise.all([
+    import('./avatarCallSituation'), import('./sessionEngineRegistry'), import('./chatEngine'), import('../stores/useAuthStore'),
+  ]);
+  candidate.signal.throwIfAborted();
+  const { directRuntimePatch } = directTurnState(input.character, candidate.text);
+  const character = { ...input.character, ...directRuntimePatch };
+  const user: Message = { chatId: input.chat.id, id: crypto.randomUUID(), type: 'user', senderId: 'user',
+    senderName: useAuthStore.getState().user?.nickname?.trim() || '我', content: candidate.text,
+    metadata: { avatarCall: call }, timestamp: Date.now(), isDeleted: false, emotion: 0 };
+  const situation = buildAvatarCallSituation({ ...input, character,
+    characters: input.characters.map(item => item.id === character.id ? character : item),
+    messages: [...input.messages, user] });
+  if (situation.callerRelationshipNote || situation.generationInputs.messages.at(-1) !== user) return;
+  const { chat, characters, messages } = situation.generationInputs;
+  const engine = resolveSessionEngine(chat);
+  await generateSpeakerMessage({
+    ...situation.generationInputs, apiConfig: profiles, profiles, signal: candidate.signal,
+    voiceCall: true, audioOnlyCall: !avatarSceneContext, callInference: { candidate, phase: 'preview' },
+    generationContext: {
+      knownConversations: situation.knownConversations,
+      buildPromptContext(speaker) {
+        const context = engine.buildGenerationPromptContext?.({ conversation: chat, characters, messages, speaker });
+        return { ...context, additionalConstraints: [
+          ...(context?.additionalConstraints || []), ...callConstraints(situation, { previousTone, avatarSceneContext }),
+        ] };
+      },
+    },
+  });
 }

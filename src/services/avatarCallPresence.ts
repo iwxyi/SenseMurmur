@@ -11,7 +11,7 @@ export function createAvatarPresence() {
         previous = mode;
         since = now;
       }
-      if (!mode || now < availableAt || now - since < (mode === 'waiting' ? 4500 : accent ? 350 : 1000)) return false;
+      if (!mode || now < availableAt || now - since < (mode === 'waiting' ? 4500 : accent ? 180 : 300)) return false;
       availableAt = now + 15_000;
       return true;
     },
@@ -46,4 +46,13 @@ export function createVoiceDynamics() {
     }
     return now < accentUntil;
   };
+}
+
+// A silent listening cue can finish across the single caller-message commit.
+// A new reply, another utterance or an edited history invalidates the cue.
+export function followsListeningTurn(before: readonly { who: string; text: string; timestamp: number }[],
+  after: readonly { who: string; text: string; timestamp: number }[]) {
+  const last = after.at(-1);
+  if (last?.who !== '来电者' || last.timestamp <= (before.at(-1)?.timestamp ?? 0)) return false;
+  return JSON.stringify([...before, last].slice(-12)) === JSON.stringify(after);
 }

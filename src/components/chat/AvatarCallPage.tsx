@@ -1,3 +1,5 @@
+import { CallCandidate, expectedCallText, type CallInference } from '../../services/avatarCallInference';
+import { isGenerationCancelledError } from '../../services/generationCancellation';
 import { useAvatarCallCaption } from '../../hooks/useAvatarCallCaption';
 import { captionLines } from '../../services/avatarCallCaptions';
 import { v4 as uuidv4 } from 'uuid';
@@ -30,7 +32,7 @@ import { avatarCallBackgroundKey, avatarCallCamera, avatarCallImageIssue, avatar
 import type { avatarCallReactionScene, AvatarCallReaction, AvatarSceneAsset } from '../../services/avatarCallScene';
 import { captureAvatarScene, coverAvatarPoseRestoration, observeAvatarScenePlayback } from '../../services/avatarCallScenePlayback';
 import { beginSpokenTurn } from '../../services/avatarCallInterruption';
-import { createActivityHistory, createAvatarPresence, createVoiceDynamics } from '../../services/avatarCallPresence';
+import { createActivityHistory, createAvatarPresence, createVoiceDynamics, followsListeningTurn } from '../../services/avatarCallPresence';
 import { AVATAR_FIRST_AUDIO_PROBE_MS, AVATAR_PLAYING_PROBE_MS, AVATAR_CALL_OUTPUT_STOP_GRACE_MS, AVATAR_CALL_PLAYBACK_GRACE_MS, avatarCallAudioNeedsReplay, avatarCallListeningCueDue, avatarCallPlayoutMetrics, avatarCallReplyPlayout, monitorInterruptedAudioTail, type AvatarCallPlayoutSample } from '../../services/avatarCallPlayout';
 import { AVATAR_CALL_REPLY_VIDEO_WAIT_MS, observeAvatarCallVideoLag, observeAvatarCallVideoProgress } from '../../services/avatarCallVideoHealth';
 import type { Message } from '../../types/message';
@@ -195,7 +197,7 @@ interface Props {
   messages: Message[];
   language: string;
   onSend: (text: string, signal: AbortSignal, call: CallRecord, sceneContext?: string, previousTone?: string,
-    prepareVoice?: (text: string, expression: AvatarCallPerformance) => void) =>
+    prepareVoice?: (text: string, expression: AvatarCallPerformance) => void, inference?: CallInference) =>
     Promise<{ text: string; sceneStillCurrent?: () => boolean; delivery?: AvatarCallReplyDelivery } & AvatarCallPerformance>;
   onCharacterSpeech: (text: string, signal: AbortSignal, call: CallRecord,
     clientKey: string, stillCurrent: () => boolean) => Promise<AvatarCallReplyDelivery | undefined>;
@@ -1100,9 +1102,42 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
   // Only prepare audio here. Caption, playback and action submission wait for the
   // final reviewed message, and require an exact match of line and delivery.
   type PreparedVoice = ReturnType<typeof import('../../services/avatarCallAudio').prepareCallAudio>;
+  const candidateRef = useRef<CallCandidate | null>(null);
+  const cancelCandidate = useCallback(() => {
+    candidateRef.current?.cancel();
+    candidateRef.current = null;
+  }, []);
+  useEffect(() => {
+    if (!inCall || !micEnabled || textInputOpen || transportPaused) cancelCandidate();
+    return cancelCandidate;
+  }, [cancelCandidate, inCall, micEnabled, textInputOpen, transportPaused]);
+  const replySceneContext = (branchName: string) => {
+    const observedReferences = appliedReferences.current;
+    const observedBackground = readPresentedBackground();
+    const camera = avatarCallCamera(reference, observedReferences.appearance);
+    return [
+      observedBackground?.description ? `播放画面已确认的背景：${observedBackground.description}`
+        : '当前背景尚未从播放画面确认，取景候选和渲染服务回执不能证明画面里有什么。',
+      '即使建议更换背景，回复时的动作仍应适合当前画面，避免操作尚未出现在画面中的物件。',
+      observedReferences.appearance && camera ? `渲染服务最近确认的角色造型，作为当前取景资料：${camera}`
+        : `角色参考图取景资料只供判断画面可见范围：${camera || '未知'}`,
+      '输出前按取景逐字复核动作，只写一次可见动作。只拍脸或取景未知时，限用脸部表情、头部小动作，或留空。把手抬到脸旁也属于手部动作。',
+      recentAction.current?.branchName === branchName ? `近期动作提示（执行结果未确认，请避免重复）：${activityHistory.recent().join('、')}` : '',
+      shownGarments.current.length ? `本次通话已提交并收到确认的试衣参考，按先后排列：${shownGarments.current.join('、')}。结合来电者评价决定是否再换一套，除非要求回看，否则避免重复。` : '',
+      '请自己决定这一轮最能传达角色态度的可见动作，放入 avatarPerformance.action，不需要来电者点名动作。回应问候、分享见闻或表达意外时也能主动用身体语言交流。动作应符合取景，可自然收尾。',
+      '如果正在移动，可按实际进展描写周边视角的变化。试穿时每轮只展示一套，以 garment 表达换装意图并给出 scene，留出对方评价的时间。',
+      observedReferences.garment?.description ? `渲染服务最近确认的服装参考：${observedReferences.garment.description}` : '',
+      observedReferences.object?.description ? `渲染服务最近确认的手持物参考：${observedReferences.object.description}` : '',
+    ].filter(Boolean).join('\n');
+  };
   const requestReply = async (prompt: string, signal: AbortSignal, record: CallRecord, branch: string, scene?: string) => {
     const startedAt = performance.now();
     let prepared: { key: string; abort: AbortController; takeAudio: () => Promise<PreparedVoice> } | undefined;
+    const candidate = candidateRef.current;
+    candidateRef.current = null;
+    const inference = candidate && !candidate.signal.aborted && candidate.text === prompt
+      ? { phase: 'confirm' as const, candidate } : undefined;
+    if (!inference) candidate?.cancel();
     const result = await onSend(prompt, signal, record, scene, previousTone(branch), (line, expression) => {
       const text = speechTextFromMessage(line).slice(0, 1600);
       if (!tts || !text || signal.aborted || readBranchName() !== branch) return;
@@ -1124,7 +1159,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         if (outcome.status === 'rejected') throw outcome.reason;
         return outcome.value;
       } };
-    }).catch((error: unknown) => {
+    }, inference).finally(() => candidate?.cancel()).catch((error: unknown) => {
       prepared?.abort.abort();
       throw error;
     });
@@ -1218,25 +1253,12 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       if (isUserReply) {
         const epoch = interactionEpoch.current;
         const observedReferences = appliedReferences.current;
-        const camera = avatarCallCamera(reference, observedReferences.appearance);
         const observedBackground = readPresentedBackground();
         replyVisualStillCurrent = () => observedBackground === readPresentedBackground() && observedReferences === appliedReferences.current;
-        const context = [
-          observedBackground?.description ? `播放画面已确认的背景：${observedBackground.description}`
-            : '当前背景尚未从播放画面确认，取景候选和渲染服务回执不能证明画面里有什么。',
-          '即使建议更换背景，回复时的动作仍应适合当前画面，避免操作尚未出现在画面中的物件。',
-          observedReferences.appearance && camera ? `渲染服务最近确认的角色造型，作为当前取景资料：${camera}`
-            : `角色参考图取景资料只供判断画面可见范围：${camera || '未知'}`,
-          '输出前按取景逐字复核动作，只写一次可见动作。只拍脸或取景未知时，限用脸部表情、头部小动作，或留空。把手抬到脸旁也属于手部动作。',
-          recentAction.current?.branchName === branchName ? `近期动作提示（执行结果未确认，请避免重复）：${activityHistory.recent().join('、')}` : '',
-          shownGarments.current.length ? `本次通话已提交并收到确认的试衣参考，按先后排列：${shownGarments.current.join('、')}。结合来电者评价决定是否再换一套，除非要求回看，否则避免重复。` : '',
-          '请自己决定这一轮最能传达角色态度的可见动作，放入 avatarPerformance.action，不需要来电者点名动作。回应问候、分享见闻或表达意外时也能主动用身体语言交流。动作应符合取景，可自然收尾。',
-          '如果正在移动，可按实际进展描写周边视角的变化。试穿时每轮只展示一套，以 garment 表达换装意图并给出 scene，留出对方评价的时间。',
-          observedReferences.garment?.description ? `渲染服务最近确认的服装参考：${observedReferences.garment.description}` : '',
-          observedReferences.object?.description ? `渲染服务最近确认的手持物参考：${observedReferences.object.description}` : '',
-        ].filter(Boolean).join('\n');
+        const context = replySceneContext(branchName);
         // Keep the confirmed scene as context before restoration temporarily hides it from readers.
-        previousActionId = cancelCurrentAction(active, true, !activeAction.current?.listening);
+        // A reviewed attention shift may finish while the response is being prepared.
+        if (!activeAction.current?.presence) previousActionId = cancelCurrentAction(active, true, !activeAction.current?.listening);
         const result = await requestReply(prompt.trim(), abort.signal, callRecord.current ?? { id: active.id, startedAt }, branchName, context);
         takeAudio = result.takeAudio;
         abort.signal.throwIfAborted();
@@ -2033,6 +2055,8 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
   };
 
   const [presenceCue] = useState(createAvatarPresence);
+  const preparingReply = useRef(false);
+  preparingReply.current = replyStage === 'thinking' || replyStage === 'synthesizing';
   const transcriptRef = useRef('');
   transcriptRef.current = liveTranscript;
   useEffect(() => {
@@ -2043,7 +2067,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     const scope = new AbortController();
     const signal = AbortSignal.any([scope.signal, lifetime]);
     const modeNow = (allowOwnAction = false) => {
-      const preparing = replyStage === 'thinking' || replyStage === 'synthesizing';
+      const preparing = preparingReply.current;
       if (document.hidden || signal.aborted || session.current !== active || !callVideoAvailable() ||
         pendingInterrupt.current || unconfirmedStop.current || playbackRequest.current || (activeAction.current && !(allowOwnAction && activeAction.current.presence)) ||
         poseRestoration.current || changingBackground.current || pendingBackground.current || pendingReaction.current ||
@@ -2062,7 +2086,9 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       const references = appliedReferences.current;
       const branch = readBranchName();
       const background = readPresentedBackground();
-      const current = () => !signal.aborted && session.current === active && epoch === interactionEpoch.current &&
+      const sameTurn = () => epoch === interactionEpoch.current ||
+        (mode === 'listening' && preparingReply.current && epoch + 1 === interactionEpoch.current);
+      const current = () => !signal.aborted && session.current === active && sameTurn() &&
         readBranchName() === branch && references === appliedReferences.current && background === readPresentedBackground();
       try {
         const [{ buildAvatarCallSituation }, { collectAvatarSceneAssets, planAvatarScene, selectAvatarCallReplyReference }] = await Promise.all([
@@ -2078,10 +2104,13 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
           previousScene: background?.description, recentActions: activityHistory.recent(), shownGarments: shownGarments.current,
           presence: { mode, emphasized, transcript: mode === 'listening' ? transcriptRef.current.trim().slice(-180) : undefined } });
         const valid = (allowOwnAction = false) => {
-          if (!current() || modeNow(allowOwnAction) !== mode) return false;
+          const nextMode = modeNow(allowOwnAction);
+          if (!current() || (nextMode !== mode && !(mode === 'listening' && nextMode === 'thinking'))) return false;
           const latest = buildAvatarCallSituation(situationInput());
-          return situation.activityKey === latest.activityKey && situation.dialogueKey === latest.dialogueKey &&
-            situation.reactionKey === latest.reactionKey;
+          const sameDialogue = situation.dialogueKey === latest.dialogueKey ||
+            (mode === 'listening' && nextMode === 'thinking' && epoch + 1 === interactionEpoch.current &&
+              followsListeningTurn(situation.recentDialogue, latest.recentDialogue));
+          return sameDialogue && situation.activityKey === latest.activityKey && situation.reactionKey === latest.reactionKey;
         };
         if (!valid()) return;
         presenceCue.defer(Date.now(), plan.reconsiderSeconds ?? 18);
@@ -2091,8 +2120,9 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
             object: references.object?.description, transitionCompleted: false }, valid);
           if (review?.action && valid()) {
             await sendQuietAction(active, plan.action, request, 'presence',
-              () => !lifetime.aborted && session.current === active && epoch === interactionEpoch.current &&
-                references === appliedReferences.current && branch === readBranchName(), undefined, plan.durationMs);
+              () => !lifetime.aborted && session.current === active && sameTurn() &&
+                references === appliedReferences.current && branch === readBranchName(), undefined,
+              mode === 'waiting' ? plan.durationMs : Math.min(plan.durationMs ?? 2500, 3200));
           }
         }
         if (mode === 'waiting' && plan.scene && valid(true) && !userInputPending.current && !controller.current) {
@@ -2107,10 +2137,10 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
           { errorType: failure instanceof Error ? failure.name : 'unknown' }, 'debug', 'avatar-call');
       } finally { planning = false; }
     };
-    const timer = window.setInterval(() => { void tick(); }, 500);
+    const timer = window.setInterval(() => { void tick(); }, 200);
     return () => { scope.abort(); window.clearInterval(timer); };
   }, [activityHistory, allowSceneGeneration, callVideoAvailable, character, phase, prepareBackground, presenceCue, profiles,
-    readBranchName, readPresentedBackground, readyForInput, reference, referenceAssetId, replyStage, sendQuietAction, showVideo,
+    readBranchName, readPresentedBackground, readyForInput, reference, referenceAssetId, sendQuietAction, showVideo,
     situationInput, transportPaused, voiceDynamics]);
 
   const takeUserTurn = () => {
@@ -2127,8 +2157,31 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     outputPlaying: replyStage === 'playing' || replyStage === 'waiting-audio' || replyStage === 'sending',
     takePreparedStream,
     getBaseText: () => '',
-    onTranscript: setLiveTranscript,
+    onTranscript: (text) => {
+      if (candidateRef.current && candidateRef.current.text !== expectedCallText(text)) cancelCandidate();
+      setLiveTranscript(text);
+    },
+    onCandidate: (text) => {
+      cancelCandidate();
+      const turn = spokenTurn.current;
+      if (!text || !turn || controller.current || pendingInterrupt.current || chat.type !== 'direct' ||
+        microphoneBlocked || callRecord.current !== turn.record || turn.branch !== readBranchName()) return;
+      const candidate = new CallCandidate(expectedCallText(text));
+      candidateRef.current = candidate;
+      const local = phaseRef.current === 'connecting' || connectedAt.current == null;
+      const context = local ? undefined : replySceneContext(turn.branch);
+      void import('../../services/directUserReplyFlow').then(({ previewDirectCall }) =>
+        previewDirectCall(situationInput(), profiles, local ? { ...turn.record, mode: 'voice' } : turn.record,
+          candidate, context, previousTone(turn.branch))).catch((error: unknown) => {
+        if (!candidate.signal.aborted && !isGenerationCancelledError(error)) {
+          candidate.cancel();
+          logDeveloperDiagnostic('avatar-call:preview-unavailable',
+            { errorType: error instanceof Error ? error.name : 'unknown' }, 'debug', 'avatar-call');
+        }
+      });
+    },
     onUtteranceStart: () => {
+      cancelCandidate();
       takeUserTurn();
       clearCaption();
       const record = callRecord.current;
@@ -2145,6 +2198,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       recordAudioLevel('mic', level);
     },
     onFinalized: (text) => {
+      if (candidateRef.current?.text !== text.trim()) cancelCandidate();
       setLiveTranscript('');
       const turn = spokenTurn.current;
       if (!text.trim() || !turn) return;
@@ -2165,7 +2219,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         if (mounted.current) setWaitingForStop(false);
       });
     },
-    onError: setError,
+    onError: (message) => { cancelCandidate(); setError(message); },
     onFallbackNotice: setSpeechNotice,
     onStartError: (message) => {
       releasePreparedMicrophone();
