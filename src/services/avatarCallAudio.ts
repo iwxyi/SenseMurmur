@@ -142,9 +142,10 @@ function callSpeechRequest(profile: AIModelProfile, character: AICharacter, text
   } };
 }
 
-// A single Seed request retains phrasing across sentences. Buffer a short lead, then
-// larger blocks so RTC needs only a few round trips. Keep the complete clip for replay.
-export function prepareCallAudio(...args: Parameters<typeof synthesizeAvatarAudio>) {
+// Keep the whole line in one Seed request. Web Audio can queue small blocks
+// directly, while each video continuation costs a separate HTTP round trip.
+export function prepareCallAudio(mode: 'voice' | 'video', ...args: Parameters<typeof synthesizeAvatarAudio>) {
+  const continuationMs = mode === 'voice' ? 80 : 1500;
   const [profile, character, text, language, signal, expression] = args;
   const seed = usesCallSeedVoice(profile);
   const parts: AudioBuffer[] = [];
@@ -177,7 +178,8 @@ export function prepareCallAudio(...args: Parameters<typeof synthesizeAvatarAudi
         await streamCallPcm(request, signal, chunk => {
           pending.push(chunk);
           bytes += chunk.length;
-          if (bytes >= (parts.length ? 72000 : 16800)) flush();
+          const targetMs = parts.length ? continuationMs : 350;
+          if (bytes >= targetMs * 48) flush(); // 24 kHz, mono, 16-bit PCM
         });
         flush();
       } else {

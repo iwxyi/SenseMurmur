@@ -93,7 +93,7 @@ describe('video call voice delivery', () => {
   });
 });
 
-it('plays Seed PCM before the final event, then reconstructs a single exact replay', async () => {
+it.each(['voice', 'video'] as const)('streams %s Seed PCM before final and reconstructs a single exact replay', async mode => {
   const transport = new TransformStream<Uint8Array>();
   const writer = transport.writable.getWriter();
   const request = vi.spyOn(api, 'fetchWithAuth').mockResolvedValue(new Response(transport.readable));
@@ -110,18 +110,25 @@ it('plays Seed PCM before the final event, then reconstructs a single exact repl
   const send = (event: object) => writer.write(new TextEncoder().encode('data: ' + JSON.stringify(event) + '\n\n'));
   try {
     const profile = { provider: 'official', model: 'tts-volcengine:seed3' } as AIModelProfile;
-    const voice = prepareCallAudio(profile, {} as AICharacter, '我在听。', 'zh', new AbortController().signal, {});
+    const voice = prepareCallAudio(mode, profile, {} as AICharacter, '我在听。', 'zh', new AbortController().signal, {});
     const first = voice.first();
     // The initial 350 ms at 24 kHz should play without waiting for another packet.
     await send({ type: 'pcm', data: btoa('\x00\x40'.repeat(8400)) });
     expect((await first).getChannelData(0)[0]).toBeCloseTo(.5);
     expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toMatchObject({ streamPcm: true, text: '我在听。' });
+    const remaining = voice.remaining();
+    const second = remaining.next();
+    // Local playback must receive the next 80 ms even if the provider stalls here.
+    await send({ type: 'pcm', data: btoa('\x00\x40'.repeat(1920)) });
+    if (mode === 'voice') expect((await second).value).toMatchObject({ length: 1920 });
     await send({ type: 'pcm', data: btoa('\x00\x80') });
     await send({ type: 'final' });
     await writer.close();
     const lengths = [];
-    for await (const part of voice.remaining()) lengths.push(part.length);
-    expect(lengths).toEqual([1]);
+    if (mode === 'video') expect((await second).value).toMatchObject({ length: 1921 });
+    for await (const part of remaining) lengths.push(part.length);
+    expect(lengths).toEqual(mode === 'voice' ? [1] : []);
+    expect(voice.complete().length).toBe(10321);
     expect(voice.complete().getChannelData(0).slice(-2)).toEqual(new Float32Array([16384 / 32767, -1]));
     expect(request).toHaveBeenCalledOnce();
   } finally {

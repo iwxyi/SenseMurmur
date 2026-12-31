@@ -1116,7 +1116,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         logDeveloperDiagnostic('avatar-call:synthesis-start', {
           elapsedMs: Math.round(performance.now() - startedAt), mode: record.mode === 'voice' ? 'voice' : 'video',
         }, 'debug', 'avatar-call');
-        return prepareCallAudio(tts, character, text, language, synthesisSignal, expression);
+        return prepareCallAudio(record.mode === 'voice' ? 'voice' : 'video', tts, character, text, language, synthesisSignal, expression);
       });
       const settled = Promise.allSettled([audio]);
       prepared = { key, abort, takeAudio: async () => {
@@ -1775,7 +1775,11 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       let next = output.context.currentTime;
       const playing: Promise<void>[] = [];
       const schedule = (part: AudioBuffer) => {
-        next = Math.max(next, output.context.currentTime);
+        const now = output.context.currentTime;
+        if (playing.length && now > next) {
+          logDeveloperDiagnostic('avatar-call:voice-buffer-gap', { gapMs: Math.round((now - next) * 1000) }, 'debug', 'avatar-call');
+        }
+        next = Math.max(next, now);
         const played = playAvatarCallAudio(output.context, output.gain, part, abort.signal, next);
         playing.push(played);
         // Abort can reject a scheduled source while the next block is still in flight.
