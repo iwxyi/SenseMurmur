@@ -32,7 +32,7 @@ import { avatarCallBackgroundKey, avatarCallCamera, avatarCallImageIssue, avatar
 import type { avatarCallReactionScene, AvatarCallReaction, AvatarSceneAsset } from '../../services/avatarCallScene';
 import { captureAvatarScene, coverAvatarPoseRestoration, observeAvatarScenePlayback } from '../../services/avatarCallScenePlayback';
 import { beginSpokenTurn } from '../../services/avatarCallInterruption';
-import { createActivityHistory, createAvatarPresence, createVoiceDynamics, followsListeningTurn } from '../../services/avatarCallPresence';
+import { carryPresenceUntilSpeech, type PresenceMode, createActivityHistory, createAvatarPresence, createVoiceDynamics, followsListeningTurn } from '../../services/avatarCallPresence';
 import { AVATAR_FIRST_AUDIO_PROBE_MS, AVATAR_PLAYING_PROBE_MS, AVATAR_CALL_OUTPUT_STOP_GRACE_MS, AVATAR_CALL_PLAYBACK_GRACE_MS, avatarCallAudioNeedsReplay, avatarCallListeningCueDue, avatarCallPlayoutMetrics, avatarCallReplyPlayout, monitorInterruptedAudioTail, type AvatarCallPlayoutSample } from '../../services/avatarCallPlayout';
 import { AVATAR_CALL_REPLY_VIDEO_WAIT_MS, observeAvatarCallVideoLag, observeAvatarCallVideoProgress } from '../../services/avatarCallVideoHealth';
 import type { Message } from '../../types/message';
@@ -465,7 +465,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
   const recentAction = useRef<{ text: string; at: number; branchName: string } | null>(null);
   const activeAction = useRef<{
     id: string; sessionId: string; text: string; activityKey: string | null; branchName: string;
-    stillRelevant?: () => boolean; submitted?: boolean; finished?: boolean; listening?: boolean; presence?: boolean;
+    stillRelevant?: () => boolean; submitted?: boolean; finished?: boolean; listening?: boolean; presence?: PresenceMode;
   } | null>(null);
   const deferredPose = useRef<{ id: string; sessionId: string; branchName: string; sceneKey?: string } | null>(null);
   const actionResetTimer = useRef<number | undefined>(undefined);
@@ -877,12 +877,12 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     return actionId;
   }, [readBranchName, showPendingBackground]);
 
-  const sendQuietAction = useCallback(async (active: Session, text: string, signal: AbortSignal, trigger: string, stillRelevant: () => boolean, turnId?: string, durationMs = 3500) => {
+  const sendQuietAction = useCallback(async (active: Session, text: string, signal: AbortSignal, trigger: string, stillRelevant: () => boolean, turnId?: string, durationMs = 3500, presence?: PresenceMode) => {
     if (signal.aborted || session.current !== active || poseRestoration.current || !callVideoAvailable() || !stillRelevant()) return;
     const previousActionId = cancelCurrentAction(active, true);
     const action: NonNullable<typeof activeAction.current> = {
       id: turnId ?? uuidv4(), sessionId: active.id, text, activityKey: activityKey.current, branchName: readBranchName(), stillRelevant,
-      listening: trigger === 'listening' || trigger === 'presence', presence: trigger === 'presence',
+      listening: trigger === 'listening' || trigger === 'presence', presence,
     };
     deferredPose.current = null;
     activeAction.current = action;
@@ -1489,7 +1489,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         if (gesturePending && firstAudibleAt === undefined && readyToStartAction()) {
           gesturePending = false;
           const gesture = selectAction();
-          if (gesture && session.current === active && !activeAction.current && !changingBackground.current) {
+          if (gesture && session.current === active && (!activeAction.current || activeAction.current.presence) && !changingBackground.current) {
             earlyAction = true;
             void sendQuietAction(active, gesture, abort.signal, 'user-reply', actionStillCurrent, turnId)
               .catch((error: unknown) => {
@@ -1525,6 +1525,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
           if (currentPlayback?.controller === abort) currentPlayback.audibleTrack = track ?? undefined;
           if (track) audioAtSpeechStart = readAudioConcealment(track);
           firstAudibleAt = now;
+          if (session.current === active && activeAction.current?.presence) cancelCurrentAction(active, true);
           window.clearInterval(replyAudioProbe.current);
           replyAudioProbe.current = window.setInterval(probeAudio, AVATAR_PLAYING_PROBE_MS);
           setReplyStage('playing');
@@ -1545,10 +1546,13 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         if (!reason) return expression.action;
         logDeveloperDiagnostic('avatar-call:action-skipped', { reason }, 'debug', 'avatar-call');
       };
-      // Retire a thinking cue before speech, even when the reply has no gesture.
-      if (activeAction.current?.presence) previousActionId = cancelCurrentAction(active, true);
       gesturePending = !listening && Boolean(expression.action && takeReviewedAction) && !readyToStartAction();
       const action = listening || gesturePending ? undefined : selectAction();
+      const cue = activeAction.current;
+      if (cue?.presence && !carryPresenceUntilSpeech(cue.presence, cue.submitted === true && cue.stillRelevant?.() !== false,
+        Boolean(audioEnabled.current && !autoplayBlocked.current && audio.current), Boolean(action))) {
+        previousActionId = cancelCurrentAction(active, true);
+      }
       if (!audioEnabled.current || autoplayBlocked.current || !audio.current) showCaption(response, duration);
       if (action && activeAction.current?.id !== turnId) activeAction.current = {
         id: turnId, sessionId: active.id, text: action, branchName,
@@ -2122,7 +2126,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
             await sendQuietAction(active, plan.action, request, 'presence',
               () => !lifetime.aborted && session.current === active && sameTurn() &&
                 references === appliedReferences.current && branch === readBranchName(), undefined,
-              mode === 'waiting' ? plan.durationMs : Math.min(plan.durationMs ?? 2500, 3200));
+              mode === 'waiting' ? plan.durationMs : Math.min(plan.durationMs ?? 2500, 3200), mode);
           }
         }
         if (mode === 'waiting' && plan.scene && valid(true) && !userInputPending.current && !controller.current) {

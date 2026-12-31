@@ -1,5 +1,12 @@
 export type PresenceMode = 'waiting' | 'listening' | 'thinking';
 
+// Keep the original gesture deadline. Only a reviewed, current listening or
+// thinking gesture may occupy the gap between PCM upload and audible speech.
+export function carryPresenceUntilSpeech(mode: PresenceMode | undefined, submitted: boolean,
+  audibleExpected: boolean, replacingGesture: boolean) {
+  return (mode === 'listening' || mode === 'thinking') && submitted && audibleExpected && !replacingGesture;
+}
+
 // Only decide when to ask. The character chooses the action, duration and when to reconsider.
 export function createAvatarPresence() {
   let previous: PresenceMode | undefined;

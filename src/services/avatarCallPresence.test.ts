@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { createActivityHistory, createAvatarPresence, createVoiceDynamics, followsListeningTurn } from './avatarCallPresence';
+import { carryPresenceUntilSpeech, createActivityHistory, createAvatarPresence, createVoiceDynamics, followsListeningTurn } from './avatarCallPresence';
 
 it('paces autonomous requests and lets the model extend the quiet interval', () => {
   const cue = createAvatarPresence();
@@ -46,4 +46,15 @@ it('allows one caller commit, never a rewritten history, repeated turn or a role
   expect(followsListeningTurn(before, [...before.slice(2), caller, { ...caller, timestamp: 13 }])).toBe(false);
   expect(followsListeningTurn([], [{ ...caller, who: '角色' }])).toBe(false);
   expect(followsListeningTurn(before, [{ ...before[1], text: '改过' }, ...before.slice(2), caller])).toBe(false);
+});
+
+it('bridges only confirmed conversational cues while waiting for audible Vidu output', () => {
+  for (const mode of ['listening', 'thinking'] as const) {
+    expect(carryPresenceUntilSpeech(mode, true, true, false)).toBe(true);
+    expect(carryPresenceUntilSpeech(mode, false, true, false)).toBe(false);
+    expect(carryPresenceUntilSpeech(mode, true, false, false)).toBe(false);
+    expect(carryPresenceUntilSpeech(mode, true, true, true)).toBe(false);
+  }
+  expect(carryPresenceUntilSpeech('waiting', true, true, false)).toBe(false);
+  expect(carryPresenceUntilSpeech(undefined, true, true, false)).toBe(false);
 });
