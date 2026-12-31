@@ -389,7 +389,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
   const { caption, clearCaption, showCaption } = useAvatarCallCaption();
   const [allowSceneGeneration, setAllowSceneGeneration] = useState(false);
   const [sceneNotice, setSceneNotice] = useState('');
-  const [videoEndingSoon, setVideoEndingSoon] = useState(false);
+  const [videoCountdown, setVideoCountdown] = useState(0);
   const [callStartedAt, setCallStartedAt] = useState(0);
   const [voiceSeconds, setVoiceSeconds] = useState(0);
   const [replayableAudio, setReplayableAudio] = useState<ReplayableAudio | null>(null);
@@ -676,6 +676,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     setVideoClosing(true);
     const result = closeTransport(true);
     setVideoMode(false);
+    setVideoCountdown(0);
     setVideoMenu(null);
     setReconnecting(false);
     if (!voiceReply.current && !replayAudio.current) setSoundBlocked(false);
@@ -2529,7 +2530,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     const tick = () => {
       if (session.current !== active) return;
       const seconds = Math.max(0, Math.ceil((active.expiresAt - Date.now()) / 1000));
-      setVideoEndingSoon(seconds > 0 && seconds <= 20);
+      setVideoCountdown(seconds <= 20 ? seconds : 0);
       if (!seconds) {
         void stopVideo('本次视频已达到时长上限，已切回语音通话。');
       }
@@ -2991,7 +2992,6 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         throw new Error(agoraJoinMessage(failure));
       });
       if (!mounted.current || rtc.current !== client) return;
-      setVideoEndingSoon(active.expiresAt - Date.now() <= 20_000);
       changePhase('connected');
     } catch (failure) {
       if (sceneController.current !== backgroundController || backgroundController.signal.aborted) return;
@@ -3049,7 +3049,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
   const preview = avatarCallPreview(character, reference);
   const phaseLabel = !online ? '网络已断开' : cameraPending ? '等待接听中…' : reconnecting ? '视频正在重连'
     : videoStalled ? '角色画面暂停' : !readyForInput ? '等待角色画面'
-      : videoMode ? videoEndingSoon ? '视频即将结束' : '视频通话中' : '语音通话中';
+      : videoMode ? videoCountdown > 0 ? `视频剩余时长：${videoCountdown} 秒` : '视频通话中' : '语音通话中';
   const replyStatus = interrupting ? '正在停止回复' : sendingText && !replyStage ? '正在提交文字'
     : replyStage === 'thinking' ? '角色正在回应' : replyStage === 'synthesizing' ? '正在合成语音'
     : replyStage === 'waiting-video' ? '等待画面恢复'
