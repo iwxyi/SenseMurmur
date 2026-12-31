@@ -1,3 +1,4 @@
+import { recentHomeCharacters } from '../services/characterRecency';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import { Alert, Box, Typography, Button, CardActionArea, IconButton, Chip, Dialog, DialogTitle, DialogContent, DialogActions } from '@mui/material';
@@ -724,22 +725,9 @@ export default function HomePage() {
   }, []);
 
   const customCharacters = characters.filter((character) => !character.isPreset && character.deletedAt == null);
-  const recentCharacters = useMemo(() => {
-    const recentChatActivityByMemberId = new Map<string, number>();
-    recentChats.forEach((chat) => {
-      const activityAt = Number(chat.lastMessageAt || chat.updatedAt || chat.createdAt || 0);
-      chat.memberIds.forEach((memberId) => {
-        recentChatActivityByMemberId.set(memberId, Math.max(recentChatActivityByMemberId.get(memberId) || 0, activityAt));
-      });
-    });
-    return characters
-      .filter((character) => character.deletedAt == null && (!matchingCharacters || matchingCharacters.has(character.id)))
-      .sort((left, right) => (
-        Math.max(Number(right.updatedAt || 0), recentChatActivityByMemberId.get(right.id) || 0)
-        - Math.max(Number(left.updatedAt || 0), recentChatActivityByMemberId.get(left.id) || 0)
-      ))
-      .slice(0, 12);
-  }, [characters, recentChats, matchingCharacters]);
+  const recentCharacters = useMemo(() => recentHomeCharacters(
+    characters, sortedChats, [...recentActiveMessages, ...recentWindowMessages], matchingCharacters,
+  ), [characters, sortedChats, recentActiveMessages, recentWindowMessages, matchingCharacters]);
   const recentCharactersRailRef = useRef<HTMLElement>(null);
   useEffect(() => {
     const rail = recentCharactersRailRef.current;

@@ -1,3 +1,4 @@
+import { localProfileTime } from '../services/characterRecency';
 import { create, type StateCreator } from 'zustand';
 import { connectCharacterDisplay, mergeDisplayChanges } from './characterDisplaySync';
 import { latestEntityChanges } from '../services/syncChanges';
@@ -53,10 +54,12 @@ function applyLocalCharacterCreate(charData: Omit<AICharacter, 'id' | 'createdAt
 }
 
 function applyLocalCharacterUpdate(character: AICharacter, updates: Partial<AICharacter>) {
+  const now = Date.now();
   return normalizeCharacter({
     ...character,
     ...updates,
-    updatedAt: Date.now(),
+    localProfileEditedAt: localProfileTime(character, updates, now),
+    updatedAt: now,
   });
 }
 
@@ -697,6 +700,8 @@ function buildPersistedCharacterState(state: PersistedCharacterState): Persisted
       layeredMemories: takeRecentByLimit(character.layeredMemories, getCurrentRetentionLimits().characterLayeredMemories.storage),
       intervention: character.intervention,
       runtimeTimeline: takeRecentByLimit(character.runtimeTimeline, getCurrentRetentionLimits().characterRuntimeTimeline.storage),
+      fieldVersions: character.fieldVersions,
+      localProfileEditedAt: character.localProfileEditedAt,
       characterDetailLoaded: isCharacterDetailLoaded(character),
       isPreset: character.isPreset,
       deletedAt: character.deletedAt ?? null,
