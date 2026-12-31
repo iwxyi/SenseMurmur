@@ -1033,8 +1033,9 @@ export function storyBeatSummary(conversation: GroupChat, message: Pick<Message,
   const text = getVisibleStoryBlocks(message, Number.MAX_SAFE_INTEGER).map(block => block.text).join(' ');
   const opening = text.slice(0, 72);
   const choice = conversation.scenarioState?.selectedChoice;
-  if (conversation.scenarioState?.phase === 'branch' && choice && text.length > 72
-    && !choiceConsequenceHasEvidence(choice, opening)) {
+  if (conversation.scenarioState?.phase === 'branch' && choice && text.length > 72) {
+    const complete = opening.match(/^.*[。！？!?；;][”’」』]?/u)?.[0];
+    if (complete && choiceConsequenceHasEvidence(choice, complete)) return complete;
     const line = text.split(/(?<=[。！？!?；;\n])/u).find(part => choiceConsequenceHasEvidence(choice, part));
     if (line) return compactStoryAssetText(line, 96);
   }

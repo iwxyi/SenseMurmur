@@ -521,6 +521,16 @@ describe('STORY_ENGINE', () => {
       expect.objectContaining({ code: 'choice_consequence_unresolved' }));
   });
 
+  it('ends the branch record at the last complete sentence when the next gesture is cut off', async () => {
+    const chat = buildStoryChat();
+    const choice = { branchId: 'borrow', label: '晴禾向许墨借手札', prompt: '晴禾想借手札回家辨认植物', choiceEpoch: 2 };
+    chat.scenarioState = { phase: 'branch', selectedChoiceEpoch: 2, selectedChoice: choice, choiceHistory: [choice] };
+    const answer = '许墨没有立刻去拿那本手札，而是从柜台下抽出一张泛黄的寄存单，翻到背面，用铅笔在空白处画了个方框。 借可以。但得留个东西。';
+    const result = await STORY_ENGINE.onMessageCommitted({ conversation: chat, characters: [],
+      message: { type: 'ai', senderId: 'narrator', content: answer + ' 他把方框推到晴禾面前，又指了指柜台角落那排刻了一半的木章。' } });
+    expect(result.chatPatch.scenarioState?.choiceHistory?.[0].outcome).toBe(answer);
+  });
+
   it('keeps a late refusal in the next prompt without inventing a reward or borrowing a previous shift', async () => {
     const chat = buildStoryChat();
     const choice = { branchId: 'boat', label: '询问船夫', prompt: '追问渡船去向', reward: '拿到渡船名册', choiceEpoch: 2 };
