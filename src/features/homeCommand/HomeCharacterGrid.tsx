@@ -46,7 +46,7 @@ export default function HomeCharacterGrid({ characters, onPreview, railRef, sear
       } : { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }),
     }}>
     {visible.map(character => (
-      <CharacterPortraitTile key={character.id} character={character} rail={rail} aria-label={`查看角色${character.name}`}
+      <CharacterPortraitTile key={character.id} character={character} rail={rail} zoomOnHover={false} aria-label={`查看角色${character.name}`}
         onClick={event => onPreview(character.id, event.currentTarget)} />
     ))}
     {showLibrary && <CharacterPortraitTile character={cover} aria-label="全部角色" onClick={() => navigate('/characters')}>

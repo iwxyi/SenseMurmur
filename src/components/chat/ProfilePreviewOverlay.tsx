@@ -1,8 +1,9 @@
+import PortraitSheet from './PortraitSheet';
 import CharacterAvatar from '../character/CharacterAvatar';
 import { Avatar, Box, Button, IconButton, Collapse, Divider, GlobalStyles, Portal, Stack, Typography } from '@mui/material';
 import { alpha, type SxProps, type Theme } from '@mui/material/styles';
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import { getPrimaryVisualReferenceImage, type AICharacter } from '../../types/character';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { getPrimaryVisualReferenceImage, getVisualReferenceImages, type AICharacter } from '../../types/character';
 import type { GroupChat } from '../../types/chat';
 import { animateProfileCard } from './profileCardMotion';
 import {
@@ -135,63 +136,67 @@ function buildNaturalState(character: AICharacter) {
   return '状态平稳';
 }
 
-function InfoRow({ label, value, part }: { part?: string; label: string; value?: string | number | null }) {
+function PreviewText({ text, label }: { text: string; label: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [limit, setLimit] = useState(text.length);
+  useLayoutEffect(() => {
+    const container = ref.current;
+    if (!container || expanded) return;
+    let width = 0;
+    const measure = () => {
+      if (!container.clientWidth || width === container.clientWidth) return;
+      width = container.clientWidth;
+      // Measure in the actual font and column, including explicit line breaks.
+      const probe = document.createElement('span');
+      probe.style.cssText = 'position:absolute;inset:0 0 auto;visibility:hidden;pointer-events:none';
+      const content = document.createTextNode(text);
+      probe.append(content);
+      container.append(probe);
+      const maxHeight = Math.ceil(5 * parseFloat(getComputedStyle(container).lineHeight));
+      let end = text.length;
+      if (probe.offsetHeight > maxHeight) {
+        const space = document.createElement('span');
+        space.style.cssText = 'display:inline-block;width:24px';
+        space.textContent = '…';
+        probe.append(space);
+        let start = 0;
+        while (start + 1 < end) {
+          const mid = Math.floor((start + end) / 2);
+          content.data = text.slice(0, mid).trimEnd();
+          if (probe.offsetHeight > maxHeight) end = mid;
+          else start = mid;
+        }
+        end = typeof Intl.Segmenter === 'function'
+          ? new Intl.Segmenter().segment(text).containing(start)?.index ?? start
+          : start;
+      }
+      probe.remove();
+      setLimit(end);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [text, expanded]);
+
+  const truncated = !expanded && limit < text.length;
+  return <Box component="span" ref={ref} sx={{ position: 'relative', display: 'block' }}>
+    {truncated ? text.slice(0, limit).trimEnd() : text}
+    {truncated && <Box component="button" type="button" aria-label={`展开${label}`} onClick={() => setExpanded(true)}
+      sx={{ width: 24, p: 0, border: 0, bgcolor: 'transparent', color: 'primary.main', font: 'inherit',
+        fontWeight: 700, cursor: 'pointer', borderRadius: 1, '&:hover': { bgcolor: 'action.hover' } }}>…</Box>}
+  </Box>;
+}
+
+function InfoRow({ label, value, part, preview }: { preview?: boolean; part?: string; label: string; value?: string | number | null }) {
   if (value === undefined || value === null || value === '') return null;
   return (
     <Box sx={{ display: 'grid', gridTemplateColumns: '58px minmax(0, 1fr)', columnGap: 0.75, alignItems: 'start' }}>
       <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.75 }}>{label}</Typography>
-      <Typography data-profile-part={part} variant="body2" sx={{ minWidth: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{value}</Typography>
-    </Box>
-  );
-}
-
-function ExpandableInfoRow({ label, value, part, maxLines = 5 }: { part: string; label: string; value?: string | null; maxLines?: number }) {
-  const [expanded, setExpanded] = useState(false);
-  const text = String(value || '').trim();
-  const shouldCollapse = text.length > 90;
-  if (!text) return null;
-  return (
-    <Box
-      component={shouldCollapse ? 'button' : 'div'}
-      type={shouldCollapse ? 'button' : undefined}
-      onClick={shouldCollapse ? () => setExpanded((current) => !current) : undefined}
-      sx={{
-        display: 'grid',
-        gridTemplateColumns: '58px minmax(0, 1fr)',
-        columnGap: 0.75,
-        alignItems: 'start',
-        border: 0,
-        bgcolor: 'transparent',
-        p: 0,
-        textAlign: 'left',
-        cursor: shouldCollapse ? 'pointer' : 'default',
-        color: 'inherit',
-        font: 'inherit',
-        '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 3, borderRadius: 1 },
-      }}
-    >
-      <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.75 }}>{label}</Typography>
-      <Box sx={{ minWidth: 0 }}>
-        <Collapse in={expanded || !shouldCollapse} collapsedSize={shouldCollapse ? maxLines * 22 : 0} timeout={collapseDurationMs} easing={{ enter: 'cubic-bezier(0.18, 0.92, 0.24, 1)', exit: 'cubic-bezier(0.34, 0, 0.66, 0.2)' }}>
-          <Typography data-profile-part={part}
-            variant="body2"
-            sx={{
-              minWidth: 0,
-              overflowWrap: 'anywhere',
-              whiteSpace: expanded || !shouldCollapse ? 'pre-wrap' : 'normal',
-              display: expanded || !shouldCollapse ? 'block' : '-webkit-box',
-              WebkitBoxOrient: 'vertical',
-              WebkitLineClamp: expanded || !shouldCollapse ? 'unset' : maxLines,
-              overflow: 'hidden',
-              opacity: expanded || !shouldCollapse ? 1 : 0.84,
-              transform: expanded || !shouldCollapse ? 'translateY(0)' : 'translateY(-2px)',
-              transition: `opacity 140ms ease, transform ${collapseDurationMs}ms cubic-bezier(0.18, 0.92, 0.24, 1)`,
-            }}
-          >
-            {text}
-          </Typography>
-        </Collapse>
-      </Box>
+      <Typography data-profile-part={part} variant="body2" sx={{ minWidth: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+        {preview && typeof value === 'string' ? <PreviewText label={label} text={value} /> : value}
+      </Typography>
     </Box>
   );
 }
@@ -250,49 +255,52 @@ function CharacterActions({ character, currentCall, close }: {
 }
 
 function CharacterPreview({ character, onEdit }: { character: AICharacter; onEdit?: () => void }) {
-  const expertise = Array.isArray(character.expertise) ? character.expertise.filter(Boolean).slice(0, 5) : [];
+  const expertise = Array.isArray(character.expertise) ? character.expertise.filter(Boolean) : [];
   const naturalState = buildNaturalState(character);
-  const portrait = getPrimaryVisualReferenceImage(character)?.url;
-  const [failed, setFailed] = useState<string>();
-  const showPortrait = !!portrait && portrait !== failed;
-  return (
-    <>
-      {showPortrait && <Box component="img" data-profile-part="portrait" src={portrait} alt={`${character.name}的形象图`}
-        onError={() => setFailed(portrait)} sx={{ width: '100%', height: 'clamp(180px, 34dvh, 270px)',
-          display: 'block', objectFit: 'cover', objectPosition: 'center 20%' }} />}
-      <Stack data-profile-sheet="" spacing={1.5} sx={{ position: 'relative', p: 1.6, bgcolor: theme => alpha(theme.palette.background.paper, 1),
-        ...(showPortrait && { mt: '-64px', borderRadius: '24px 24px 0 0', pt: 2 }) }}>
-        <Stack direction="row" spacing={1.4} sx={{ alignItems: 'center', minWidth: 0 }}>
-          <Box
-            data-profile-part="avatar" className="profile-preview-hero-avatar"
-            sx={{
-              width: characterHeroAvatarSize,
-              height: characterHeroAvatarSize,
-              flexShrink: 0,
-              borderRadius: '50%',
-              transformOrigin: '50% 50%',
-            }}
-          >
-            <CharacterAvatar character={character} sx={{ width: 64, height: 64, bgcolor: 'primary.main', fontSize: 26, fontWeight: 800 }} />
-          </Box>
-          <Box sx={{ minWidth: 0, flex: 1 }}>
-            <Typography data-profile-part="name" variant="h6" sx={{ fontWeight: 820, lineHeight: 1.18, letterSpacing: 0 }} noWrap>{character.name}</Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.35 }} noWrap>
-              {character.group || (character.isPreset ? '预设角色' : '自定义角色')}
-            </Typography>
-          </Box>
-          {onEdit && <IconButton aria-label="编辑角色" title="编辑角色" onClick={onEdit}><EditOutlinedIcon fontSize="small" /></IconButton>}
-        </Stack>
-
-        <Divider />
-        <Stack spacing={0.9}>
-          <InfoRow label="当前状态" value={naturalState} />
-          <InfoRow part="expertise" label="专业领域" value={expertise.join('、')} />
-          <ExpandableInfoRow part="speakingStyle" label="说话风格" value={character.speakingStyle} />
-          <ExpandableInfoRow part="background" label="角色设定" value={character.background} />
-        </Stack>
+  const [selected, setSelected] = useState<string>();
+  const [failed, setFailed] = useState<string[]>([]);
+  const images = [...new Set(getVisualReferenceImages(character).map(image => image.url))]
+    .filter(url => url && !failed.includes(url));
+  const index = Math.max(0, images.indexOf(selected ?? getPrimaryVisualReferenceImage(character)?.url ?? ''));
+  const portrait = images[index];
+  const details = (
+    <Stack spacing={1.5} sx={{ p: 1.6, ...(portrait && { pt: 0 }) }}>
+      <Stack direction="row" spacing={1.4} sx={{ alignItems: 'center', minWidth: 0 }}>
+        <Box
+          data-profile-part="avatar" className="profile-preview-hero-avatar"
+          sx={{
+            width: characterHeroAvatarSize,
+            height: characterHeroAvatarSize,
+            flexShrink: 0,
+            borderRadius: '50%',
+            transformOrigin: '50% 50%',
+          }}
+        >
+          <CharacterAvatar character={character} sx={{ width: 64, height: 64, bgcolor: 'primary.main', fontSize: 26, fontWeight: 800 }} />
+        </Box>
+        <Box sx={{ minWidth: 0, flex: 1 }}>
+          <Typography data-profile-part="name" variant="h6" sx={{ fontWeight: 820, lineHeight: 1.18, letterSpacing: 0 }} noWrap>{character.name}</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.35 }} noWrap>
+            {character.group || (character.isPreset ? '预设角色' : '自定义角色')}
+          </Typography>
+        </Box>
+        {onEdit && <IconButton aria-label="编辑角色" title="编辑角色" onClick={onEdit}><EditOutlinedIcon fontSize="small" /></IconButton>}
       </Stack>
-    </>
+      <Divider />
+      <Stack spacing={0.9}>
+        <InfoRow label="当前状态" value={naturalState} />
+        <InfoRow preview part="expertise" label="专业领域" value={expertise.join('、')} />
+        <InfoRow preview part="speakingStyle" label="说话风格" value={character.speakingStyle?.trim()} />
+        <InfoRow preview part="background" label="角色设定" value={character.background?.trim()} />
+      </Stack>
+    </Stack>
+  );
+  if (!portrait) return details;
+  return (
+    <PortraitSheet src={portrait} name={character.name} onError={() => setFailed(previous => [...previous, portrait])}
+      onStep={images.length > 1 ? delta => setSelected(images[(index + delta + images.length) % images.length]) : undefined}>
+      {details}
+    </PortraitSheet>
   );
 }
 
@@ -486,11 +494,6 @@ function PreviewPanel({
     return () => anchorElement.classList.remove('profile-preview-anchor-hidden');
   }, [kind, anchorElement, motionVars]);
 
-  useLayoutEffect(() => {
-    if (!card || !motionVars || prefersReducedMotion || !panelRef.current) return;
-    return animateProfileCard(card, panelRef.current, closing, closing ? closeDurationMs : heroDurationMs);
-  }, [card, closing, motionVars, prefersReducedMotion]);
-
   const finishClose = () => {
     if (closeTimerRef.current) {
       clearTimeout(closeTimerRef.current);
@@ -501,6 +504,29 @@ function PreviewPanel({
     onClose();
     afterClose?.();
   };
+
+  const opening = useRef<ReturnType<typeof animateProfileCard> | null>(null);
+  useLayoutEffect(() => {
+    if (!card || !motionVars || !panelRef.current || prefersReducedMotion) return;
+    const motion = animateProfileCard(card, panelRef.current, heroDurationMs);
+    opening.current = motion;
+    return () => {
+      opening.current = null;
+      motion.cleanup();
+    };
+  }, [card, motionVars, prefersReducedMotion]);
+
+  const onMotionEnd = useEffectEvent(finishClose);
+  useLayoutEffect(() => {
+    if (!closing || !card || !panelRef.current) return;
+    if (prefersReducedMotion) {
+      onMotionEnd();
+      return;
+    }
+    const finish = () => onMotionEnd();
+    if (opening.current?.reverse(closeDurationMs, finish)) return;
+    return animateProfileCard(card, panelRef.current, closeDurationMs, finish).cleanup;
+  }, [card, closing, prefersReducedMotion]);
 
   useLayoutEffect(() => {
     if (motionVars || typeof window === 'undefined') return;
@@ -571,12 +597,12 @@ function PreviewPanel({
   const closeWithAnimation = (afterClose?: () => void) => {
     if (closing) return;
     afterCloseRef.current = afterClose || null;
-    if (prefersReducedMotion) {
+    if (prefersReducedMotion || !motionVars) {
       finishClose();
       return;
     }
     setClosing(true);
-    closeTimerRef.current = setTimeout(finishClose, closeDurationMs);
+    if (!card) closeTimerRef.current = setTimeout(finishClose, closeDurationMs);
   };
 
   const handleAction = (action: () => void) => {
@@ -682,6 +708,7 @@ function PreviewPanel({
       />
       <Box
         ref={panelRef}
+        inert={closing}
         style={motionVars || undefined}
         role="dialog"
         aria-modal="true"
@@ -689,6 +716,10 @@ function PreviewPanel({
         onClick={(event) => event.stopPropagation()}
         sx={{
           ...panelSx,
+          ...(card && {
+            border: 0,
+            '&[data-profile-motion] .portrait-arrow': { visibility: 'hidden' },
+          }),
           position: 'fixed',
           left: motionVars ? 'var(--profile-preview-left)' : viewportMargin,
           top: motionVars ? 'var(--profile-preview-top)' : viewportMargin,
@@ -720,7 +751,10 @@ function PreviewPanel({
         <Box
           className="profile-preview-content"
           sx={{
-            ...(canRenderCharacter && { overflowY: 'auto', minHeight: 0, overscrollBehavior: 'contain' }),
+            ...(canRenderCharacter && {
+              display: 'flex', flexDirection: 'column', overflowY: 'auto', minHeight: 0, overscrollBehavior: 'contain',
+              '& > .MuiStack-root': { flexShrink: 0 },
+            }),
             opacity: 1,
             animation: card || !motionVars || closing || prefersReducedMotion ? 'none' : `${contentDurationMs}ms cubic-bezier(0.2, 0.82, 0.22, 1) 70ms both profilePreviewContentIn`,
             '@media (prefers-reduced-motion: reduce)': {

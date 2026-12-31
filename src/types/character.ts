@@ -177,9 +177,14 @@ export interface CharacterVisualIdentity {
 
 type CharacterImages = Pick<AICharacter, 'visualIdentity' | 'visualReferenceImages'>;
 
+export function getVisualReferenceImages(character: CharacterImages) {
+  const images = character.visualIdentity?.referenceImages;
+  return images?.length ? images : character.visualReferenceImages || [];
+}
+
 export function getPrimaryVisualReferenceImage(character: CharacterImages) {
   const identity = character.visualIdentity;
-  const images = identity?.referenceImages?.length ? identity.referenceImages : character.visualReferenceImages || [];
+  const images = getVisualReferenceImages(character);
   return images.find(image => image.id === identity?.primaryReferenceImageId)
     || images.find(image => image.isPrimary) || images[0];
 }
