@@ -82,7 +82,7 @@ export default function CharacterEditorPage() {
   useEffect(() => {
     let cancelled = false;
     if (editId) {
-      void loadCharacter(editId)
+      void loadCharacter(editId, { refresh: true })
         .finally(() => {
           if (!cancelled) setLoadedEditId(editId);
         });
@@ -189,7 +189,7 @@ export default function CharacterEditorPage() {
             </Typography>
             <Button onClick={() => {
               setLoadedEditId(null);
-              void loadCharacter(editId).finally(() => setLoadedEditId(editId));
+              void loadCharacter(editId, { refresh: true }).finally(() => setLoadedEditId(editId));
             }}>{zh ? '重试' : 'Retry'}</Button>
           </>
         )}

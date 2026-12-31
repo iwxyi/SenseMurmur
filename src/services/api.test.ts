@@ -36,6 +36,29 @@ function mockJsonFetch(body: Record<string, unknown>) {
   });
 }
 
+describe('character image deletion', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    [404, [], true],
+    [404, [{ id: 'old' }], false],
+    [404, null, false],
+    [403, [], false],
+    [500, [], false],
+  ] as const)('checks cloud absence on %s with list %j', async (status, assets, removed) => {
+    installLocalStorage();
+    const failed = () => new Response(JSON.stringify({ error: '图片不存在' }), {
+      status, headers: { 'Content-Type': 'application/json' },
+    });
+    const request = vi.fn().mockResolvedValueOnce(failed()).mockResolvedValueOnce(assets ? jsonResponse(assets) : failed());
+    vi.stubGlobal('fetch', request);
+    const result = api.deleteCharacterVisualAsset('person', 'old');
+    if (removed) await expect(result).resolves.toEqual({ success: true });
+    else await expect(result).rejects.toMatchObject({ status });
+    expect(request).toHaveBeenCalledTimes(status === 404 ? 2 : 1);
+  });
+});
+
 describe('character availability uploads', () => {
   afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 

@@ -5,6 +5,7 @@ import { StarFilledIcon as StarIcon, EllipsisVerticalIcon as MoreIcon, XIcon } f
 import { useTranslation } from 'react-i18next';
 import { visualImageDescription, type CharacterVisualReferenceImage } from '../../types/character';
 import { copyTextToClipboard } from '../../utils/clipboard';
+import { buildApiErrorUserMessage } from '../../services/apiErrorMessage';
 import ConfirmDialog from '../common/ConfirmDialog';
 
 type Asset = CharacterVisualReferenceImage;
@@ -69,7 +70,7 @@ export default function VisualAssetGallery({ compact, characterName, assets, bus
     const rect = event.currentTarget.getBoundingClientRect();
     setMenu({ asset, top: event.type === 'contextmenu' ? event.clientY : rect.bottom, left: event.type === 'contextmenu' ? event.clientX : rect.left });
   };
-  const run = async (action: () => Promise<void>, errorText: string, successText?: string) => {
+  const run = async (action: () => Promise<void>, errorText: string | ((error: unknown) => string), successText?: string) => {
     setMenu(null);
     setWorking(true);
     try {
@@ -77,7 +78,7 @@ export default function VisualAssetGallery({ compact, characterName, assets, bus
       if (successText) setNotice({ text: successText, severity: 'success' });
     } catch (error) {
       console.warn('[visual-asset]', error instanceof Error ? error.name : 'Action failed');
-      setNotice({ text: errorText, severity: 'error' });
+      setNotice({ text: typeof errorText === 'function' ? errorText(error) : errorText, severity: 'error' });
     } finally {
       setWorking(false);
     }
@@ -252,7 +253,7 @@ export default function VisualAssetGallery({ compact, characterName, assets, bus
       <ConfirmDialog open={Boolean(deleting)} destructive title={sheetActions ? (zh ? '删除设定卡？' : 'Delete sheet?') : zh ? '删除形象图？' : 'Delete image?'}
         message={zh ? '删除后无法恢复这张图片。' : 'This image cannot be recovered.'}
         onCancel={() => setDeleting(null)} onConfirm={async () => {
-          if (deleting) await run(() => onDelete(deleting.id), zh ? '删除图片失败' : 'Could not delete image');
+          if (deleting) await run(() => onDelete(deleting.id), zh ? error => buildApiErrorUserMessage(error, sheetActions ? '删除设定卡' : '删除形象图') : 'Could not delete image');
           setDeleting(null);
         }} />
       <Snackbar open={Boolean(notice)} autoHideDuration={3000} onClose={() => setNotice(null)}>

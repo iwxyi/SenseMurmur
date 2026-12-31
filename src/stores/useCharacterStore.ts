@@ -3,8 +3,9 @@ import { create, type StateCreator } from 'zustand';
 import { connectCharacterDisplay, mergeDisplayChanges } from './characterDisplaySync';
 import { latestEntityChanges } from '../services/syncChanges';
 import { persist } from 'zustand/middleware';
+import { shallow } from 'zustand/shallow';
 import type { AICharacter, CharacterVisualReferenceImage } from '../types/character';
-import { activeCharacterSheet, getPrimaryVisualReferenceImage, normalizeCharacter, normalizeCharacterGroup } from '../types/character';
+import { activeCharacterSheet, getPrimaryVisualReferenceImage, getVisualReferenceImages, normalizeCharacter, normalizeCharacterGroup } from '../types/character';
 import { api, type SyncChangeScope } from '../services/api';
 import { prepareGeneratedPortraitUpload } from '../utils/avatarUpload';
 import { buildApiErrorUserMessage } from '../services/apiErrorMessage';
@@ -455,6 +456,42 @@ function assertUniqueCharacterNameBatch(characters: AICharacter[], charsData: Ar
   assertUniqueCharacterNames(characters, charsData.map((item) => item.name));
 }
 
+function characterGallery(character: AICharacter) {
+  const visual = character.visualIdentity;
+  return {
+    sheets: visual?.sheets || [],
+    activeSheetId: visual?.activeSheetId,
+    appearanceState: visual?.appearanceState,
+    referenceImages: getVisualReferenceImages(character),
+    primaryReferenceImageId: visual?.primaryReferenceImageId,
+  };
+}
+
+function sameGallery(a: ReturnType<typeof characterGallery>, b: ReturnType<typeof characterGallery>) {
+  return a.activeSheetId === b.activeSheetId && a.appearanceState === b.appearanceState
+    && a.primaryReferenceImageId === b.primaryReferenceImageId
+    && a.sheets.length === b.sheets.length && a.sheets.every((item, i) => shallow(item, b.sheets[i]))
+    && a.referenceImages.length === b.referenceImages.length && a.referenceImages.every((item, i) => shallow(item, b.referenceImages[i]));
+}
+
+function refreshedGallery(current: AICharacter, cached: AICharacter, detail: AICharacter, pending: boolean) {
+  const local = characterGallery(current);
+  // A generation or menu action may have completed while the detail was in flight.
+  if (pending || (current !== cached && !sameGallery(local, characterGallery(cached)))) return local;
+  const remote = characterGallery(detail);
+  const localSheets = local.sheets.filter(item => item.url.startsWith('data:image/') && !remote.sheets.some(s => s.id === item.id));
+  const localImages = local.referenceImages.filter(item => item.url.startsWith('data:image/') && !remote.referenceImages.some(s => s.id === item.id));
+  return {
+    ...remote,
+    sheets: [...remote.sheets, ...localSheets],
+    referenceImages: [...remote.referenceImages, ...localImages],
+    ...(localSheets.some(item => item.id === local.activeSheetId)
+      ? { activeSheetId: local.activeSheetId, appearanceState: local.appearanceState } : {}),
+    ...(localImages.some(item => item.id === local.primaryReferenceImageId)
+      ? { primaryReferenceImageId: local.primaryReferenceImageId } : {}),
+  };
+}
+
 // Owner summaries include a portrait even when the avatar is independent.
 // Chat summaries can omit it. Never discard the full gallery on that omission.
 function mergeSummaryVisualIdentity(local: AICharacter, remote: AICharacter) {
@@ -731,7 +768,7 @@ interface CharacterStore extends PersistedCharacterState {
   remoteDeletedCharacterIds: string[];
   fieldConflicts: FieldConflictRecord[];
   loadCharacters: () => Promise<void>;
-  loadCharacter: (id: string) => Promise<AICharacter | null>;
+  loadCharacter: (id: string, options?: { refresh?: boolean }) => Promise<AICharacter | null>;
   prefetchCharacters: () => Promise<void>;
   refreshCharacterSummaryFromCloud: () => Promise<void>;
   flushPendingOperations: () => Promise<void>;
@@ -1284,7 +1321,7 @@ export const useCharacterStore = create<CharacterStore>()(
           }, { markCheckedOnSuccess: false });
         },
 
-        loadCharacter: async (id): Promise<AICharacter | null> => {
+        loadCharacter: async (id, options): Promise<AICharacter | null> => {
           if (!id || isReservedNonCharacterActorId(id)) return null;
           await ensureCharacterStoreHydrated();
           const cached = get().characters.find((character) => character.id === id);
@@ -1293,7 +1330,7 @@ export const useCharacterStore = create<CharacterStore>()(
           const scope = characterDetailScope(id);
           const refreshCharacterDetail = () => characterSyncScopes.run<AICharacter | null>(scope, async (): Promise<AICharacter | null> => {
             try {
-              const changeProbe = isCharacterDetailLoaded(cached) ? await probeCharacterDetailChanges(scope) : null;
+              const changeProbe = !options?.refresh && isCharacterDetailLoaded(cached) ? await probeCharacterDetailChanges(scope) : null;
               if (changeProbe?.status === 'not_modified') {
                 characterSyncScopes.markChecked(scope, {
                   cursor: changeProbe.cursor,
@@ -1332,8 +1369,26 @@ export const useCharacterStore = create<CharacterStore>()(
                   pendingOperations: state.pendingOperations,
                   existingConflicts: state.fieldConflicts,
                 });
+                const current = state.characters.find(item => item.id === id);
                 const nextCharacters = mergeVisibleCharacters(state.characters, [detail], state.pendingOperations);
-                const changed = buildCharacterListSignature(nextCharacters) !== buildCharacterListSignature(state.characters);
+                let changed = buildCharacterListSignature(nextCharacters) !== buildCharacterListSignature(state.characters);
+                // A summary can advance updatedAt without carrying names or the full galleries.
+                // Only a detail response can confirm removals, including an empty gallery.
+                if (current && cached && Array.isArray(detail.visualReferenceImages)
+                  && (detail.updatedAt >= current.updatedAt || (options?.refresh && current.updatedAt === cached.updatedAt))) {
+                  const pending = state.pendingOperations.some(op => op.entityId === id && op.patch.visualIdentity !== undefined);
+                  const gallery = refreshedGallery(current, cached, detail, pending);
+                  const index = nextCharacters.findIndex(item => item.id === id);
+                  const next = nextCharacters[index];
+                  if (next && !sameGallery(characterGallery(next), gallery)) {
+                    nextCharacters[index] = {
+                      ...next,
+                      visualIdentity: { ...next.visualIdentity, ...gallery },
+                      visualReferenceImages: gallery.referenceImages,
+                    };
+                    changed = true;
+                  }
+                }
                 characterSyncScopes.markChecked(scope, {
                   cursor: changeProbe?.cursor,
                   revision: changeProbe?.revision,
@@ -1391,7 +1446,7 @@ export const useCharacterStore = create<CharacterStore>()(
               return null;
             }
           }, { markCheckedOnSuccess: false });
-          if (isCharacterDetailLoaded(cached)) {
+          if (!options?.refresh && isCharacterDetailLoaded(cached)) {
             if (!characterSyncScopes.isFresh(scope, CHARACTER_DETAIL_REFRESH_TTL_MS)) {
               void refreshCharacterDetail();
             }

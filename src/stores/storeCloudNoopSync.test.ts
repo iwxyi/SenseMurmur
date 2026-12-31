@@ -1909,6 +1909,65 @@ describe('cloud no-op sync', () => {
     expect(merged.fieldVersions?.name).toBe(200);
   });
 
+  it('repairs a warm gallery after a summary advanced the version without names or deletions', async () => {
+    const { useCharacterStore } = await import('./useCharacterStore');
+    await useCharacterStore.persist.rehydrate();
+    const old = { id: 'old', url: '/old', createdAt: 1 };
+    const portrait = { ...old, assetId: 'portrait', id: 'portrait' };
+    const sheet = { id: 'new', url: '/new', createdAt: 2 };
+    useCharacterStore.setState({
+      characters: [character({ characterDetailLoaded: true, visualReferenceImages: [portrait],
+        visualIdentity: { sheets: [old], referenceImages: [portrait] } })],
+      pendingOperations: [], remoteDeletedCharacterIds: [],
+    });
+    const summary = character({ updatedAt: 2, visualIdentity: { sheets: [sheet] }, visualReferenceImages: [] });
+    useCharacterStore.getState().hydrateCharacterSummaries([summary]);
+    expect(useCharacterStore.getState().characters[0].visualIdentity?.sheets).toHaveLength(2);
+    apiMocks.getCharacter.mockResolvedValueOnce({
+      ...summary, characterDetailLoaded: true,
+      visualIdentity: { sheets: [{ ...sheet, label: '初始设定' }], referenceImages: [] },
+    });
+    const loaded = await useCharacterStore.getState().loadCharacter('character-1', { refresh: true });
+    expect(loaded?.visualIdentity?.sheets).toEqual([{ ...sheet, label: '初始设定' }]);
+    expect(loaded?.visualIdentity?.referenceImages).toEqual([]);
+    expect(loaded?.visualReferenceImages).toEqual([]);
+    apiMocks.getCharacter.mockResolvedValueOnce({ ...summary, characterDetailLoaded: true, visualIdentity: { sheets: [] } });
+    const empty = await useCharacterStore.getState().loadCharacter('character-1', { refresh: true });
+    expect(empty?.visualIdentity?.sheets).toEqual([]);
+  });
+
+  it('keeps unuploaded images while clearing stale cloud assets even with a fast local clock', async () => {
+    const { useCharacterStore } = await import('./useCharacterStore');
+    await useCharacterStore.persist.rehydrate();
+    const local = { id: 'local-sheet-1', url: 'data:image/png;base64,AA==', createdAt: 1 };
+    const portrait = { ...local, id: 'local-visual-1', assetId: 'local-visual-1' };
+    useCharacterStore.setState({
+      characters: [character({ characterDetailLoaded: true, updatedAt: 99, visualReferenceImages: [portrait],
+        visualIdentity: { sheets: [local, { id: 'gone', url: '/gone', createdAt: 2 }], referenceImages: [portrait] } })],
+      pendingOperations: [], remoteDeletedCharacterIds: [],
+    });
+    apiMocks.getCharacter.mockResolvedValueOnce(character({
+      characterDetailLoaded: true, visualIdentity: { sheets: [], referenceImages: [] }, visualReferenceImages: [],
+    }));
+    const loaded = await useCharacterStore.getState().loadCharacter('character-1', { refresh: true });
+    expect(loaded?.visualIdentity?.sheets).toEqual([local]);
+    expect(loaded?.visualReferenceImages?.map(item => item.id)).toEqual([portrait.id]);
+  });
+
+  it('does not restore a deleted sheet from an in-flight detail request', async () => {
+    const { useCharacterStore } = await import('./useCharacterStore');
+    await useCharacterStore.persist.rehydrate();
+    const sheet = { id: 'old', url: '/old', createdAt: 1 };
+    const detail = character({ characterDetailLoaded: true, visualReferenceImages: [], visualIdentity: { sheets: [sheet] } });
+    useCharacterStore.setState({ characters: [detail], pendingOperations: [], remoteDeletedCharacterIds: [] });
+    apiMocks.getCharacter.mockImplementationOnce(async () => {
+      useCharacterStore.getState().applyCharacterSheets(detail.id, []);
+      return { ...detail, updatedAt: 2 };
+    });
+    const loaded = await useCharacterStore.getState().loadCharacter(detail.id, { refresh: true });
+    expect(loaded?.visualIdentity?.sheets).toEqual([]);
+  });
+
   it('does not treat summary-only characters as fully loaded', async () => {
     apiMocks.getCharacter.mockResolvedValueOnce(character({
       id: 'character-1',

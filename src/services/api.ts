@@ -1643,7 +1643,15 @@ class ApiClient {
   }
 
   async deleteCharacterVisualAsset(characterId: string, assetId: string) {
-    return this.request<{ success: boolean }>('DELETE', `/characters/${characterId}/visual-assets/${assetId}`);
+    try {
+      return await this.request<{ success: boolean }>('DELETE', `/characters/${characterId}/visual-assets/${assetId}`);
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 404) throw error;
+      // Another device may have deleted it. A missing character must still fail.
+      const assets = await this.listCharacterVisualAssets(characterId);
+      if (assets.some(asset => asset.id === assetId)) throw error;
+      return { success: true };
+    }
   }
 
   async clearChatMessages(chatId: string) {
