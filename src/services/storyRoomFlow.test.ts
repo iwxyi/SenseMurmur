@@ -429,7 +429,7 @@ describe('story room user flow', () => {
     expect(chat.scenarioState?.choiceHistory?.[0]).toEqual(expect.objectContaining({
       label: '让林医生追问护士昨晚去向',
       outcome: expect.stringContaining('拿铜钥匙的人进过档案室'),
-      impact: expect.stringMatching(/关系变化|新线索|代价|风险|兑现收益|承接风险/),
+      impact: expect.stringContaining('护士对林医生的信任下降'),
     }));
 
     const pressureEvents: StoryEvent[] = [
@@ -512,7 +512,7 @@ describe('story room user flow', () => {
     expect(chat.scenarioState?.choiceHistory?.[1]).toEqual(expect.objectContaining({
       label: '让护士交出袖口里的名单',
       outcome: expect.stringContaining('名单拍在窗台上'),
-      impact: expect.stringMatching(/关系变化|新线索|代价|风险|兑现收益|承接风险/),
+      impact: expect.stringContaining('护士要求林医生欠她一次'),
     }));
     expect(chat.scenarioState?.chapterRecap).toEqual(expect.objectContaining({
       lastChoiceLabels: ['让林医生追问护士昨晚去向', '让护士交出袖口里的名单'],

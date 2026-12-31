@@ -402,6 +402,8 @@ describe('STORY_ENGINE', () => {
       storyBeatKind: 'decision',
       storyChoicePolicy: 'require',
     }));
+    expect(choiceState?.stakes).toEqual([]);
+    expect(choiceState?.chapterRecap?.stakes).toEqual([]);
     expect(choiceState?.branches?.filter((branch) => branch.status === 'available' && branch.choiceEpoch === 2)).toHaveLength(2);
 
     const choiceChat = normalizeConversation({
@@ -451,8 +453,8 @@ describe('STORY_ENGINE', () => {
     expect(consequencePrompt?.additionalConstraints).toEqual(expect.arrayContaining([
       expect.stringContaining('This turn is the immediate consequence of the user choice'),
       expect.stringContaining('Selected choice: 让林医生追问护士昨晚去向'),
-      expect.stringContaining('Risk that should become visible or start to cost something: 激怒护士'),
-      expect.stringContaining('Reward/opportunity that should become visible or be partially earned: 得到停电线索'),
+      expect.stringContaining('Possible risk: 激怒护士'),
+      expect.stringContaining('Possible benefit: 得到停电线索'),
     ]));
     const consequenceResult = await STORY_ENGINE.onMessageCommitted({
       conversation: branchChat,
@@ -505,6 +507,35 @@ describe('STORY_ENGINE', () => {
     expect(followupPrompt?.additionalConstraints).toEqual(expect.arrayContaining([
       expect.stringContaining('outcome=林医生逼问护士后'),
     ]));
+  });
+
+  it('does not use old discoveries or advertised rewards to resolve an unrelated scene', async () => {
+    const chat = buildStoryChat();
+    const choice = { branchId: 'boat', label: '询问船夫', prompt: '追问渡船去向', reward: '拿到渡船名册', choiceEpoch: 2 };
+    chat.scenarioState = { phase: 'branch', choiceEpoch: 2, selectedChoiceEpoch: 2, selectedChoice: choice,
+      choiceHistory: [choice], clues: ['追问渡船去向'], stakes: ['拿到渡船名册'], relationshipShifts: ['船夫疏远了他'] };
+    const result = await STORY_ENGINE.onMessageCommitted({ conversation: chat, characters: [],
+      message: { type: 'ai', senderId: 'narrator', content: '雨滴落进院子里的水缸。' } });
+    expect(result.chatPatch.scenarioState?.choiceHistory).toEqual([choice]);
+    expect(result.chatPatch.scenarioState?.storyProtocolDiagnostics).toContainEqual(
+      expect.objectContaining({ code: 'choice_consequence_unresolved' }));
+  });
+
+  it('keeps a late refusal in the next prompt without inventing a reward or borrowing a previous shift', async () => {
+    const chat = buildStoryChat();
+    const choice = { branchId: 'boat', label: '询问船夫', prompt: '追问渡船去向', reward: '拿到渡船名册', choiceEpoch: 2 };
+    chat.scenarioState = { phase: 'branch', choiceEpoch: 2, selectedChoiceEpoch: 2, selectedChoice: choice,
+      choiceHistory: [choice], chapterMemory: '很久以前的事。'.repeat(45), relationshipShifts: ['掌柜对学徒起疑'] };
+    const result = await STORY_ENGINE.onMessageCommitted({ conversation: chat, characters: [],
+      message: { type: 'ai', senderId: 'narrator', content: '风吹过堤岸，水面又平静下来。'.repeat(42) + '她追问渡船去向，船夫拒绝交出名册。' } });
+    const state = result.chatPatch.scenarioState;
+    expect(state?.choiceHistory?.[0].outcome).toContain('船夫拒绝交出名册');
+    expect(state?.choiceHistory?.[0].impact).toBeUndefined();
+    expect(state?.chapterMemory).toContain('船夫拒绝交出名册');
+    const prompt = STORY_ENGINE.buildGenerationPromptContext?.({ conversation: { ...chat, scenarioState: state },
+      characters: [], messages: [], speaker: { id: 'narrator', name: '旁白' } as never });
+    expect(prompt?.additionalConstraints?.join(' ')).toContain('船夫拒绝交出名册');
+    expect(prompt?.additionalConstraints?.join(' ')).not.toMatch(/兑现收益|新线索：拿到渡船名册/);
   });
 
   it('consumes the selected branch once and records a diagnostic when the consequence is unresolved', async () => {
@@ -740,20 +771,19 @@ describe('STORY_ENGINE', () => {
     expect(finalState?.choiceHistory?.[0]).toEqual(expect.objectContaining({
       label: '让林医生追问护士昨晚去向',
       outcome: expect.stringContaining('护士承认停电时有人进入档案室'),
-      impact: expect.any(String),
+      impact: undefined,
     }));
     expect(finalState?.choiceHistory?.[1]).toEqual(expect.objectContaining({
       label: '让护士守住走廊尽头拦下脚步声',
       outcome: expect.stringContaining('有人想趁黑逃走'),
-      impact: expect.stringContaining('新线索'),
+      impact: undefined,
     }));
     expect(finalState?.chapterRecap?.lastChoiceLabels).toEqual([
       '让林医生追问护士昨晚去向',
       '让护士守住走廊尽头拦下脚步声',
     ]);
-    expect(finalState?.chapterRecap?.choiceImpacts).toEqual(expect.arrayContaining([
-      expect.stringContaining('新线索'),
-    ]));
+    expect(finalState?.chapterRecap?.choiceImpacts).toBeUndefined();
+    expect(finalState?.chapterRecap?.summary).toContain('有人想趁黑逃走');
   });
 
   it('marks choice phase as branch-only', () => {

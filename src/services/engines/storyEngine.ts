@@ -13,6 +13,7 @@ import {
   normalizeStoryEvents,
   normalizeStoryBranches,
   resolveStoryBeatPlan,
+  storyBeatSummary,
   updateChoiceHistoryOutcome,
 } from '../narrativeRuntime';
 import { filterStoryChoicesByReaderRole, getOpenStoryChoiceState, normalizeStoryChoiceSuggestions, resolveStoryReaderRole } from '../storyChoices';
@@ -291,11 +292,7 @@ function onMessageCommitted(params: {
   characters: Parameters<SessionEngineDefinition['onMessageCommitted']>[0]['characters'];
   message: Pick<Message, 'content' | 'type' | 'senderId' | 'metadata'>;
 }) {
-  const metadataText = params.message.metadata?.narrativeTurn?.blocks
-    .map((block) => block.text)
-    .filter(Boolean)
-    .join(' ');
-  const summary = (params.message.content.trim() || metadataText || '剧情推进').slice(0, 72);
+  const summary = storyBeatSummary(params.conversation, params.message);
   const currentBeatPlan = resolveStoryBeatPlan(params.conversation);
   const readerRole = params.conversation.scenarioState?.readerRole || resolveStoryReaderRole(params.conversation);
   const shouldValidateChoiceSubject = Boolean(params.conversation.scenarioState?.readerRole);
@@ -343,7 +340,7 @@ function onMessageCommitted(params: {
       message: '模型在必须形成关键抉择的节拍没有输出 2-4 个合格候选项。',
     });
   }
-  const storyAssets = extractStoryAssets({ conversation: params.conversation, message: params.message, choices: modelChoices, summary, characters: params.characters });
+  const storyAssets = extractStoryAssets({ conversation: params.conversation, message: params.message, summary, characters: params.characters });
   const normalized = normalizeStoryBranches(params.conversation, modelChoices);
   const storyEvents = normalizeStoryEvents(params.message.metadata?.storyEvents);
   const chapterUpdate = getStoryChapterUpdateFromEvents(storyEvents);

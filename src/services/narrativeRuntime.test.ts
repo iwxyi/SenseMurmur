@@ -652,7 +652,6 @@ describe('narrativeRuntime', () => {
     const assets = extractStoryAssets({
       conversation: choiceChat,
       characters,
-      choices: [{ label: '让护士检查血迹', prompt: '检查血迹', risk: '暴露位置', reward: '发现证据' }],
       summary: '护士承认停电时有人进入档案室。',
       message: {
         content: '清晨的旧医院走廊里，护士承认停电时有人进入档案室，她开始怀疑林医生隐瞒真相。',
@@ -668,7 +667,7 @@ describe('narrativeRuntime', () => {
     expect(assets).toEqual(expect.objectContaining({
       openQuestions: expect.arrayContaining(['旧医院为什么停电？']),
       clues: expect.arrayContaining(['清晨的旧医院走廊里，护士承认停电时有人进入档案室，她开始怀疑林医生隐瞒真相。']),
-      stakes: expect.arrayContaining(['暴露位置', '发现证据']),
+      stakes: [],
       relationshipShifts: expect.arrayContaining(['清晨的旧医院走廊里，护士承认停电时有人进入档案室，她开始怀疑林医生隐瞒真相。']),
       storyGoal: '查清旧医院失踪案',
       storySituation: '护士承认停电时有人进入档案室。',
@@ -758,8 +757,8 @@ describe('narrativeRuntime', () => {
       expect.stringContaining('immediate consequence of the user choice'),
       expect.stringContaining('Selected choice: 让林医生追问护士昨晚去向'),
       expect.stringContaining('Choice promise to resolve: 林医生逼问护士说出停电时的真相'),
-      expect.stringContaining('Risk that should become visible or start to cost something: 激怒护士'),
-      expect.stringContaining('Reward/opportunity that should become visible or be partially earned: 得到停电线索'),
+      expect.stringContaining('Possible risk: 激怒护士'),
+      expect.stringContaining('Possible benefit: 得到停电线索'),
     ]));
   });
 });

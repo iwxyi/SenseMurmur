@@ -45,6 +45,9 @@ let selectedActor;
 let offeredWorks;
 let fixtureTurns = 0;
 const textAudit = createTextAudit();
+const storyRegression = process.env.SOCIETY_SCENARIO === 'story-regression';
+const storyControl = storyRegression || process.env.SOCIETY_SCENARIO === 'story-control';
+let previousScene;
 const revisionControl = process.env.SOCIETY_SCENARIO === 'revision-control';
 const revisionLine = revisionControl && process.env.SOCIETY_REVISION === 'bell'
   ? '她把银色风铃挂在屋檐下。' : '她把黄色纸船推向排水沟。';
@@ -79,7 +82,7 @@ function withdrawAnswer() {
   useMessageStore.setState({ messages: rows.map(m => m.id === answer.id ? { ...m, isDeleted: true } : m) });
 }
 let departed;
-const offline = !feedbackControl && (returnRegression || textRegression || exchangeRegression || interestRegression);
+const offline = storyRegression || !feedbackControl && (returnRegression || textRegression || exchangeRegression || interestRegression);
 const answerFixture = process.env.SOCIETY_SCENARIO === 'answer-fixture';
 let fixtureSent = false;
 const follow = privateTimeRegression || process.env.SOCIETY_OFFER === 'follow';
@@ -90,7 +93,7 @@ let discussionEvidence;
 let invitationAttempts = 0;
 let offeredInterest = false;
 let offeredAdvice = false;
-const maxCalls = feedbackControl ? 1 : revisionControl ? 2 : discussionControl ? 10 : process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
+const maxCalls = storyControl ? 4 : feedbackControl ? 1 : revisionControl ? 2 : discussionControl ? 10 : process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
 const softLimit = feedbackControl || revisionControl ? maxCalls : maxCalls - 4;
 const meter = {
   calls: 0,
@@ -128,6 +131,25 @@ async function request(prompt, messages, format, onUsage, decision) {
 async function transport(prompt, messages, format, onUsage, decision) {
   // Keep the text-only trial on the same JSON input contract as the client.
   const payload = buildOpenAICompatibleMessages(messages.map(({ role, content }) => ({ role, content })), prompt, format === 'json');
+  if (storyControl) {
+    expect(prompt).toContain('story-reader narrative engine');
+    const input = [prompt, ...messages.map(m => m.content)].join(' ');
+    expect(input).not.toContain('取回铜版画原件');
+    if (previousScene) {
+      expect(input).toContain(previousScene);
+      if (storyRegression) expect(input).toContain('许墨只肯代抄一页');
+      expect(input).not.toContain('免费借到整本手札');
+    }
+    if (storyRegression) {
+      if (++fixtureTurns > 2) throw Error('Unexpected story retry');
+      const text = previousScene
+        ? '许墨将誊好的那页摊开。晴禾的手套还沾着泥，便用手腕压住纸角，逐字辨认页边两种不同的墨水。'
+        : '晴禾想借手札，许墨却把书收回木匣，拒绝外借。他拉开桌板，另找了一张薄纸，答应替她誊写一页。';
+      return JSON.stringify({ content: '', storyEvents: [{ type: 'narration', text },
+        { type: 'speech', characterId: previousScene ? 'actor0' : 'actor1', text: previousScene ? '这里有两个人的字迹。' : '原本得留在这里。' }],
+        storyAssets: { storySituation: text, relationshipShifts: previousScene ? [] : ['许墨只肯代抄一页'] } });
+    }
+  }
   if (returnRegression) {
     if (messages.some(m => m.content.includes('newMessageId'))) return '{"facts":[]}';
     if (!prompt.includes('顶层回答 revisit')) throw Error('Unexpected model task in return control');
@@ -718,6 +740,40 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, start, maxCalls, softLimit, inputStop: 400000,
     quietPlans: discussionControl ? 'follow' : quietControl ? (follow ? 'follow' : true) : offer ? (follow ? 'follow' : exchange ? 'exchange' : 'offer') : room.scenarioState?.allowQuietPlans ?? false, ...(offline ? {} : { temperature: 0.35, outputLimit }) }));
   try {
+    if (storyControl) {
+      const { generateSpeakerMessage } = await import('../src/services/chatEngine');
+      const { STORY_ENGINE } = await import('../src/services/engines/storyEngine');
+      const { runSessionActionExecutor } = await import('../src/services/sessionActionExecutors/sessionActionExecutorRegistry');
+      const characters = actors.slice(0, 2);
+      const speaker = createTestCharacter({ id: 'narrator', name: '旁白' });
+      const story = createTestChat({ name: '旧书店的傍晚', topic: '花店和旧书店的街坊', mode: 'scripted_play',
+        memberIds: characters.map(c => c.id), sessionKind: getRoomTemplate('story_reader').sessionKind,
+        scenarioState: { phase: 'choice', choiceEpoch: 2, storyBackground: '旧书店快关门了。晴禾来查一本植物手札，许墨在柜台清点寄存的旧书。',
+          branches: [
+            { branchId: 'borrow', label: '晴禾向许墨借手札', prompt: '晴禾想借手札回家辨认植物', reward: '免费借到整本手札', choiceEpoch: 2, status: 'available' },
+            { branchId: 'leave', label: '晴禾先回花店', prompt: '晴禾离开书店', reward: '取回铜版画原件', choiceEpoch: 2, status: 'available' },
+          ] } });
+      const action = runSessionActionExecutor(story, { type: 'choose_story_branch', actorId: 'user', payload: { branchId: 'borrow' } });
+      Object.assign(story, action?.chatPatch);
+      expect(story.scenarioState.phase).toBe('branch');
+      for (let index = 0; index < 2; index++) {
+        const message = await generateSpeakerMessage({ chat: story, speaker, characters, messages: [], apiConfig: [profile],
+          generationContext: { sessionEngine: STORY_ENGINE, buildPromptContext: actor =>
+            STORY_ENGINE.buildGenerationPromptContext({ conversation: story, characters, messages: [], speaker: actor }) } });
+        expect(message.metadata?.storyEvents?.length).toBeGreaterThan(0);
+        const result = await STORY_ENGINE.onMessageCommitted({ conversation: story, characters, message });
+        Object.assign(story, result.chatPatch);
+        const choice = story.scenarioState.choiceHistory[0];
+        console.log('STORY_SCENE', JSON.stringify({ index, text: message.content, outcome: choice.outcome, impact: choice.impact }));
+        if (!index) {
+          previousScene = story.scenarioState.chapterMemory;
+          expect(previousScene).toBeTruthy();
+          expect(story.scenarioState.phase).toBe('scene');
+        }
+      }
+      expect(meter.calls).toBe(meter.receipts);
+      return;
+    }
     if (elapsedCheck) {
       const { generateSpeakerMessage } = await import('../src/services/chatEngine');
       sync();

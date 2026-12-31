@@ -756,21 +756,21 @@ function getVisibleStoryText(message: Pick<Message, 'content' | 'metadata'>) {
   return compactStoryAssetText(blockText || message.content || '', 360);
 }
 
-function getVisibleStoryBlocks(message: Pick<Message, 'content' | 'metadata' | 'type'>) {
+function getVisibleStoryBlocks(message: Pick<Message, 'content' | 'metadata' | 'type'>, limit = 500) {
   const blocks = message.metadata?.narrativeTurn?.blocks || [];
   const visibleBlocks = blocks
     .filter((block) => block.displayMode !== 'hidden' && block.displayMode !== 'system_panel' && block.displayMode !== 'choice_card')
-    .map((block) => ({ text: compactText(block.text, 500), actorKind: block.actorKind, kind: block.kind }))
+    .map((block) => ({ text: compactText(block.text, limit), actorKind: block.actorKind, kind: block.kind }))
     .filter((block) => block.text);
   if (visibleBlocks.length) return visibleBlocks;
-  const content = compactText(message.content, 500);
+  const content = compactText(message.content, limit);
   return content && message.type === 'ai' ? [{ text: content, actorKind: 'narrator' as const, kind: 'prose' as const }] : [];
 }
 
 function getRecentVisibleStoryBlocks(messages: Array<Pick<Message, 'content' | 'metadata' | 'type'>>) {
   return messages
     .filter((message) => message.type === 'ai')
-    .flatMap(getVisibleStoryBlocks);
+    .flatMap(message => getVisibleStoryBlocks(message));
 }
 
 function getLastClause(text: string) {
@@ -854,7 +854,6 @@ export function buildStoryContinuationPrompt(params: {
 export function extractStoryAssets(params: {
   conversation: GroupChat;
   message: Pick<Message, 'content' | 'metadata'>;
-  choices: StoryChoiceSuggestion[];
   summary: string;
   characters?: AICharacter[];
 }): StoryAssetPatch {
@@ -863,15 +862,10 @@ export function extractStoryAssets(params: {
   const openQuestionCandidates = modelAssets?.openQuestions || [];
   const clueCandidates = modelAssets?.clues || [];
   const relationshipCandidates = modelAssets?.relationshipShifts || [];
-  const stakeCandidates = [
-    ...(modelAssets?.stakes || []),
-    ...params.choices.flatMap((choice) => [choice.risk, choice.reward].filter(Boolean) as string[]),
-  ];
-  const chapterMemoryParts = [
-    params.conversation.scenarioState?.chapterMemory || '',
-    params.summary,
-  ].filter(Boolean);
-  const chapterMemory = compactStoryAssetText(chapterMemoryParts.join(' / '), CHAPTER_MEMORY_LIMIT);
+  // An option's advertised risk or reward is not an event in the scene.
+  const stakeCandidates = modelAssets?.stakes || [];
+  const chapterMemory = [params.conversation.scenarioState?.chapterMemory, params.summary]
+    .filter(Boolean).join(' / ').slice(-CHAPTER_MEMORY_LIMIT).trim();
   const state = params.conversation.scenarioState;
   const selectedGoal = state?.selectedChoice?.prompt || state?.selectedChoice?.label || '';
   const storyGoal = compactStoryAssetText(
@@ -930,7 +924,7 @@ export function buildStoryAssetPrompt(conversation: GroupChat) {
     state.clues?.length ? `Known clues to reuse or reframe: ${state.clues.slice(-4).join(' / ')}` : '',
     state.stakes?.length ? `Current stakes: ${state.stakes.slice(-4).join(' / ')}` : '',
     state.relationshipShifts?.length ? `Relationship pressure: ${state.relationshipShifts.slice(-4).join(' / ')}` : '',
-    recentChoices.length ? `Recent user choices: ${recentChoices.map((choice) => [choice.label, choice.risk ? `risk=${choice.risk}` : '', choice.reward ? `reward=${choice.reward}` : '', choice.outcome ? `outcome=${choice.outcome}` : '', choice.impact ? `impact=${choice.impact}` : ''].filter(Boolean).join(' · ')).join(' / ')}` : '',
+    recentChoices.length ? `Recent user choices: ${recentChoices.map((choice) => [choice.label, choice.outcome ? `outcome=${choice.outcome}` : '', choice.impact ? `impact=${choice.impact}` : ''].filter(Boolean).join(' · ')).join(' / ')}` : '',
     unchosenPaths.length ? `Unchosen branches for continuity only: ${unchosenPaths.join(' / ')}` : '',
   ].filter(Boolean);
   if (!lines.length) return [];
@@ -956,15 +950,15 @@ export function buildSelectedChoiceConsequencePrompt(conversation: GroupChat) {
     `Selected choice: ${selected.label}`,
     selected.prompt ? `Choice promise to resolve: ${selected.prompt}` : '',
     selected.intent ? `Dramatic intent: ${selected.intent}` : '',
-    selected.risk ? `Risk that should become visible or start to cost something: ${selected.risk}` : '',
-    selected.reward ? `Reward/opportunity that should become visible or be partially earned: ${selected.reward}` : '',
+    selected.risk ? `Possible risk: ${selected.risk}` : '',
+    selected.reward ? `Possible benefit: ${selected.reward}` : '',
   ].filter(Boolean);
   return [
     'This turn is the immediate consequence of the user choice. Do not drift to a generic next scene.',
     ...rows,
     'Show at least one concrete consequence of the selected choice before any new pressure or future option.',
     'If the selected choice is phrased as a command or question, execute it once or begin after it has just been executed; do not both answer it and later restate it as dialogue.',
-    'If the full risk/reward cannot resolve yet, show a visible first sign, complication, clue, relationship shift, or cost.',
+    'The choice establishes an attempt. Let each character respond according to their own motives and what they know. They may refuse or act differently. Risks and benefits are possibilities, never guaranteed outcomes.',
   ];
 }
 
@@ -980,10 +974,10 @@ export function buildChapterRecap(params: {
   const choiceImpacts = choiceHistory.slice(-3).map((choice) => choice.impact).filter(Boolean) as string[];
   const previousImpacts = new Set(previous?.choiceImpacts || []);
   const hasNewChoiceImpact = choiceImpacts.some((impact) => !previousImpacts.has(impact));
-  const shouldRefresh = params.openedChoice || params.nextSceneBeatCount >= 4 || hasNewChoiceImpact || !previous;
+  const shouldRefresh = params.openedChoice || params.conversation.scenarioState?.phase === 'branch' || params.nextSceneBeatCount >= 4 || hasNewChoiceImpact || !previous;
   if (!shouldRefresh) return previous;
   const lastChoices = choiceHistory.slice(-3).map((choice) => choice.label).filter(Boolean);
-  const summary = compactStoryAssetText(params.storyAssets.chapterMemory || params.summary, 140);
+  const summary = compactStoryAssetText((params.storyAssets.chapterMemory || params.summary).slice(-140), 140);
   return {
     title: params.openedChoice ? '新的抉择点' : '阶段回顾',
     summary,
@@ -998,45 +992,31 @@ export function buildChapterRecap(params: {
   };
 }
 
-function buildChoiceImpactSummary(params: {
-  choice: NonNullable<NonNullable<GroupChat['scenarioState']>['choiceHistory']>[number];
-  storyAssets?: StoryAssetPatch;
-}) {
-  const rows = [
-    params.storyAssets?.relationshipShifts?.slice(-1)[0] ? `关系变化：${params.storyAssets.relationshipShifts.slice(-1)[0]}` : '',
-    params.storyAssets?.clues?.slice(-1)[0] ? `新线索：${params.storyAssets.clues.slice(-1)[0]}` : '',
-    params.storyAssets?.stakes?.slice(-1)[0] ? `代价/风险：${params.storyAssets.stakes.slice(-1)[0]}` : '',
-    params.storyAssets?.openQuestions?.slice(-1)[0] ? `遗留悬念：${params.storyAssets.openQuestions.slice(-1)[0]}` : '',
-    params.choice.reward ? `兑现收益：${params.choice.reward}` : '',
-    params.choice.risk ? `承接风险：${params.choice.risk}` : '',
-  ].map((item) => compactStoryAssetText(item, 72)).filter(Boolean);
-  return compactStoryAssetText(Array.from(new Set(rows)).slice(0, 2).join('；'), 120);
+function buildChoiceImpactSummary(conversation: GroupChat, assets?: StoryAssetPatch) {
+  if (!assets) return;
+  const rows: string[] = [];
+  const fields = { relationshipShifts: '关系变化', clues: '新线索', stakes: '代价/风险', openQuestions: '遗留悬念' };
+  for (const key of Object.keys(fields) as (keyof typeof fields)[]) {
+    const previous = conversation.scenarioState?.[key] ?? [];
+    const added = assets[key].findLast(item => !previous.includes(item));
+    if (added) rows.push(compactStoryAssetText(fields[key] + '：' + added, 72));
+  }
+  return compactStoryAssetText(rows.slice(0, 2).join('；'), 120) || undefined;
 }
 
-function choiceConsequenceHasEvidence(params: {
-  choice: NonNullable<NonNullable<GroupChat['scenarioState']>['choiceHistory']>[number];
-  outcome: string;
-  storyAssets?: StoryAssetPatch;
-}) {
-  const outcomeText = [
-    params.outcome,
-    params.storyAssets?.clues?.slice(-1)[0] || '',
-    params.storyAssets?.stakes?.slice(-1)[0] || '',
-    params.storyAssets?.relationshipShifts?.slice(-1)[0] || '',
-    params.storyAssets?.openQuestions?.slice(-1)[0] || '',
-  ].filter(Boolean).join(' ');
+function choiceConsequenceHasEvidence(choice: NonNullable<NonNullable<GroupChat['scenarioState']>['choiceHistory']>[number], outcomeText: string) {
   const evidenceFields = [
-    params.choice.label,
-    params.choice.prompt,
-    params.choice.intent,
-    params.choice.risk,
-    params.choice.reward,
+    choice.label,
+    choice.prompt,
+    choice.intent,
+    choice.risk,
+    choice.reward,
   ].map((item) => compactStoryAssetText(item || '', 80)).filter((item) => normalizeRepeatText(item).length >= 2);
-  if (!evidenceFields.length) return true;
+  if (!evidenceFields.length) return false;
   return evidenceFields.some((field) => {
     const normalizedField = normalizeRepeatText(field);
     const normalizedOutcome = normalizeRepeatText(outcomeText);
-    if (!normalizedField || !normalizedOutcome) return false;
+    if (!normalizedField || normalizedOutcome.length < 2) return false;
     if (normalizedOutcome.includes(normalizedField) || normalizedField.includes(normalizedOutcome)) return true;
     const fieldBigrams = buildNgrams(normalizedField, 2);
     const outcomeBigrams = buildNgrams(normalizedOutcome, 2);
@@ -1047,6 +1027,18 @@ function choiceConsequenceHasEvidence(params: {
     if (fieldBigrams.size && bigramOverlap / fieldBigrams.size >= 0.24) return true;
     return textSimilarity(normalizedField, normalizedOutcome) >= 0.18;
   });
+}
+
+export function storyBeatSummary(conversation: GroupChat, message: Pick<Message, 'content' | 'type' | 'metadata'>) {
+  const text = getVisibleStoryBlocks(message, Number.MAX_SAFE_INTEGER).map(block => block.text).join(' ');
+  const opening = text.slice(0, 72);
+  const choice = conversation.scenarioState?.selectedChoice;
+  if (conversation.scenarioState?.phase === 'branch' && choice && text.length > 72
+    && !choiceConsequenceHasEvidence(choice, opening)) {
+    const line = text.split(/(?<=[。！？!?；;\n])/u).find(part => choiceConsequenceHasEvidence(choice, part));
+    if (line) return compactStoryAssetText(line, 96);
+  }
+  return opening || '剧情推进';
 }
 
 export function updateChoiceHistoryOutcome(conversation: GroupChat, outcome: string, storyAssets?: StoryAssetPatch) {
@@ -1063,11 +1055,11 @@ export function updateChoiceHistoryOutcome(conversation: GroupChat, outcome: str
     }
   }
   if (targetIndex === -1) return history;
-  if (!choiceConsequenceHasEvidence({ choice: history[targetIndex], outcome: compactOutcome, storyAssets })) return history;
+  if (!choiceConsequenceHasEvidence(history[targetIndex], compactOutcome)) return history;
   return history.map((choice, index) => (index === targetIndex ? {
     ...choice,
     outcome: compactOutcome,
-    impact: choice.impact || buildChoiceImpactSummary({ choice, storyAssets }) || undefined,
+    impact: buildChoiceImpactSummary(conversation, storyAssets),
   } : choice));
 }
 
