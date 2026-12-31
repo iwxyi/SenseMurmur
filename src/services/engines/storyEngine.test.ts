@@ -547,6 +547,18 @@ describe('STORY_ENGINE', () => {
     expect((await commit(invented)).chatPatch.scenarioState?.choiceHistory?.[0].outcome).not.toContain(invented);
   });
 
+  it('keeps a quoted condition that precedes the first visible handover', async () => {
+    const chat = buildStoryChat();
+    const choice = { branchId: 'borrow', label: '晴禾向许墨借手札', prompt: '晴禾想借手札回家辨认植物', choiceEpoch: 2 };
+    chat.scenarioState = { phase: 'branch', selectedChoiceEpoch: 2, selectedChoice: choice, choiceHistory: [choice] };
+    const terms = '三天之内还回来，别弄湿，别折角。';
+    const content = '他把卡片推到柜台那头，上面写着书名和日期。你留个电话，再写个借条。' + terms
+      + '他从抽屉里翻出一本边角磨白的登记簿，把笔递过去。许墨把手札装进纸袋。';
+    const result = await STORY_ENGINE.onMessageCommitted({ conversation: chat, characters: [],
+      message: { type: 'ai', senderId: 'narrator', content, metadata: { storyAssets: { chapterMemory: terms } } } });
+    expect(result.chatPatch.scenarioState?.choiceHistory?.[0].outcome).toBe(terms + '…许墨把手札装进纸袋。');
+  });
+
   it('keeps a late refusal in the next prompt without inventing a reward or borrowing a previous shift', async () => {
     const chat = buildStoryChat();
     const choice = { branchId: 'boat', label: '询问船夫', prompt: '追问渡船去向', reward: '拿到渡船名册', choiceEpoch: 2 };

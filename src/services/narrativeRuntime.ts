@@ -1038,20 +1038,22 @@ export function storyBeatSummary(conversation: GroupChat, message: Pick<Message,
   const opening = text.slice(0, 72);
   const choice = conversation.scenarioState?.selectedChoice;
   if (conversation.scenarioState?.phase === 'branch' && choice && text.length > 72) {
-    // Keep a later reply alongside its context only if both are visible in this beat.
+    const line = text.split(/(?<=[。！？!?；;\n])/u).find(part => choiceConsequenceHasEvidence(choice, part));
+    // A reply can precede the visible action that connects it to the choice.
     const memory = message.metadata?.storyAssets?.chapterMemory;
     const quote = typeof memory === 'string' ? memory.trim() : '';
     if (quote && quote.length <= 96 && blocks.some(block => block.text.includes(quote))) {
       if (choiceConsequenceHasEvidence(choice, quote)) return quote;
-      const context = opening.split(/(?<=[。！？!?；;])/u).find(line =>
-        /[。！？!?；;]$/u.test(line) && choiceConsequenceHasEvidence(choice, line));
-      if (context && context.length + quote.length + 1 <= 96 && text.indexOf(quote) >= text.indexOf(context) + context.length) {
-        return context + '…' + quote;
+      const context = line?.trim();
+      if (context && context.length + quote.length + 1 <= 96) {
+        const at = text.indexOf(quote);
+        const anchor = text.indexOf(context);
+        if (at + quote.length <= anchor) return quote + '…' + context;
+        if (anchor + context.length <= at) return context + '…' + quote;
       }
     }
     const complete = opening.match(/^.*[。！？!?；;][”’」』]?/u)?.[0];
     if (complete && choiceConsequenceHasEvidence(choice, complete)) return complete;
-    const line = text.split(/(?<=[。！？!?；;\n])/u).find(part => choiceConsequenceHasEvidence(choice, part));
     if (line) return compactStoryAssetText(line, 96);
   }
   return opening || '剧情推进';
