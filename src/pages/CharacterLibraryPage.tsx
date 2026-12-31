@@ -24,11 +24,10 @@ import AppSnackbar from '../components/common/AppSnackbar';
 import ExpandableFab from '../components/common/ExpandableFab';
 import VipLimitDialog from '../components/common/VipLimitDialog';
 import { usePaneLayout } from '../components/layout/PaneLayoutContext';
-import { getVisualRequirements, canDeleteCharacterGroup, getCharacterGroupList, getCharactersInGroup, normalizeCharacter, normalizeCharacterGroup, normalizeCharacterName, getDuplicateCharacterBannerText, getDuplicateCharacterCount, getDuplicateCharacters } from '../types/character';
+import { getVisualRequirements, canDeleteCharacterGroup, getCharacterGroupList, getCharactersInGroup, normalizeCharacterGroup, normalizeCharacterName, getDuplicateCharacterBannerText, getDuplicateCharacterCount, getDuplicateCharacters } from '../types/character';
 import { enqueueAvatarGenerationForCharacter } from '../services/avatarGeneration';
 import { avatarGenerationQueue } from '../services/avatarGenerationQueue';
 import { prepareCharacterShot } from '../services/characterSheet';
-import { prepareGeneratedPortraitUpload } from '../utils/avatarUpload';
 import { buildFallbackCharacterVisualGenerationPlan, generateCharacterBasicProfileDraft, generateCharacterProfileDraft, generateCharacterVisualGenerationPlan, generateCharacterVisualIdentityDraft, generateCharacterVoiceProfileDraft } from '../services/characterGenerator';
 import { buildCharacterProfileCompletionPatch, isCharacterProfileCompletionMissing } from '../services/characterProfileCompletion';
 import { characterVoiceTraits } from '../services/characterVoiceStyle';
@@ -57,7 +56,6 @@ const CHARACTER_LIBRARY_SORT_GROUP_FIRST_KEY = 'character-library-sort-group-fir
 const CHARACTER_LIBRARY_VIEW_KEY = 'character-library-view';
 const CHARACTER_LIBRARY_INITIAL_RENDER_COUNT = 24;
 const CHARACTER_LIBRARY_RENDER_BATCH_SIZE = 24;
-const CHARACTER_LIBRARY_PAGE_SIZE = 24;
 const CHARACTER_COMPLETION_FIELDS_KEY = 'character-library-completion-fields';
 const CHARACTER_COMPLETION_MODE_KEY = 'character-library-completion-mode';
 type CharacterCompletionMode = 'empty' | 'complete' | 'regenerate' | 'clear';
@@ -102,16 +100,6 @@ function sortCharactersForLibrary(
     const fieldDiff = compareCharacterByField(a, b, field);
     if (fieldDiff !== 0) return fieldDiff * directionMultiplier;
     return a.name.localeCompare(b.name, 'zh-Hans-CN', { numeric: true, sensitivity: 'base' });
-  });
-}
-
-function mergeCharacterLibraryPage(current: AICharacter[], next: AICharacter[], replace: boolean) {
-  const merged = replace ? next : [...current, ...next];
-  const seen = new Set<string>();
-  return merged.filter((character) => {
-    if (seen.has(character.id)) return false;
-    seen.add(character.id);
-    return true;
   });
 }
 
@@ -336,7 +324,6 @@ export default function CharacterLibraryPage() {
   const { setHeaderActions, setHeaderTitle, setHeaderBackAction, setHideMobileBottomNav } = useLayoutHeaderActions();
   const isLoggedIn = useAuthStore((state) => state.isLoggedIn);
   const authMode = useAuthStore((state) => state.authMode);
-  const isCloudLibrary = authMode === 'cloud' && isLoggedIn;
   const { aiProfiles, avatarGeneration } = useSettingsStore(useShallow((state) => ({
     aiProfiles: state.aiProfiles,
     avatarGeneration: state.avatarGeneration,
@@ -355,6 +342,7 @@ export default function CharacterLibraryPage() {
     importCharacters: state.importCharacters,
     isLoading: state.isLoading,
   })));
+  const externalCreationRevision = useCharacterStore(state => state.externalCreationRevision);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [selectedGroup, setSelectedGroup] = useState<string>(() => readPersistentUiValue(CHARACTER_LIBRARY_GROUP_KEY, 'all', isCharacterLibraryGroup));
   const [selectionMode, setSelectionMode] = useState(false);
@@ -373,16 +361,8 @@ export default function CharacterLibraryPage() {
   const [sortGroupFirst, setSortGroupFirst] = useState(() => readPersistentUiValue(CHARACTER_LIBRARY_SORT_GROUP_FIRST_KEY, false, isBoolean));
   const [view, setView] = useState<CharacterLibraryView>(() => readPersistentUiValue(CHARACTER_LIBRARY_VIEW_KEY, 'portrait', isCharacterLibraryView));
   const [visibleCharacterCount, setVisibleCharacterCount] = useState(CHARACTER_LIBRARY_INITIAL_RENDER_COUNT);
-  const [libraryItems, setLibraryItems] = useState<AICharacter[]>([]);
-  const [libraryTotal, setLibraryTotal] = useState(0);
-  const [libraryPage, setLibraryPage] = useState(1);
-  const [libraryLoading, setLibraryLoading] = useState(false);
-  const [libraryRefreshToken, setLibraryRefreshToken] = useState(0);
-  const libraryRequestIdRef = useRef(0);
   const libraryViewKey = JSON.stringify([selectedGroup, sortField, sortDirection, sortGroupFirst, view]);
   const previousLibraryViewKey = useRef(libraryViewKey);
-  const requestedLibraryPage = useRef<string | null>(null);
-  const hasPrefetchedCharacters = useRef(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const groupPressTimerRef = useRef<number | null>(null);
   const [snackbar, setSnackbar] = useState<{ open: boolean; message: string; severity: 'success' | 'error' | 'info' }>({
@@ -407,12 +387,10 @@ export default function CharacterLibraryPage() {
   };
 
   useEffect(() => {
-    if (hasPrefetchedCharacters.current) return;
-    hasPrefetchedCharacters.current = true;
     markCharactersWarm();
     setLoadError(null);
     void prefetchCharacters();
-  }, [markCharactersWarm, prefetchCharacters]);
+  }, [externalCreationRevision, markCharactersWarm, prefetchCharacters]);
 
   useEffect(() => {
     writePersistentUiValue(CHARACTER_LIBRARY_GROUP_KEY, selectedGroup);
@@ -441,13 +419,7 @@ export default function CharacterLibraryPage() {
     // Activity reconnects effects when a cached route becomes visible again.
     if (previousLibraryViewKey.current === libraryViewKey) return;
     previousLibraryViewKey.current = libraryViewKey;
-    requestedLibraryPage.current = null;
-    libraryRequestIdRef.current += 1;
-    libraryLoadQueuedRef.current = false;
     setVisibleCharacterCount(CHARACTER_LIBRARY_INITIAL_RENDER_COUNT);
-    setLibraryPage(1);
-    setLibraryItems([]);
-    setLibraryTotal(0);
   }, [libraryViewKey]);
 
   useEffect(() => {
@@ -513,66 +485,16 @@ export default function CharacterLibraryPage() {
   const filteredCustom = useMemo(() => (
     selectedGroup === 'all' ? custom : getCharactersInGroup(custom, selectedGroup)
   ), [custom, selectedGroup]);
-  const sortedCustom = useMemo(() => sortCharactersForLibrary(filteredCustom, sortField, sortDirection, sortGroupFirst),
+  const displayChars = useMemo(() => sortCharactersForLibrary(filteredCustom, sortField, sortDirection, sortGroupFirst),
     [filteredCustom, sortDirection, sortField, sortGroupFirst]);
-  const displayChars = view !== 'list' && isCloudLibrary ? libraryItems : sortedCustom;
-  const visibleDisplayChars = useMemo(
-    () => view === 'list' ? displayChars.slice(0, visibleCharacterCount)
-      : isCloudLibrary ? displayChars : displayChars.slice(0, libraryPage * CHARACTER_LIBRARY_PAGE_SIZE),
-    [displayChars, isCloudLibrary, libraryPage, view, visibleCharacterCount],
-  );
-  const hasMoreCharacters = view !== 'list' && isCloudLibrary ? libraryItems.length < libraryTotal : visibleDisplayChars.length < displayChars.length;
+  const visibleDisplayChars = displayChars.slice(0, visibleCharacterCount);
+  const hasMoreCharacters = visibleDisplayChars.length < displayChars.length;
   const characterLoadMoreRef = useRef<HTMLDivElement | null>(null);
-  const libraryLoadQueuedRef = useRef(false);
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const selectedCustomCharacters = useMemo(
-    () => custom
-      .filter((character) => selectedIdSet.has(character.id))
-      .map((character) => libraryItems.find((item) => item.id === character.id) || character),
-    [custom, libraryItems, selectedIdSet],
+    () => custom.filter(character => selectedIdSet.has(character.id)),
+    [custom, selectedIdSet],
   );
-  const characterRevision = useMemo(() => isCloudLibrary && view !== 'list'
-    ? JSON.stringify(filteredCustom.map(({ id, updatedAt }) => [id, updatedAt])) : '', [filteredCustom, isCloudLibrary, view]);
-
-  useEffect(() => {
-    if (view === 'list' || !isCloudLibrary) {
-      if (requestedLibraryPage.current !== null) {
-        requestedLibraryPage.current = null;
-        libraryRequestIdRef.current += 1;
-      }
-      libraryLoadQueuedRef.current = false;
-      setLibraryLoading(false);
-      return;
-    }
-    const pageKey = JSON.stringify([libraryViewKey, libraryPage, libraryRefreshToken, characterRevision]);
-    // The cached page also owns pending requests, so hiding it doesn't
-    // discard a response or repeat a request when the page becomes visible.
-    if (requestedLibraryPage.current === pageKey) return;
-    requestedLibraryPage.current = pageKey;
-    const requestId = libraryRequestIdRef.current + 1;
-    libraryRequestIdRef.current = requestId;
-    setLibraryLoading(true);
-    void api.getCharacterLibraryPage({
-      page: libraryPage,
-      limit: CHARACTER_LIBRARY_PAGE_SIZE,
-      sort: sortField,
-      direction: sortDirection,
-      groupFirst: sortGroupFirst,
-      group: selectedGroup,
-    }).then((result) => {
-      if (libraryRequestIdRef.current !== requestId) return;
-      const nextItems = result.items.map((item) => normalizeCharacter(item as unknown as AICharacter));
-      setLibraryItems((current) => mergeCharacterLibraryPage(current, nextItems, libraryPage === 1));
-      setLibraryTotal(result.total);
-    }).catch(() => {
-      if (libraryRequestIdRef.current === requestId) requestedLibraryPage.current = null;
-    }).finally(() => {
-      if (libraryRequestIdRef.current === requestId) {
-        libraryLoadQueuedRef.current = false;
-        setLibraryLoading(false);
-      }
-    });
-  }, [characterRevision, isCloudLibrary, libraryPage, libraryRefreshToken, libraryViewKey, selectedGroup, sortDirection, sortField, sortGroupFirst, view]);
 
   useEffect(() => {
     if (selectedGroup === 'all') return;
@@ -587,33 +509,15 @@ export default function CharacterLibraryPage() {
     const scrollRoot = characterLoadMoreRef.current.closest<HTMLElement>('[data-pneumata-scroll-region]');
     const observer = new IntersectionObserver((entries) => {
       if (!entries[0]?.isIntersecting) return;
-      if (view !== 'list') {
-        // IntersectionObserver may fire repeatedly before the async request
-        // flips libraryLoading; gate it so one viewport crossing queues only
-        // one page instead of rapidly loading the entire library into memory.
-        if (!libraryLoading && !libraryLoadQueuedRef.current) {
-          libraryLoadQueuedRef.current = true;
-          setLibraryPage((current) => current + 1);
-        }
-      } else {
-        setVisibleCharacterCount((current) => Math.min(current + CHARACTER_LIBRARY_RENDER_BATCH_SIZE, displayChars.length));
-      }
+      setVisibleCharacterCount(current => Math.min(current + CHARACTER_LIBRARY_RENDER_BATCH_SIZE, displayChars.length));
     }, { root: scrollRoot, rootMargin: '640px 0px' });
     observer.observe(characterLoadMoreRef.current);
     return () => observer.disconnect();
-  }, [displayChars.length, hasMoreCharacters, libraryLoading, libraryPage, view]);
+  }, [displayChars.length, hasMoreCharacters, visibleCharacterCount]);
 
   const resetSelection = () => {
     setSelectionMode(false);
     setSelectedIds([]);
-  };
-
-  const resetCardLibrary = () => {
-    libraryRequestIdRef.current += 1;
-    setLibraryPage(1);
-    setLibraryItems([]);
-    setLibraryTotal(0);
-    setLibraryRefreshToken((current) => current + 1);
   };
 
   const toggleSelection = (id: string) => {
@@ -635,7 +539,6 @@ export default function CharacterLibraryPage() {
       await updateCharactersGroup(ids, null);
     } else {
       await deleteCharacters(ids);
-      resetCardLibrary();
     }
     setGroupActionDialogOpen(false);
     setGroupActionTarget(null);
@@ -652,15 +555,13 @@ export default function CharacterLibraryPage() {
 
   const applyBulkDelete = async () => {
     await deleteCharacters(selectedIds);
-    resetCardLibrary();
     setBulkDeleteOpen(false);
     resetSelection();
   };
 
   const handleSelectAllCharacters = () => {
-    // 全选只作用于当前筛选结果；卡片和形象视图还受分页影响，只选择已加载的卡片。
-    const selectableCharacters = view !== 'list' ? displayChars : filteredCustom;
-    setSelectedIds(selectableCharacters.map((character) => character.id));
+    const selectable = view === 'list' ? displayChars : visibleDisplayChars;
+    setSelectedIds(selectable.map(character => character.id));
     setSelectionMode(true);
   };
 
@@ -787,17 +688,13 @@ export default function CharacterLibraryPage() {
               notifyDiagnosticToast({ message: fallbackWarning, severity: 'warning', location: 'character-library:visual-plan' });
             }
             const taskId = avatarGenerationQueue.enqueue(imageProfile, visualPlan.prompt, {
-              ...queue, targetKey: `character-visual:${current.id}`, characterId: null, errorReporting: 'caller',
+              ...queue, targetKey: `character-visual:${current.id}`, galleryCharacterId: current.id, errorReporting: 'caller',
+              primaryPortrait: { label: visualPlan.caption },
               description: `${current.name.trim() || '未命名角色'} · 形象图${visualPlan.fallbackUsed ? '（基础模板）' : ''}`,
               portrait: visualPlan.portrait, negativePrompt: visualPlan.negativePrompt, seed: visualIdentity.seed,
             });
             const state = await avatarGenerationQueue.waitForTask(taskId);
             if (!state.imageDataUrl) throw new Error('图片生成未返回图像');
-            const dataUrl = await prepareGeneratedPortraitUpload(state.imageDataUrl);
-            await api.createCharacterVisualAsset(current.id, { dataUrl, generationPrompt: visualPlan.prompt, label: visualPlan.caption, source: 'generated', isPrimary: true });
-            // 视觉资产由独立接口持久化，重新加载详情，避免同一资产同时出现在
-            // visual_identity 和 character_visual_assets 中而显示重复。
-            await useCharacterStore.getState().loadCharacters();
             return fallbackWarning ? { warning: fallbackWarning } : undefined;
           }
           if (field === 'avatar') {
@@ -867,7 +764,6 @@ export default function CharacterLibraryPage() {
     if (!deleteId) return;
     try {
       await deleteCharacter(deleteId);
-      resetCardLibrary();
       setSnackbar({ open: true, message: i18n.language.startsWith('zh') ? '已删除' : 'Deleted', severity: 'success' });
     } catch (error) {
       setSnackbar({ open: true, message: error instanceof Error ? error.message : t('common.error'), severity: 'error' });
@@ -1029,7 +925,7 @@ export default function CharacterLibraryPage() {
           {i18n.language.startsWith('zh') ? `角色数量已达当前会员上限（${custom.length}/${maxCharacters}），升级会员后可创建更多角色。` : `Character limit reached (${custom.length}/${maxCharacters}). Upgrade membership to create more characters.`}
         </Alert>
       ) : null}
-      {(isLoading && characters.length === 0) || (view !== 'list' && libraryLoading && libraryItems.length === 0) ? (
+      {isLoading && characters.length === 0 ? (
         <ListSkeletonGrid sx={{
           gridTemplateColumns: view !== 'list' ? 'repeat(2, minmax(0, 1fr))' : { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' },
           ...(view !== 'list' ? { '@container (min-width: 640px)': { gridTemplateColumns: 'repeat(auto-fill, minmax(196px, 1fr))' } } : {}),

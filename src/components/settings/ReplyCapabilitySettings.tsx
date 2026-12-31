@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow';
 import { useId, useState } from 'react';
 import { Box, Button, Dialog, DialogContent, DialogTitle, IconButton, InputAdornment, ListItemButton, MenuItem, Stack, Tab, Tabs, TextField, Typography } from '@mui/material';
 import { useChatStore } from '../../stores/useChatStore';
@@ -31,7 +32,9 @@ export default function ReplyCapabilitySettings({ prefs, save, isZh }: {
   const developerMode = useSettingsStore(state => state.developerMode);
   const agentEntitled = useAuthStore(state => state.authMode === 'cloud' && state.isLoggedIn && state.user?.agentEntitled === true);
   const chats = useChatStore(state => state.chats);
-  const actors = useCharacterStore(state => state.characters);
+  const actors = useCharacterStore(useShallow(state => new Map(
+    state.characters.filter(item => !item.deletedAt).map(item => [item.id, item.name] as const),
+  )));
   const lang = isZh ? 0 : 1;
   const t = (cn: string, en: string) => isZh ? cn : en;
   const labels = { global: t('全局', 'Global'), mode: t('玩法', 'Modes'), chat: t('会话', 'Chats'), role: t('角色', 'Roles') };
@@ -43,7 +46,7 @@ export default function ReplyCapabilitySettings({ prefs, save, isZh }: {
       detail: item.aliases.length ? t('共用设置 · ', 'Shared with · ') + item.aliases.join(isZh ? '、' : ', ') : undefined,
     })),
     chat: chats.filter(item => !item.deletedAt && item.type !== 'direct').map(item => ({ key: 'chat:' + item.id, name: item.name })),
-    role: actors.filter(item => !item.deletedAt).map(item => ({ key: 'role:' + item.id, name: item.name })),
+    role: Array.from(actors, ([id, name]) => ({ key: 'role:' + id, name })),
   };
   const active = tabs.find(key => groups[key].some(target => target.key === scope)) ?? 'global';
   const current = groups[active].find(target => target.key === scope) ?? groups.global[0];

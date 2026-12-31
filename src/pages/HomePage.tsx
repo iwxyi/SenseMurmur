@@ -504,6 +504,10 @@ export default function HomePage() {
     pendingOperations: state.pendingOperations,
     getSyncScopeStates: state.getSyncScopeStates,
   })));
+  const externalCreationRevision = useCharacterStore(state => state.externalCreationRevision);
+  useEffect(() => {
+    if (externalCreationRevision) void prefetchCharacters();
+  }, [externalCreationRevision, prefetchCharacters]);
   const { openPreview, previewOverlay } = useCharacterPreview(characters, '/');
   const aiProfiles = useSettingsStore((state) => state.aiProfiles);
   const usageStats = useSettingsStore((state) => state.usageStats);

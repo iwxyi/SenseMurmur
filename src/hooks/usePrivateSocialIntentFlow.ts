@@ -5,9 +5,8 @@ import { getLocalDataUserId } from '../services/authStorageScope';
 import { reportRecoverableError } from '../services/diagnostics';
 import { getUnsettledSocialIntents } from '../services/socialIntentArtifact';
 
-export function usePrivateSocialIntentFlow() {
+export function usePrivateSocialIntentFlow(characterActivity: symbol) {
   const chats = useChatStore((state) => state.chats);
-  const characters = useCharacterStore((state) => state.characters);
   const queue = useRef(Promise.resolve());
   useEffect(() => {
     const dataUserId = getLocalDataUserId();
@@ -37,5 +36,5 @@ export function usePrivateSocialIntentFlow() {
       }
     });
     return () => { cancelled = true; };
-  }, [chats, characters]);
+  }, [chats, characterActivity]);
 }

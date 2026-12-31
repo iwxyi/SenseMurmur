@@ -48,6 +48,19 @@ it('switches to the separate avatar only when manual generation succeeds', async
   });
 });
 
+it('publishes the new primary portrait through the gallery when regenerating in the library', async () => {
+  const image = { dataUrl: 'data:image/png;base64,AQID', mimeType: 'image/png' };
+  vi.mocked(generateImageWithAdapter).mockResolvedValueOnce([image]);
+  const task = avatarGenerationQueue.enqueue(DEFAULT_IMAGE_AI_PROFILE, 'portrait', {
+    targetKey: 'character-visual:linked', galleryCharacterId: 'linked', primaryPortrait: { label: '新形象' },
+    referenceImage: { url: '/uploads/sheet.webp', mimeType: 'image/webp', sheet: true },
+  });
+  await avatarGenerationQueue.waitForTask(task);
+  expect(store.applyLocalCharacterVisualAssets).toHaveBeenCalledWith('linked',
+    [expect.objectContaining({ label: '新形象', isPrimary: true, url: image.dataUrl })], 'local-visual-' + task);
+  expect(store.updateCharacter).not.toHaveBeenCalled();
+});
+
 describe('gallery variations', () => {
   it.each([
     [false, 'nano-banana-pro', { size: '1024x1024' }],

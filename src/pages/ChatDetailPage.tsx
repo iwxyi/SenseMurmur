@@ -168,7 +168,7 @@ const chatDetailLabels = {
 } satisfies Record<GroupChat['type'], string>;
 
 type ProfilePreviewState =
-  | { kind: 'character'; anchorRect: DOMRect; anchorElement: HTMLElement; character: AICharacter }
+  | { kind: 'character'; anchorRect: DOMRect; anchorElement: HTMLElement; characterId: string }
   | { kind: 'chat'; anchorRect: DOMRect; anchorElement: HTMLElement };
 type PendingStoryChoiceVisual = {
   key: string;
@@ -2040,7 +2040,7 @@ export default function ChatDetailPage() {
       setSnackbar({ open: true, message: '这个角色已删除，仅可查看历史消息', severity: 'info' });
       return;
     }
-    setProfilePreview({ kind: 'character', anchorRect: anchorEl.getBoundingClientRect(), anchorElement: anchorEl, character });
+    setProfilePreview({ kind: 'character', anchorRect: anchorEl.getBoundingClientRect(), anchorElement: anchorEl, characterId: character.id });
   }, [characters]);
 
   const openCharacterEditor = (characterId: string) => {
@@ -5858,7 +5858,7 @@ export default function ChatDetailPage() {
             kind={profilePreview.kind}
             anchorRect={profilePreview.anchorRect}
             anchorElement={profilePreview.anchorElement}
-            character={profilePreview.kind === 'character' ? profilePreview.character : null}
+            character={profilePreview.kind === 'character' ? characters.find(item => item.id === profilePreview.characterId) : null}
             chat={chat}
             members={members}
             chatStatusLabel={isRunning && !isPaused ? '运行中' : isWaitingForInput ? '已停止 · 等待用户输入' : chat.isActive ? '已暂停' : '未运行'}
@@ -5866,11 +5866,11 @@ export default function ChatDetailPage() {
             actionTiming="immediate"
             onCharacterDetails={profilePreview.kind === 'chat' && chat.type === 'direct' && chat.memberIds.length === 1
               ? () => openCharacterEditor(chat.memberIds[0]) : undefined}
-            currentCall={profilePreview.kind === 'character' && callCharacter?.id === profilePreview.character.id
+            currentCall={profilePreview.kind === 'character' && callCharacter?.id === profilePreview.characterId
               ? { open: () => setCallView(true), disabledReason: callDisabledReason } : undefined}
             onAction={() => {
               if (profilePreview.kind === 'character') {
-                openCharacterEditor(profilePreview.character.id);
+                openCharacterEditor(profilePreview.characterId);
                 return;
               }
               navigate(`/chats/${chat.id}/edit`);

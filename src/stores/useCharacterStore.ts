@@ -1,4 +1,5 @@
-import { create } from 'zustand';
+import { create, type StateCreator } from 'zustand';
+import { connectCharacterDisplay, mergeDisplayChanges } from './characterDisplaySync';
 import { latestEntityChanges } from '../services/syncChanges';
 import { persist } from 'zustand/middleware';
 import type { AICharacter, CharacterVisualReferenceImage } from '../types/character';
@@ -407,6 +408,7 @@ function buildCharacterListSignature(characters: AICharacter[]) {
       character.updatedAt || 0,
       character.deletedAt || 0,
       character.characterDetailLoaded ? 1 : 0,
+      Array.isArray(character.visualReferenceImages) ? 1 : 0,
       character.bubbleStyle ? 1 : 0,
       character.bubbleStyleId || '',
     ].join(':'))
@@ -447,7 +449,8 @@ function assertUniqueCharacterNameBatch(characters: AICharacter[], charsData: Ar
   assertUniqueCharacterNames(characters, charsData.map((item) => item.name));
 }
 
-// A summary carries only the linked primary. Keep the full gallery and the independent avatar.
+// Owner summaries include a portrait even when the avatar is independent.
+// Chat summaries can omit it. Never discard the full gallery on that omission.
 function mergeSummaryVisualIdentity(local: AICharacter, remote: AICharacter) {
   const active = remote.visualIdentity?.sheets?.[0];
   const localSheets = local.visualIdentity?.sheets || [];
@@ -459,10 +462,11 @@ function mergeSummaryVisualIdentity(local: AICharacter, remote: AICharacter) {
     sheets: localSheets.some(sheet => sheet.id === active.id) ? localSheets : [...localSheets, active],
   } : local.visualIdentity;
   const linked = remote.visualIdentity?.defaults?.usePrimaryAsAvatar === true;
-  if (!linked && !identity?.defaults?.usePrimaryAsAvatar) return identity;
   const defaults = { ...identity?.defaults, usePrimaryAsAvatar: linked };
-  if (!linked) return { ...identity, defaults };
   const primary = getPrimaryVisualReferenceImage(remote);
+  if (!linked && !primary && !Array.isArray(remote.visualReferenceImages)) {
+    return identity?.defaults?.usePrimaryAsAvatar ? { ...identity, defaults } : identity;
+  }
   const images = identity?.referenceImages || local.visualReferenceImages || [];
   const referenceImages = primary
     ? [images.find(image => image.id === primary.id) || primary, ...images.filter(image => image.id !== primary.id)]
@@ -486,6 +490,10 @@ function mergeCharacterRecord(local: AICharacter | undefined, remote: AICharacte
   }
   if (!remoteHasDetail) {
     if (!localHasDetail) {
+      if (!Array.isArray(remote.visualReferenceImages) && local.visualReferenceImages && !getPrimaryVisualReferenceImage(remote)) {
+        const visualIdentity = mergeSummaryVisualIdentity(local, remote);
+        return { ...remote, visualIdentity, visualReferenceImages: visualIdentity?.referenceImages ?? local.visualReferenceImages };
+      }
       return {
         ...remote,
         characterDetailLoaded: false,
@@ -497,6 +505,7 @@ function mergeCharacterRecord(local: AICharacter | undefined, remote: AICharacte
       id: remote.id,
       name: remote.name,
       avatar: remote.avatar,
+      ...(Array.isArray(remote.visualReferenceImages) ? { background: remote.background, speakingStyle: remote.speakingStyle } : {}),
       visualIdentity,
       visualReferenceImages: visualIdentity?.referenceImages ?? local.visualReferenceImages,
       personality: remote.personality,
@@ -553,7 +562,9 @@ function mergeCharacters(localCharacters: AICharacter[], remoteCharacters: AICha
   for (const remote of normalizeCharacters(remoteCharacters)) {
     const local = merged.get(remote.id);
     const fillsMissingBubbleStyle = Boolean(!local?.bubbleStyle && remote.bubbleStyle);
-    if (!local || remote.updatedAt > local.updatedAt || (remote.characterDetailLoaded && !local.characterDetailLoaded) || fillsMissingBubbleStyle) {
+    const fillsLibrarySummary = local?.characterDetailLoaded === false && !local.visualReferenceImages
+      && Array.isArray(remote.visualReferenceImages) && remote.updatedAt === local.updatedAt;
+    if (!local || remote.updatedAt > local.updatedAt || (remote.characterDetailLoaded && !local.characterDetailLoaded) || fillsLibrarySummary || fillsMissingBubbleStyle) {
       merged.set(remote.id, normalizeCharacter(mergeCharacterRecord(local, remote)));
     }
   }
@@ -705,6 +716,7 @@ function buildPersistedCharacterState(state: PersistedCharacterState): Persisted
 }
 
 interface CharacterStore extends PersistedCharacterState {
+  externalCreationRevision: number;
   isLoading: boolean;
   pendingEditSyncCount: number;
   pendingEditSyncError: string | null;
@@ -788,7 +800,8 @@ const characterSyncScheduler = createSyncScheduler('character.pending-operations
 });
 const characterScopeSyncScheduler = createSyncScheduler('character.scope-refresh', { priority: 25 });
 const characterSyncScopes = createSyncScopeMetadata(CHARACTER_REFRESH_TTL_MS, {
-  getStorageKey: () => scopedStorageKey(`character-sync-scopes-${getLocalDataUserId()}`),
+  // Refresh legacy summaries once to populate card copy and independent portraits.
+  getStorageKey: () => scopedStorageKey(`character-sync-scopes-v2-${getLocalDataUserId()}`),
 });
 let characterSummaryScopeRequested = false;
 
@@ -1063,8 +1076,43 @@ function ensureCharacterStoreHydrated() {
   return characterHydrationPromise;
 }
 
+type CharacterCreator = StateCreator<CharacterStore, [], [['zustand/persist', PersistedCharacterState]]>;
+
+let displayConnection: ReturnType<typeof connectCharacterDisplay>;
+
+function withLiveCharacterDisplay(initialize: CharacterCreator): CharacterCreator {
+  return (set, get, store) => {
+    const initial = initialize(set, get, store);
+    // Use the outer setter: a display notification must never persist another
+    // tab's outbox or enqueue a second cloud operation.
+    displayConnection = connectCharacterDisplay(getCharacterStorageKey, changes => {
+      const current = get().characters;
+      const characters = mergeDisplayChanges(current, changes);
+      if (characters !== current) set({ characters });
+    }, () => {
+      characterSyncScopes.clear(CHARACTER_SUMMARY_SCOPE);
+      set(state => ({ externalCreationRevision: state.externalCreationRevision + 1 }));
+    });
+    if (!displayConnection) return initial;
+    const { publish } = displayConnection;
+    const observe = <Args extends unknown[], Result>(action: (...args: Args) => Result) => (...args: Args) => {
+      const before = get().characters;
+      const result = action(...args);
+      publish(before, get().characters);
+      return result;
+    };
+    return {
+      ...initial,
+      queuePatch: observe(initial.queuePatch),
+      updateCharacter: (...args) => shouldSkipCloudSync() ? observe(initial.updateCharacter)(...args) : initial.updateCharacter(...args),
+      updateCharacters: observe(initial.updateCharacters),
+      applyLocalCharacterVisualAssets: observe(initial.applyLocalCharacterVisualAssets),
+    };
+  };
+}
+
 export const useCharacterStore = create<CharacterStore>()(
-  persist(
+  withLiveCharacterDisplay(persist(
     (set, get) => {
       const flushPendingOperations = async () => {
         await mirrorLocalOutboxWorkerQueue('character', get().pendingOperations);
@@ -1092,6 +1140,7 @@ export const useCharacterStore = create<CharacterStore>()(
               pendingEditSyncError: latestCharacterError(nextQueue),
               lastSyncedAt: Date.now(),
             }));
+            if (operation.kind === 'create') displayConnection?.notifyCreated();
             void completeLocalOutboxWorkerOperation('character', operation);
           },
           onFailure: (operation, _error, retry) => {
@@ -1119,6 +1168,7 @@ export const useCharacterStore = create<CharacterStore>()(
       }
 
       return {
+        externalCreationRevision: 0,
         characters: [],
         lastSyncedAt: 0,
         pendingOperations: [],
@@ -1799,6 +1849,7 @@ export const useCharacterStore = create<CharacterStore>()(
                 updatedAt: summary.updatedAt,
                 deletedAt: summary.deletedAt,
                 visualIdentity: summary.visualIdentity,
+                visualReferenceImages: summary.visualReferenceImages,
                 speechProfile: summary.speechProfile,
                 bubbleStyleId: summary.bubbleStyleId,
                 bubbleStyle: summary.bubbleStyle,
@@ -1855,7 +1906,7 @@ export const useCharacterStore = create<CharacterStore>()(
       }),
       skipHydration: true,
     }
-  )
+  ))
 );
 
 bindSyncTaskCancellation(useCharacterStore, {
@@ -1873,6 +1924,7 @@ bindSyncTaskCancellation(useCharacterStore, {
 });
 
 export const __characterRuntimePersistenceForTests = {
+  applyLocalCharacterCreate,
   createCharacterRemote,
   compactCharacterPatchForCloud,
   buildPersistedCharacterState,

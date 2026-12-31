@@ -46,12 +46,11 @@ export default function CharacterShowcaseCard({ character, onEdit, onDelete, onS
   const [avatarGenerationStatus, setAvatarGenerationStatus] = useState<AvatarGenerationStatus | null>(null);
   const [visualCompletionStatus, setVisualCompletionStatus] = useState<CharacterCompletionStatus | null>(null);
   const [avatarCompletionStatus, setAvatarCompletionStatus] = useState<CharacterCompletionStatus | null>(null);
-  const [generatedVisualUrl, setGeneratedVisualUrl] = useState<string | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const pressTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef(false);
   const visualImage = getPrimaryVisualReferenceImage(character);
-  const visualSrc = generatedVisualUrl || (visualImage && isImageAvatar(visualImage.url) ? resolveSafeAvatarSrc(visualImage.url) : null);
+  const visualSrc = visualImage && isImageAvatar(visualImage.url) ? resolveSafeAvatarSrc(visualImage.url) : null;
   const visualGenerating = visualGenerationStatus === 'queued' || visualGenerationStatus === 'running'
     || visualCompletionStatus === 'queued' || visualCompletionStatus === 'running';
   const avatarGenerating = avatarGenerationStatus === 'queued' || avatarGenerationStatus === 'running'
@@ -89,7 +88,6 @@ export default function CharacterShowcaseCard({ character, onEdit, onDelete, onS
     const unsubscribeCompletion = subscribeCharacterCompletionQueue(updateCompletionStatus);
     const unsubscribeImage = avatarGenerationQueue.subscribeTarget(`character-visual:${character.id}`, (state) => {
       setVisualGenerationStatus(state.status);
-      setGeneratedVisualUrl(state.status === 'succeeded' && !state.isVariation ? state.imageDataUrl : null);
     });
     const unsubscribeAvatar = avatarGenerationQueue.subscribeTarget(`character:${character.id}`, (state) => setAvatarGenerationStatus(state.status));
     return () => {

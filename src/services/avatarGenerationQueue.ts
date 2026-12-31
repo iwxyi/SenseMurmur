@@ -34,6 +34,7 @@ interface AvatarGenerationTask extends AvatarGenerationTaskState {
   errorReporting?: 'queue' | 'caller';
   portrait?: boolean;
   galleryCharacterId?: string;
+  primaryPortrait?: { label?: string };
   referenceImage?: ImageReferenceInput;
   sheet?: SheetRequest;
   appearanceState?: string;
@@ -73,7 +74,7 @@ class AvatarGenerationQueueService {
   private dismissedErrorIds = new Set<string>();
   private runningTaskId: string | null = null;
 
-  enqueue(profile: AIModelProfile, prompt: string, options: { sheet?: SheetRequest; isVariation?: boolean; appearanceState?: string; galleryCharacterId?: string; targetKey: string; referenceImage?: ImageReferenceInput; characterId?: string | null; accountAvatar?: boolean; negativePrompt?: string; seed?: string | number | null; description?: string; portrait?: boolean; errorReporting?: 'queue' | 'caller' }) {
+  enqueue(profile: AIModelProfile, prompt: string, options: { primaryPortrait?: AvatarGenerationTask['primaryPortrait']; sheet?: SheetRequest; isVariation?: boolean; appearanceState?: string; galleryCharacterId?: string; targetKey: string; referenceImage?: ImageReferenceInput; characterId?: string | null; accountAvatar?: boolean; negativePrompt?: string; seed?: string | number | null; description?: string; portrait?: boolean; errorReporting?: 'queue' | 'caller' }) {
     assertWorkspaceActive();
     if (options.referenceImage && (!profile.imageCapabilities?.referenceImage || !options.referenceImage.url.trim())) {
       throw new Error('A primary image and reference-image support are required.');
@@ -89,6 +90,7 @@ class AvatarGenerationQueueService {
       createdAt: Date.now(),
       targetKey: options.targetKey,
       galleryCharacterId: options.galleryCharacterId,
+      primaryPortrait: options.primaryPortrait,
       portrait: options.portrait,
       characterId: options.characterId || null,
       accountAvatar: options.accountAvatar === true,
@@ -168,18 +170,19 @@ class AvatarGenerationQueueService {
       return;
     }
     const assets = () => current()?.visualIdentity?.referenceImages || current()?.visualReferenceImages || [];
-    const isPrimary = !task.isVariation && !assets().length;
+    const isPrimary = !!task.primaryPortrait || (!task.isVariation && !assets().length);
+    const label = task.primaryPortrait?.label || task.description;
     const localId = 'local-visual-' + task.id;
     let asset: CharacterVisualReferenceImage = {
       id: localId, assetId: localId, url, mimeType: 'image/png', source: 'generated',
-      label: task.description, generationPrompt: task.prompt, isPrimary, createdAt: Date.now(),
+      label, generationPrompt: task.prompt, isPrimary, createdAt: Date.now(),
     };
     if (!shouldSkipCloudSync()) {
       const dataUrl = await prepareGeneratedPortraitUpload(url);
       signal.throwIfAborted();
       if (!current()) return;
       const saved = await api.createCharacterVisualAsset(id, {
-        dataUrl, generationPrompt: task.prompt, label: task.description || '形象图', source: 'generated', isPrimary,
+        dataUrl, generationPrompt: task.prompt, label: label || '形象图', source: 'generated', isPrimary,
       });
       asset = { ...saved, assetId: saved.assetId || saved.id, label: saved.label || undefined, generationPrompt: saved.generationPrompt || task.prompt };
     }

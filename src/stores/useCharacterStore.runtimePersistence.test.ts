@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { getCharacterAvatar, normalizeCharacter, type AICharacter } from '../types/character';
+import { getCharacterAvatar, getPrimaryVisualReferenceImage, normalizeCharacter, type AICharacter } from '../types/character';
 import type { MemoryItem } from '../services/memoryTypes';
+import { mergeDisplayChanges, selectCharacterActivity } from './characterDisplaySync';
 import { storageKey } from '../constants/brand';
 
 function createStorageMock() {
@@ -221,6 +222,100 @@ describe('character runtime persistence', () => {
     expect(next.avatar).toBe(custom);
     expect(getCharacterAvatar({ ...next, visualIdentity: { ...next.visualIdentity, defaults: { usePrimaryAsAvatar: false } } })).toBe(custom);
     expect(getCharacterAvatar(projectLocalCharacterVisualAssets(next, [], null))).toBe(custom);
+  });
+
+  it('keeps a portrait generated before Save visible while the character and image upload separately', async () => {
+    const { __characterRuntimePersistenceForTests, projectLocalCharacterVisualAssets } = await import('./useCharacterStore');
+    const image = { id: 'local-visual-a', assetId: 'local-visual-a', url: 'data:image/png;base64,AQID', createdAt: 1, isPrimary: true };
+    const saved = character({ updatedAt: 2, avatar: '🐾', visualIdentity: {
+      defaults: { usePrimaryAsAvatar: true }, referenceImages: [image], primaryReferenceImageId: image.id,
+    } });
+    const created = __characterRuntimePersistenceForTests.applyLocalCharacterCreate(saved);
+    expect(getCharacterAvatar(created)).toBe(image.url);
+    expect(getPrimaryVisualReferenceImage(created)?.url).toBe(image.url);
+    const uploaded = { ...image, id: 'cloud', assetId: 'cloud', url: '/uploads/portrait.webp', createdAt: 4 };
+    const synced = projectLocalCharacterVisualAssets(created, [uploaded], uploaded.id);
+    expect(getCharacterAvatar(synced)).toBe(uploaded.url);
+    expect(synced.updatedAt).toBe(created.updatedAt);
+  });
+
+  it('does not restart background jobs or sort the list for remote avatar and bubble changes', () => {
+    const characters = [character(), character({ id: 'another' })];
+    const revision = selectCharacterActivity({ characters });
+    const avatar = { id: characters[0].id, avatar: '/uploads/new.webp' };
+    const updated = mergeDisplayChanges(characters, [avatar]);
+    expect(getCharacterAvatar(updated[0])).toBe(avatar.avatar);
+    expect(updated[1]).toBe(characters[1]);
+    expect(mergeDisplayChanges(updated, [avatar])).toBe(updated);
+    expect(mergeDisplayChanges(updated, [{ id: 'missing', avatar: '🌙' }])).toBe(updated);
+    const styled = mergeDisplayChanges(updated, [{ id: avatar.id, bubbleStyleId: 'dark' }]);
+    expect(selectCharacterActivity({ characters: styled })).toBe(revision);
+    const renamed = mergeDisplayChanges(styled, [{ id: avatar.id, name: '新名' }]);
+    expect(selectCharacterActivity({ characters: renamed })).not.toBe(revision);
+    expect(selectCharacterActivity({ characters: [...styled] })).not.toBe(revision);
+  });
+
+  it('backfills old library summaries and applies newer portraits without linking the avatar', async () => {
+    const { useCharacterStore } = await import('./useCharacterStore');
+    const old = character({ avatar: '🐾', characterDetailLoaded: false });
+    useCharacterStore.setState({ characters: [old], pendingOperations: [] });
+    const current = () => useCharacterStore.getState().characters[0];
+    const sync = useCharacterStore.getState().hydrateCharacterSummaries;
+    const image = { id: 'main', assetId: 'main', url: '/uploads/portrait.webp', createdAt: 2 };
+    const updated = { ...old, background: '角色介绍', visualReferenceImages: [image], visualIdentity: { referenceImages: [image] } };
+    sync([updated]);
+    expect(current().background).toBe(updated.background);
+    expect(getPrimaryVisualReferenceImage(current())?.url).toBe(image.url);
+    expect(getCharacterAvatar(current())).toBe('🐾');
+    sync([{ ...old, updatedAt: 2 }]);
+    expect(getPrimaryVisualReferenceImage(current())?.url).toBe(image.url);
+    sync([{ ...old, updatedAt: 3, visualReferenceImages: [] }]);
+    expect(getPrimaryVisualReferenceImage(current())).toBeUndefined();
+    sync([updated]);
+    expect(getPrimaryVisualReferenceImage(current())).toBeUndefined();
+  });
+
+  it('shares only display edits with the active account and preserves local runtime data', async () => {
+    const { connectCharacterDisplay, applyDisplayChange } = await import('./characterDisplaySync');
+    const channels: BroadcastChannel[] = [];
+    class TestChannel extends BroadcastChannel {
+      constructor(name: string) {
+        super(name);
+        channels.push(this);
+      }
+    }
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { BroadcastChannel: TestChannel }));
+    try {
+      const before = character({ avatar: '🐾', visualIdentity: { defaults: { usePrimaryAsAvatar: true } } });
+      const image = { id: 'main', assetId: 'main', url: '/uploads/portrait.webp', createdAt: 2 };
+      const after = { ...before, visualIdentity: { ...before.visualIdentity, referenceImages: [image] } };
+      let receiver = character({ ...before, background: '本地设定', updatedAt: 50 });
+      const unrelated = vi.fn();
+      const { publish, notifyCreated } = connectCharacterDisplay(() => 'same', vi.fn())!;
+      const created = vi.fn();
+      connectCharacterDisplay(() => 'other', unrelated, unrelated);
+      connectCharacterDisplay(() => 'same', changes => {
+        for (const change of changes) receiver = applyDisplayChange(receiver, change);
+      }, created);
+      const post = vi.spyOn(channels[0], 'postMessage');
+      publish([before], [{ ...before, background: '仅设定变化' }]);
+      expect(post).not.toHaveBeenCalled();
+      publish([before], [after]);
+      await vi.waitFor(() => expect(getCharacterAvatar(receiver)).toBe(image.url));
+      expect(receiver.background).toBe('本地设定');
+      expect(receiver.updatedAt).toBe(50);
+      publish([after], [{ ...after, name: '新名字', bubbleStyleId: 'new', visualIdentity: { ...after.visualIdentity, defaults: { usePrimaryAsAvatar: false } } }]);
+      await vi.waitFor(() => expect(getCharacterAvatar(receiver)).toBe('🐾'));
+      expect(receiver.name).toBe('新名字');
+      expect(receiver.bubbleStyleId).toBe('new');
+      expect(receiver.visualIdentity?.referenceImages).toEqual([image]);
+      notifyCreated();
+      await vi.waitFor(() => expect(created).toHaveBeenCalledOnce());
+      expect(unrelated).not.toHaveBeenCalled();
+    } finally {
+      channels.forEach(channel => channel.close());
+      vi.unstubAllGlobals();
+    }
   });
 
   it('updates a cached avatar from a newer summary and restores the original when the other device unlinks it', async () => {

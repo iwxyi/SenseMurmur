@@ -26,6 +26,7 @@ import { APP_DIAGNOSTIC_TOAST_EVENT, type DiagnosticToastDetail } from '../../se
 import { useApplicationSocialFlow } from '../../hooks/useApplicationSocialFlow';
 import { usePrivateSocialIntentFlow } from '../../hooks/usePrivateSocialIntentFlow';
 import { useChatStore } from '../../stores/useChatStore';
+import { selectCharacterActivity } from '../../stores/characterDisplaySync';
 import { useCharacterStore } from '../../stores/useCharacterStore';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 import { useAuthStore } from '../../stores/useAuthStore';
@@ -58,10 +59,10 @@ const SIDEBAR_COLLAPSED_WIDTH = 72;
 
 // Conversation updates should wake the schedulers without redrawing the whole layout.
 function BackgroundActivity() {
-  useApplicationSocialFlow();
-  usePrivateSocialIntentFlow();
+  const characterActivity = useCharacterStore(selectCharacterActivity);
+  useApplicationSocialFlow(characterActivity);
+  usePrivateSocialIntentFlow(characterActivity);
   const artifactChats = useChatStore((state) => state.chats);
-  const artifactCharacters = useCharacterStore((state) => state.characters);
   const artifactProfiles = useSettingsStore((state) => state.aiProfiles);
   const [artifactCalendarDay, setArtifactCalendarDay] = React.useState(() => new Date().toDateString());
   React.useEffect(() => {
@@ -83,7 +84,7 @@ function BackgroundActivity() {
       }).catch((error) => console.error('[character-artifact] scheduling failed', error));
     }, 6000);
     return () => clearTimeout(timer);
-  }, [artifactChats, artifactCharacters, artifactProfiles, artifactCalendarDay]);
+  }, [artifactChats, characterActivity, artifactProfiles, artifactCalendarDay]);
   return null;
 }
 

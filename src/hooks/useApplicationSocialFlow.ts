@@ -112,10 +112,9 @@ export async function runScheduledQuietPlan(chat: GroupChat) {
   });
 }
 
-export function useApplicationSocialFlow() {
+export function useApplicationSocialFlow(characterActivity: symbol) {
   const backgroundEnabled = useSyncExternalStore(subscribeBackgroundExecutionPreferences, canContinueConversationsInBackground);
   const chats = useChatStore((state) => state.chats);
-  const characters = useCharacterStore((state) => state.characters);
   const aiProfiles = useSettingsStore((state) => state.aiProfiles);
   useEffect(() => {
     const controller = new AbortController();
@@ -199,5 +198,5 @@ export function useApplicationSocialFlow() {
           userMessage: '角色的个人计划未能处理，本次不会自动重复请求。' });
       }
     } : undefined);
-  }, [chats, characters, aiProfiles, backgroundEnabled]);
+  }, [chats, characterActivity, aiProfiles, backgroundEnabled]);
 }
