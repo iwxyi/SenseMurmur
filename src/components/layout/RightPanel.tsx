@@ -525,14 +525,16 @@ export default function RightPanel({ children, title, hideMobileTitle = false, t
     );
   }
 
-  // Tablet: right drawer
+  // The temporary drawer stays mounted during exit. Release the chat controls immediately.
   return (
     <Drawer
       anchor="right"
       variant="temporary"
       open={rightPanelOpen}
+      inert={!rightPanelOpen}
       onClose={() => setRightPanelOpen(false)}
       sx={{
+        pointerEvents: rightPanelOpen ? 'auto' : 'none',
         '& .MuiDrawer-paper': {
           ...(isMobile && mobileDrawerPaperSx),
           width: panelWidth,

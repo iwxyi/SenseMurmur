@@ -68,7 +68,15 @@ export default function MentionTextInput({ value, mentions, characters, inputRef
         </ListItemButton>)}
       </List>
     </Paper>}
-    <Box data-chat-composer-input sx={{ position: 'relative', p: '8.5px 14px', border: '1px solid', borderColor: focused ? 'primary.main' : 'divider', borderRadius: 2.25,
+    <Box data-chat-composer-input
+      onClick={() => {
+        // Focus inside the tap gesture, including taps on the padded frame.
+        const input = inputRef.current;
+        if (input && !input.disabled && input.ownerDocument.activeElement !== input) {
+          input.focus({ preventScroll: true });
+        }
+      }}
+      sx={{ position: 'relative', cursor: disabled ? 'default' : 'text', p: '8.5px 14px', border: '1px solid', borderColor: focused ? 'primary.main' : 'divider', borderRadius: 2.25,
       bgcolor: (theme) => theme.palette.mode === 'light' ? 'rgba(248,250,252,0.74)' : 'rgba(255,255,255,0.065)',
       fontFamily: 'inherit', fontSize: '1rem', lineHeight: '1.4375em', opacity: disabled ? 0.6 : 1,
       '& textarea': { display: 'block', width: '100%', margin: 0, padding: 0, border: 0, outline: 0, resize: 'none', background: 'transparent', font: 'inherit', letterSpacing: 0,
