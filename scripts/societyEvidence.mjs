@@ -37,7 +37,9 @@ export function createReviewAudit() {
   let captured = false;
   return {
     commit(message) {
-      if (!messages.has(message.id)) messages.set(message.id, messages.size + 1);
+      if (messages.has(message.id)) return;
+      messages.set(message.id, messages.size + 1);
+      return messages.size;
     },
     freeze(room) {
       captured = true;

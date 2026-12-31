@@ -10,7 +10,8 @@ it('distinguishes no source, no wake, interruption and a private decision with p
   const room = { runtimeEventsV2: [{ id: wake.planId, evidenceMessageIds: ['hidden-msg'],
     payload: { artifactType: 'personal_interest', excerpt: 'hidden-interest' } }] };
   audit.commit({ id: 'hidden-msg' });
-  audit.commit({ id: 'hidden-reply' });
+  expect(audit.commit({ id: 'hidden-reply' })).toBe(2);
+  expect(audit.commit({ id: 'hidden-reply' })).toBeUndefined();
   audit.freeze(room);
   expect(audit.report().stage).toBe('not_scheduled');
   audit.freeze({ ...room, scenarioState: { quietPlanWake: wake } });

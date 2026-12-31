@@ -570,6 +570,17 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
     await flushFactRecording();
     room = useChatStore.getState().getChat(room.id);
     sync();
+    // Inspect only committed public dialogue in this synthetic room, never
+    // the private review, proposed reply or a hidden branch.
+    if (autonomous || discussionRegression) {
+      const visible = currentActivityMessages(room, wake.actorId, Date.now() + 1, true, 'discussion');
+      for (const row of visible) {
+        if (!row.metadata?.proactiveOpening || row.type !== 'ai') continue;
+        const ordinal = audit.commit(row);
+        if (ordinal) console.log('PUBLIC_EXCHANGE', JSON.stringify({ message: ordinal, elapsed: row.timestamp - start,
+          speaker: actors.find(actor => actor.id === row.senderId)?.name, text: row.content }));
+      }
+    }
     return published;
   }
   let pendingSocial;
@@ -595,7 +606,6 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
           useCharacterStore.setState({ characters: actors });
           const published = await publish(wake, signal, (turn, stage) => audit.opening(wake, turn, stage));
           const openings = messages().filter(m => m.metadata?.proactiveOpening);
-          for (const message of openings) audit.commit(message);
           console.log('OPENING', openings.length);
           return published;
         };
