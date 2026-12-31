@@ -3,7 +3,7 @@ import { characterVoiceStyle } from './characterVoiceStyle';
 import type { AICharacter } from '../types/character';
 import type { AIModelProfile } from '../types/settings';
 import { synthesizeSpeechWithAdapter } from './aiGenerationAdapter';
-import { streamCallPcm, synthesizeSpeech, usesManagedSpeechProfile } from './speech';
+import { usesCallSeedVoice, streamCallPcm, synthesizeSpeech, usesManagedSpeechProfile } from './speech';
 import { avatarCallVoiceGain, type AvatarCallPerformance } from './avatarCall';
 
 export function avatarCallSpeechSpeed(rate?: string, pace?: NonNullable<AvatarCallPerformance['voiceDelivery']>['pace']) {
@@ -146,7 +146,7 @@ function callSpeechRequest(profile: AIModelProfile, character: AICharacter, text
 // larger blocks so RTC needs only a few round trips. Keep the complete clip for replay.
 export function prepareCallAudio(...args: Parameters<typeof synthesizeAvatarAudio>) {
   const [profile, character, text, language, signal, expression] = args;
-  const seed = usesManagedSpeechProfile(profile) && (profile.model.endsWith(':seed3') || profile.model === 'tts-volcengine');
+  const seed = usesCallSeedVoice(profile);
   const parts: AudioBuffer[] = [];
   let samples = 0;
   const stream = new ReadableStream<AudioBuffer>({
@@ -177,7 +177,7 @@ export function prepareCallAudio(...args: Parameters<typeof synthesizeAvatarAudi
         await streamCallPcm(request, signal, chunk => {
           pending.push(chunk);
           bytes += chunk.length;
-          if (bytes >= (parts.length ? 72000 : 33600)) flush();
+          if (bytes >= (parts.length ? 72000 : 16800)) flush();
         });
         flush();
       } else {

@@ -1,3 +1,4 @@
+import type { PrepareCallVoice } from './avatarCallSpeechPrefix';
 import type { AICharacter } from '../types/character';
 import type { DriverMessageCommitResult, GroupChat } from '../types/chat';
 import type { Message } from '../types/message';
@@ -33,6 +34,7 @@ export async function generateAndCommitAiMessage(params: {
   audioOnlyCall?: boolean;
   onAvatarPerformance?: (value: unknown) => void;
   reviewAvatarSpeech?: AvatarCallReplyReviewer;
+  prepareCallVoice?: PrepareCallVoice;
   onChunk?: (content: string) => void;
   signal?: AbortSignal;
   shouldContinue?: () => boolean;
@@ -98,6 +100,7 @@ export async function generateAndCommitAiMessage(params: {
       onLocalInterception: params.onLocalInterception,
       onAvatarPerformance: params.onAvatarPerformance,
       reviewAvatarSpeech: params.reviewAvatarSpeech,
+      prepareCallVoice: params.prepareCallVoice,
       voiceCall: Boolean(params.avatarCall),
       audioOnlyCall: params.audioOnlyCall,
       signal: params.signal,

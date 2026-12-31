@@ -112,7 +112,8 @@ it('plays Seed PCM before the final event, then reconstructs a single exact repl
     const profile = { provider: 'official', model: 'tts-volcengine:seed3' } as AIModelProfile;
     const voice = prepareCallAudio(profile, {} as AICharacter, '我在听。', 'zh', new AbortController().signal, {});
     const first = voice.first();
-    await send({ type: 'pcm', data: btoa('\x00\x40'.repeat(16800)) });
+    // The initial 350 ms at 24 kHz should play without waiting for another packet.
+    await send({ type: 'pcm', data: btoa('\x00\x40'.repeat(8400)) });
     expect((await first).getChannelData(0)[0]).toBeCloseTo(.5);
     expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toMatchObject({ streamPcm: true, text: '我在听。' });
     await send({ type: 'pcm', data: btoa('\x00\x80') });

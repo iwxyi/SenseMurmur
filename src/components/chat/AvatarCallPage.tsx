@@ -21,7 +21,8 @@ import {
   VideoOffIcon as VideocamOffRounded,
 } from '../../icons';
 import { useSpeechInput } from '../../hooks/useSpeechInput';
-import { speechTextFromMessage } from '../../services/speech';
+import { callVoiceKey } from '../../services/avatarCallSpeechPrefix';
+import { speechTextFromMessage, usesCallSeedVoice } from '../../services/speech';
 import { isDeveloperDiagnosticScopeEnabled, logDeveloperDiagnostic } from '../../services/developerDiagnostics';
 import { api, ApiError } from '../../services/api';
 import type { PublicAiRequestError } from '../../services/aiClient';
@@ -1096,26 +1097,43 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       if (mounted.current) setInterrupting(false);
     }
   }, []);
-  // Overlap synthesis with sync after the reviewed message is written locally. Playback still waits for commit.
+  // Only prepare audio here. Caption, playback and action submission wait for the
+  // final reviewed message, and require an exact match of line and delivery.
   type PreparedVoice = ReturnType<typeof import('../../services/avatarCallAudio').prepareCallAudio>;
   const requestReply = async (prompt: string, signal: AbortSignal, record: CallRecord, branch: string, scene?: string) => {
-    let prepared: { text: string; takeAudio: () => Promise<PreparedVoice> } | undefined;
+    const startedAt = performance.now();
+    let prepared: { key: string; abort: AbortController; takeAudio: () => Promise<PreparedVoice> } | undefined;
     const result = await onSend(prompt, signal, record, scene, previousTone(branch), (line, expression) => {
       const text = speechTextFromMessage(line).slice(0, 1600);
-      if (!tts || prepared || !text || signal.aborted || readBranchName() !== branch) return;
+      if (!tts || !text || signal.aborted || readBranchName() !== branch) return;
+      const key = callVoiceKey(text, expression);
+      if (prepared?.key === key) return;
+      prepared?.abort.abort();
+      const abort = new AbortController();
+      const synthesisSignal = AbortSignal.any([signal, abort.signal]);
       const audio = import('../../services/avatarCallAudio').then(({ prepareCallAudio }) => {
-        signal.throwIfAborted();
-        return prepareCallAudio(tts, character, text, language, signal, expression);
+        synthesisSignal.throwIfAborted();
+        logDeveloperDiagnostic('avatar-call:synthesis-start', {
+          elapsedMs: Math.round(performance.now() - startedAt), mode: record.mode === 'voice' ? 'voice' : 'video',
+        }, 'debug', 'avatar-call');
+        return prepareCallAudio(tts, character, text, language, synthesisSignal, expression);
       });
       const settled = Promise.allSettled([audio]);
-      prepared = { text, takeAudio: async () => {
+      prepared = { key, abort, takeAudio: async () => {
         const [outcome] = await settled;
         if (outcome.status === 'rejected') throw outcome.reason;
         return outcome.value;
       } };
+    }).catch((error: unknown) => {
+      prepared?.abort.abort();
+      throw error;
     });
     const text = speechTextFromMessage(result.text).slice(0, 1600);
-    return { ...result, takeAudio: prepared?.text === text ? prepared.takeAudio : undefined };
+    if (prepared && prepared.key !== callVoiceKey(text, result)) {
+      prepared.abort.abort();
+      prepared = undefined;
+    }
+    return { ...result, takeAudio: prepared?.takeAudio };
   };
   const speak = async (prompt: string, existingReply?: ReplayableAudio, planned?: {
     reaction: AvatarCallReaction; buffer: AudioBuffer; backgroundKey?: string; stillRelevant?: ReactionValidity; actionStillRelevant?: ReactionValidity; actionId?: string;
@@ -2101,7 +2119,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
   const microphoneBlocked = !inCall || !readyForInput || transportPaused || interrupting || sendingText ||
     waitingForStop || stopNeedsRetry || !micEnabled || textInputOpen;
   const speech = useSpeechInput({
-    profile: stt ?? undefined, disabled: microphoneBlocked, autoStop: true, language,
+    profile: stt ?? undefined, disabled: microphoneBlocked, autoStop: true, prepareSeed: usesCallSeedVoice(tts), language,
     outputPlaying: replyStage === 'playing' || replyStage === 'waiting-audio' || replyStage === 'sending',
     takePreparedStream,
     getBaseText: () => '',
@@ -2127,6 +2145,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       const turn = spokenTurn.current;
       if (!text.trim() || !turn) return;
       const voiceEnd = lastVoiceSignal.current;
+      logDeveloperDiagnostic('avatar-call:transcript-final', { fromVoiceEndMs: Date.now() - voiceEnd }, 'debug', 'avatar-call');
       showCaption(text, 1400, true);
       setWaitingForStop(true);
       void turn.ready.then((stopped) => {

@@ -4586,6 +4586,32 @@ describe('chatEngine streaming preview', () => {
     expect(reply.metadata).not.toHaveProperty('reactionOnly');
   });
 
+  it.each(['我想说说今天的事。', '还记得上次在哪儿吗？'])('prepares ordinary speech privately before the gesture arrives for %s', async caller => {
+    const actor = buildCharacter('actor', '余夏');
+    const draft = '我在听，你慢慢说。';
+    const prepareCallVoice = vi.fn();
+    const onChunk = vi.fn();
+    const onAvatarPerformance = vi.fn();
+    const reviewAvatarSpeech = vi.fn().mockResolvedValue(undefined);
+    generateResponseMock.mockReset().mockImplementation(async (_api, _prompt, _messages, stream: (raw: string) => void) => {
+      const raw = JSON.stringify({ messages: [{ content: draft }], reactionOnly: true,
+        avatarPerformance: { voiceStyle: '轻声', voiceDelivery: null, action: '点头' }, delivery: 'send' });
+      stream(raw.slice(0, raw.indexOf('"action"')));
+      expect(prepareCallVoice).toHaveBeenCalledTimes(caller.startsWith('我想') ? 1 : 0);
+      expect(onChunk).not.toHaveBeenCalled();
+      expect(onAvatarPerformance).not.toHaveBeenCalled();
+      stream(raw);
+      return raw;
+    });
+    const reply = await generateSpeakerMessage({ chat: buildChat({ type: 'direct', memberIds: [actor.id] }),
+      speaker: actor, characters: [actor], messages: [buildUserMessage(caller, 2)], apiConfig: buildProfiles(),
+      prepareCallVoice, onChunk, onAvatarPerformance, reviewAvatarSpeech });
+    expect(prepareCallVoice).toHaveBeenCalledTimes(caller.startsWith('我想') ? 1 : 0);
+    expect(onChunk).not.toHaveBeenCalled();
+    expect(onAvatarPerformance).toHaveBeenCalledWith(expect.objectContaining({ action: '点头' }));
+    expect(reply.content).toBe(draft);
+  });
+
   it('replaces an ungrounded call draft before releasing its text or applying its proposed action', async () => {
     generateResponseMock.mockReset();
     const draft = '工具已经收完了，进来看看吧。';

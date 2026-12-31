@@ -1,3 +1,4 @@
+import { logDeveloperDiagnostic } from './developerDiagnostics';
 import { api } from './api';
 import type { APIConfig, AIModelProfile } from '../types/settings';
 import { readAuthSnapshot } from './authSnapshot';
@@ -58,9 +59,11 @@ export function normalizeAudioDataUrl(value: string) {
 export function realtimeSpeechUrl(
   profile: Pick<APIConfig, 'provider' | 'model'>,
   environment = realtimeEnvironment(),
+  prepareSeed = false,
 ) {
   const providerCode = managedSpeechProviderCode(profile.provider);
   const params = new URLSearchParams();
+  if (prepareSeed) params.set('callTts', 'seed3');
   if (environment.token) params.set('token', environment.token);
   if (providerCode && providerCode !== 'official') params.set('providerCode', providerCode);
   if (profile.model.trim()) params.set('modelId', profile.model.trim());
@@ -122,17 +125,28 @@ export async function streamSpeechTranscription(request: SpeechTranscriptionRequ
 }
 
 export async function streamCallPcm(request: SpeechSynthesisRequest, signal: AbortSignal, receive: (bytes: Uint8Array) => void) {
+  const startedAt = performance.now();
   const response = await api.fetchWithAuth(backendUrl('/api/speech/tts'), {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...request, streamPcm: true }), signal,
   });
   let finished = false;
+  let first = true;
   await parseSSEStream(response, event => {
     signal.throwIfAborted();
     if (event.type === 'final') finished = true;
     else if (!finished && event.type === 'pcm' && typeof event.data === 'string') {
+      if (first) {
+        first = false;
+        logDeveloperDiagnostic('avatar-call:first-pcm', { elapsedMs: Math.round(performance.now() - startedAt) }, 'debug', 'avatar-call');
+      }
       receive(Uint8Array.from(atob(event.data), char => char.charCodeAt(0)));
     } else throw new Error('通话语音合成中断，请重试');
   }, 32_000);
   if (!finished) throw new Error('通话语音未完整返回');
+}
+
+export function usesCallSeedVoice(profile?: AIModelProfile | null) {
+  return Boolean(profile && usesManagedSpeechProfile(profile) &&
+    (profile.model.endsWith(':seed3') || profile.model === 'tts-volcengine'));
 }

@@ -1,3 +1,4 @@
+import { readCallSpeechPrefix, type PrepareCallVoice } from './avatarCallSpeechPrefix';
 import { allowsQuietPlans, selectedInspiration } from './personalActivity';
 import { nextSimulationMinute, simulationTimePrompt } from './simulationClock';
 import { chatImageOptions } from './visualChat';
@@ -3171,6 +3172,7 @@ async function generateWithPrompt(params: {
   allowNoSend?: boolean;
   allowPrivateTime?: boolean;
   avatarCall?: boolean;
+  prepareCallVoice?: PrepareCallVoice;
 }) {
   const streamBridge = createStreamingDisplayBridge(params.speaker, params.showRoleActions, params.onChunk);
   // Formatting is an application instruction, not a new turn from a person.
@@ -3200,6 +3202,7 @@ async function generateWithPrompt(params: {
   let firstVisibleMs: number | undefined;
   let streamedProtocolError = false;
   // Reviewed calls consume SSE privately. Only the verified message can reach the caption or voice.
+  let prepareVoice = params.attempt === 1 && params.avatarCall ? params.prepareCallVoice : undefined;
   const rawChunkHandler = params.onChunk || params.avatarCall
     ? (raw: string) => {
         const visible = partialSpeech(raw);
@@ -3217,6 +3220,15 @@ async function generateWithPrompt(params: {
             rawLength: raw.length,
             elapsedMs: Number((nowMs() - requestStartedAt).toFixed(2)),
           }, 'info', 'chat-run');
+        }
+        if (prepareVoice && !streamedProtocolError && !params.signal?.aborted) {
+          const speech = readCallSpeechPrefix(raw);
+          if (speech) {
+            const prepare = prepareVoice;
+            prepareVoice = undefined;
+            const line = finalizeResponse(speech.text, params.speaker, params.showRoleActions, params.surface);
+            if (line === speech.text && !containsUnsupportedToolProtocol(line)) prepare(line, speech.expression);
+          }
         }
         streamBridge.push(raw, visible);
         if (firstVisibleMs === undefined && streamBridge.getLastContent().trim()) {
@@ -3455,6 +3467,7 @@ async function generateNonDuplicateResponse(params: {
   allowNoSend?: boolean;
   allowPrivateTime?: boolean;
   avatarCall?: boolean;
+  prepareCallVoice?: PrepareCallVoice;
 }): Promise<GenerationWithGuidanceTrace> {
   const isStoryReader = params.chat.sessionKind?.scenarioId === 'story-reader';
   const narrativeRuntime = isStoryReader ? await loadNarrativeRuntime() : null;
@@ -4271,6 +4284,7 @@ type GenerateSpeakerMessageParams = {
   onChunk?: (content: string) => void;
   onAvatarPerformance?: (value: unknown) => void;
   reviewAvatarSpeech?: AvatarCallReplyReviewer;
+  prepareCallVoice?: PrepareCallVoice;
   onLocalInterception?: (event: LocalInterceptionEvent) => void | Promise<void>;
   voiceCall?: boolean;
   audioOnlyCall?: boolean;
@@ -4807,6 +4821,8 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     chatMessages: window.messages.length,
     elapsedMs: Number((nowMs() - startedAt).toFixed(2)),
   }, 'debug', 'chat-run');
+  const caller = call && params.reviewAvatarSpeech ? recallTurn ?? historyTurn(params.chat, activeMessages) : undefined;
+  const needsCallEvidence = () => !caller || callHistory?.used || isExplicitRepeatOrAnswerRequest(caller.content) || explicitHistoryRequest(caller);
   const generate = (onChunk?: (text: string) => void) => generateNonDuplicateResponse({
     reading: params.reading, diagnostics, quietGroup: allowNoSend && scope === 'history' && visibleRecall && params.chat.type === 'group'
       && params.chat.isActive && !contextTurn && !userGuidance && Date.now() - params.chat.lastMessageAt >= 6 * 3600000
@@ -4834,6 +4850,8 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     mediaCapabilities,
     onChunk,
     avatarCall: call,
+    prepareCallVoice: params.prepareCallVoice && caller && !userGuidance && params.chat.type === 'direct'
+      ? (line, tone) => { if (!needsCallEvidence()) params.prepareCallVoice?.(line, tone); } : undefined,
     onLocalInterception: params.onLocalInterception,
     signal: params.signal,
     allowNoSend, allowPrivateTime,
@@ -4852,9 +4870,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     const envelope = generated.parsedEnvelope;
     const intent = readAvatarCallPerformance(envelope?.avatarPerformance);
     const activityUpdate = envelope?.activityUpdate ?? undefined;
-    const caller = recallTurn ?? historyTurn(params.chat, activeMessages);
-    const needsEvidence = !caller || callHistory?.used || activityUpdate || envelope?.presenceUpdate ||
-      intent.scene || intent.actionRequiresScene || isExplicitRepeatOrAnswerRequest(caller.content) || explicitHistoryRequest(caller);
+    const needsEvidence = needsCallEvidence() || activityUpdate || envelope?.presenceUpdate || intent.scene || intent.actionRequiresScene;
     const reviewed = await params.reviewAvatarSpeech({
       draft: generated.fullResponse, api: resolvedApi, signal: params.signal,
       action: params.audioOnlyCall ? undefined : intent.action, activityUpdate, recalled: callHistory?.used ? callHistory.read : undefined,

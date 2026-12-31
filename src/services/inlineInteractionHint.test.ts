@@ -53,7 +53,7 @@ describe('envelope rejection diagnostics', () => {
     const callContract = buildInlineInteractionContract({ ...options, avatarCall: true });
     expect(callContract).toContain('reactionOnly:true');
     expect(callContract).toContain('不看对方的意图或另填的表情动作');
-    expect(callContract).toContain('"avatarPerformance":{"action":null');
+    expect(callContract).toContain('"avatarPerformance":{"voiceStyle":null,"voiceDelivery":null,"action":null');
     expect(callContract).toContain('"actionTiming":null');
     expect(callContract).toContain('"actionTiming":"listening"');
     expect(voiceContract).not.toContain('actionTiming');

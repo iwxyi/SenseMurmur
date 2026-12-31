@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { api } from './api';
-import { describeMicrophoneAccessError, normalizeAudioDataUrl, realtimeSpeechUrl, streamSpeechTranscription } from './speech';
+import { describeMicrophoneAccessError, normalizeAudioDataUrl, realtimeSpeechUrl, usesCallSeedVoice, streamSpeechTranscription } from './speech';
 
 describe('describeMicrophoneAccessError', () => {
   it.each([
@@ -61,4 +61,14 @@ it('shows MiniMax partial text while the final result is still pending', async (
   } finally {
     fetch.mockRestore();
   }
+});
+
+it('requests TLS preparation only for managed Seed call playback', () => {
+  const environment = { protocol: 'https:', host: 'app.example.test', token: '' };
+  const stt = { provider: 'managed:volcengine', model: 'stt-volcengine' };
+  expect(new URL(realtimeSpeechUrl(stt, environment)).searchParams.has('callTts')).toBe(false);
+  expect(new URL(realtimeSpeechUrl(stt, environment, true)).searchParams.get('callTts')).toBe('seed3');
+  expect(usesCallSeedVoice(undefined)).toBe(false);
+  expect(usesCallSeedVoice({ provider: 'official', model: 'tts-volcengine:seed3' } as import('../types/settings').AIModelProfile)).toBe(true);
+  expect(usesCallSeedVoice({ provider: 'official', model: 'tts-minimax' } as import('../types/settings').AIModelProfile)).toBe(false);
 });

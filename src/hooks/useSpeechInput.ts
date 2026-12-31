@@ -10,6 +10,7 @@ type SpeechInputOptions = {
   profile?: AIModelProfile;
   disabled?: boolean;
   autoStop?: boolean;
+  prepareSeed?: boolean;
   outputPlaying?: boolean;
   language?: string;
   getBaseText: () => string;
@@ -82,7 +83,7 @@ interface SpeechRecorder {
 
 const microphoneEndedNotice = '麦克风已断开。请重新连接设备后开启麦克风，或先用键盘输入。';
 
-export function useSpeechInput({ profile, disabled, autoStop = false, outputPlaying = false, language = 'zh', getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onUtteranceStart, takePreparedStream }: SpeechInputOptions) {
+export function useSpeechInput({ profile, disabled, autoStop = false, prepareSeed = false, outputPlaying = false, language = 'zh', getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onUtteranceStart, takePreparedStream }: SpeechInputOptions) {
   const [isRecording, setIsRecording] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
@@ -204,7 +205,7 @@ export function useSpeechInput({ profile, disabled, autoStop = false, outputPlay
           (optionsRef.current.onFallbackNotice ?? optionsRef.current.onError)('当前 STT 配置不支持服务端实时转写，将在录音结束后进行整段转写。');
           return null;
         }
-        const socket = new WebSocket(realtimeSpeechUrl(profile));
+        const socket = new WebSocket(realtimeSpeechUrl(profile, undefined, autoStop && prepareSeed));
         const next: RealtimeSession = { socket, ready: false, failed: false, final: false, transcript: '', pending: [], failureReason: '', failureReported: false };
         const fail = (reason: string) => {
           next.failed = true;
@@ -330,7 +331,7 @@ export function useSpeechInput({ profile, disabled, autoStop = false, outputPlay
       startingRef.current = false;
       setIsStarting(false);
     }
-  }, [autoStop, cleanup, closeAudioContext, disabled, isRecording, isTranscribing, present, profile]);
+  }, [autoStop, prepareSeed, cleanup, closeAudioContext, disabled, isRecording, isTranscribing, present, profile]);
   const stopRecording = useCallback(() => {
     const recorder = recorderRef.current;
     if (!recorder) return;

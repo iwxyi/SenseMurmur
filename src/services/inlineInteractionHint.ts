@@ -835,10 +835,10 @@ ${params.avatarCall === 'voice' ? avatarCallVoiceDeliveryPrompt : params.avatarC
   if (ordinaryDirect && params.avatarCall && !params.allowNoSend) {
     const performance = params.avatarCall === 'voice'
       ? '{"voiceStyle":null,"voiceDelivery":null}'
-      : '{"action":null,"actionTiming":null,"actionRequiresScene":null,"voiceStyle":null,"voiceDelivery":null,"scene":null,"referenceKind":null,"visualEffect":null}';
+      : '{"voiceStyle":null,"voiceDelivery":null,"action":null,"actionTiming":null,"actionRequiresScene":null,"scene":null,"referenceKind":null,"visualEffect":null}';
     return { prefix: '', contract: [
       '## Output Contract',
-      '实时通话，只返回一个 JSON 对象。先写一段能直接说出口的台词，按人物的说话习惯自然停顿，不写旁白、动作或解释。省略所有空值和没有变化的字段，不生成聊天附件。',
+      '实时通话，只返回一个 JSON 对象。先写一段能直接说出口的台词，按人物的说话习惯自然停顿，不写旁白、动作或解释。依次写 messages、reactionOnly、avatarPerformance。先写 voiceStyle 和 voiceDelivery，两项没变化也写 null，再写动作等其余字段。其余空值省略，不生成聊天附件。',
       `{"messages":[{"content":"台词"}],"reactionOnly":false,"avatarPerformance":${performance},"delivery":"send"}`,
       callRules, speechDirection,
       '刻意复述才填 intentionalRepeat:true。根据实际变化按需填写 presenceUpdate、incomingImpact、conflictFocus、socialEventHints、conversationUpdate。不得把猜测写成记忆或替人答应。',

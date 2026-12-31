@@ -1,3 +1,4 @@
+import type { PrepareCallVoice } from './avatarCallSpeechPrefix';
 import type { APIConfig, AIModelProfile } from '../types/settings';
 import type { AICharacter } from '../types/character';
 import type { DriverMessageCommitResult, GroupChat } from '../types/chat';
@@ -53,6 +54,7 @@ export async function runDirectUserReplyFlow(params: {
   voiceCall?: boolean;
   onVoiceReply?: (text: string, delivery?: AvatarCallReplyDelivery) => void;
   onAvatarPerformance?: (value: unknown, sceneStillCurrent?: () => boolean) => void;
+  prepareCallVoice?: PrepareCallVoice;
   avatarSceneContext?: string;
   previousTone?: string;
 }) {
@@ -264,7 +266,18 @@ export async function runDirectUserReplyFlow(params: {
     totalElapsedMs: elapsed(),
   }, 'info', 'chat-run');
 
+  const mentionsScene = (draft: string, situation: NonNullable<typeof callSituation>) => {
+    const { currentPresence, latestRecordedActivity } = situation.scene;
+    const line = draft.toLowerCase();
+    return [currentPresence.location, latestRecordedActivity?.location, currentPresence.activity, latestRecordedActivity?.title]
+      .some(text => text && (line.includes(text.toLowerCase()) || historyTerms(text, false, true).some(term => line.includes(term))));
+  };
   const committedTurn = await generateAndCommitAiMessage({
+    prepareCallVoice: params.prepareCallVoice && callSituation && !callSituation.callerRelationshipNote && sceneStillCurrent
+      ? (draft, tone) => {
+        if (params.signal?.aborted || params.shouldContinue?.() === false || mentionsScene(draft, callSituation) || !sceneStillCurrent()) return;
+        params.prepareCallVoice?.(draft, tone);
+      } : undefined,
     directReplyToUserMessageId: params.userMessage.id,
     avatarCall: params.userMessage.metadata?.avatarCall,
     audioOnlyCall: Boolean(params.voiceCall && !params.avatarSceneContext),
@@ -281,13 +294,8 @@ export async function runDirectUserReplyFlow(params: {
       };
       let situation = readSpeechSituation();
       const { currentPresence, latestRecordedActivity } = situation.scene;
-      // A greeting can still name a place or refer to the task in shorthand.
-      const line = reply.draft.toLowerCase();
-      const mentionsScene = reactionOnly && [currentPresence.location, latestRecordedActivity?.location,
-        currentPresence.activity, latestRecordedActivity?.title].some(text => text &&
-          (line.includes(text.toLowerCase()) || historyTerms(text, false, true).some(term => line.includes(term))));
       const sameScene = sceneStillCurrent?.(situation);
-      const canUseDraft = sameScene && !mentionsScene && !situation.callerRelationshipNote;
+      const canUseDraft = sameScene && !situation.callerRelationshipNote && !(reactionOnly && mentionsScene(reply.draft, situation));
       const legacyFirstExchange = reactionOnly === undefined && !situation.memoryEvidence.length && !latestRecordedActivity &&
         !currentPresence.activity && !currentPresence.location &&
         !situation.generationInputs.messages.some((message) => message.type === 'ai');

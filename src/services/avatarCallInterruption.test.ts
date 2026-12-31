@@ -43,7 +43,7 @@ it('preserves normal sensitivity between replies and bounds continuous recording
 });
 
 it('waits for a stable endpoint and gives unfinished clauses more time', () => {
-  for (const [text, pause] of [['好啊。', 340], ['我到家了', 440], ['然后。', 750], ['这个，', 750]] as const) {
+  for (const [text, pause] of [['好啊。', 320], ['我到家了', 400], ['然后。', 750], ['这个，', 750]] as const) {
     const detect = createCallVoiceDetector();
     expect(detect(.03, 170, false, text)).toBe('start');
     expect(detect(0, pause - 10, false, text)).toBe('speaking');
@@ -53,4 +53,13 @@ it('waits for a stable endpoint and gives unfinished clauses more time', () => {
   detect(.03, 180, false);
   expect(detect(0, 400, false, '修正。')).toBe('speaking');
   expect(detect(.03, 80, false, '修正。')).toBe('speaking');
+});
+
+it('does not restart the entire pause for a late syllable, but waits on a correction', () => {
+  for (const [text, expected] of [['今天的事', 'end'], ['昨天的事', 'speaking'], ['今天的，', 'speaking']] as const) {
+    const detect = createCallVoiceDetector();
+    detect(.03, 200, false, '今天的');
+    detect(0, 360, false, '今天的');
+    expect(detect(0, 40, false, text)).toBe(expected);
+  }
 });
