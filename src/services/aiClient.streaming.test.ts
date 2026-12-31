@@ -34,6 +34,22 @@ describe('AI streaming lifecycle', () => {
     expect(onData).toHaveBeenCalledTimes(1);
     expect(cancel).toHaveBeenCalledTimes(1);
   });
+  it('propagates an interrupted read without cancelling the failed stream again', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const abort = new AbortController();
+    const response = new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        abort.signal.addEventListener('abort', () => controller.error(abort.signal.reason), { once: true });
+      },
+    }));
+    const cancel = vi.spyOn(ReadableStreamDefaultReader.prototype, 'cancel');
+    const work = parseSSEStream(response, vi.fn());
+    abort.abort();
+    await expect(work).rejects.toBe(abort.signal.reason);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(response.body?.locked).toBe(false);
+    expect(log).not.toHaveBeenCalled();
+  });
   it('propagates consumer errors including branch cancellation', async () => {
     const { response, cancel } = openStream('data: {"text":"reply"}\n\n');
     await expect(parseSSEStream(response, () => { throw new Error('branch switched'); })).rejects.toThrow('branch switched');

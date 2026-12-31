@@ -208,7 +208,6 @@ interface Props {
     clientKey: string, stillCurrent: () => boolean, expression?: AvatarCallPerformance) => Promise<AvatarCallReplyDelivery | undefined>;
   onRecord: (call: CallRecord) => Promise<void>;
   onClose: () => void;
-  onContinueChat: () => void;
 }
 
 const callColors = {
@@ -330,12 +329,11 @@ export default function AvatarCallPage(props: Props) {
   const onCharacterSpeech = useEventCallback(props.onCharacterSpeech);
   const onRecord = useEventCallback(props.onRecord);
   const onClose = useEventCallback(props.onClose);
-  const onContinueChat = useEventCallback(props.onContinueChat);
   return <CallSession {...props} onSend={onSend} onCharacterSpeech={onCharacterSpeech}
-    onRecord={onRecord} onClose={onClose} onContinueChat={onContinueChat} />;
+    onRecord={onRecord} onClose={onClose} />;
 }
 
-const CallSession = memo(function CallSession({ dialRequest, chat, character, profiles, messages, language, onSend, onCharacterSpeech, onRecord, onClose, onContinueChat }: Props) {
+const CallSession = memo(function CallSession({ dialRequest, chat, character, profiles, messages, language, onSend, onCharacterSpeech, onRecord, onClose }: Props) {
   const chatId = chat.id;
   const [phase, setPhase] = useState<Phase>('preview');
   const [error, setError] = useState('');
@@ -2354,7 +2352,15 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       clearCaption();
       const record = callRecord.current;
       spokenTurn.current = record ? {
-        record, branch: readBranchName(), ready: beginSpokenTurn(replySettled.current, interruptReply),
+        record, branch: readBranchName(),
+        // A corrected or empty transcript may never reach onFinalized.
+        ready: beginSpokenTurn(replySettled.current, interruptReply).catch((failure: unknown) => {
+          if (!isGenerationCancelledError(failure) && mounted.current && callRecord.current === record) {
+            logDeveloperDiagnostic('avatar-call:interrupt-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
+            setError('未能确认上一轮回复已停止，请重试。');
+          }
+          return false;
+        }),
       } : null;
       if (!carried && session.current && (!activeAction.current?.listening || activeAction.current.presence === 'waiting')) cancelCurrentAction(session.current, true);
     },
@@ -2382,7 +2388,11 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
           setTextInputOpen(true);
           return;
         }
-        void sendReply(text, undefined, voiceEnd);
+        void sendReply(text, undefined, voiceEnd).catch((failure: unknown) => {
+          if (isGenerationCancelledError(failure) || !mounted.current || spokenTurn.current !== turn || callRecord.current !== turn.record) return;
+          logDeveloperDiagnostic('avatar-call:spoken-reply-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
+          setError('语音回复未完成，请重试。');
+        });
       }).finally(() => {
         if (mounted.current) setWaitingForStop(false);
       });
@@ -3178,11 +3188,10 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
               width: '100%', height: '100%', objectFit: 'contain', pointerEvents: 'none' }} />
             {visibleFrame && visualEffect ? <CallVisualEffect effect={visualEffect} hostRef={videoHost} /> : null}
             {inCall && currentLine ? (
-              <Box sx={{ position: showVideo ? 'absolute' : 'relative', bottom: showVideo ? 12 : undefined,
-                insetInline: showVideo ? 12 : undefined, alignSelf: 'end', textAlign: 'center', pointerEvents: 'none' }}>
+              <Box sx={{ position: 'absolute', bottom: 12, insetInline: 12, textAlign: 'center', pointerEvents: 'none' }}>
                 <Typography aria-live="polite" aria-label={liveTranscript || caption?.own ? '我的字幕' : '角色字幕'}
                   sx={{ display: 'inline-block', maxWidth: 'min(100%, 34em)', boxSizing: 'border-box',
-                    px: 1.25, py: .5, borderRadius: 1, bgcolor: 'rgba(0,0,0,.62)', color: '#fff',
+                    color: '#fff', textShadow: '0 1px 3px rgba(0,0,0,.95), 0 2px 6px rgba(0,0,0,.7)',
                     fontSize: { xs: '1rem', sm: '1.125rem' }, fontWeight: 500, lineHeight: 1.45,
                     textWrap: 'balance', overflowWrap: 'anywhere' }}>{currentLine}</Typography>
               </Box>
@@ -3209,10 +3218,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
               ) : phase === 'ended' ? (
                 <Stack sx={{ gap: 2, alignItems: 'center' }}>
                   <Typography sx={{ color: callColors.muted }}>{settlement} · {formatCallTime(voiceSeconds)}</Typography>
-                  <Stack direction="row" spacing={1}>
-                    <Button autoFocus disableFocusRipple variant="contained" sx={primaryButtonSx} onClick={onContinueChat}>继续聊天</Button>
-                    <Button onClick={onClose} sx={{ color: callColors.muted }}>返回单聊</Button>
-                  </Stack>
+                  <Button autoFocus disableFocusRipple variant="contained" sx={primaryButtonSx} onClick={onClose}>返回聊天</Button>
                 </Stack>
               ) : null}
             </Stack>
@@ -3223,15 +3229,15 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
           <Stack component="footer" sx={{ position: 'relative', zIndex: 1, gap: 1.25, px: 2,
             pt: { xs: 1.25, sm: 2 }, pb: 'max(15px, env(safe-area-inset-bottom))', alignItems: 'center' }}>
             {notice ? <Alert severity="warning" variant="outlined" sx={callNoticeSx}>{notice}</Alert> : null}
-            {/* Keep the video framing steady when the reply controls appear with the microphone off. */}
-            {videoMode || micStatus || meterActive || stopNeedsRetry ? <Stack direction="row" spacing={1} sx={{ minHeight: 32, color: callColors.muted, alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap' }}>
+            {/* Reserve the status row so speech and playback never move the portrait or video. */}
+            <Stack direction="row" spacing={1} sx={{ minHeight: 32, color: callColors.muted, alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap' }}>
               {micStatus ? <Typography variant="caption" role="status">{micStatus}</Typography> : null}
               {meterActive ? <CallAudioMeter ref={audioMeter} label={meterLabel} source={busy ? 'avatar' : 'mic'} /> : null}
               {stopNeedsRetry && !interrupting ? <Button sx={{ color: callColors.accent, py: 0 }} size="small"
                 disabled={!online} onClick={() => {
                   if (session.current) void confirmReplyStopped(session.current);
                 }}>重试停止回复</Button> : null}
-            </Stack> : null}
+            </Stack>
             {showTextInput ? (
               <Box component="form" id="avatar-call-composer" sx={{ display: 'flex', width: '100%', maxWidth: 465, gap: 1, alignItems: 'center' }}
                 onCompositionStart={() => { composingText.current = true; takeUserTurn(); }}

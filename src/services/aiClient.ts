@@ -1,3 +1,5 @@
+import { v4 as uuidv4 } from 'uuid';
+import { readDataUrl } from '../utils/avatarUpload';
 import { readVideoUsage, type VideoUsage } from './videoUsage';
 import { isCompleteJson, preferComplete, rejectsStreaming, rememberComplete } from './callStreaming';
 import { withChatPriority, withBackgroundSlot } from './chatRequestBudget';
@@ -709,6 +711,11 @@ export async function parseSSEStream(
   }
 
   const reader = response.body.getReader();
+  // A failed read already terminated the stream. Cancelling it again rejects
+  // with the same error, including when speech interrupts a pending reply.
+  let terminated = false;
+  const markTerminated = () => { terminated = true; };
+  void reader.closed.then(markTerminated, markTerminated);
   const decoder = new TextDecoder();
   let buffer = '';
   const processFrame = (frame: string) => {
@@ -767,7 +774,7 @@ export async function parseSSEStream(
   } finally {
     decoder.decode();
     // Cancel the unread tail: some providers keep the connection open after DONE.
-    void reader.cancel().catch((error: unknown) => {
+    if (!terminated) void reader.cancel().catch((error: unknown) => {
       console.error('[ai-stream:cancel-failed]', error);
     });
     reader.releaseLock();
@@ -913,7 +920,7 @@ async function createPublicAiRequestError(response: Response, fallbackPrefix: st
   else if (response.status === 429) message = 'AI 服务请求过于频繁，请稍后重试。';
   else if (diagnostic.upstreamStatus) message = upstreamMessages[diagnostic.upstreamStatus]
     || `AI 上游请求失败（HTTP ${diagnostic.upstreamStatus}），请管理员检查服务状态。`;
-  else if (response.status === 504) message = 'AI 请求经过网关时超时，请稍后重试。';
+  else if (response.status === 504) message = '网关返回 HTTP 504，未指明超时环节。请先核对请求结果，避免重复扣费。';
   else if (response.status === 502) message = 'AI 服务网关或上游请求失败，请管理员查看诊断信息。';
   else if (response.status >= 400 && response.status < 500) message = '所选模型当前不可用，请切换模型后重试。';
   else message = `${fallbackPrefix}：AI 服务暂时不可用，请稍后重试。`;
@@ -1592,6 +1599,81 @@ async function generateOpenAICompatibleImage(config: APIConfig, options: ImageGe
   }
 }
 
+// A gateway timeout does not tell us whether the provider accepted a paid request.
+// Only query the original key after an ambiguous submission, never submit again.
+async function generateAceCharacterImage(config: APIConfig, options: ImageGenerationOptions, references: string[]): Promise<GeneratedImage[]> {
+  const signal = options.signal ?? getWorkspaceSignal();
+  const clientRequestKey = uuidv4();
+  const startedAt = Date.now();
+  const interrupted = (error: unknown, stage: string) => {
+    signal.throwIfAborted();
+    const seconds = Math.round((Date.now() - startedAt) / 1000);
+    const timeout = error instanceof ApiError && error.status === 504 ? '，网关返回超时' : '';
+    return new ApiError(`${stage}${timeout}，已等待${seconds}秒，请先核对生成记录，避免重复扣费。`,
+      { status: error instanceof ApiError ? error.status : undefined });
+  };
+  const image = imageSizeToGeminiConfig(options.size, options.aspectRatio, options.imageSize);
+  let task: AiMediaTask;
+  try {
+    task = await submitAiMediaTask({
+      profile: { provider: 'official-acedata', model: config.model },
+      prompt: options.prompt, signal, clientRequestKey, aiUsage: options.aiUsage,
+      parameters: {
+        count: 1, resolution: image.imageSize ?? '1K', aspect_ratio: image.aspectRatio ?? '1:1',
+        ...(references.length ? { action: 'edit', image_urls: references } : { action: 'generate' }),
+      },
+    });
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof ApiError && error.code === 'ACE_UPSTREAM_REJECTED') {
+      if (error.message.includes('上游可用余额不足')) throw new ApiError('图片供应商账户余额不足。', { status: 403 });
+      throw error;
+    }
+    if (!(error instanceof TypeError || error instanceof SyntaxError || (error instanceof ApiError &&
+      (error.status === 408 || (error.status ?? 0) >= 500)))) throw error;
+    try {
+      task = await api.getAiMediaTaskByRequestKey(clientRequestKey);
+    } catch {
+      throw interrupted(error, '提交图片后未能找回原任务');
+    }
+  }
+  signal.throwIfAborted();
+  if (task.status === 'submission_unknown') throw new Error('图片提交结果尚未确认，请先核对生成记录，避免重复扣费。');
+  if (task.status !== 'succeeded' && task.status !== 'failed') {
+    try {
+      task = await waitForAiMediaTask(task.task_id, { signal, initialDelayMs: 3000, maxDelayMs: 10000, maxAttempts: 90 });
+    } catch (error) {
+      throw interrupted(error, '图片任务已提交，但未能查询到最终结果');
+    }
+  }
+  signal.throwIfAborted();
+  if (task.status === 'failed') {
+    const detail = task.result && typeof task.result === 'object' && 'error' in task.result ? task.result.error : undefined;
+    const reason = typeof detail === 'string' ? detail : '';
+    const status = reason.match(/上游返回 HTTP ([45]\d\d)/)?.[1];
+    const code = reason.match(/错误码 ([a-zA-Z0-9_.-]+)/)?.[1]?.toLowerCase();
+    const message = code === 'used_up' || status === '402' ? '图片供应商账户余额不足。'
+      : status === '429' ? '图片服务请求过于频繁，请稍后重试。'
+      : status === '504' ? '图片供应商处理任务时超时，请先核对生成记录，避免重复扣费。'
+      : code === 'bad_request' || status === '400' || status === '422' ? '图片服务拒绝了生成参数，请检查尺寸和参考图。'
+      : code === 'content_policy_violation' ? '图片服务未通过内容审核，请调整描述。'
+      : reason.includes('任务已取消') ? '上游图片任务已取消。'
+      : reason.includes('没有返回媒体地址') ? '上游任务已完成，但未返回图片地址。'
+      : '上游图片任务失败，未提供更具体的原因。';
+    throw new ApiError(message, { status: status ? Number(status) : undefined });
+  }
+  try {
+    const blob = await api.downloadAiMediaTaskContent(task.task_id, 'image');
+    signal.throwIfAborted();
+    if (!blob.size || !blob.type.startsWith('image/')) throw new Error('Invalid image response');
+    const dataUrl = await readDataUrl(blob);
+    signal.throwIfAborted();
+    return [{ mimeType: blob.type, dataUrl }];
+  } catch (error) {
+    throw interrupted(error, '图片已生成，但下载或读取失败');
+  }
+}
+
 async function generateGeminiImage(config: APIConfig, options: ImageGenerationOptions): Promise<GeneratedImage[]> {
   const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [{ text: options.prompt }];
   for (const reference of options.referenceImages || []) {
@@ -1602,6 +1684,13 @@ async function generateGeminiImage(config: APIConfig, options: ImageGenerationOp
     if (match) {
       parts.push({ inlineData: { mimeType: match[1], data: match[2] } });
     }
+  }
+
+  const provider = resolveOfficialBackendProvider(config.provider);
+  if (options.aiUsage?.type === 'character_visual_identity' && /^nano-banana(?:-|$)/i.test(config.model)
+    && (provider === 'official-acedata' || provider === 'official-ace-nanobanana')) {
+    return generateAceCharacterImage(config, options, parts.flatMap(part => 'inlineData' in part
+      ? [encodeDataUrl(part.inlineData.mimeType, part.inlineData.data)] : []));
   }
 
   const officialProxy = usesOfficialProxy(config);

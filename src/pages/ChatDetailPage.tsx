@@ -1014,7 +1014,6 @@ export default function ChatDetailPage() {
   const [sidebarMessagesReady, setSidebarMessagesReady] = useState(false);
   const [profilePreview, setProfilePreview] = useState<ProfilePreviewState | null>(null);
   const composerInputRef = useRef<ChatInputHandle | null>(null);
-  const focusComposerAfterCall = useRef(false);
   const handleMentionCharacter = useCallback((character: AICharacter) => {
     if (composerInputRef.current?.insertMention(character)) navigator.vibrate?.(15);
     else setSnackbar({ open: true, message: '当前输入框不可用，暂时无法艾特', severity: 'info' });
@@ -1659,14 +1658,6 @@ export default function ChatDetailPage() {
   const live2dPlayback = useMemo(() => live2dCharacterId
     ? { characterId: live2dCharacterId, voice: createLive2DVoice() }
     : null, [live2dCharacterId]);
-  useEffect(() => {
-    if (callRequested || !focusComposerAfterCall.current) return undefined;
-    const frame = window.requestAnimationFrame(() => {
-      focusComposerAfterCall.current = false;
-      composerInputRef.current?.focus();
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [callRequested]);
   const setCallView = (open: boolean) => {
     const params = new URLSearchParams(location.search);
     if (open) {
@@ -5585,10 +5576,6 @@ export default function ChatDetailPage() {
           <Suspense fallback={<Dialog open fullScreen><LoadingState title="正在打开通话" /></Dialog>}>
             <AvatarCallPage dialRequest={location.state?.dialRequest} chat={chat} character={callCharacter} profiles={aiProfiles} language={i18n.language} messages={currentChatMessages}
               onClose={() => setCallView(false)}
-              onContinueChat={() => {
-                focusComposerAfterCall.current = true;
-                setCallView(false);
-              }}
               onRecord={async (call) => {
                 await enqueueManualInput(async () => {
                   await addMessageStable({ chatId: chat.id, type: 'system', senderId: 'system', senderName: 'System',
@@ -5686,7 +5673,7 @@ export default function ChatDetailPage() {
         desktopViewportRatio={isSplitDetailPane ? 0.28 : 0.34}
         titleActions={(
           <>
-            {callCharacter ? (
+            {callCharacter && !callRequested ? (
               <Tooltip title={callDisabledReason || '打电话'}>
                 <IconButton size="small" aria-label="打电话" aria-disabled={Boolean(callDisabledReason)}
                   sx={{ '&[aria-disabled="true"]': { color: 'action.disabled', cursor: 'default' } }}
