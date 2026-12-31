@@ -453,7 +453,7 @@ export async function reviewAvatarCallReply(options: AvatarCallReplyDraft & {
       '只有来电者在追问角色以前说过什么时，才将 recallRequested 和 history 都设为 true。一般往事或台词提及过去时，照常判断 history，recallRequested 填 false。',
       '仅返回 JSON。verdict 为 keep 或 revise，改写时用 line 提供完整可朗读台词。按情况填写 history，仅列出最终台词的 activityClaims。不要输出分析、动作指令、旁白或引号包着的台词。',
       ...(options.renderContext ? [
-        'callerLine 是本轮原话，不能被旧消息替代。虚拟背景不是角色实际所在地。无论 keep 还是 revise 都要检查最终台词是否同意立即展示新的背景、服装或手持物。若同意，必须在 JSON 中添加 visualIntent 对象，referenceKind 为 background、garment 或 object，scene 只描述要找的单项素材及指代线索。不要混入其他要保持不动的画面内容。拒绝、仅讨论、待确认或没有展示意图时省略。',
+        'callerLine 是本轮原话，不能被旧消息替代。虚拟背景不代表实际所在地，视频试穿和道具展示也无需实际拥有实物。保留符合角色意愿的虚拟展示约定，不能因为没看见实物就编造缺货或改成拒绝。无论 keep 还是 revise 都要检查最终台词是否同意立即展示新的背景、服装或手持物。若同意，必须在 JSON 中添加 visualIntent 对象，referenceKind 为 background、garment 或 object，scene 只描述要找的单项素材及指代线索。不要混入其他要保持不动的画面内容。拒绝、仅讨论、待确认或没有展示意图时省略。',
       ] : []),
       ...(options.activityUpdate ? [
         '独立判断 activityUpdateCandidate。只有台词可原样保留且 evidenceText 明确支持该活动的状态变化及其他字段，才返回 activityUpdateAllowed:true。可以保留台词的意图，同时拒绝对应的状态更新。说「一放下锅就过去」或「忙完就过去」不是已经完成或离开，不能记为 completed 或 away。正在发生、已经发生和未来安排分别核对。改写台词时填 false。',

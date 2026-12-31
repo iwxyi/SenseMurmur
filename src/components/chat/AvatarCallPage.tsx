@@ -1198,7 +1198,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       recent.length ? `近期动作提示（执行结果未确认，顺着可能的落点自然衔接，不必先回正，避免重复）：${recent.join('、')}` : '',
       shownGarments.current.length ? `本次通话已提交并收到确认的试衣参考，按先后排列：${shownGarments.current.join('、')}。结合来电者评价决定是否再换一套，除非要求回看，否则避免重复。` : '',
       '请自己决定这一轮最能传达角色态度的可见动作，放入 avatarPerformance.action，不需要来电者点名动作。回应问候、分享见闻或表达意外时也能主动用身体语言交流。动作应符合取景，可自然收尾。',
-      '自主判断是否要展示画面。scene 写明检索特征、历史指代或可自由挑选，系统依次查当前对话、历史、资源库。指代不清可自然追问，未确认不说已换好。如果正在移动，可按实际进展描写周边视角的变化。试穿时每轮只展示一套，以 garment 表达换装意图并给出 scene，留出对方评价的时间。',
+      '自主判断是否要展示画面。视频可用素材虚拟换景、试穿和展示手持物，不要求现实中拥有。愿意当场展示时，在 avatarPerformance 中填写 referenceKind 和 scene，不能只口头答应。scene 写明检索特征、历史指代或可自由挑选，系统依次查当前对话、历史、资源库。指代不清可自然追问，未确认不说已换好。如果正在移动，可按实际进展描写周边视角的变化。试穿时每轮只展示一套，以 garment 表达换装意图并给出 scene，留出对方评价的时间。',
       observedReferences.garment?.description ? `渲染服务最近确认的服装参考：${observedReferences.garment.description}` : '',
       observedReferences.object?.description ? `渲染服务最近确认的手持物参考：${observedReferences.object.description}` : '',
     ].filter(Boolean).join('\n');
