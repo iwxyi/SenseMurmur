@@ -198,12 +198,17 @@ export interface StoryChoiceGateState {
   mismatch: 'none' | 'runtime_without_visible_options';
 }
 
+export function isPublicStoryMessage(message: Pick<Message, 'metadata'>) {
+  return message.metadata?.visibility == null || message.metadata.visibility === 'public';
+}
+
 export function findLatestStoryChoiceMessage(messages: Message[], chat?: GroupChat) {
   const sourceId = chat?.scenarioState?.storyChoiceSourceId;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if ((chat?.id && message.chatId !== chat.id) || message.type !== 'ai' || message.isDeleted || message.isStreaming
       || message.isOptimistic || message.metadata?.withdrawal?.withdrawn) continue;
+    if (!isPublicStoryMessage(message)) continue;
     if (sourceId && ![message.id, message.clientKey, message.serverId].includes(sourceId)) continue;
     const choices = normalizeStoryChoiceSuggestions(message.metadata?.storyChoices);
     if (choices.length >= 2) return { message, count: choices.length };

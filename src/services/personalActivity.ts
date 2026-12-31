@@ -622,9 +622,15 @@ export function interestContext(chat: GroupChat, actor: string, plan: Step, rows
   });
   // A compound may be split into single characters. A short opening
   // shared with the reminder only counts with one explicit addressee.
+  const shortWords = historyTerms(plan.quote, false, true).filter(word => word.length === 2 && !terms.includes(word));
   const shortSubject = direct.find(row => {
+    if (replyTargets(row).length !== 1) return false;
+    // A sentence ending can absorb the last word of the excerpt. Require
+    // a separate word from the same clause when matching that shorter form.
+    if (shortWords.some(word => row.content.includes(word)
+      && terms.some(term => term.length >= 3 && !term.includes(word) && row.content.includes(term)))) return true;
     const prefix = row.content.match(/^\p{Script=Han}{2}/u)?.[0];
-    return replyTargets(row).length === 1 && prefix && plan.quote.startsWith(prefix)
+    return prefix && plan.quote.startsWith(prefix)
       && historyTerms(prefix, false, true).includes(prefix);
   });
   const reply = related(direct) ?? shortSubject ?? related(general);

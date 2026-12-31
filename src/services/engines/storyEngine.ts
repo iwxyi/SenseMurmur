@@ -16,7 +16,7 @@ import {
   storyBeatSummary,
   updateChoiceHistoryOutcome,
 } from '../narrativeRuntime';
-import { filterStoryChoicesByReaderRole, getOpenStoryChoiceState, normalizeStoryChoiceSuggestions, resolveStoryReaderRole } from '../storyChoices';
+import { filterStoryChoicesByReaderRole, getOpenStoryChoiceState, isPublicStoryMessage, normalizeStoryChoiceSuggestions, resolveStoryReaderRole } from '../storyChoices';
 import { logDeveloperDiagnostic } from '../developerDiagnostics';
 import { isChatMemberMuted } from '../scheduler';
 
@@ -292,6 +292,7 @@ function onMessageCommitted(params: {
   characters: Parameters<SessionEngineDefinition['onMessageCommitted']>[0]['characters'];
   message: Pick<Message, 'content' | 'type' | 'senderId' | 'metadata'>;
 }) {
+  if (!isPublicStoryMessage(params.message)) throw new Error('非公开消息不能推进故事。');
   const summary = storyBeatSummary(params.conversation, params.message);
   const currentBeatPlan = resolveStoryBeatPlan(params.conversation);
   const readerRole = params.conversation.scenarioState?.readerRole || resolveStoryReaderRole(params.conversation);

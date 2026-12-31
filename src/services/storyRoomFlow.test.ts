@@ -213,8 +213,15 @@ describe('story room user flow', () => {
     const cold = normalizeConversation(structuredClone(choiceChat));
     expect(STORY_ENGINE.resolveTurnPolicy?.({ conversation: cold, characters: [], messages: [] })?.runChat).toBe(false);
     const stale = { ...choiceMessage, id: 'previous-choice' };
+    const hidden = { ...choiceMessage, metadata: { ...choiceMessage.metadata, visibility: 'role_private' } };
+    expect(findVisibleStoryChoiceSourceMessage({ isStoryRoom: true, chat: cold, phase: 'choice',
+      messages: [hidden, stale] })).toBeNull();
+    await expect(async () => STORY_ENGINE.onMessageCommitted({
+      conversation: chat, characters: [], message: hidden,
+    })).rejects.toThrow('非公开消息不能推进故事');
     for (const unavailable of [[], [stale], [{ ...choiceMessage, isDeleted: true }],
       [{ ...choiceMessage, chatId: 'elsewhere' }], [{ ...choiceMessage, isStreaming: true }],
+      [hidden],
       [{ ...choiceMessage, metadata: { ...choiceMessage.metadata, withdrawal: { withdrawn: true } } }]]) {
       expect(getStoryChoiceGateState(cold, unavailable)).toMatchObject({ waiting: true, visibleChoiceCount: 0,
         runtimeChoiceCount: 2, mismatch: 'runtime_without_visible_options' });

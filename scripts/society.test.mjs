@@ -20,7 +20,7 @@ import { privateNightResult } from '../src/services/sessionScenarios/werewolfSce
 import { WEREWOLF_ENGINE } from '../src/services/engines/werewolfEngine';
 import { openChatEngine } from '../src/services/engines/openChatEngine';
 import { currentQuietWake, quietDueAt, requestPersonalTime } from '../src/services/quietReviewSchedule';
-import { diaryActivities, afterGroupSilence, quietPlan, rememberInterest } from '../src/services/personalActivity';
+import { diaryActivities, afterGroupSilence, quietPlan, rememberInterest, replyTargets } from '../src/services/personalActivity';
 import { applyPresenceUpdateToTransition, isCharacterAvailableForScheduling } from '../src/services/characterPresence';
 import { setAIGenerationRuntimeConfig } from '../src/services/aiGenerationRuntimeConfig';
 import { compareQuietDecision } from './quietDecisionProcess.mjs';
@@ -686,6 +686,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
   };
   const events = [];
   let committedCount = 0;
+  let previousSpeaker;
   const ops = {
     getChats,
     getCharacters: () => actors,
@@ -1236,7 +1237,10 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
               const targets = row => [row.addressedTargetIds, row.primaryAddressedTargetId,
                 row.replyDebtTargetIds, row.primaryReplyDebtTargetId];
               expect(targets(stored)).toEqual(targets(m));
-              console.log('ROUTING', committedCount, stored.addressedTargetIds?.length ?? 0, stored.replyDebtTargetIds?.length ?? 0);
+              const addressed = replyTargets(stored);
+              console.log('ROUTING', committedCount, addressed.length, stored.replyDebtTargetIds?.length ?? 0,
+                'solePrevious', addressed.length === 1 && addressed[0] === previousSpeaker);
+              previousSpeaker = stored.senderId;
             }
             expect(m.metadata?.simulationMinute).toBe(expectedMinute);
             if (simulation) console.log('SIMULATION', expectedMinute);

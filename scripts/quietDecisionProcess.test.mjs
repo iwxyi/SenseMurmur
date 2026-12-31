@@ -269,3 +269,36 @@ it('retains a short subject only when the peer explicitly replies to the person 
   peer.content = '今天下午有雨吗？';
   expect(snapshot().rows).toHaveLength(1);
 }, 15000);
+
+it('keeps a compressed direct echo ahead of a later general quote across a cold decision', async () => {
+  const { room, actor, rows, ops, latest } = setup();
+  const [own, peer, later] = rows;
+  own.content = '你们聊面包，我脑子里已经开始放烤面包机弹起来那声了。';
+  room.runtimeEventsV2[0].payload.excerpt = '烤面包机弹起来那声';
+  peer.content = '阿远这一说，我脑子里那声也响了。';
+  later.content = '烤面包机弹起来那声是挺上头的。';
+  const selected = () => {
+    const claimed = structuredClone(room);
+    Object.assign(claimed.scenarioState.quietPlanWake, { claimed: true, claimStage: 'private' });
+    return decisionSnapshot(claimed, actor, ops, ops.now()).rows[1]?.id;
+  };
+  for (const targets of [[], ['another'], [actor.id, 'another']]) {
+    peer.addressedTargetIds = targets;
+    expect(selected()).toBe(later.id);
+  }
+  peer.addressedTargetIds = [actor.id];
+  const echo = peer.content;
+  for (const aside of ['阿远，我脑子里全是晚餐。', '阿远，晚上几点回家？', '你们聊面包那声太响。']) {
+    peer.content = aside;
+    expect(selected()).toBe(later.id);
+  }
+  peer.content = echo;
+  expect(selected()).toBe(peer.id);
+  const infer = vi.fn(async (_, prompt) => {
+    expect(JSON.parse(prompt.messages[0].content).reply).toBe(echo);
+    return JSON.stringify({ choice: 'plan', text: '我想录一段烤面包机的声音。' });
+  });
+  await compareQuietDecision(room, { ...ops, infer }, new AbortController().signal);
+  expect(infer).toHaveBeenCalledOnce();
+  expect(latest().runtimeEventsV2.find(e => e.id === 'result-id')?.evidenceMessageIds).toEqual([own.id, peer.id]);
+});
