@@ -98,8 +98,8 @@ let discussionEvidence;
 let invitationAttempts = 0;
 let offeredInterest = false;
 let offeredAdvice = false;
-const maxCalls = peerCheck || storyControl ? 4 : feedbackControl || inspirationControl ? 1 : revisionControl ? 2 : discussionControl ? 10 : process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
-const softLimit = inspirationControl || feedbackControl || revisionControl ? maxCalls : maxCalls - 4;
+const maxCalls = peerCheck || storyControl ? 4 : feedbackControl || (evictInterest && sound) ? 1 : revisionControl ? 2 : discussionControl ? 10 : process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
+const softLimit = maxCalls <= 2 ? maxCalls : maxCalls - 4;
 const meter = {
   calls: 0,
   receipts: 0,
@@ -1156,7 +1156,9 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
     for (const day of textControl || night || simulation || scheduled || autonomous ? [0] : [0, 1, 3, 6]) {
       if (!scheduled) vi.setSystemTime(start + day * 86400000);
       if (day) await runDailyMomentFlow(room.id, ops);
-      for (let i = 0; i < (textControl ? 5 : night ? 2 : simulation ? 6 : autonomous ? softLimit : scheduled ? 24 : 4) && !stopped && meter.calls < softLimit; i++) {
+      // Scripted public turns consume no model calls. Let every member pass before the private decision.
+      const rounds = interestRegression ? 36 : textControl ? 5 : night ? 2 : simulation ? 6 : autonomous ? softLimit : scheduled ? 24 : 4;
+      for (let i = 0; i < rounds && !stopped && meter.calls < softLimit; i++) {
         if (autonomous && i) {
           const next = Date.now() + backgroundConversationDelayMs(room);
           await advanceUntil(next);
