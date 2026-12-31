@@ -914,14 +914,25 @@ export function currentActivityMessages(chat: GroupChat, actor: string, before: 
     return new Set(Object.values(archive.entries).flatMap(e => e.facts.flatMap((f,i) =>
         allowed.has(e.messageId + ':' + i) ? [] : f.sourceIds)));
   };
+  const wake = includePeers && typeof archiveKind === 'object' ? currentQuietWake(chat) : undefined;
+  const peerId = wake?.claimed && wake.claimStage === 'private' && wake.actorId === actor
+    ? chat.runtimeEventsV2?.find(event => event.id === wake.planId)?.evidenceMessageIds?.[1] : undefined;
+  let prior: Message | undefined;
   const append = (node: FactEvidence) => {
     // Revalidate a single private reminder against its public source. Never
     // restore the rest of the message or treat a loaded edit as an eviction.
     if (typeof archiveKind === 'object') {
-      if (node.id !== archiveKind.messageId || node.senderId !== actor || node.invalid || node.timestamp >= before
+      if ((node.id !== archiveKind.messageId && node.id !== peerId) || node.invalid || node.timestamp >= before
         || before - node.timestamp > 14 * 86400000 + 1 || !archiveKind.quote
         || current.has(node.nodeId) || rows.some(row => idOf(row) === node.id || row.id === node.id)
-        || audience.some(id => !node.audience.includes(id)) || reservedSources().has(node.id)) return;
+        || audience.some(id => !node.audience.includes(id)) || (reserved ??= reservedSources()).has(node.id)) return;
+      if (node.id === peerId && node.content) {
+        prior = { chatId: chat.id, id: node.id, type: 'ai', senderId: node.senderId, senderName: node.senderName,
+          content: node.content, timestamp: node.timestamp, emotion: 0, isDeleted: false,
+          metadata: { memoryAudience: node.audience } };
+        return;
+      }
+      if (node.id !== archiveKind.messageId || node.senderId !== actor) return;
       // A public contribution can survive eviction without a retained factual
       // summary. Only the actor's own, still valid version proves this excerpt.
       if (!node.content.includes(archiveKind.quote) && !(node.groupText?.evidenceText.includes(archiveKind.quote)
@@ -968,6 +979,13 @@ export function currentActivityMessages(chat: GroupChat, actor: string, before: 
       if (node) append(node);
       cursor = node ? node.parentNodeId ?? null : current.get(cursor)?.metadata?.branching?.parentNodeId ?? null;
     }
+  }
+  // Only the exact earlier public source bound at commit can accompany a
+  // private reminder. Never infer a later reply from archived topic overlap.
+  if (prior && typeof archiveKind === 'object') {
+    const binding = quietSource(chat, actor, [...visible, prior]);
+    if (binding?.row && binding.id === archiveKind.messageId && binding.quote === archiveKind.quote
+      && binding.peers.includes(prior)) visible.push(prior);
   }
   return visible;
 }

@@ -59,7 +59,10 @@ const leaveWithTime = process.env.SOCIETY_SCENARIO === 'leave-time-regression';
 const privateTimeRegression = leaveWithTime || process.env.SOCIETY_SCENARIO === 'private-time-regression';
 const promiseRegression = process.env.SOCIETY_SCENARIO === 'promise-regression';
 const earlierQuoteRegression = process.env.SOCIETY_SCENARIO === 'earlier-quote-regression';
-const inspirationRegression = earlierQuoteRegression || process.env.SOCIETY_SCENARIO === 'inspiration-regression';
+const inspirationControl = process.env.SOCIETY_SCENARIO === 'inspiration-control';
+const sound = process.env.SOCIETY_SOUND === 'bridge' ? '桥下的回声' : process.env.SOCIETY_SOUND === 'reeds' ? '芦苇的摩擦声' : undefined;
+const inspirationRegression = inspirationControl || earlierQuoteRegression || process.env.SOCIETY_SCENARIO === 'inspiration-regression';
+const evictInterest = inspirationRegression && process.env.SOCIETY_INTERRUPT === 'evict';
 const interestRegression = inspirationRegression || privateTimeRegression || promiseRegression || process.env.SOCIETY_SCENARIO === 'interest-regression';
 const quoteControl = process.env.SOCIETY_SCENARIO === 'quote-control';
 const restatementControl = process.env.SOCIETY_SCENARIO === 'restatement-control';
@@ -84,7 +87,7 @@ function withdrawAnswer() {
   useMessageStore.setState({ messages: rows.map(m => m.id === answer.id ? { ...m, isDeleted: true } : m) });
 }
 let departed;
-const offline = peerRegression || storyRegression || !feedbackControl && (returnRegression || textRegression || exchangeRegression || interestRegression);
+const offline = peerRegression || storyRegression || !feedbackControl && !inspirationControl && (returnRegression || textRegression || exchangeRegression || interestRegression);
 const answerFixture = process.env.SOCIETY_SCENARIO === 'answer-fixture';
 let fixtureSent = false;
 const follow = privateTimeRegression || process.env.SOCIETY_OFFER === 'follow';
@@ -95,8 +98,8 @@ let discussionEvidence;
 let invitationAttempts = 0;
 let offeredInterest = false;
 let offeredAdvice = false;
-const maxCalls = peerCheck || storyControl ? 4 : feedbackControl ? 1 : revisionControl ? 2 : discussionControl ? 10 : process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
-const softLimit = feedbackControl || revisionControl ? maxCalls : maxCalls - 4;
+const maxCalls = peerCheck || storyControl ? 4 : feedbackControl || inspirationControl ? 1 : revisionControl ? 2 : discussionControl ? 10 : process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
+const softLimit = inspirationControl || feedbackControl || revisionControl ? maxCalls : maxCalls - 4;
 const meter = {
   calls: 0,
   receipts: 0,
@@ -284,7 +287,14 @@ async function transport(prompt, messages, format, onUsage, decision) {
       content: answer ? responseText : restatementRegression ? '你喜欢安静的闹钟吗？' : '小汐，你觉得安静的时候也有这种陪伴感吗？' }] });
     return JSON.stringify({ delivery: 'send', messages: [{ content: answer ? '这次我先不参加了。' : '晴禾，想一起试试刻印吗？' }] });
   }
-  if (interestRegression) {
+  if (inspirationControl && decision) {
+    const material = JSON.parse(messages.at(-1).content);
+    expect(material.original).toBe('试试录音');
+    expect(material.inspiration).toBe('可以试试录一段' + sound + '。');
+    const neutral = JSON.stringify(payload).replace(sound, '');
+    expect(neutral).not.toMatch(/桥下|回声|芦苇|摩擦/);
+    console.log('CONTROL_INPUT', createHash('sha256').update(neutral).digest('hex'));
+  } else if (interestRegression) {
     if (prompt.includes('独处，没人在等回复')) {
       if (privateTimeRegression) {
         const evidence = JSON.parse(messages.at(-1).content);
@@ -311,13 +321,17 @@ async function transport(prompt, messages, format, onUsage, decision) {
       if (inspirationRegression) {
         const evidence = JSON.parse(messages.at(-1).content);
         if (earlierQuoteRegression) {
-          expect(evidence).toMatchObject({ original: '手指比眼睛先知道，这句我记下了。', earlierQuote: '手指比眼睛先知道' });
+          expect(evidence).toMatchObject({ original: evictInterest ? '手指比眼睛先知道' : '手指比眼睛先知道，这句我记下了。', earlierQuote: '手指比眼睛先知道' });
           expect(JSON.stringify(evidence)).not.toMatch(/哪段硬|inspiration|reply/);
           return JSON.stringify({ choice: 'plan', text: '我想写写触感。', discuss: true });
         }
+        if (sound) {
+          expect(evidence).toMatchObject({ original: '试试录音', inspiration: '可以试试录一段' + sound + '。' });
+          return JSON.stringify({ choice: 'plan', text: '我想试试录音。', discuss: false });
+        }
         expect(evidence.inspiration).toBe('别离得太近，声音会炸。');
         expect(evidence).not.toHaveProperty('reply');
-        expect(evidence.original).toBe('那我把手机架远一点。');
+        expect(evidence.original).toBe(evictInterest ? '手机架远一点' : '那我把手机架远一点。');
         return JSON.stringify({ choice: 'plan', text: '我想试试不同距离。', discuss: false });
       }
       return JSON.stringify({ choice: 'plan', text: '我想再试试软铅笔。', discuss: false });
@@ -329,7 +343,7 @@ async function transport(prompt, messages, format, onUsage, decision) {
         offeredAdvice = true;
         if (earlierQuoteRegression) return JSON.stringify({ delivery: 'send', attention: 'leave',
           messages: [{ content: '木头不吭声，所以下刀前得先摸一遍。哪段硬、哪段软，手指比眼睛先知道。' }] });
-        return JSON.stringify({ delivery: 'send', messages: [{ content: '别离得太近，声音会炸。' }], attention: 'leave' });
+        return JSON.stringify({ delivery: 'send', messages: [{ content: sound ? '可以试试录一段' + sound + '。' : '别离得太近，声音会炸。' }], attention: 'leave' });
       }
       if (offeredInterest) return JSON.stringify({ delivery: 'no_send', messages: [] });
       offeredInterest = true;
@@ -338,6 +352,8 @@ async function transport(prompt, messages, format, onUsage, decision) {
         if (earlierQuoteRegression) return JSON.stringify({ delivery: 'send', attention: 'leave',
           messages: [{ content: '手指比眼睛先知道，这句我记下了。' }], revisit: '手指比眼睛先知道' });
         expect(prompt).toContain('inspiredBy');
+        if (sound) return JSON.stringify({ delivery: 'send', messages: [{ content: '周末我也想试试录音。' }],
+          attention: 'leave', revisit: '试试录音', inspiredBy: '试试录一段' });
         return JSON.stringify({ delivery: 'send', messages: [{ content: '那我把手机架远一点。' }],
           attention: 'leave', revisit: '手机架远一点', inspiredBy: '别离得太近' });
       }
@@ -357,6 +373,10 @@ async function transport(prompt, messages, format, onUsage, decision) {
             evidenceText: content, participantIds: [selectedActor] }] } });
       }
       return JSON.stringify({ delivery: 'send', messages: [{ content: '软铅笔的线条很特别。' }], attention: 'leave', revisit: '软铅笔' });
+    }
+    if (evictInterest && messages.at(-1)?.content.includes('newMessageId')) {
+      const { newMessageId, newMessage } = JSON.parse(messages.at(-1).content);
+      return JSON.stringify({ facts: [{ text: newMessage.content, status: 'asserted', sourceIds: [newMessageId] }] });
     }
     if (messages.some(m => m.content.includes('newMessageId'))) return JSON.stringify({ facts: [] });
     throw Error('Unexpected model task in private interest control');
@@ -481,12 +501,14 @@ async function transport(prompt, messages, format, onUsage, decision) {
 }
 
 it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic characters without user messages', async () => {
+  if (inspirationControl && (!independent || !evictInterest || !sound || process.env.SOCIETY_OFFER))
+    throw Error('冷窗口对照只允许一次独立私人决定和指定的合成建议');
   if (feedbackControl && (!independent || !follow || !suggestion || interruption || process.env.SOCIETY_DECLINE))
     throw Error('回应对照需要独立进程、跟进授权和一条指定的合成回应');
   if (revisionControl && (!independent || !follow || (interruption && interruption !== 'withdraw')))
     throw Error('共创回顾对照需要独立决策和跟进授权，只允许撤回对照');
   if (discussionControl && (!independent || interruption || !follow)) throw Error('看法交流对照需要独立决策及跟进授权，不注入中断');
-  if (!offline && independent && !feedbackControl && !discussionControl && !quietControl && process.env.SOCIETY_SCENARIO !== 'autonomous')
+  if (!offline && independent && !inspirationControl && !feedbackControl && !discussionControl && !quietControl && process.env.SOCIETY_SCENARIO !== 'autonomous')
     throw Error('独立决策仅支持私人定向实验和无人群聊');
   if (!offline && !process.env.DEEPSEEK_API_KEY) throw Error('Set DEEPSEEK_API_KEY');
   const elapsedCheck = process.env.SOCIETY_SCENARIO === 'elapsed-check';
@@ -1130,7 +1152,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       return;
     }
     let stopReason;
-    let evictedSource;
+    let evictedSource, evictedInterestRows;
     for (const day of textControl || night || simulation || scheduled || autonomous ? [0] : [0, 1, 3, 6]) {
       if (!scheduled) vi.setSystemTime(start + day * 86400000);
       if (day) await runDailyMomentFlow(room.id, ops);
@@ -1244,6 +1266,12 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
           ? afterGroupSilence(room, Date.now(), readForSchedule) : { isActive: false });
         if (autonomous && stopped && ['all_passed','no_listener','settled'].includes(stopReason)) audit.freeze(room);
         console.log('NEXT_PERSONAL', room.scenarioState?.quietPlanWake?.at ?? null);
+        if (evictInterest && stopped) {
+          await flushFactRecording();
+          evictedInterestRows = messages();
+          useMessageStore.setState({ messages: [], messageWindowsByChatId: {} });
+          expect(messages()).toHaveLength(0);
+        }
         if (autonomous && stopped) await advanceUntil(start + 7 * 86400000);
         if (autonomous && stopped) console.log('PENDING_REVIEWS', JSON.stringify(audit.pending(currentQuietWake(room), start, alarm?.at)));
         console.log('STOP_REASON', stopReason || 'none', 'PENDING', Boolean(alarm));
@@ -1315,6 +1343,16 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       expect(fixtureTurns).toBe(interruption === 'aside' ? 2 : interruption === 'answer' ? 4 : 3);
       expect(stopReason).toBe(interruption === 'answer' ? 'all_passed' : 'no_listener');
     }
+    if (inspirationControl) {
+      expect(meter.calls).toBe(1);
+      expect(meter.receipts).toBe(1);
+      expect(messages()).toHaveLength(0);
+      const [step] = room.runtimeEventsV2.filter(e => e.payload.artifactType === 'life_step');
+      expect(step).toMatchObject({ visibility: 'role_private', evidenceMessageIds: evictedInterestRows.map(row => row.id).reverse() });
+      const text = step.payload.text ?? '';
+      console.log('SOUND_RESULT', step.payload.choice, JSON.stringify({ bridge: /桥|回声/.test(text), reeds: /芦苇|摩擦/.test(text) }));
+      return;
+    }
     if (interestRegression) {
       expect(meter.calls).toBe(0);
       expect(stopReason).toBe('all_passed');
@@ -1343,11 +1381,16 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         ...(promiseRegression && follow ? [{ visibility: 'role_private', payload: { choice: 'skip', discuss: false } }] : []),
       ]);
       if (inspirationRegression) {
-        expect(messages()).toHaveLength(2);
+        const captured = evictedInterestRows ?? messages();
+        expect(captured).toHaveLength(2);
+        if (evictInterest) {
+          expect(messages()).toHaveLength(0);
+          expect(audit.report().attempts).toMatchObject([{ sourceLoaded: false, outcome: 'plan', evidence: [2, 1] }]);
+        }
         expect(audit.report().sources).toEqual([{ kind: 'interest', message: 2, [earlierQuoteRegression ? 'earlierQuote' : 'inspiration']: 1, slot: 1 }]);
-        const [peer, own] = messages();
+        const [peer, own] = captured;
         expect(peer.senderId).not.toBe(own.senderId);
-        expect(JSON.stringify(messages())).not.toMatch(/earlierQuote|inspiredBy|inspirationDigest|"inspiration"|"revisit"/);
+        expect(JSON.stringify(captured)).not.toMatch(/earlierQuote|inspiredBy|inspirationDigest|"inspiration"|"revisit"/);
         for (const kind of ['personal_interest', 'life_step']) {
           const event = room.runtimeEventsV2.find(e => e.payload.artifactType === kind);
           expect(event).toMatchObject({ actorIds: [own.senderId], visibility: 'role_private', evidenceMessageIds: [own.id, peer.id] });

@@ -75,6 +75,57 @@ describe('detailed fact recording notifications', () => {
     expect(read()).toEqual([]);
   });
 
+  it('rechecks only the bound peer after both turns leave the local window', async () => {
+    const { rememberInterest, selectedInspiration, afterGroupSilence, quietPlan, interestContext } = await import('./personalActivity');
+    const { createTestChat } = await import('../test/fixtures');
+    const now = new Date(2026, 11, 1, 12).getTime();
+    const room = createTestChat({ id: 'street', memberIds: ['a','b'], isActive: true, lastMessageAt: now,
+      scenarioState: { allowQuietPlans: 'follow' } });
+    const peer = { ...message, id: 'peer', chatId: room.id, senderId: 'b', content: '下午斜一点的时候好看。', timestamp: now - 1000 };
+    const own = { ...peer, id: 'own', senderId: 'a', content: '那就等斜光，花瓣边缘应该会透亮。', timestamp: now };
+    const other = { ...peer, id: 'other', content: '另一个人说的话。', timestamp: now - 500 };
+    mocks.chats = [room];
+    const store = useFactArchiveStore.getState();
+    for (const row of [peer, other, own]) {
+      const sources = captureFactEvidence(room, [], row);
+      store.save(room.id, { messageId: row.id, sources, facts: [{ status: 'asserted', text: row.content, sourceIds: [row.id] }] });
+    }
+    const selected = selectedInspiration(room, 'a', [peer], '下午斜一点');
+    room.runtimeEventsV2 = rememberInterest(room, 'a', [own], '等斜光', selected, [peer, own])!.runtimeEventsV2.upserts;
+    Object.assign(room, afterGroupSilence(room, now, () => [peer, other, own]));
+    const wake = room.scenarioState!.quietPlanWake!;
+    const source = { messageId: own.id, quote: '等斜光' };
+    const read = () => currentActivityMessages(room, 'a', wake.at + 1, true, source);
+    expect(read().map(row => row.content)).toEqual([source.quote]);
+    room.scenarioState!.quietPlanWake = { ...wake, claimed: true, claimStage: 'private' };
+    const plan = quietPlan(room, 'a', wake.at, item => currentActivityMessages(room, 'a', wake.at + 1, false, item), wake)!;
+    expect(interestContext(room, 'a', plan, read())).toMatchObject({ original: source.quote, replyId: peer.id, reply: peer.content });
+    expect(read().map(row => row.id).sort()).toEqual(['own','peer']);
+    expect(currentActivityMessages(room, 'a', wake.at + 1, true, 'discussion')).toEqual([]);
+    expect(currentActivityMessages(room, 'a', wake.at + 1, false, source).map(m => m.id)).toEqual(['own']);
+    expect(currentActivityMessages(room, 'a', wake.at + 1, true, { ...source, quote: '花瓣' }).some(m => m.id === peer.id)).toBe(false);
+    expect(currentActivityMessages(room, 'a', wake.at + 1, true, { ...source, liveOnly: true })).toEqual([]);
+    expect(currentActivityMessages({ ...room, memberIds: ['a','b','c'] }, 'a', wake.at + 1, true, source)).toEqual([]);
+    expect(currentActivityMessages({ ...room, messageBranchState: { activeBranchName: 'fork' } }, 'a', wake.at + 1, true, source)).toEqual([]);
+    mocks.cloud = true;
+    expect(read()).toEqual([]);
+    mocks.cloud = false;
+    room.scenarioState!.quietPlanWake = { ...wake, claimed: true, claimStage: 'opening' };
+    expect(read().map(m => m.id)).toEqual(['own']);
+    room.scenarioState!.quietPlanWake = { ...wake, claimed: true, claimStage: 'private' };
+    mocks.messages = [{ ...peer, isDeleted: true }];
+    expect(read().map(m => m.id)).toEqual(['own']);
+    mocks.messages = [{ ...peer, content: '我改主意了。' }];
+    expect(interestContext(room, 'a', plan, read())?.replyId).toBeUndefined();
+    mocks.messages = [];
+    store.setDeletion(room.id, 'peer:0', true, false);
+    expect(read().map(m => m.id)).toEqual(['own']);
+    store.setDeletion(room.id, 'peer:0', false, false);
+    expect(read()).toHaveLength(2);
+    store.invalidate([own.id]);
+    expect(read()).toEqual([]);
+  });
+
   it('keeps a proven interest readable while newer turns queue for fact extraction', async () => {
     const room: GroupChat = { ...chat, type: 'group', memberIds: [message.senderId, 'b'],
       messageBranchState: { activeLeafNodeId: 'first' } };
