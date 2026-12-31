@@ -25,11 +25,15 @@ export function localProfileTime(character: Profile, patch: Partial<AICharacter>
   return profileFields.some(field => Object.hasOwn(patch, field)) ? now : profileEditedAt(character);
 }
 
-export function recentHomeCharacters<T extends Profile & Pick<AICharacter, 'id' | 'deletedAt'>>(
+type ActivityChat = Pick<GroupChat, 'id' | 'type' | 'memberIds' | 'lastMessageAt' | 'latestMessage' | 'createdAt' | 'deletedAt'>;
+type ActivityCharacter = Profile & Pick<AICharacter, 'id' | 'deletedAt'>;
+
+export function sortCharactersByUsage<T extends ActivityCharacter>(
   characters: readonly T[],
-  chats: readonly Pick<GroupChat, 'id' | 'type' | 'memberIds' | 'lastMessageAt' | 'latestMessage' | 'createdAt' | 'deletedAt'>[],
+  chats: readonly ActivityChat[],
   messages: readonly Message[],
-  matches: ReadonlySet<string> | null,
+  direction: 'asc' | 'desc' = 'desc',
+  compareGroups?: (a: T, b: T) => number,
 ) {
   const activity = new Map<string, number>();
   const record = (id: string, time: number) => activity.set(id, Math.max(activity.get(id) ?? 0, time));
@@ -55,7 +59,19 @@ export function recentHomeCharacters<T extends Profile & Pick<AICharacter, 'id' 
     }
   }
   messages.forEach(recordMessage);
-  const visible = characters.filter(character => character.deletedAt == null && (!matches || matches.has(character.id)));
+  const visible = characters.filter(character => character.deletedAt == null);
   for (const character of visible) record(character.id, profileEditedAt(character));
-  return visible.sort((a, b) => (activity.get(b.id) ?? 0) - (activity.get(a.id) ?? 0)).slice(0, 12);
+  const multiplier = direction === 'asc' ? 1 : -1;
+  return visible.sort((a, b) => compareGroups?.(a, b)
+    || ((activity.get(a.id) ?? 0) - (activity.get(b.id) ?? 0)) * multiplier);
+}
+
+export function recentHomeCharacters<T extends ActivityCharacter>(
+  characters: readonly T[],
+  chats: readonly ActivityChat[],
+  messages: readonly Message[],
+  matches: ReadonlySet<string> | null,
+) {
+  const filtered = matches ? characters.filter(character => matches.has(character.id)) : characters;
+  return sortCharactersByUsage(filtered, chats, messages).slice(0, 12);
 }

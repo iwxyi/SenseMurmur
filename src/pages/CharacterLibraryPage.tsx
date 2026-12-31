@@ -10,6 +10,10 @@ import {
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { useRecentChatActivity } from '../hooks/useRecentChatActivity';
+import { sortCharactersByUsage } from '../services/characterRecency';
+import { useChatStore } from '../stores/useChatStore';
+import { ensureMessageStoreHydrated } from '../stores/useMessageStore';
 import { useCharacterStore } from '../stores/useCharacterStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { useAuthStore } from '../stores/useAuthStore';
@@ -48,7 +52,7 @@ import { readPersistentUiValue, writePersistentUiValue } from '../utils/persiste
 import { buildListGridSx } from '../styles/interaction';
 import { clearCharacterData, type CharacterCompletionField } from '../services/batchDataClear';
 
-type CharacterSortField = 'name' | 'createdAt';
+type CharacterSortField = 'name' | 'createdAt' | 'lastUsedAt';
 type CharacterSortDirection = 'asc' | 'desc';
 type CharacterLibraryView = 'list' | 'card' | 'portrait';
 const CHARACTER_LIBRARY_GROUP_KEY = 'character-library-group';
@@ -67,7 +71,7 @@ const isCompletionMode = (value: unknown): value is CharacterCompletionMode => v
 const isCompletionField = (value: unknown): value is CharacterCompletionField => completionFields.includes(value as CharacterCompletionField);
 const isCompletionFieldList = (value: unknown): value is CharacterCompletionField[] => Array.isArray(value) && value.every(isCompletionField);
 const isCharacterLibraryGroup = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
-const isCharacterSortField = (value: unknown): value is CharacterSortField => value === 'name' || value === 'createdAt';
+const isCharacterSortField = (value: unknown): value is CharacterSortField => value === 'name' || value === 'createdAt' || value === 'lastUsedAt';
 const isCharacterSortDirection = (value: unknown): value is CharacterSortDirection => value === 'asc' || value === 'desc';
 const isCharacterLibraryView = (value: unknown): value is CharacterLibraryView => value === 'list' || value === 'card' || value === 'portrait';
 const isBoolean = (value: unknown): value is boolean => typeof value === 'boolean';
@@ -76,7 +80,7 @@ function getActiveCharacterId(pathname: string) {
   return pathname.match(/^\/characters\/([^/]+)\/edit$/)?.[1] || null;
 }
 
-function compareCharacterByField(a: AICharacter, b: AICharacter, field: CharacterSortField) {
+function compareCharacterByField(a: AICharacter, b: AICharacter, field: Exclude<CharacterSortField, 'lastUsedAt'>) {
   if (field === 'createdAt') {
     return (a.createdAt || 0) - (b.createdAt || 0);
   }
@@ -87,16 +91,20 @@ function getSortableGroupName(character: AICharacter) {
   return normalizeCharacterGroup(character.group) || '\uffff';
 }
 
+function compareGroups(a: AICharacter, b: AICharacter) {
+  return getSortableGroupName(a).localeCompare(getSortableGroupName(b), 'zh-Hans-CN', { numeric: true, sensitivity: 'base' });
+}
+
 function sortCharactersForLibrary(
   characters: AICharacter[],
-  field: CharacterSortField,
+  field: Exclude<CharacterSortField, 'lastUsedAt'>,
   direction: CharacterSortDirection,
   groupFirst: boolean,
 ) {
   const directionMultiplier = direction === 'asc' ? 1 : -1;
   return [...characters].sort((a, b) => {
     if (groupFirst) {
-      const groupDiff = getSortableGroupName(a).localeCompare(getSortableGroupName(b), 'zh-Hans-CN', { numeric: true, sensitivity: 'base' });
+      const groupDiff = compareGroups(a, b);
       if (groupDiff !== 0) return groupDiff;
     }
     const fieldDiff = compareCharacterByField(a, b, field);
@@ -179,7 +187,7 @@ function CharacterLibraryHeaderActions({
   const isZh = i18n.language.startsWith('zh');
   const sortFieldLabel = sortField === 'name'
     ? (isZh ? '名称' : 'Name')
-    : (isZh ? '创建时间' : 'Created time');
+    : sortField === 'lastUsedAt' ? (isZh ? '使用时间' : 'Last used') : (isZh ? '创建时间' : 'Created time');
   const sortDirectionLabel = sortDirection === 'asc'
     ? (isZh ? '正序' : 'Ascending')
     : (isZh ? '逆序' : 'Descending');
@@ -237,6 +245,13 @@ function CharacterLibraryHeaderActions({
         </MenuItem>
         <MenuItem selected={sortField === 'createdAt'} onClick={() => { onSortFieldChange('createdAt'); setSortMenuAnchorEl(null); }}>
           <MenuCheck selected={sortField === 'createdAt'} />{isZh ? '创建时间' : 'Created time'}
+        </MenuItem>
+        <MenuItem selected={sortField === 'lastUsedAt'} onClick={() => {
+          if (sortField !== 'lastUsedAt') onSortDirectionChange('desc');
+          onSortFieldChange('lastUsedAt');
+          setSortMenuAnchorEl(null);
+        }}>
+          <MenuCheck selected={sortField === 'lastUsedAt'} />{isZh ? '使用时间' : 'Last used'}
         </MenuItem>
         <Divider />
         <MenuItem selected={sortDirection === 'asc'} onClick={() => { onSortDirectionChange('asc'); setSortMenuAnchorEl(null); }}>
@@ -487,8 +502,17 @@ export default function CharacterLibraryPage() {
   const filteredCustom = useMemo(() => (
     selectedGroup === 'all' ? custom : getCharactersInGroup(custom, selectedGroup)
   ), [custom, selectedGroup]);
-  const displayChars = useMemo(() => sortCharactersForLibrary(filteredCustom, sortField, sortDirection, sortGroupFirst),
-    [filteredCustom, sortDirection, sortField, sortGroupFirst]);
+  const usageChats = useChatStore(state => sortField === 'lastUsedAt' ? state.chats : undefined);
+  const { sortedChats, knownMessages } = useRecentChatActivity(usageChats);
+  useEffect(() => {
+    if (sortField !== 'lastUsedAt') return;
+    void useChatStore.getState().prefetchChats();
+    void ensureMessageStoreHydrated();
+  }, [sortField]);
+  const displayChars = useMemo(() => sortField === 'lastUsedAt'
+    ? sortCharactersByUsage(filteredCustom, sortedChats, knownMessages, sortDirection, sortGroupFirst ? compareGroups : undefined)
+    : sortCharactersForLibrary(filteredCustom, sortField, sortDirection, sortGroupFirst),
+  [filteredCustom, sortDirection, sortField, sortGroupFirst, sortedChats, knownMessages]);
   const visibleDisplayChars = displayChars.slice(0, visibleCharacterCount);
   const hasMoreCharacters = visibleDisplayChars.length < displayChars.length;
   const characterLoadMoreRef = useRef<HTMLDivElement | null>(null);

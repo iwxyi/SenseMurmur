@@ -1,3 +1,4 @@
+import { useRecentChatActivity } from '../hooks/useRecentChatActivity';
 import { recentHomeCharacters } from '../services/characterRecency';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
@@ -542,16 +543,7 @@ export default function HomePage() {
   const richMediaImageQueue = useMemo(() => richMediaQueue.filter((entry) => entry.kind === 'image' || entry.kind === 'sticker'), [richMediaQueue]);
   const richMediaAudioQueue = useMemo(() => richMediaQueue.filter((entry) => entry.kind === 'audio'), [richMediaQueue]);
   const inAppNotifications = useInAppNotificationStore((state) => state.items);
-  // Persisted local chat summaries render immediately; cloud prefetch below
-  // only merges fresher data and may update this ordering afterwards.
-  const sortedChats = useMemo(() => chats
-    .filter((chat) => chat.deletedAt == null)
-    .slice()
-    .sort((left, right) => (
-      Number(right.lastMessageAt || right.updatedAt || right.createdAt || 0)
-      - Number(left.lastMessageAt || left.updatedAt || left.createdAt || 0)
-    )), [chats]);
-  const recentChats = useMemo(() => sortedChats.slice(0, 10), [sortedChats]);
+  const { sortedChats, recentChats, knownMessages } = useRecentChatActivity(chats);
   const matchingCharacters = useMemo(() => query ? new Set(characters
     .filter(character => character.deletedAt == null && character.name.toLocaleLowerCase().includes(query))
     .map(character => character.id)) : null, [characters, query]);
@@ -559,13 +551,6 @@ export default function HomePage() {
     ? sortedChats.filter(chat => chat.name.toLocaleLowerCase().includes(query)
       || chat.memberIds.some(id => matchingCharacters.has(id))).slice(0, 10)
     : recentChats, [matchingCharacters, sortedChats, query, recentChats]);
-  const recentChatIds = useMemo(() => new Set(recentChats.map((chat) => chat.id)), [recentChats]);
-  const recentActiveMessages = useMessageStore(useShallow((state) => (
-    state.messages.filter((message) => recentChatIds.has(message.chatId)).slice(-30)
-  )));
-  const recentWindowMessages = useMessageStore(useShallow((state) => (
-    recentChats.flatMap((chat) => (state.messageWindowsByChatId[chat.id]?.messages || []).slice(-3))
-  )));
   const cachedChatPreviews = useMemo(() => new WeakMap<Message[], Message | null>(), []);
   const displayedIds = useMemo(() => new Set(displayedChats.map(chat => chat.id)), [displayedChats]);
   const recentLatestMessages = useMessageStore(useShallow((state) => {
@@ -726,8 +711,8 @@ export default function HomePage() {
 
   const customCharacters = characters.filter((character) => !character.isPreset && character.deletedAt == null);
   const recentCharacters = useMemo(() => recentHomeCharacters(
-    characters, sortedChats, [...recentActiveMessages, ...recentWindowMessages], matchingCharacters,
-  ), [characters, sortedChats, recentActiveMessages, recentWindowMessages, matchingCharacters]);
+    characters, sortedChats, knownMessages, matchingCharacters,
+  ), [characters, sortedChats, knownMessages, matchingCharacters]);
   const recentCharactersRailRef = useRef<HTMLElement>(null);
   useEffect(() => {
     const rail = recentCharactersRailRef.current;
@@ -836,10 +821,6 @@ export default function HomePage() {
   const hasActiveCharacterCompletions = characterCompletionSummary.text.active > 0 || characterCompletionSummary.image.active > 0;
   const hasActiveChatCompletions = chatCompletionSummary.text.active > 0 || chatCompletionSummary.image.active > 0;
   const hasActiveImageCompletions = characterCompletionSummary.image.active > 0;
-  const knownMessages = useMemo(() => [
-    ...recentActiveMessages,
-    ...recentWindowMessages,
-  ], [recentActiveMessages, recentWindowMessages]);
   const recentKnownAiMessageCount = useMemo(() => {
     const keys = new Set<string>();
     const collect = (message: typeof knownMessages[number]) => {
