@@ -67,7 +67,7 @@ async function main() {
         id: chatId, type: 'group', name: '故事后台烟测', memberIds: [], createdAt: Date.now(), updatedAt: Date.now(), lastMessageAt: Date.now(),
         isActive: false,
         sessionKind: { topology: 'group', family: 'conversation', scenarioId: 'story-reader', surfaceProfile: 'hybrid' },
-        scenarioState: { phase: 'choice', choiceEpoch: 1 },
+        scenarioState: { phase: 'choice', choiceEpoch: 1, storyChoiceSourceId: 'story-choice-browser-smoke' },
       });
       useChatStore.setState((state) => ({ ...state, chats: [...state.chats.filter((item) => item.id !== chatId), chat] }));
       useMessageStore.setState((state) => ({ ...state, messages: [
@@ -77,10 +77,20 @@ async function main() {
       ] }));
       await background.startGroupBackgroundConversation(chatId);
       const snapshot = (await background.listGroupBackgroundConversations(chatId))[0];
+      const visible = background.isGroupBackgroundTurnBlocked(chat, useMessageStore.getState().messages.filter(item => item.chatId === chatId));
+      useMessageStore.setState(state => {
+        const windows = { ...state.messageWindowsByChatId };
+        delete windows[chatId];
+        return { messages: state.messages.filter(item => item.chatId !== chatId), messageWindowsByChatId: windows };
+      });
+      await background.startGroupBackgroundConversation(chatId);
+      const resumed = (await background.listGroupBackgroundConversations(chatId))[0];
       const output = {
+        resumedSameRun: resumed?.run.id === snapshot?.run.id,
+        coldOutput: resumed?.tasks[1]?.output,
         status: snapshot?.tasks[0]?.status,
         output: snapshot?.tasks[0]?.output,
-        choiceGate: background.isGroupBackgroundTurnBlocked(chat, useMessageStore.getState().messages.filter((item) => item.chatId === chatId)),
+        choiceGate: visible,
         active: useChatStore.getState().chats.find((item) => item.id === chatId)?.isActive,
       };
       useChatStore.setState((state) => ({ ...state, chats: state.chats.filter((item) => item.id !== chatId) }));
@@ -101,6 +111,7 @@ async function main() {
     })()`);
     const parsed = JSON.parse(result);
     if (parsed.status !== 'completed' || parsed.output?.outcome !== 'stopped' || parsed.output?.reason !== 'waiting_story_choice'
+      || !parsed.resumedSameRun || parsed.coldOutput?.outcome !== 'stopped' || parsed.coldOutput?.reason !== 'waiting_story_choice'
       || parsed.choiceGate !== true || parsed.active !== false) {
       throw new Error(`Story background gate failed: ${JSON.stringify(parsed)}`);
     }

@@ -314,6 +314,7 @@ export interface ScenarioState {
   storyChapters?: StoryChapterState[];
   sceneBeatCount?: number;
   choiceEpoch?: number;
+  storyChoiceSourceId?: string;
   selectedChoiceEpoch?: number;
   werewolfRoleConfig?: string;
   werewolfPostGameMode?: string;

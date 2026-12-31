@@ -126,6 +126,7 @@ it('keeps execution consent, private schedules and private work out of both new 
   const { buildImportedChatDraft, getBundledCharacterEntries } = await import('./marketImportDraft');
   const chat = chatFixture();
   chat.scenarioState = { allowQuietPlans: 'follow', phase: 'public-phase', lastSimulationMinute: 500, simulationStepMinutes: 30,
+    storyChoiceSourceId: 'hidden-source',
     quietPlanWake: { actorId: 'member-a', planId: 'hidden-plan', sourceAt: 2, at: 5 },
     personalTimeRequests: [{ actorId: 'member-a', id: 'hidden-time', requestedAt: 2, branchName: 'main', days: 3 }] };
   const base = chat.runtimeEventsV2![0];

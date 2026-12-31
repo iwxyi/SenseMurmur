@@ -3,7 +3,7 @@ import type { GroupChat, StoryReaderRole } from '../types/chat';
 import type { Message } from '../types/message';
 import type { NarrativeStoryChoiceOption } from '../components/chat/messageBubblePresentation';
 import { messagesShareIdentity } from '../services/messageIdentity';
-import { buildStoryBranchOptions, normalizeStoryChoiceSuggestions } from '../services/storyChoices';
+import { buildStoryBranchOptions, findLatestStoryChoiceMessage, normalizeStoryChoiceSuggestions } from '../services/storyChoices';
 
 export function buildStoryChoicePendingKey(params: {
   chatId: string;
@@ -110,17 +110,13 @@ export function shouldRegisterLiveNarrativeReveal(message: Message) {
 }
 
 export function findVisibleStoryChoiceSourceMessage(params: {
+  chat?: GroupChat;
   isStoryRoom: boolean;
   phase?: string | null;
   messages: Message[];
 }) {
   if (!params.isStoryRoom || params.phase !== 'choice') return null;
-  for (let index = params.messages.length - 1; index >= 0; index -= 1) {
-    const message = params.messages[index];
-    if (normalizeStoryChoiceSuggestions(message.metadata?.storyChoices).length < 2) continue;
-    return message;
-  }
-  return null;
+  return findLatestStoryChoiceMessage(params.messages, params.chat)?.message ?? null;
 }
 
 export function buildVisibleStoryBranchOptions(params: {

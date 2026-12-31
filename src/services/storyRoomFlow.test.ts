@@ -3,7 +3,7 @@ import { normalizeConversation } from '../types/chat';
 import { buildChatRenderItems } from '../components/chat/chatRenderModel';
 import { getNarrativeDisplayBlocks, getNarrativeParagraphBlocks } from '../components/chat/messageBubblePresentation';
 import { buildVisibleStoryBranchOptions, findVisibleStoryChoiceSourceMessage, getStoryTailStatus } from '../pages/chatDetailStoryHelpers';
-import { buildStoryBranchOptions } from './storyChoices';
+import { buildStoryBranchOptions, getStoryChoiceGateState } from './storyChoices';
 import { runSessionActionExecutor } from './sessionActionExecutors/sessionActionExecutorRegistry';
 import { STORY_ENGINE } from './engines/storyEngine';
 import { buildNarrativeTurnFromStoryEvents, buildStoryAssetPrompt, buildStoryEventsVisibleText, evaluateStoryEventQuality, getStoryChoicesFromEvents, normalizeStoryEvents } from './narrativeRuntime';
@@ -210,6 +210,23 @@ describe('story room user flow', () => {
       scenarioState: { ...(chat.scenarioState || {}), ...(choiceCommit.chatPatch.scenarioState || {}) },
       worldState: { ...chat.worldState, ...(choiceCommit.chatPatch.worldState || {}) },
     });
+    const cold = normalizeConversation(structuredClone(choiceChat));
+    expect(STORY_ENGINE.resolveTurnPolicy?.({ conversation: cold, characters: [], messages: [] })?.runChat).toBe(false);
+    const stale = { ...choiceMessage, id: 'previous-choice' };
+    for (const unavailable of [[], [stale], [{ ...choiceMessage, isDeleted: true }],
+      [{ ...choiceMessage, chatId: 'elsewhere' }], [{ ...choiceMessage, isStreaming: true }],
+      [{ ...choiceMessage, metadata: { ...choiceMessage.metadata, withdrawal: { withdrawn: true } } }]]) {
+      expect(getStoryChoiceGateState(cold, unavailable)).toMatchObject({ waiting: true, visibleChoiceCount: 0,
+        runtimeChoiceCount: 2, mismatch: 'runtime_without_visible_options' });
+    }
+    expect(getStoryChoiceGateState(cold, [choiceMessage, stale])).toMatchObject({
+      waiting: true, sourceMessageId: choiceMessage.id, visibleChoiceCount: 2, mismatch: 'none',
+    });
+    const reloaded = { ...choiceMessage, id: 'server-copy', clientKey: choiceMessage.id };
+    expect(findVisibleStoryChoiceSourceMessage({ isStoryRoom: true, chat: cold, phase: 'choice',
+      messages: [reloaded, stale] })).toBe(reloaded);
+    expect(findVisibleStoryChoiceSourceMessage({ isStoryRoom: true, chat: cold, phase: 'choice',
+      messages: [stale] })).toBeNull();
     const options = buildStoryBranchOptions({
       storyChoices: choiceMessage.metadata?.storyChoices,
       branches: choiceChat.scenarioState?.branches,
@@ -260,6 +277,7 @@ describe('story room user flow', () => {
     });
 
     expect(branchChat.scenarioState?.phase).toBe('branch');
+    expect(branchChat.scenarioState?.storyChoiceSourceId).toBeUndefined();
     expect(branchChat.scenarioState?.selectedChoice).toEqual(expect.objectContaining({
       label: selected.label,
       risk: '激怒护士',

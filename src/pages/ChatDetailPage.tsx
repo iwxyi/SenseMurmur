@@ -27,6 +27,7 @@ import {
   Trash2Icon as DeleteOutlineOutlinedIcon,
   CircleHelpIcon as HelpOutlineIcon,
 } from '../icons';
+import type { PrepareCallVoice } from '../services/avatarCallSpeechPrefix';
 import { avatarCallProfile, readAvatarCallPerformance, type AvatarCallReplyDelivery } from '../services/avatarCall';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -3443,6 +3444,7 @@ export default function ChatDetailPage() {
   const handleMemberSpeakSend = useCallback(async (content: string, attachments: MessageAttachment[] = [], mentions: CharacterMention[] = [], onLocalMessage?: (message: Message) => void, callReply?: {
     signal: AbortSignal; onReply: (text: string, delivery?: AvatarCallReplyDelivery) => void; call: NonNullable<Message['metadata']>['avatarCall'];
     onLocalReply?: (text: string) => void;
+    prepareCallVoice?: PrepareCallVoice;
     onAvatarPerformance?: (value: unknown, sceneStillCurrent?: () => boolean) => void; sceneContext?: string; previousTone?: string;
   }) => {
     if (!chat || !id) return;
@@ -3513,6 +3515,7 @@ export default function ChatDetailPage() {
             voiceCall: Boolean(callReply),
             onVoiceReply: callReply?.onReply,
             onAvatarPerformance: callReply?.onAvatarPerformance,
+            prepareCallVoice: callReply?.prepareCallVoice,
             avatarSceneContext: callReply?.sceneContext,
             previousTone: callReply?.previousTone,
             shouldContinue: () => !replySignal.aborted && directReplyEpochRef.current === directReplyEpoch,
@@ -3798,11 +3801,11 @@ export default function ChatDetailPage() {
 
   const storyChoiceSourceMessage = useMemo(
     () => findVisibleStoryChoiceSourceMessage({
-      isStoryRoom,
+      chat, isStoryRoom,
       phase: chat?.scenarioState?.phase,
       messages: currentChatMessages,
     }),
-    [chat?.scenarioState?.phase, currentChatMessages, isStoryRoom],
+    [chat, currentChatMessages, isStoryRoom],
   );
   const storyBranchOptions = useMemo(
     () => buildVisibleStoryBranchOptions({
@@ -3854,6 +3857,8 @@ export default function ChatDetailPage() {
     ? null
     : displayedStoryChoiceVisual?.selectedValue || null;
   const isSingleSpeakableMemberStop = Boolean(runLoopError?.startsWith('群里已无多人在线'));
+  const missingStoryChoice = isStoryWaitingForChoice && storyChoiceGate.mismatch === 'runtime_without_visible_options'
+    ? '故事停在上次选择处。请加载原文查看选项，或输入自己的走向。' : null;
   const runLoopStatusContent = (chatError || runLoopError || groupBackgroundError) ? (
     <Alert
       severity={chatError || !isSingleSpeakableMemberStop ? 'error' : 'warning'}
@@ -3862,6 +3867,10 @@ export default function ChatDetailPage() {
       sx={{ mx: { xs: 1.25, sm: 2 }, mt: 1, borderRadius: 2 }}
     >
       {chatError || runLoopError || groupBackgroundError}
+    </Alert>
+  ) : missingStoryChoice ? (
+    <Alert severity="info" variant="outlined" role="status" sx={{ mx: { xs: 1.25, sm: 2 }, mt: 1, borderRadius: 2 }}>
+      {missingStoryChoice}
     </Alert>
   ) : null;
   const handleChooseStoryBranch = useCallback(async (optionValue: string) => {
@@ -4766,9 +4775,7 @@ export default function ChatDetailPage() {
       void updateChat(id, { isActive: false });
       setSnackbar({
         open: true,
-        message: storyChoiceGate.mismatch === 'runtime_without_visible_options'
-          ? '剧情等待选择，但当前没有可见选项，请查看开发者日志。'
-          : '请先选择一个剧情走向',
+        message: missingStoryChoice || '请先选择一个剧情走向',
         severity: 'error',
       });
       return;
@@ -4790,7 +4797,7 @@ export default function ChatDetailPage() {
       if (isStoryRoom) setIsStoryGenerationCancelled(true);
       cancelActiveConversationLoop(isStoryRoom ? 'story_header_cancelled' : 'header_cancelled');
     }
-  }, [canAutoRunConversation, cancelActiveConversationLoop, chat, handleStopDirectReply, id, isDirectReplyPending, isPaused, isRunning, isStoryRoom, isStoryWaitingForChoice, resume, setSnackbar, startConversationLoopIfNeeded, stop, storyChoiceGate, updateChat, visibleStoryBranchOptions.length]);
+  }, [canAutoRunConversation, cancelActiveConversationLoop, chat, handleStopDirectReply, id, isDirectReplyPending, isPaused, isRunning, isStoryRoom, isStoryWaitingForChoice, missingStoryChoice, resume, setSnackbar, startConversationLoopIfNeeded, stop, storyChoiceGate, updateChat, visibleStoryBranchOptions.length]);
 
   const headerPrimaryActionButton = canAutoRunConversation && !isStoryRoom && !isStudyRoom ? (
     <IconButton onClick={handleHeaderPrimaryAction} color={isDirectReplyPending || (isRunning && !isPaused) ? 'primary' : 'default'}
@@ -5573,6 +5580,7 @@ export default function ChatDetailPage() {
                 let performance: unknown;
                 let sceneStillCurrent: (() => boolean) | undefined;
                 await handleMemberSpeakSend(text, [], [], undefined, { signal, call, sceneContext, previousTone,
+                  prepareCallVoice: prepareVoice,
                   onLocalReply: (line) => {
                     if (sceneStillCurrent?.() !== false) prepareVoice?.(line, readAvatarCallPerformance(performance));
                   },

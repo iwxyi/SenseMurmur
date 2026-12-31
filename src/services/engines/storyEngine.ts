@@ -395,6 +395,7 @@ function onMessageCommitted(params: {
       message: '章节索引已创建，但模型尚未提供协议化章节标题。',
     });
   }
+  const source = params.message as Partial<Message>;
   const nextScenarioState = {
     ...(params.conversation.scenarioState || {}),
     ...storyAssets,
@@ -406,6 +407,7 @@ function onMessageCommitted(params: {
     phase: normalized.hasOpenChoice ? 'choice' : 'scene',
     sceneBeatCount: nextSceneBeatCount,
     choiceEpoch: nextEpoch,
+    storyChoiceSourceId: normalized.hasOpenChoice ? source.clientKey || source.id : undefined,
     selectedChoiceEpoch: normalized.openedChoice || branchConsequenceTurn ? undefined : params.conversation.scenarioState?.selectedChoiceEpoch,
     selectedChoice: branchConsequenceTurn ? null : params.conversation.scenarioState?.selectedChoice,
     storyDirection: branchConsequenceTurn ? undefined : params.conversation.scenarioState?.storyDirection,

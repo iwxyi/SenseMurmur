@@ -66,6 +66,26 @@ describe('background group conversation', () => {
     expect(runLoop).not.toHaveBeenCalled();
   });
 
+  it('keeps a committed choice pending with an empty window while the same cast continues in an ordinary group', async () => {
+    const home = setup();
+    const ordinary = useChatStore.getState().chats[0];
+    const story = normalizeConversation({
+      ...ordinary, id: 'reading', mode: 'scripted_play',
+      sessionKind: { topology: 'group', family: 'conversation', scenarioId: 'story-reader', surfaceProfile: 'hybrid' },
+      scenarioState: { phase: 'choice', choiceEpoch: 2, storyChoiceSourceId: 'current-choice',
+        branches: ['进屋', '离开'].map(label => ({ label, branchId: label, choiceEpoch: 2, status: 'available' as const })) },
+    });
+    useChatStore.setState({ chats: [ordinary, story] });
+    useMessageStore.setState({ activeChatId: null, messages: [], messageWindowsByChatId: {} });
+    runLoop.mockImplementation(async ({ onWaitingForInput }) => onWaitingForInput('all_passed'));
+    await startGroupBackgroundConversation(story.id);
+    await startGroupBackgroundConversation(home);
+    expect(runLoop.mock.calls.map(([params]) => params.chatId)).toEqual([home]);
+    const saved = (await listGroupBackgroundConversations(story.id))[0];
+    expect(saved.tasks[0].output).toMatchObject({ outcome: 'stopped', reason: 'waiting_story_choice' });
+    expect(useChatStore.getState().chats.find(c => c.id === story.id)?.scenarioState).toEqual(story.scenarioState);
+  });
+
   it('runs one learner-triggered study reply in the background and then waits for new input', async () => {
     const chatId = setup();
     const current = useChatStore.getState().chats[0];

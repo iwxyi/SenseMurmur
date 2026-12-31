@@ -170,23 +170,24 @@ export function sameStoryDecision(shown: GroupChat, live: GroupChat | undefined)
     && (live.messageBranchState?.activeBranchName || 'main') === (shown.messageBranchState?.activeBranchName || 'main')
     && live.scenarioState?.phase === shown.scenarioState?.phase
     && live.scenarioState?.choiceEpoch === shown.scenarioState?.choiceEpoch
+    && live.scenarioState?.storyChoiceSourceId === shown.scenarioState?.storyChoiceSourceId
     && JSON.stringify(live.scenarioState?.branches ?? []) === JSON.stringify(shown.scenarioState?.branches ?? []);
 }
 
 export function getOpenStoryChoiceState(chat: GroupChat | undefined, messages: Message[]) {
   if (chat?.sessionKind?.scenarioId !== 'story-reader') return null;
   if (chat.scenarioState?.phase !== 'choice') return null;
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    const choices = normalizeStoryChoiceSuggestions(message.metadata?.storyChoices);
-    if (choices.length >= 2) return { source: 'message' as const, messageId: message.id, count: choices.length };
-  }
+  const visible = findLatestStoryChoiceMessage(messages, chat);
+  if (visible) return { source: 'message' as const, messageId: visible.message.id, count: visible.count };
+  // A committed decision remains pending while its message is outside the loaded window.
+  const sourceId = chat.scenarioState.storyChoiceSourceId;
+  if (sourceId) return { source: 'pending' as const, messageId: null, count: getCurrentActiveStoryBranches(chat).length };
   return null;
 }
 
 export interface StoryChoiceGateState {
   waiting: boolean;
-  source: 'message' | 'none';
+  source: 'message' | 'pending' | 'none';
   sourceMessageId: string | null;
   runtimeChoiceCount: number;
   visibleChoiceCount: number;
@@ -197,9 +198,13 @@ export interface StoryChoiceGateState {
   mismatch: 'none' | 'runtime_without_visible_options';
 }
 
-function findLatestStoryChoiceMessage(messages: Message[]) {
+export function findLatestStoryChoiceMessage(messages: Message[], chat?: GroupChat) {
+  const sourceId = chat?.scenarioState?.storyChoiceSourceId;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
+    if ((chat?.id && message.chatId !== chat.id) || message.type !== 'ai' || message.isDeleted || message.isStreaming
+      || message.isOptimistic || message.metadata?.withdrawal?.withdrawn) continue;
+    if (sourceId && ![message.id, message.clientKey, message.serverId].includes(sourceId)) continue;
     const choices = normalizeStoryChoiceSuggestions(message.metadata?.storyChoices);
     if (choices.length >= 2) return { message, count: choices.length };
   }
@@ -236,17 +241,15 @@ export function getStoryChoiceGateState(chat: GroupChat | undefined, messages: M
   }
 
   const openChoice = getOpenStoryChoiceState(chat, messages);
-  const choiceMessage = findLatestStoryChoiceMessage(messages);
   const activeBranches = getCurrentActiveStoryBranches(chat);
-  const sourceMessage = choiceMessage?.message || null;
-  const visibleChoiceCount = choiceMessage?.count || 0;
+  const visibleChoiceCount = openChoice?.source === 'message' ? openChoice.count : 0;
   const runtimeChoiceCount = openChoice?.count || 0;
   const waiting = Boolean(openChoice);
 
   return {
     waiting,
     source: openChoice?.source || 'none',
-    sourceMessageId: openChoice?.messageId || sourceMessage?.id || null,
+    sourceMessageId: openChoice?.messageId || null,
     runtimeChoiceCount,
     visibleChoiceCount,
     activeBranchCount: activeBranches.length,

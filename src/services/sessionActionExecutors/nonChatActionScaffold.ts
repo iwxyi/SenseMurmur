@@ -405,6 +405,7 @@ function handleStoryBranch(chat: GroupChat, action: SessionActionDefinition): Se
         storyDirection: branchPrompt || chat.scenarioState?.storyDirection,
         sceneBeatCount: 0,
         choiceEpoch: currentEpoch,
+        storyChoiceSourceId: undefined,
         selectedChoiceEpoch: currentEpoch,
         selectedChoice,
         choiceHistory,

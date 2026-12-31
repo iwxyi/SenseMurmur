@@ -56,6 +56,7 @@ export function marketScenario(state: GroupChat['scenarioState']) {
   delete copy.allowQuietPlans;
   delete copy.personalTimeRequests;
   delete copy.quietPlanWake;
+  delete copy.storyChoiceSourceId;
   delete copy.lastSimulationMinute;
   return copy;
 }
