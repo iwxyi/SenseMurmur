@@ -531,6 +531,22 @@ describe('STORY_ENGINE', () => {
     expect(result.chatPatch.scenarioState?.choiceHistory?.[0].outcome).toBe(answer);
   });
 
+  it('retains the actual terms after a matching opening, but never takes a proposed reward from metadata alone', async () => {
+    const chat = buildStoryChat();
+    const choice = { branchId: 'borrow', label: '晴禾向许墨借手札', prompt: '晴禾想借手札回家辨认植物', choiceEpoch: 2 };
+    chat.scenarioState = { phase: 'branch', selectedChoiceEpoch: 2, selectedChoice: choice, choiceHistory: [choice] };
+    const opening = '许墨没有立刻去拿那本手札。';
+    const terms = '明早八点。册子、叶子、借阅条，一样不少地还回来。';
+    const content = opening + '他先把柜台上摊开的寄存清单合上，压平翘起的纸角，才转身从最下层抽屉里取出一本蓝布封面的册子。布面磨得发白，书脊用麻线重新缝过。' + terms;
+    const commit = (chapterMemory: string) => STORY_ENGINE.onMessageCommitted({ conversation: chat, characters: [],
+      message: { type: 'ai', senderId: 'narrator', content, metadata: { storyAssets: { chapterMemory } } } });
+    const state = (await commit(terms)).chatPatch.scenarioState;
+    expect(state?.choiceHistory?.[0].outcome).toContain(terms);
+    expect(state?.chapterMemory).toContain(terms);
+    const invented = '许墨把手札送给晴禾。';
+    expect((await commit(invented)).chatPatch.scenarioState?.choiceHistory?.[0].outcome).not.toContain(invented);
+  });
+
   it('keeps a late refusal in the next prompt without inventing a reward or borrowing a previous shift', async () => {
     const chat = buildStoryChat();
     const choice = { branchId: 'boat', label: '询问船夫', prompt: '追问渡船去向', reward: '拿到渡船名册', choiceEpoch: 2 };

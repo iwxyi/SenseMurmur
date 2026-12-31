@@ -12,7 +12,6 @@ import { projectSessionParticipantTopology } from '../../services/sessionPartici
 import { formatNarrativeLineText } from '../../services/narrativeLinePresentation';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 import { buildScrollableRegionSx, compactPillChipSx } from '../../styles/interaction';
-import { sanitizeUserFacingText } from '../../services/displayTextSanitizer';
 import { projectDeliberationSidebarModel, type DeliberationSidebarSection } from '../../services/deliberationProjection';
 import { resolveSessionFamilyKey } from '../../services/sessionEngineKeys';
 
@@ -61,6 +60,7 @@ interface ChatSidebarPanelProps {
   onUpdateSeats?: (memberIds: string[]) => void;
   onRefreshRelationships?: () => void;
   onUpdateSharedRelationshipFacts?: (updates: Array<{ fact: RoomRelationshipSharedFact; statement: string }>) => Promise<void>;
+  storyReadAhead?: { running: boolean; waiting: boolean; hasDraft: boolean; onClick: () => void };
   onStoryChapterClick?: (chapter: StoryChapterState) => void;
   perspectiveMemberId?: string | null;
 }
@@ -364,7 +364,7 @@ type StoryChoiceHistoryItem = NonNullable<NonNullable<GroupChat['scenarioState']
 function normalizeChoiceLabel(value: string, members: AICharacter[]) {
   return formatNarrativeLineText(value, members)
     .replace(/\s+/g, '')
-    .replace(/[，。！？、,.!?；;：:（）()【】\[\]「」“”"']/g, '')
+    .replace(/[，。！？、,.!?；;：:（）()【】[\]「」“”"']/g, '')
     .trim();
 }
 
@@ -704,6 +704,7 @@ export default function ChatSidebarPanel({
   onRefreshRelationships,
   onUpdateSharedRelationshipFacts,
   onStoryChapterClick,
+  storyReadAhead,
   perspectiveMemberId,
 }: ChatSidebarPanelProps) {
   const developerModeFromHook = useSettingsStore((state) => state.developerMode);
@@ -785,7 +786,23 @@ export default function ChatSidebarPanel({
         ) : null}
 
         {activePanelTab === 'chapters' && showRuntimeTab ? (
-          <StoryChapterPanel chat={chat} members={members} onStoryChapterClick={onStoryChapterClick} />
+          <Stack spacing={2}>
+            {isStoryRoom && storyReadAhead ? (
+              <Stack spacing={0.5}>
+                <Button variant="outlined" size="small" onClick={storyReadAhead.onClick}
+                  disabled={!storyReadAhead.running && (storyReadAhead.waiting || storyReadAhead.hasDraft)}>
+                  {storyReadAhead.running ? '停止续写' : '后台写到下次选择'}
+                </Button>
+                <Typography variant="caption" color="text.secondary">
+                  {storyReadAhead.running ? '停止后不再生成下一节，当前一节可能仍会完成。'
+                    : storyReadAhead.waiting ? '请先决定故事走向。'
+                    : storyReadAhead.hasDraft ? '请先发送或清空输入框中的内容。'
+                    : '本次最多写四节，会调用模型。可以离开故事房，请保持应用运行。'}
+                </Typography>
+              </Stack>
+            ) : null}
+            <StoryChapterPanel chat={chat} members={members} onStoryChapterClick={onStoryChapterClick} />
+          </Stack>
         ) : null}
 
         {activePanelTab === 'clues' && showRuntimeTab ? (

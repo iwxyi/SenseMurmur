@@ -488,6 +488,16 @@ describe('narrativeRuntime', () => {
     expect(quality.gaps).toContain('starts_with_recap_or_reset');
   });
 
+  it('flags a short copied opening sentence without blocking a new action or a brief reply', () => {
+    const end = '许墨的手指停在折痕上，没有继续翻。';
+    const check = (lastVisibleBeat: string, text: string) => evaluateStoryContinuationQuality([
+      { type: 'narration', text },
+    ], { lastVisibleBeat, lastSpokenLine: '', entryInstruction: '', rhythmNotes: [] });
+    expect(check(end, end + '灯下，存根背面的字迹已经褪色。').gaps).toContain('repeats_last_visible_beat');
+    expect(check(end, '许墨的手指从折痕移开，合上存根。').ok).toBe(true);
+    expect(check('好。', '好。晴禾点了点头。').ok).toBe(true);
+  });
+
   it('flags continuations that copy the last visible beat instead of advancing it', () => {
     const state = {
       lastVisibleBeat: '烛火又跳了一下，门外那道影子终于从窗纸上退开。',
@@ -755,6 +765,7 @@ describe('narrativeRuntime', () => {
 
     expect(prompt).toEqual(expect.arrayContaining([
       expect.stringContaining('immediate consequence of the user choice'),
+      expect.stringContaining('storyAssets.chapterMemory quote a short exact passage'),
       expect.stringContaining('Selected choice: 让林医生追问护士昨晚去向'),
       expect.stringContaining('Choice promise to resolve: 林医生逼问护士说出停电时的真相'),
       expect.stringContaining('Possible risk: 激怒护士'),

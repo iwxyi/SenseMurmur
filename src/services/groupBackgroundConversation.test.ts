@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
-import { normalizeConversation } from '../types/chat';
+import { normalizeConversation, type GroupChat } from '../types/chat';
 import type { Message } from '../types/message';
 import { useChatStore } from '../stores/useChatStore';
 import { useCharacterStore } from '../stores/useCharacterStore';
@@ -220,6 +220,64 @@ describe('background group conversation', () => {
     expect(second.tasks).toHaveLength(2);
     expect(second.tasks[1].output).toMatchObject({ outcome: 'committed', messageId: 'chapter-2' });
     expect(runLoop).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['choice', 'limit', 'pause'])('only reads ahead for this request and stops at %s', async mode => {
+    const { STORY_ENGINE } = await import('./engines/storyEngine');
+    const chatId = setup();
+    const story = normalizeConversation({ ...useChatStore.getState().chats[0], mode: 'scripted_play', speed: 3,
+      sessionKind: { topology: 'group', family: 'conversation', scenarioId: 'story-reader', surfaceProfile: 'hybrid' },
+      scenarioState: { phase: 'scene', choiceEpoch: 1, sceneBeatCount: 0 } });
+    useChatStore.setState({ chats: [story] });
+    runLoop.mockImplementation(async (params: { chat: GroupChat; groupTurnTaskId: string; onCommittedMessage: (message: Message) => void }) => {
+      const n = runLoop.mock.calls.length;
+      expect(n).toBeLessThanOrEqual(5);
+      expect(params.chat.scenarioState?.sceneBeatCount).toBe(n - 1);
+      const choices = mode === 'choice' && n === 3 ? [{ label: '林医生推门进屋' }, { label: '林医生留在走廊' }] : [];
+      const content = ['雨落在窗台。', '门里传来一声咳嗽。', '林医生把手放在门把上。'][n - 1] || '门锁发出轻响。';
+      const message: Message = { id: 'beat-' + n, chatId, type: 'ai', senderId: 'narrator', senderName: '旁白',
+        content, timestamp: Date.now(), emotion: 0, isDeleted: false,
+        metadata: { groupTurnTaskId: params.groupTurnTaskId, storyChoices: choices, storyEvents: [{ type: 'narration', text: content }] } };
+      const { chatPatch } = await STORY_ENGINE.onMessageCommitted({ conversation: params.chat, characters: [], message });
+      await useChatStore.getState().updateChat(chatId, chatPatch);
+      params.onCommittedMessage(message);
+      if (mode === 'pause' && n === 2) await pauseGroupBackgroundConversation(chatId);
+    });
+    await startGroupBackgroundConversation(chatId, 'until_choice');
+    const count = mode === 'choice' ? 3 : mode === 'pause' ? 2 : 4;
+    expect(runLoop).toHaveBeenCalledTimes(count);
+    expect(useChatStore.getState().getChat(chatId)?.isActive).toBe(false);
+    const saved = (await listGroupBackgroundConversations(chatId))[0];
+    expect(saved.tasks).toHaveLength(count);
+    expect(saved.tasks.map(task => (task.input as { manualStart: boolean }).manualStart)).toEqual(
+      Array.from({ length: count }, (_, i) => i === 0));
+    if (mode === 'choice') {
+      expect(useChatStore.getState().getChat(chatId)?.scenarioState?.storyChoiceSourceId).toBe('beat-3');
+      await startGroupBackgroundConversation(chatId, 'until_choice');
+      expect(runLoop).toHaveBeenCalledTimes(count);
+    } else if (mode === 'limit') {
+      await startGroupBackgroundConversation(chatId);
+      expect(runLoop).toHaveBeenCalledTimes(count + 1);
+    }
+  }, 15000);
+
+  it('does not use a queued story turn on a different branch', async () => {
+    const chatId = setup();
+    const story = normalizeConversation({ ...useChatStore.getState().chats[0], mode: 'scripted_play', speed: 3,
+      sessionKind: { topology: 'group', family: 'conversation', scenarioId: 'story-reader', surfaceProfile: 'hybrid' },
+      scenarioState: { phase: 'scene', sceneBeatCount: 0 } });
+    useChatStore.setState({ chats: [story] });
+    runLoop.mockImplementationOnce(async ({ onCommittedMessage }) => {
+      await useChatStore.getState().updateChat(chatId, { scenarioState: { phase: 'scene', sceneBeatCount: 1 } });
+      onCommittedMessage({ id: 'first', chatId, type: 'ai' });
+      setTimeout(() => useChatStore.setState(({ chats }) => ({
+        chats: chats.map(chat => ({ ...chat, messageBranchState: { activeBranchName: 'another' } })),
+      })), 100);
+    });
+    await startGroupBackgroundConversation(chatId, 'until_choice');
+    expect(runLoop).toHaveBeenCalledOnce();
+    const [saved] = await listGroupBackgroundConversations(chatId);
+    expect(saved.tasks.at(-1)?.output).toMatchObject({ outcome: 'stopped', reason: 'story_changed' });
   });
 
   it('runs after the page closes and continues in the same persisted run after new input', async () => {

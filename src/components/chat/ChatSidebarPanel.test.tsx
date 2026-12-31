@@ -20,6 +20,8 @@ vi.mock('@mui/material', async () => {
   }: { children?: React.ReactNode; label?: React.ReactNode }) => React.createElement(tag, null, children ?? label);
   return {
     Box: passthrough('div'),
+    Button: ({ children, disabled }: React.ButtonHTMLAttributes<HTMLButtonElement>) =>
+      React.createElement('button', { disabled }, children),
     Chip: passthrough('span'),
     Stack: passthrough('div'),
     Typography: passthrough('span'),
@@ -235,7 +237,7 @@ function buildDiscussionChat(): GroupChat {
   };
 }
 
-async function renderPanel(rightPanelTab: string, chat: GroupChat = buildStoryChat()) {
+async function renderPanel(rightPanelTab: string, chat: GroupChat = buildStoryChat(), state?: { running?: boolean; waiting?: boolean; hasDraft?: boolean }) {
   const { default: ChatSidebarPanel } = await import('./ChatSidebarPanel');
   return renderToStaticMarkup(
     <ChatSidebarPanel
@@ -244,6 +246,7 @@ async function renderPanel(rightPanelTab: string, chat: GroupChat = buildStoryCh
       messages={[]}
       thinkingId={null}
       rightPanelTab={rightPanelTab}
+      storyReadAhead={state && { running: false, waiting: false, hasDraft: false, ...state, onClick: vi.fn() }}
       setRightPanelTab={() => undefined}
       showMemberTab
       showRuntimeTab
@@ -320,7 +323,6 @@ describe('ChatSidebarPanel story room panels', () => {
   });
 
   it('renders clue summary with sanitized story assets', async () => {
-    const { default: ChatSidebarPanel } = await import('./ChatSidebarPanel');
     const html = await renderPanel('clues');
 
     expect(html).toContain('1 个悬念');
@@ -375,6 +377,18 @@ describe('ChatSidebarPanel story room panels', () => {
     expect(html).toContain('林医生 和 护士 的信任出现裂缝');
     expect(html).not.toContain(uuidA);
     expect(html).not.toContain(uuidB);
+  });
+
+  it('offers a bounded story run only when the reader can start, and always lets them stop', async () => {
+    const chapters = (state: { running?: boolean; waiting?: boolean; hasDraft?: boolean }) =>
+      renderPanel('chapters', buildStoryChat(), state);
+    const ready = await chapters({});
+    expect(ready).toContain('后台写到下次选择');
+    expect(ready).toContain('本次最多写四节');
+    expect(await chapters({ waiting: true })).toMatch(/<button[^>]*disabled[^>]*>后台写到下次选择/);
+    expect(await chapters({ hasDraft: true })).toContain('请先发送或清空');
+    expect(await chapters({ running: true, hasDraft: true })).toContain('停止续写');
+    expect(await renderPanel('chapters')).not.toContain('后台写到下次选择');
   });
 
   it('renders chapter choice outcomes as replayable story consequences', async () => {
@@ -486,7 +500,6 @@ describe('ChatSidebarPanel story room panels', () => {
   });
 
   it('renders role summary and relationship pressure without raw ids', async () => {
-    const { default: ChatSidebarPanel } = await import('./ChatSidebarPanel');
     const html = await renderPanel('roles');
 
     expect(html).toContain('1 位在场');

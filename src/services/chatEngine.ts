@@ -915,7 +915,7 @@ Final story-reader output requirements:
 - Put all visible story text inside storyEvents only. Do not write story prose as markdown, plain text, or any separate top-level prose container.
 - If a character speaks, represent it as a storyEvents speech event with actorId or exact actorName.
 - If you output a choice_point, each choice should include label, prompt, intent, risk, and reward.
-- Before a choice_point, first write enough visible story for the reader to feel the pressure, cost, clue, or relationship shift on screen. Do not stop after only a few setup paragraphs just to ask for input.
+- When a decision is due, build on pressure already shown. Show the next concrete change, then pause before anyone decides. Reserve room for the complete choice_point and closing JSON. Keep the lead-in brief and each option field to a short phrase, without repeating the setup.
 - For non-choice beats, write a complete readable section that lands on a hook, pressure, consequence, or scene movement. Stop for the user only at a genuine choice_point.
 - When opening or settling a chapter, add one chapter_update event with title and optional summary/status; do not put chapter metadata in visible prose.`;
 }
@@ -924,6 +924,7 @@ function buildStoryProtocolQualityRetryPrompt(basePrompt: string, reason: string
   return `${buildStoryProtocolPrompt(basePrompt)}
 
 Story protocol retry:
+- Keep this attempt compact. Cut descriptive detail before dropping required events or leaving JSON unfinished.
 - The previous draft was rejected because it violated the storyEvents contract: ${reason}
 - Return storyEvents as the only visible story body.
 - Output one committed scene beat only. Show its concrete action, consequence, pressure, or clue movement; do not include alternate rewrites, previous transcript recap, candidate continuations, or multiple versions of the same consequence.

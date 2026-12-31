@@ -19,6 +19,8 @@ import { getWorkspaceSignal } from './workspaceLifecycle';
 import { flushBufferedPersistenceWrites } from '../stores/storePersistenceScope';
 import { createWorkflowRunRuntime, currentWorkflowScope, indexedDbWorkflowRepository, workflowRunLockName, WorkflowPreflightError, type WorkflowSnapshot, type WorkflowTask } from './workflowRunRuntime';
 import { getStoryChoiceGateState } from './storyChoices';
+import { storedBranchHead } from './storedBranchHead';
+import { workflowJsonDigest } from './workflowToolRequest';
 import { resolveSessionFamilyKey } from './sessionEngineKeys';
 import { canContinueConversationsInBackground, subscribeBackgroundExecutionPreferences } from './backgroundExecutionPreferences';
 
@@ -74,9 +76,17 @@ async function appendEvents(chatId: string, payloads: Parameters<Parameters<type
   }
 }
 
+// A queued beat belongs to one point in the story, even if the reader
+// switches branches while another room holds the execution slot.
+function storyPosition(chat: GroupChat) {
+  const { phase, choiceEpoch, sceneBeatCount, selectedChoice } = chat.scenarioState ?? {};
+  return workflowJsonDigest({ scenario: chat.sessionKind?.scenarioId, branch: chat.messageBranchState?.activeBranchName ?? 'main',
+    head: storedBranchHead(chat.messageBranchState), time: chat.lastMessageAt, phase, choiceEpoch, sceneBeatCount, selectedChoice });
+}
+
 async function executeTurn(task: WorkflowTask, signal: AbortSignal) {
   if ((task.kind !== 'group_conversation_turn' && task.kind !== 'ai_direct_conversation_turn') || !task.input || typeof task.input !== 'object') throw new WorkflowPreflightError('会话任务输入无效');
-  const { chatId, manualStart } = task.input as { chatId?: unknown; manualStart?: unknown };
+  const { chatId, manualStart, storyAt } = task.input as { chatId?: unknown; manualStart?: unknown; storyAt?: unknown };
   if (typeof chatId !== 'string') throw new WorkflowPreflightError('群聊任务输入无效');
   await Promise.all([
     useChatStore.persist.hasHydrated() ? Promise.resolve() : useChatStore.persist.rehydrate(),
@@ -106,6 +116,10 @@ async function executeTurn(task: WorkflowTask, signal: AbortSignal) {
   let failure: Error | null = null;
   const currentChat = () => useChatStore.getState().chats.find((item) => item.id === chatId);
   const continuation = await readSessionLoopContinuation(chatId, scope);
+  if (storyAt !== undefined) {
+    const live = currentChat();
+    if (!live?.isActive || storyAt !== storyPosition(live)) return { output: { outcome: 'stopped', reason: 'story_changed' } };
+  }
   await runSessionLoop({
     loopId: task.id, executionMode: 'single_turn', groupTurnTaskId: task.id, manualStart: manualStart === true,
     continuation: continuation || undefined,
@@ -165,9 +179,9 @@ export async function listAiDirectBackgroundConversations(chatId?: string) {
   return (await runtime.list()).filter((item) => item.tasks[0]?.kind === 'ai_direct_conversation_turn' && (!chatId || item.run.chatId === chatId));
 }
 
-function nextTask(snapshot: WorkflowSnapshot, kind: 'group_conversation_turn' | 'ai_direct_conversation_turn', manualStart = false): WorkflowTask {
+function nextTask(snapshot: WorkflowSnapshot, kind: 'group_conversation_turn' | 'ai_direct_conversation_turn', manualStart = false, story?: GroupChat): WorkflowTask {
   const id = `${snapshot.run.id}:turn:${snapshot.tasks.length + 1}`;
-  return { id, runId: snapshot.run.id, kind, input: { chatId: snapshot.run.chatId, manualStart },
+  return { id, runId: snapshot.run.id, kind, input: { chatId: snapshot.run.chatId, manualStart, ...(story && { storyAt: storyPosition(story) }) },
     dependsOn: snapshot.tasks.length ? [snapshot.tasks.at(-1)!.id] : [], status: 'queued', attempt: 0, updatedAt: Date.now() };
 }
 
@@ -175,7 +189,7 @@ function waitsForReaderOrLearner(chat: GroupChat) {
   return chat.type === 'ai_direct' || chat.sessionKind?.scenarioId === 'story-reader' || resolveSessionFamilyKey(chat) === 'study';
 }
 
-async function startBackgroundConversationOnce(chatId: string, type: 'group' | 'ai_direct') {
+async function startBackgroundConversationOnce(chatId: string, type: 'group' | 'ai_direct', readAhead: boolean) {
   if (!canContinueConversationsInBackground()) throw new Error('会话后台运行未启用或当前连接不支持');
   const runId = type === 'group' ? groupConversationRunId(chatId) : aiDirectConversationRunId(chatId);
   const running = active.get(runId);
@@ -185,10 +199,11 @@ async function startBackgroundConversationOnce(chatId: string, type: 'group' | '
   }
   const chat = useChatStore.getState().chats.find((item) => item.id === chatId && item.type === type && item.deletedAt == null);
   if (!chat) throw new Error(type === 'group' ? '群聊不可用' : '角色私聊不可用');
+  if (readAhead && chat.sessionKind?.scenarioId !== 'story-reader') throw new Error('仅故事房可以提前续写');
   const now = Date.now();
   const initial: WorkflowSnapshot = { run: { id: runId, chatId, goal: type === 'group' ? '群聊自动运行' : 'AI 角色私聊自动运行', status: 'active', planOpen: true, generation: 0, planVersion: 1, updatedAt: now }, tasks: [] };
   const taskKind = type === 'group' ? 'group_conversation_turn' : 'ai_direct_conversation_turn';
-  initial.tasks = [nextTask(initial, taskKind, true)];
+  initial.tasks = [nextTask(initial, taskKind, true, readAhead ? chat : undefined)];
   const created = await indexedDbWorkflowRepository.transact(currentWorkflowScope(), runId, (existing) => ({
     snapshot: existing || initial, value: !existing,
   }));
@@ -199,18 +214,18 @@ async function startBackgroundConversationOnce(chatId: string, type: 'group' | '
     if (snapshot.tasks.length && snapshot.tasks.every((task) => task.status === 'completed')
       && ((snapshot.tasks.at(-1)?.output as { outcome?: string } | undefined)?.outcome === 'stopped'
         || waitsForReaderOrLearner(chat))) {
-      await runtime.addTasksOnce(runId, snapshot.run.planVersion, [nextTask(snapshot, taskKind, true)]);
+      await runtime.addTasksOnce(runId, snapshot.run.planVersion, [nextTask(snapshot, taskKind, true, readAhead ? chat : undefined)]);
     }
   }
   await useChatStore.getState().updateChat(chatId, { isActive: true, ...clearQuietWake(chat) });
-  return resumeBackgroundConversation(chatId, type);
+  return resumeBackgroundConversation(chatId, type, readAhead);
 }
 
-function startBackgroundConversation(chatId: string, type: 'group' | 'ai_direct') {
+function startBackgroundConversation(chatId: string, type: 'group' | 'ai_direct', readAhead = false) {
   const runId = type === 'group' ? groupConversationRunId(chatId) : aiDirectConversationRunId(chatId);
   const pending = starting.get(runId);
   if (pending) return pending;
-  const operation = startBackgroundConversationOnce(chatId, type);
+  const operation = startBackgroundConversationOnce(chatId, type, readAhead);
   starting.set(runId, operation);
   void operation.finally(() => {
     if (starting.get(runId) === operation) starting.delete(runId);
@@ -218,14 +233,16 @@ function startBackgroundConversation(chatId: string, type: 'group' | 'ai_direct'
   return operation;
 }
 
-export function startGroupBackgroundConversation(chatId: string) { return startBackgroundConversation(chatId, 'group'); }
+export function startGroupBackgroundConversation(chatId: string, storyMode?: 'until_choice') {
+  return startBackgroundConversation(chatId, 'group', storyMode === 'until_choice');
+}
 export function startAiDirectBackgroundConversation(chatId: string) { return startBackgroundConversation(chatId, 'ai_direct'); }
 
 export function backgroundConversationDelayMs(chat: Pick<GroupChat, 'speed'>) {
   return Math.max(300, 900 / (chat.speed || 1));
 }
 
-async function resumeBackgroundConversation(chatId: string, type: 'group' | 'ai_direct') {
+async function resumeBackgroundConversation(chatId: string, type: 'group' | 'ai_direct', readAhead = false) {
   if (!canContinueConversationsInBackground()) throw new Error('会话后台运行未启用或当前连接不支持');
   const runId = type === 'group' ? groupConversationRunId(chatId) : aiDirectConversationRunId(chatId);
   const existing = active.get(runId);
@@ -240,6 +257,10 @@ async function resumeBackgroundConversation(chatId: string, type: 'group' | 'ai_
       if (!current) throw new Error('会话后台任务不存在');
       return { snapshot: { ...current, run: { ...current.run, pauseRequested: false, updatedAt: Date.now() } }, value: undefined };
     });
+    // Only this explicit start may span several beats. Recovery never
+    // restores that permission or advances through a reader decision.
+    let remaining = 4;
+    let previousStory: GroupChat | undefined;
     while (!getWorkspaceSignal().aborted && currentWorkflowScope() === scope) {
       const current = await runtime.read(runId);
       const chat = useChatStore.getState().chats.find((item) => item.id === chatId);
@@ -248,7 +269,7 @@ async function resumeBackgroundConversation(chatId: string, type: 'group' | 'ai_
       if (current.tasks.every((task) => task.status === 'completed')) {
         if ((current.tasks.at(-1)?.output as { outcome?: string } | undefined)?.outcome === 'stopped') break;
         const taskKind = type === 'group' ? 'group_conversation_turn' : 'ai_direct_conversation_turn';
-        next = await runtime.addTasksOnce(runId, current.run.planVersion, [nextTask(current, taskKind)]);
+        next = await runtime.addTasksOnce(runId, current.run.planVersion, [nextTask(current, taskKind, false, previousStory)]);
       }
       if (next.tasks.some((task) => task.status === 'result_unknown' || task.status === 'failed')) break;
       try {
@@ -265,17 +286,19 @@ async function resumeBackgroundConversation(chatId: string, type: 'group' | 'ai_
         await useChatStore.getState().updateChat(chatId, { isActive: false });
         break;
       }
-      if (type === 'ai_direct'
-        || (latest.tasks.at(-1)?.output as { outcome?: string } | undefined)?.outcome === 'stopped'
-        || (type === 'group' && waitsForReaderOrLearner(chat))) {
-        const output = latest.tasks.at(-1)?.output as { reason?: string } | undefined;
-        const source = useChatStore.getState().getChat(chatId);
+      const output = latest.tasks.at(-1)?.output as { outcome?: string; reason?: string } | undefined;
+      const source = useChatStore.getState().getChat(chatId);
+      const continueStory = readAhead && --remaining > 0 && output?.outcome === 'committed'
+        && source?.sessionKind?.scenarioId === 'story-reader' && source.scenarioState?.phase === 'scene'
+        && source.scenarioState.sceneBeatCount === (chat.scenarioState?.sceneBeatCount ?? 0) + 1;
+      if (output?.outcome === 'stopped' || ((readAhead || waitsForReaderOrLearner(chat)) && !continueStory)) {
         if (source?.isActive) {
           await useChatStore.getState().updateChat(chatId, output?.reason === 'all_passed' || output?.reason === 'no_listener' || output?.reason === 'settled'
             ? afterGroupSilence(source, Date.now(), currentActivityMessages) : { isActive: false });
         }
         break;
       }
+      previousStory = continueStory ? source : undefined;
       await new Promise((resolve) => setTimeout(resolve, backgroundConversationDelayMs(chat)));
     }
     const final = await runtime.read(runId);

@@ -47,8 +47,9 @@ let fixtureTurns = 0;
 const textAudit = createTextAudit();
 const peerRegression = process.env.SOCIETY_SCENARIO === 'peer-regression';
 const peerCheck = peerRegression || process.env.SOCIETY_SCENARIO === 'peer-check';
-const storyRegression = process.env.SOCIETY_SCENARIO === 'story-regression';
-const storyControl = storyRegression || process.env.SOCIETY_SCENARIO === 'story-control';
+const storyRegression = ['story-regression', 'story-background-regression'].includes(process.env.SOCIETY_SCENARIO);
+const storyBackground = ['story-background-regression', 'story-background-control'].includes(process.env.SOCIETY_SCENARIO);
+const storyControl = storyBackground || storyRegression || process.env.SOCIETY_SCENARIO === 'story-control';
 let previousScene;
 const revisionControl = process.env.SOCIETY_SCENARIO === 'revision-control';
 const revisionLine = revisionControl && process.env.SOCIETY_REVISION === 'bell'
@@ -151,12 +152,26 @@ async function transport(prompt, messages, format, onUsage, decision) {
     expect(prompt).toContain('story-reader narrative engine');
     const input = [prompt, ...messages.map(m => m.content)].join(' ');
     expect(input).not.toContain('取回铜版画原件');
+    if (storyBackground && useChatStore.getState().chats[0].scenarioState.choiceHistory[0].outcome) {
+      previousScene = useChatStore.getState().chats[0].scenarioState.chapterMemory;
+      expect(previousScene).toBeTruthy();
+    }
     if (previousScene) {
       expect(input).toContain(previousScene);
       if (storyRegression) expect(input).toContain('许墨只肯代抄一页');
       expect(input).not.toContain('免费借到整本手札');
     }
     if (storyRegression) {
+      if (storyBackground && fixtureTurns === 2) {
+        fixtureTurns++;
+        const text = '许墨把誊好的纸翻了过来，背面那行字正对着灯光。晴禾在墨迹里认出了花店旧址，门外却传来落锁声。';
+        return JSON.stringify({ content: '', storyEvents: [{ type: 'narration', text },
+          { type: 'speech', characterId: 'actor1', text: '要看背面，还是先去叫住门外的人？' },
+          { type: 'choice_point', choices: [
+            { label: '晴禾辨认背面的字迹', prompt: '晴禾把纸移到灯下辨认背面的字迹。' },
+            { label: '晴禾追向门外', prompt: '晴禾跑到门口叫住落锁的人。' }] }],
+          storyAssets: { storySituation: text } });
+      }
       if (++fixtureTurns > 2) throw Error('Unexpected story retry');
       const text = previousScene
         ? '许墨将誊好的那页摊开。晴禾的手套还沾着泥，便用手腕压住纸角，逐字辨认页边两种不同的墨水。'
@@ -475,6 +490,14 @@ async function transport(prompt, messages, format, onUsage, decision) {
   meter.cached += usage.prompt_cache_hit_tokens || 0;
   meter.output += usage.completion_tokens;
   onUsage?.(usage);
+  if (storyControl) {
+    let validJson = true;
+    try { JSON.parse(choices[0].message.content); } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      validJson = false;
+    }
+    console.log('STORY_RESPONSE', JSON.stringify({ requestNumber, finish: choices[0].finish_reason, validJson }));
+  }
   if ((answerFixture || process.env.SOCIETY_SCENARIO === 'offer-control') && /核对群聊邀约|核对受邀回复/.test(prompt)) {
     console.log('SHARE_CHECK', JSON.parse(choices[0].message.content).supported);
   }
@@ -808,6 +831,46 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       const action = runSessionActionExecutor(story, { type: 'choose_story_branch', actorId: 'user', payload: { branchId: 'borrow' } });
       Object.assign(story, action?.chatPatch);
       expect(story.scenarioState.phase).toBe('branch');
+      if (storyBackground) {
+        const { startGroupBackgroundConversation, listGroupBackgroundConversations } = await import('../src/services/groupBackgroundConversation');
+        vi.stubGlobal('navigator', { locks: { request: async (_, options, callback) => (callback || options)({}) } });
+        for (const store of [useChatStore, useCharacterStore, useMessageStore, useSettingsStore])
+          vi.spyOn(store.persist, 'hasHydrated').mockReturnValue(true);
+        useChatStore.setState({ chats: [{ ...story, isActive: false, speed: 3 }] });
+        useCharacterStore.setState({ characters });
+        useMessageStore.setState({ activeChatId: null, messages: [], messageWindowsByChatId: {} });
+        try {
+          await startGroupBackgroundConversation(story.id, 'until_choice');
+          const saved = useChatStore.getState().getChat(story.id);
+          const [run] = await listGroupBackgroundConversations(story.id);
+          const visible = projectCurrentChatMessages({ chatId: story.id, chat: saved, activeMessages: [],
+            cachedWindow: useMessageStore.getState().messageWindowsByChatId[story.id] });
+          const scenes = visible.filter(row => row.type === 'ai' && !row.isDeleted && !row.metadata?.withdrawal?.withdrawn
+            && (!row.metadata?.visibility || row.metadata.visibility === 'public'));
+          console.log('STORY_BACKGROUND', JSON.stringify({ scenes: scenes.map(row => row.content),
+            tasks: run.tasks.map(task => task.output?.outcome || task.status),
+            choices: scenes.at(-1)?.metadata?.storyChoices?.map(option => option.label),
+            outcome: saved.scenarioState.choiceHistory[0]?.outcome, phase: saved.scenarioState.phase }));
+          expect(run.tasks.length).toBeGreaterThanOrEqual(3);
+          expect(run.tasks.length).toBeLessThanOrEqual(4);
+          expect(run.tasks.every(task => task.output?.outcome === 'committed')).toBe(true);
+          expect(scenes).toHaveLength(run.tasks.length);
+          expect(scenes.at(-1)?.metadata?.storyChoices?.length).toBeGreaterThanOrEqual(2);
+          expect(saved.isActive).toBe(false);
+          expect(saved.scenarioState.phase).toBe('choice');
+          expect(saved.scenarioState.choiceHistory).toHaveLength(1);
+          expect(saved.scenarioState.choiceHistory[0].outcome).toBeTruthy();
+          expect(saved.scenarioState.storyChoiceSourceId).toBeTruthy();
+          if (storyRegression) {
+            expect(saved.scenarioState.choiceHistory[0].outcome).toContain('拒绝外借');
+            expect(fixtureTurns).toBe(3);
+            expect(meter.calls).toBe(0);
+          } else expect(meter.calls).toBe(meter.receipts);
+        } finally {
+          vi.unstubAllGlobals();
+        }
+        return;
+      }
       for (let index = 0; index < 2; index++) {
         const message = await generateSpeakerMessage({ chat: story, speaker, characters, messages: [], apiConfig: [profile],
           generationContext: { sessionEngine: STORY_ENGINE, buildPromptContext: actor =>

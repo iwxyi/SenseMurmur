@@ -5355,6 +5355,10 @@ export default function ChatDetailPage() {
             disabled={chatInteractionDisabled}
             disabledReason={chatReadOnlyReason}
             onDraftActivity={(activity) => {
+              if (isStoryRoom && activity.hasDraft && !userDraftActivityRef.current?.hasDraft
+                && isRunningRef.current && loopTokenRef.current?.startsWith('background-group-')) {
+                handleCancelStoryGeneration();
+              }
               userDraftActivityRef.current = activity;
               if (isStoryRoom) setHasStoryUserDraft(Boolean(activity.hasDraft));
               if (activity.hasDraft && openingLoopRef.current) {
@@ -5797,6 +5801,25 @@ export default function ChatDetailPage() {
                 onRefreshRelationships={chat.type === 'group' ? handleRefreshGroupRelationships : undefined}
                 onUpdateSharedRelationshipFacts={chat.type === 'group' ? handleUpdateSharedRelationshipFacts : undefined}
                 onStoryChapterClick={handleStoryChapterClick}
+                storyReadAhead={isStoryRoom && canAutoRunConversation && canContinueConversationsInBackground() ? {
+                  running: isRunning && !isPaused,
+                  waiting: isStoryWaitingForChoice || isCurrentStoryChoiceSubmitting,
+                  hasDraft: hasStoryUserDraft,
+                  onClick: () => {
+                    if (isRunning && !isPaused) return handleCancelStoryGeneration();
+                    if (storyChoiceGate.waiting || isCurrentStoryChoiceSubmitting || hasStoryUserDraft) return;
+                    if (!canContinueConversationsInBackground()) return showErrorToast('会话后台运行不可用');
+                    setIsStoryGenerationCancelled(false);
+                    resume();
+                    storyReaderGenerationSourceIdRef.current = currentChatMessages.at(-1)?.id || null;
+                    setStoryReaderAwaitingNewTail(true);
+                    const blocked = startConversationLoopIfNeeded(chat, { storyMode: 'until_choice', ignoreReaderPositionOnce: true });
+                    if (blocked) {
+                      setStoryReaderAwaitingNewTail(false);
+                      showErrorToast(blocked === 'waiting_story_choice' ? '请先决定故事走向' : '暂时无法续写，请稍后再试');
+                    }
+                  },
+                } : undefined}
               />}
             </LazyPanel>
           </Box>

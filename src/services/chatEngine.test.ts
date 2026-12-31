@@ -1754,6 +1754,7 @@ describe('chatEngine streaming preview', () => {
     const firstPrompt = String(generateResponseMock.mock.calls[0]?.[1] || '');
     expect(firstPrompt).toContain('A short charged exchange can stand on its own');
     expect(firstPrompt).toContain('Use as many narration and speech events as the current story beat needs');
+    expect(firstPrompt).toContain('Reserve room for the complete choice_point');
     expect(firstPrompt).not.toContain('900-1600 Chinese characters');
     expect(firstPrompt).not.toContain('1200-2200 Chinese characters');
     expect(firstPrompt).toContain('Suggested ranges are guidance, not enforcement');

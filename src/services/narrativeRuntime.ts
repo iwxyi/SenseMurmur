@@ -436,6 +436,9 @@ function startsWithStoryRecap(text: string) {
 
 function repeatsLastVisibleBeat(visibleTexts: string[], state: StoryContinuationState) {
   const lastBeat = normalizeContinuityText(state.lastVisibleBeat);
+  // A verbatim opening sentence is stronger evidence than a match anywhere in the scene.
+  if (lastBeat.length >= 12 && visibleTexts[0]?.startsWith(state.lastVisibleBeat)
+    && /[。！？!?]$/u.test(state.lastVisibleBeat)) return true;
   if (lastBeat.length < 18) return false;
   const joined = normalizeContinuityText(visibleTexts.join(''));
   if (!joined) return false;
@@ -956,7 +959,7 @@ export function buildSelectedChoiceConsequencePrompt(conversation: GroupChat) {
   return [
     'This turn is the immediate consequence of the user choice. Do not drift to a generic next scene.',
     ...rows,
-    'Show at least one concrete consequence of the selected choice before any new pressure or future option.',
+    'Show a concrete response to the attempt. In storyAssets.chapterMemory quote a short exact passage from one visible event that captures the actual response or its conditions, not the setup or the expected reward. Use null if still unresolved.',
     'If the selected choice is phrased as a command or question, execute it once or begin after it has just been executed; do not both answer it and later restate it as dialogue.',
     'The choice establishes an attempt. Let each character respond according to their own motives and what they know. They may refuse or act differently. Risks and benefits are possibilities, never guaranteed outcomes.',
   ];
@@ -1030,10 +1033,22 @@ function choiceConsequenceHasEvidence(choice: NonNullable<NonNullable<GroupChat[
 }
 
 export function storyBeatSummary(conversation: GroupChat, message: Pick<Message, 'content' | 'type' | 'metadata'>) {
-  const text = getVisibleStoryBlocks(message, Number.MAX_SAFE_INTEGER).map(block => block.text).join(' ');
+  const blocks = getVisibleStoryBlocks(message, Number.MAX_SAFE_INTEGER);
+  const text = blocks.map(block => block.text).join(' ');
   const opening = text.slice(0, 72);
   const choice = conversation.scenarioState?.selectedChoice;
   if (conversation.scenarioState?.phase === 'branch' && choice && text.length > 72) {
+    // Keep a later reply alongside its context only if both are visible in this beat.
+    const memory = message.metadata?.storyAssets?.chapterMemory;
+    const quote = typeof memory === 'string' ? memory.trim() : '';
+    if (quote && quote.length <= 96 && blocks.some(block => block.text.includes(quote))) {
+      if (choiceConsequenceHasEvidence(choice, quote)) return quote;
+      const context = opening.split(/(?<=[。！？!?；;])/u).find(line =>
+        /[。！？!?；;]$/u.test(line) && choiceConsequenceHasEvidence(choice, line));
+      if (context && context.length + quote.length + 1 <= 96 && text.indexOf(quote) >= text.indexOf(context) + context.length) {
+        return context + '…' + quote;
+      }
+    }
     const complete = opening.match(/^.*[。！？!?；;][”’」』]?/u)?.[0];
     if (complete && choiceConsequenceHasEvidence(choice, complete)) return complete;
     const line = text.split(/(?<=[。！？!?；;\n])/u).find(part => choiceConsequenceHasEvidence(choice, part));

@@ -28,7 +28,7 @@ import { isBackgroundConversationActive } from '../services/groupBackgroundConve
 import { canContinueConversationsInBackground } from '../services/backgroundExecutionPreferences';
 
 export type ConversationLoopStartBlockReason = 'direct_chat' | 'waiting_story_choice' | 'already_active';
-type ConversationLoopStartOptions = { ignoreReaderPositionOnce?: boolean; immediate?: boolean; allowDirect?: boolean };
+type ConversationLoopStartOptions = { storyMode?: 'until_choice'; ignoreReaderPositionOnce?: boolean; immediate?: boolean; allowDirect?: boolean };
 const DEFAULT_CONVERSATION_LOOP_START_DELAY_MS = 100;
 
 export function getConversationLoopStartBlockReason(params: {
@@ -560,7 +560,7 @@ export function useChatRunLoop(params: {
       void import('../services/groupBackgroundConversation')
         .then((service) => conversationChat.type === 'ai_direct'
           ? service.startAiDirectBackgroundConversation(conversationChat.id)
-          : service.startGroupBackgroundConversation(conversationChat.id))
+          : service.startGroupBackgroundConversation(conversationChat.id, options.storyMode))
         .catch((error: unknown) => {
           if (paramsRef.current.loopTokenRef.current !== token || paramsRef.current.chatId !== conversationChat.id) return;
           const message = error instanceof Error ? error.message : String(error);
