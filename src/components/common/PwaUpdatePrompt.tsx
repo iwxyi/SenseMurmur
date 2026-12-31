@@ -7,7 +7,7 @@ import { useSettingsStore } from '../../stores/useSettingsStore';
 export default function PwaUpdatePrompt({ ready, defer = false }: { ready: boolean; defer?: boolean }) {
   const [needRefresh, setNeedRefresh] = useState(false);
   const updateSWRef = useRef<ReturnType<typeof registerSW> | null>(null);
-  const autoApplyUpdates = useSettingsStore((state) => state.developerMode && state.developerUI.autoApplyCodeUpdates);
+  const autoApplyUpdates = useSettingsStore((state) => !state.developerMode || state.developerUI.autoApplyCodeUpdates);
 
   useEffect(() => {
     if (!ready) return;
