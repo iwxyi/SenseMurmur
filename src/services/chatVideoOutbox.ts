@@ -1,4 +1,4 @@
-import { createStore } from 'zustand/vanilla';
+import { createStore } from 'zustand';
 import type { CharacterMention, MessageAttachment } from '../types/message';
 import type { AIModelProfile } from '../types/settings';
 import { describeChatVideo, prepareChatVideo } from './videoUnderstanding';
