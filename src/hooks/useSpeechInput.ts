@@ -1,4 +1,4 @@
-import { createCallVoiceDetector } from '../services/avatarCallInterruption';
+import { createCallVoiceDetector, hasCallSpeechBand } from '../services/avatarCallInterruption';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { transcribeAudioWithAdapter } from '../services/aiGenerationAdapter';
 import { ApiError, api } from '../services/api';
@@ -20,6 +20,7 @@ type SpeechInputOptions = {
   onFallbackNotice?: (message: string) => void;
   onStartError?: (message: string) => void;
   onLevel?: (level: number) => void;
+  onVoiceLevel?: (level: number) => void;
   onVoiceEmotion?: (emotion: string) => void;
   onVoiceSamples?: (samples: Float32Array, rate: number, end: boolean) => void;
   onUtteranceStart?: () => void;
@@ -77,6 +78,7 @@ interface SpeechRecorder {
   context: AudioContext;
   source: MediaStreamAudioSourceNode;
   processor: ScriptProcessorNode;
+  analyser: AnalyserNode | null;
   muted: GainNode;
   stream: MediaStream;
   chunks: Float32Array[];
@@ -85,7 +87,7 @@ interface SpeechRecorder {
 
 const microphoneEndedNotice = '麦克风已断开。请重新连接设备后开启麦克风，或先用键盘输入。';
 
-export function useSpeechInput({ profile, disabled, autoStop = false, prepareSeed = false, outputPlaying = false, language = 'zh', getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onUtteranceStart, onVoiceEmotion, onVoiceSamples, takePreparedStream }: SpeechInputOptions) {
+export function useSpeechInput({ profile, disabled, autoStop = false, prepareSeed = false, outputPlaying = false, language = 'zh', getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onVoiceLevel, onUtteranceStart, onVoiceEmotion, onVoiceSamples, takePreparedStream }: SpeechInputOptions) {
   const [isRecording, setIsRecording] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
@@ -99,8 +101,8 @@ export function useSpeechInput({ profile, disabled, autoStop = false, prepareSee
   const transcriptionRef = useRef<AbortController | null>(null);
   const stopRecordingRef = useRef<() => void>(() => undefined);
   const baseTextRef = useRef('');
-  const optionsRef = useRef({ outputPlaying, getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onUtteranceStart, onVoiceEmotion, onVoiceSamples, takePreparedStream });
-  optionsRef.current = { outputPlaying, getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onUtteranceStart, onVoiceEmotion, onVoiceSamples, takePreparedStream };
+  const optionsRef = useRef({ outputPlaying, getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onVoiceLevel, onUtteranceStart, onVoiceEmotion, onVoiceSamples, takePreparedStream });
+  optionsRef.current = { outputPlaying, getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onVoiceLevel, onUtteranceStart, onVoiceEmotion, onVoiceSamples, takePreparedStream };
   const present = useCallback((speech: string) => {
     const text = speech.trim();
     const base = baseTextRef.current.trim();
@@ -115,6 +117,7 @@ export function useSpeechInput({ profile, disabled, autoStop = false, prepareSee
   const releaseRecorder = useCallback((recorder: SpeechRecorder) => {
     recorder.processor.onaudioprocess = null;
     recorder.processor.disconnect();
+    recorder.analyser?.disconnect();
     recorder.source.disconnect();
     recorder.muted.disconnect();
     recorder.stream.getTracks().forEach((track) => {
@@ -167,7 +170,7 @@ export function useSpeechInput({ profile, disabled, autoStop = false, prepareSee
       await api.getMe();
       if (epoch !== recordingEpoch.current) return;
       const stream = optionsRef.current.takePreparedStream?.() || await navigator.mediaDevices.getUserMedia({
-        audio: autoStop ? { echoCancellation: true, noiseSuppression: true } : true,
+        audio: autoStop ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true } : true,
       });
       acquiredStream = stream;
       if (epoch !== recordingEpoch.current) {
@@ -261,7 +264,13 @@ export function useSpeechInput({ profile, disabled, autoStop = false, prepareSee
         };
         return next;
       };
-      const detectVoice = createCallVoiceDetector();
+      const analyser = autoStop ? context.createAnalyser() : null;
+      if (analyser) {
+        analyser.fftSize = 2048;
+        analyser.smoothingTimeConstant = 0;
+      }
+      const bins = analyser && new Float32Array(analyser.frequencyBinCount);
+      const detectVoice = createCallVoiceDetector(level => optionsRef.current.onVoiceLevel?.(level));
       let session = autoStop ? null : connectRealtime();
       realtimeRef.current = session;
       const chunks: Float32Array[] = [];
@@ -291,7 +300,12 @@ export function useSpeechInput({ profile, disabled, autoStop = false, prepareSee
           setSignalMissing(false);
         }
         const durationMs = chunk.length / context.sampleRate * 1_000;
-        const state = detectVoice(rms, durationMs, optionsRef.current.outputPlaying, session?.transcript);
+        let speechBand = true;
+        if (analyser && bins && rms >= 0.0025) {
+          analyser.getFloatFrequencyData(bins);
+          speechBand = hasCallSpeechBand(bins, context.sampleRate);
+        }
+        const state = detectVoice(rms, durationMs, optionsRef.current.outputPlaying, session?.transcript, speechBand);
         if (state === 'waiting') {
           if (chunks.length > Math.ceil(550 / durationMs)) chunks.shift();
           return;
@@ -314,10 +328,11 @@ export function useSpeechInput({ profile, disabled, autoStop = false, prepareSee
         setSignalMissing(false);
         reportStartError(microphoneEndedNotice);
       };
-      source.connect(processor);
+      if (analyser) source.connect(analyser).connect(processor);
+      else source.connect(processor);
       processor.connect(muted);
       muted.connect(context.destination);
-      recorderRef.current = { context, source, processor, muted, stream, chunks, onTrackEnded };
+      recorderRef.current = { context, source, processor, analyser, muted, stream, chunks, onTrackEnded };
       audioTracks.forEach((track) => track.addEventListener('ended', onTrackEnded));
       acquiredContext = null;
       if (autoStop) {

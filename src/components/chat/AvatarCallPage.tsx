@@ -2281,7 +2281,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     waitingForStop || stopNeedsRetry || !micEnabled || textInputOpen;
   const speech = useSpeechInput({
     profile: stt ?? undefined, disabled: microphoneBlocked, autoStop: true, prepareSeed: usesCallSeedVoice(tts), language,
-    outputPlaying: replyStage === 'playing' || replyStage === 'waiting-audio' || replyStage === 'sending',
+    outputPlaying: replyStage === 'playing',
     takePreparedStream,
     getBaseText: () => '',
     onTranscript: (text) => {
@@ -2326,12 +2326,10 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       } : null;
       if (!carried && session.current && (!activeAction.current?.listening || activeAction.current.presence === 'waiting')) cancelCurrentAction(session.current, true);
     },
-    onLevel: (level) => {
-      if (level >= .012) {
-        lastVoiceSignal.current = Date.now();
-        if (!playbackRequest.current) voiceDynamics(level, lastVoiceSignal.current);
-      }
-      recordAudioLevel('mic', level);
+    onLevel: (level) => recordAudioLevel('mic', level),
+    onVoiceLevel: (level) => {
+      lastVoiceSignal.current = Date.now();
+      if (!playbackRequest.current) voiceDynamics(level, lastVoiceSignal.current);
     },
     onFinalized: (text) => {
       setLiveTranscript('');

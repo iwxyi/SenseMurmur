@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { beginSpokenTurn, createCallVoiceDetector } from './avatarCallInterruption';
+import { beginSpokenTurn, createCallVoiceDetector, hasCallSpeechBand } from './avatarCallInterruption';
 
 it('stops immediately and waits for both the old turn and remote stop before sending', async () => {
   let settle!: () => void;
@@ -34,6 +34,33 @@ it('ignores weak echo and isolated loud sounds, then keeps listening through a s
   expect(detect(0, 600, false)).toBe('speaking');
   expect(detect(.015, 100, false)).toBe('speaking');
   expect(detect(0, 750, false)).toBe('end');
+});
+
+it.each([44100, 48000])('starts on a quiet short reply and keeps softer syllables at %i Hz', rate => {
+  const voiceLevel = vi.fn();
+  const detect = createCallVoiceDetector(voiceLevel);
+  const ms = 2048 / rate * 1000;
+  for (const rms of [0, .0006, .001, .0008, .004, .006]) expect(detect(rms, ms, false)).toBe('waiting');
+  expect(detect(.005, ms, false)).toBe('start');
+  for (let i = 0; i < 12; i++) expect(detect(.003, ms, false, '你好。')).toBe('speaking');
+  expect(voiceLevel).toHaveBeenCalledTimes(15);
+  expect(detect(.001, 320, false, '你好。')).toBe('end');
+});
+
+it('separates steady room noise from speech and releases the mic at the same room level', () => {
+  const voiceLevel = vi.fn();
+  const detect = createCallVoiceDetector(voiceLevel);
+  for (let i = 0; i < 60; i++) expect(detect(i % 2 ? .0045 : .005, 43, false)).toBe('waiting');
+  expect(voiceLevel).not.toHaveBeenCalled();
+  expect(detect(.011, 130, false)).toBe('start');
+  expect(detect(.005, 750, false)).toBe('end');
+});
+
+it('keeps echo protection during playback and resumes quiet detection immediately afterwards', () => {
+  const detect = createCallVoiceDetector();
+  expect(detect(.001, 80, false)).toBe('waiting');
+  expect(detect(.018, 900, true)).toBe('waiting');
+  expect(detect(.005, 130, false)).toBe('start');
 });
 
 it('preserves normal sensitivity between replies and bounds continuous recording', () => {
@@ -80,4 +107,33 @@ it('handles a rejected stop even if the utterance never produces a final transcr
   const confirm = beginSpokenTurn(Promise.resolve(), async () => { throw error; }, false, failed);
   await vi.waitFor(() => expect(failed).toHaveBeenCalledWith(error));
   expect(await confirm()).toBe(false);
+});
+
+it.each([44100, 48000])('rejects rumble and hiss without muting soft speech at %i Hz', rate => {
+  const bins = new Float32Array(1024);
+  const detect = createCallVoiceDetector();
+  const frame = (level: number, peaks: [number, number][]) => {
+    bins.fill(-Infinity);
+    for (const [hz, db] of peaks) bins[Math.round(hz * 2048 / rate)] = db;
+    return detect(level, 43, false, '', hasCallSpeechBand(bins, rate));
+  };
+  expect(frame(0, [])).toBe('waiting');
+  for (let i = 0; i < 20; i++) {
+    expect(frame(.045, [[50, -30], [600, -60]])).toBe('waiting');
+    expect(frame(.03, [[7000, -34]])).toBe('waiting');
+  }
+  const soft: [number, number][] = [[180, -58], [530, -61], [1600, -65], [6000, -67]];
+  expect(frame(.005, soft)).toBe('waiting');
+  expect(frame(.005, soft)).toBe('waiting');
+  expect(frame(.005, soft)).toBe('start');
+  for (let i = 0; i < 17; i++) expect(frame(.03, [[50, -32]])).toBe('speaking');
+  expect(frame(.03, [[50, -32]])).toBe('end');
+});
+
+it('does not accumulate separated clicks into an utterance', () => {
+  const detect = createCallVoiceDetector();
+  for (let i = 0; i < 6; i++) {
+    expect(detect(.06, 43, false)).toBe('waiting');
+    expect(detect(0, 150, false)).toBe('waiting');
+  }
 });
