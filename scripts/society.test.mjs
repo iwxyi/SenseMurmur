@@ -163,6 +163,11 @@ async function transport(prompt, messages, format, onUsage, decision) {
     }
     if (storyRegression) {
       if (storyBackground && fixtureTurns === 2) {
+        if (interruption === 'branch') {
+          useChatStore.setState(({ chats }) => ({ chats: chats.map(chat => ({
+            ...chat, messageBranchState: { ...chat.messageBranchState, activeBranchName: 'alternate' },
+          })) }));
+        }
         fixtureTurns++;
         const text = '许墨把誊好的纸翻了过来，背面那行字正对着灯光。晴禾在墨迹里认出了花店旧址，门外却传来落锁声。';
         return JSON.stringify({ content: '', storyEvents: [{ type: 'narration', text },
@@ -851,6 +856,18 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
             tasks: run.tasks.map(task => task.output?.outcome || task.status),
             choices: scenes.at(-1)?.metadata?.storyChoices?.map(option => option.label),
             outcome: saved.scenarioState.choiceHistory[0]?.outcome, phase: saved.scenarioState.phase }));
+          if (storyRegression && interruption === 'branch') {
+            expect(fixtureTurns).toBe(3);
+            expect(run.tasks.map(task => task.output?.outcome)).toEqual(['committed', 'committed', 'stopped']);
+            expect(run.tasks.at(-1).output.reason).toBe('story_changed');
+            expect(saved.messageBranchState.activeBranchName).toBe('alternate');
+            expect(saved.scenarioState.phase).toBe('scene');
+            expect(saved.scenarioState.sceneBeatCount).toBe(2);
+            expect(saved.scenarioState.choiceHistory).toHaveLength(1);
+            expect(saved.isActive).toBe(false);
+            expect(scenes.some(row => row.metadata?.storyChoices?.length)).toBe(false);
+            return;
+          }
           expect(run.tasks.length).toBeGreaterThanOrEqual(3);
           expect(run.tasks.length).toBeLessThanOrEqual(4);
           expect(run.tasks.every(task => task.output?.outcome === 'committed')).toBe(true);

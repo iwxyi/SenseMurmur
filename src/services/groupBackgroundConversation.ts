@@ -115,6 +115,9 @@ async function executeTurn(task: WorkflowTask, signal: AbortSignal) {
   let committed: Message | null = null;
   let failure: Error | null = null;
   const currentChat = () => useChatStore.getState().chats.find((item) => item.id === chatId);
+  const storyBranch = chat.sessionKind?.scenarioId === 'story-reader' ? chat.messageBranchState?.activeBranchName || 'main' : undefined;
+  const changedBranch = (live: GroupChat | undefined) => storyBranch !== undefined
+    && (live?.sessionKind?.scenarioId !== 'story-reader' || (live.messageBranchState?.activeBranchName || 'main') !== storyBranch);
   const continuation = await readSessionLoopContinuation(chatId, scope);
   if (storyAt !== undefined) {
     const live = currentChat();
@@ -133,7 +136,10 @@ async function executeTurn(task: WorkflowTask, signal: AbortSignal) {
     ensureCharacterDetail: (id) => useCharacterStore.getState().loadCharacter(id),
     isRunning: () => running && !signal.aborted,
     isPaused: () => !running || signal.aborted,
-    isActiveLoop: () => running && !signal.aborted && currentChat()?.type === expectedType && currentChat()?.deletedAt == null,
+    isActiveLoop: () => {
+      const live = currentChat();
+      return running && !signal.aborted && live?.type === expectedType && live.deletedAt == null && !changedBranch(live);
+    },
     pauseLoop: (cause) => { running = false; stopped = true; reason ??= cause || 'loop_paused'; },
     onSpeakerSelected: () => undefined,
     onMessageChunk: () => undefined,
@@ -162,6 +168,7 @@ async function executeTurn(task: WorkflowTask, signal: AbortSignal) {
   });
   if (failure) throw failure;
   const reply = committed || committedTurn(chatId, task.id);
+  if (!reply && changedBranch(currentChat())) return { output: { outcome: 'stopped', reason: 'story_changed' } };
   if (!reply && !acted && !declined && !stopped && !signal.aborted) throw new Error('群聊回合未确认提交，结果需要核对');
   flushBufferedPersistenceWrites();
   if (reason === 'settled') return { output: { outcome: 'stopped', reason, messageId: reply?.id } };
