@@ -23,9 +23,10 @@ function Portrait({ character }: { character: AICharacter }) {
 type PortraitTileProps = Pick<ButtonBaseProps, 'onClick' | 'onPointerDown' | 'onPointerUp' | 'onPointerLeave' | 'onPointerCancel' | 'onContextMenu' | 'disabled' | 'children' | 'aria-label'> & {
   character?: AICharacter;
   rail?: boolean;
+  zoomOnHover?: boolean;
 };
 
-export default function CharacterPortraitTile({ character, rail, children, ...events }: PortraitTileProps) {
+export default function CharacterPortraitTile({ character, rail, zoomOnHover = true, children, ...events }: PortraitTileProps) {
   const { i18n } = useTranslation();
   const introPart = character?.background?.trim() ? 'background' : character?.speakingStyle?.trim() ? 'speakingStyle' : 'expertise';
   const intro = character && !rail && !children && (introPart !== 'expertise' ? character[introPart]?.trim() : formatExpertiseList(character.expertise ?? [], i18n.language).slice(0, 3).join(' · '));
@@ -35,17 +36,17 @@ export default function CharacterPortraitTile({ character, rail, children, ...ev
     bgcolor: 'action.hover', color: 'common.white', textAlign: 'left', maxHeight: rail ? undefined : 312,
     '& > *': { minWidth: 0, minHeight: 0 },
     '&.Mui-focusVisible': { outline: '3px solid', outlineColor: 'primary.main', outlineOffset: -3 },
-    '@media (hover: hover) and (prefers-reduced-motion: no-preference)': {
+    '@media (hover: hover) and (prefers-reduced-motion: no-preference)': zoomOnHover ? {
       '& > img': { transition: 'transform 250ms ease' },
       '&:hover > img': { transform: 'scale(1.035)' },
-    },
+    } : {},
   } as const;
 
   return (
     <ButtonBase disableRipple data-profile-card="" title={children ? undefined : character?.name} sx={tile} {...events}>
       {character ? <Portrait character={character} /> : <VisualPlaceholder name="全部角色" />}
       {children ?? (character && (
-        <Box sx={{ position: 'absolute', inset: 'auto 0 0', px: { xs: 1.5, sm: 1.75 }, pb: 1.5, pt: 4,
+        <Box data-profile-caption="" sx={{ position: 'absolute', inset: 'auto 0 0', px: { xs: 1.5, sm: 1.75 }, pb: 1.5, pt: 4,
           background: 'linear-gradient(transparent, rgba(7, 10, 19, 0.58) 52%, rgba(7, 10, 19, 0.84))' }}>
           <Typography data-profile-part="name" noWrap sx={{ fontWeight: 700, fontSize: '1rem', lineHeight: 1.4 }}>{character.name}</Typography>
           {intro && <Typography data-profile-part={introPart} variant="caption" noWrap
