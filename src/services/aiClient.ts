@@ -90,7 +90,7 @@ export type GenerateResponseOptions = {
 };
 
 const DEFAULT_MAX_TEXT_INPUT_CHARS = 600_000;
-const DEFAULT_IMAGE_REQUEST_TIMEOUT_MS = 4 * 60 * 1000;
+const DEFAULT_IMAGE_REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
 const INLINE_IMAGE_DATA_URL_PATTERN = /data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=]{1024,}/i;
 
 function createAiRequestPreflightError(message: string): AiRequestPreflightError {

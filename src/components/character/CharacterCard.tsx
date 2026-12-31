@@ -154,11 +154,10 @@ export default function CharacterCard({ portrait, character, onEdit, onDelete, o
               right: 8,
               zIndex: 1,
               borderRadius: 1,
-              bgcolor: portrait ? 'rgba(0,0,0,0.42)' : 'transparent',
-              ...(portrait && { color: 'common.white', borderRadius: '50%' }),
+              bgcolor: 'transparent',
               transition: transition(['background-color', 'transform'], motion.durations.fast, motion.softOut),
               '&:hover': {
-                bgcolor: portrait ? 'rgba(0,0,0,0.65)' : 'action.hover',
+                bgcolor: 'action.hover',
                 transform: 'scale(1.04)',
               },
               '&:active': {

@@ -203,6 +203,21 @@ describe('characterGenerator', () => {
     expect(request).toHaveBeenCalledTimes(1);
   });
 
+  it('passes user style choices directly to the image model even when the planner omits them', async () => {
+    const request = vi.mocked(generateResponse).mockReset();
+    const prompt = 'A musician waits at the station in the late afternoon. Wind lifts loose strands of her hair as she turns toward the tracks.';
+    request.mockResolvedValueOnce(JSON.stringify({ prompt }));
+    const plan = await generateCharacterVisualGenerationPlan(
+      { provider: 'openai', apiKey: '', baseUrl: '', model: 'test' },
+      { name: 'Lin', visualIdentity: { styleHint: 'watercolor' }, direction: 'ink wash for this shot', sheetReference: true }, 'en',
+    );
+    expect(request.mock.calls[0][1]).toContain('live-action photography');
+    expect(plan.prompt).toContain('Current instructions override saved preferences');
+    expect(plan.prompt).toContain('Saved image request: watercolor');
+    expect(plan.prompt).toContain('Current shot request: ink wash for this shot');
+    expect(plan.negativePrompt).not.toMatch(/watercolor|ink wash/);
+  });
+
   it('keeps the requested art style in the fallback and only reframes variations on request', () => {
     const input = { name: '林晚', visualIdentity: { styleHint: '水彩', description: '左眉尾有缺口' } };
     const portrait = buildFallbackCharacterVisualGenerationPlan(input, 'zh');
@@ -253,7 +268,9 @@ describe('characterGenerator', () => {
     expect(messages[0].content).toContain(expected);
     expect(messages[0].content.includes('图片模型将收到主图')).toBe(variation);
     expect(visualIdentity.description).toBe('栗色短发，方下巴，左眉尾有缺口。');
-    expect(plan.prompt).toBe(prompt);
+    expect(plan.prompt.endsWith(prompt)).toBe(true);
+    expect(plan.prompt).toContain('真人摄影');
+    if (direction.trim()) expect(plan.prompt).toContain(direction.trim());
     expect(plan.portrait).toBe(false);
     expect(plan.caption).toBe('林晚的肖像');
     expect(request).toHaveBeenCalledTimes(1);

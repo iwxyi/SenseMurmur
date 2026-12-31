@@ -49,6 +49,26 @@ describe('aiClient multimodal requests', () => {
       { text: '保留森林背景，加入角色' }, { inlineData: { mimeType: 'image/png', data: 'AQID' } },
     ]);
   });
+  it('allows five minutes for a single Nano Banana generation without resubmitting', async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = vi.fn((_url: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      }));
+      globalThis.fetch = pending;
+      const request = generateImage({ provider: 'official-ace', apiKey: '', baseUrl: '/api/ai', model: 'nano-banana-2.1' }, { prompt: 'tea' });
+      const result = expect(request).rejects.toThrow('图片生成超时');
+      await vi.advanceTimersByTimeAsync(299_999);
+      expect(pending.mock.calls[0][1]?.signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await result;
+      expect(pending).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   afterEach(() => {
     globalThis.fetch = fetchMock;
   });

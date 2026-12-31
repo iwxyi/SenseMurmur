@@ -186,7 +186,7 @@ export function resolveImageGenerationRequest(params: ImageGenerationAdapterOpti
   const canUseReferences = capabilities.referenceImage && referenceImages.length > 0;
   const subjects = new Map([...(params.character ? [params.character] : []), ...(params.characters || [])].map(c => [c.id, c]));
   const notes = referenceImages.flatMap((image, index) => image.sheet
-    ? [`Reference ${index + 1} (${image.label || 'subject'}) is a character sheet. Preserve identity, age, proportions and medium. Unless specifically changed, retain signature features and accessories seen throughout the reference, especially eyewear and frame shape. Keep eyes visible through clear lenses. Show each subject once in a single scene. Do not copy grids, captions, swatches or repeated views.`] : []);
+    ? [`Reference ${index + 1} (${image.label || 'subject'}) is a character sheet. Preserve identity, age and proportions. ${params.intent === 'character-reference' ? 'Follow the medium specified in the prompt even when the reference uses a different style.' : 'Preserve the reference medium.'} Unless specifically changed, retain signature features and accessories seen throughout the reference, especially eyewear and frame shape. Keep eyes visible through clear lenses. Show each subject once in a single scene. Do not copy grids, captions, swatches or repeated views.`] : []);
   for (const character of subjects.values()) {
     const state = character.visualIdentity?.defaults?.useReferenceImages && character.visualIdentity.appearanceState?.trim();
     if (state) notes.push(`${character.name} current appearance (overrides reference): ${state}`);

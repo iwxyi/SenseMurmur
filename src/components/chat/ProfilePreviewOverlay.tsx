@@ -1,6 +1,6 @@
 import PortraitSheet from './PortraitSheet';
 import CharacterAvatar from '../character/CharacterAvatar';
-import { Avatar, Box, Button, IconButton, Collapse, Divider, GlobalStyles, Portal, Stack, Typography } from '@mui/material';
+import { Avatar, Box, Button, IconButton, Collapse, Divider, GlobalStyles, Portal, Stack, Typography, useMediaQuery } from '@mui/material';
 import { alpha, type SxProps, type Theme } from '@mui/material/styles';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { getPrimaryVisualReferenceImage, getVisualReferenceImages, type AICharacter } from '../../types/character';
@@ -47,6 +47,7 @@ const heroDurationMs = 400;
 const contentDurationMs = 170;
 const collapseDurationMs = 190;
 const viewportMargin = 16;
+const mobileCharacterMargin = 40;
 const panelPadding = 12.8;
 const characterHeroAvatarSize = 64;
 const characterHeroAvatarCenter = panelPadding + characterHeroAvatarSize / 2;
@@ -54,7 +55,6 @@ const characterHeroAvatarCenter = panelPadding + characterHeroAvatarSize / 2;
 const panelSx: SxProps<Theme> = {
   position: 'fixed',
   zIndex: 1401,
-  width: { xs: 'calc(100vw - 32px)', sm: panelWidth },
   maxHeight: `min(${panelMaxHeight}px, calc(100dvh - 32px))`,
   overflow: 'auto',
   borderRadius: 3,
@@ -459,6 +459,8 @@ function PreviewPanel({
   currentCall,
   onClose,
 }: ProfilePreviewOverlayProps) {
+  const smallScreen = useMediaQuery((theme: Theme) => theme.breakpoints.down('sm'));
+  const mobileCharacter = kind === 'character' && smallScreen;
   const card = anchorElement?.hasAttribute('data-profile-card') ? anchorElement : null;
   const [closing, setClosing] = useState(false);
   const [motionVars, setMotionVars] = useState<CSSProperties | null>(null);
@@ -557,7 +559,9 @@ function PreviewPanel({
       const preferredTop = card ? anchorCenterY - panelHeightPx / 2 : kind === 'character'
         ? anchorCenterY - avatarTop - characterHeroAvatarSize / 2
         : preferredTopForChat;
-      const left = clamp(preferredLeft, viewportMargin, window.innerWidth - panelWidthPx - viewportMargin);
+      const left = mobileCharacter
+        ? viewportCenterX - panelWidthPx / 2
+        : clamp(preferredLeft, viewportMargin, window.innerWidth - panelWidthPx - viewportMargin);
       const top = clamp(preferredTop, viewportMargin, window.innerHeight - panelHeightPx - viewportMargin);
       const startLeft = anchorRect?.left ?? anchorCenterX - anchorWidth / 2;
       const startTop = anchorRect?.top ?? anchorCenterY - anchorHeight / 2;
@@ -593,7 +597,7 @@ function PreviewPanel({
       measureFrameRef.current = null;
       measure();
     });
-  }, [card, anchorRect, character?.id, chat?.id, kind, motionVars]);
+  }, [card, anchorRect, character?.id, chat?.id, kind, mobileCharacter, motionVars]);
 
 
   const closeWithAnimation = (afterClose?: () => void) => {
@@ -726,7 +730,9 @@ function PreviewPanel({
           left: motionVars ? 'var(--profile-preview-left)' : viewportMargin,
           top: motionVars ? 'var(--profile-preview-top)' : viewportMargin,
           zIndex: 1600,
-          width: { xs: 'calc(100vw - 32px)', sm: panelWidth },
+          width: mobileCharacter
+            ? `min(${panelWidth}px, calc(100vw - ${mobileCharacterMargin * 2}px))`
+            : { xs: 'calc(100vw - 32px)', sm: panelWidth },
           p: canRenderCharacter ? 0 : 1.6,
           ...(canRenderCharacter && {
             display: 'flex', flexDirection: 'column', overflow: 'hidden',

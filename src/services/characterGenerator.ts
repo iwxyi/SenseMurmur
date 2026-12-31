@@ -1,3 +1,4 @@
+import { characterImageMedium } from './characterSheet';
 import { generateResponse } from './aiClient';
 import { referenceOrder, type CharacterDraftReference } from './characterDraftReferences';
 import { sanitizeUserFacingText } from './displayTextSanitizer';
@@ -45,6 +46,7 @@ interface CharacterVisualShotInput extends CharacterVisualIdentityDraftInput {
   variation?: boolean;
   callPortrait?: boolean;
   sheetReference?: boolean;
+  sheetStage?: string;
 }
 
 export interface CharacterVisualGenerationPlan {
@@ -59,10 +61,10 @@ function portraitShot(input: CharacterVisualShotInput, language: 'zh' | 'en') {
   if (!input.callPortrait && (input.variation || input.direction?.trim())) return;
   return language === 'zh' ? {
     framing: '竖幅单人半身肖像，镜头平视，取景到腰上方。发顶上方留出约一成画高的背景，双肩外沿与两侧上臂完整入画，两侧留有空间。发顶到下巴约占画面高度的四成。头自然端正，脸接近正面，双眼大致水平，看向镜头附近，眼睛和唇线清楚。双唇放松，发丝、手和物件避开五官。非人角色按原本形态取景。画面干净，无文字、边框或界面。',
-    direction: '像对方刚听见熟悉的声音，目光落在镜头附近。把性格和经历藏进视线、眼睑、嘴角和肩颈的细微变化里，表情自然，不强求微笑。保留有辨识度的长相、年龄感和原有画风。未指定画风的人类角色采用自然生活摄影质感。从发型、领口或配饰里挑一处精致细节表现个人品味，避免堆叠职业符号。让有方向的柔光照亮眼神、勾出发丝和脸部层次，肤质自然。背景只留一处符合角色生活的虚焦线索，色彩和明暗衬托面部，不安排手持道具或剧情动作。',
+    direction: '像对方刚听见熟悉的声音，目光落在镜头附近。把性格和经历藏进视线、眼睑、嘴角和肩颈的细微变化里，表情自然，不强求微笑。保留有辨识度的长相与年龄感。从发型、领口或配饰里挑一处精致细节表现个人品味，避免堆叠职业符号。让有方向的柔光照亮眼神、勾出发丝和脸部层次，肤质自然。背景只留一处符合角色生活的虚焦线索，色彩和明暗衬托面部，不安排手持道具或剧情动作。',
   } : {
     framing: 'Vertical half-length portrait of one subject at eye level, framed just above the waist. Leave about a tenth of the frame above the hair and space beside both shoulders and upper arms. Crown to chin takes about two fifths of the height. Head comfortably upright, near-frontal with level eyes looking near the lens, clear eyes and lips, mouth relaxed. Keep hair, hands and objects clear of the face. Frame nonhuman subjects according to their own anatomy. No text, borders or interface.',
-    direction: 'Capture the moment they recognize a familiar voice. Convey temperament and history through the gaze near the lens, eyelids, corners of the mouth and posture. No forced smile. Keep distinctive features, age and established medium. For a human with no specified style, use natural candid photography. Suggest personal taste with a detail in the hair, neckline or an accessory. Avoid stacking symbols of their job. Soft directional light shapes the face, catches in the eyes and separates strands of hair. Preserve natural texture. Use a single defocused hint of their surroundings with gentle tonal separation. Avoid staged actions and handheld props.',
+    direction: 'Capture the moment they recognize a familiar voice. Convey temperament and history through the gaze near the lens, eyelids, corners of the mouth and posture. No forced smile. Keep distinctive features and age. Suggest personal taste with a detail in the hair, neckline or an accessory. Avoid stacking symbols of their job. Soft directional light shapes the face, catches in the eyes and separates strands of hair. Preserve natural texture. Use a single defocused hint of their surroundings with gentle tonal separation. Avoid staged actions and handheld props.',
   };
 }
 
@@ -72,16 +74,34 @@ function characterVisualGlobalNegativePrompt(language: 'zh' | 'en') {
     : 'text, watermark, logo, multiple people, duplicate subject, extra limbs, malformed hands, obscured subject, plastic skin, waxy texture, excessive retouching, stiff posing, unmotivated highlights, inconsistent lighting, generic studio portrait, cheap visual effects';
 }
 
+function currentShotRequest(input: CharacterVisualShotInput, language: 'zh' | 'en') {
+  const zh = language === 'zh';
+  return [
+    input.sheetStage && (zh ? '本次阶段要求：' : 'Current stage request: ') + input.sheetStage,
+    input.direction?.trim() && (zh ? '本次画面要求：' : 'Current shot request: ') + input.direction.trim(),
+  ].filter(Boolean).join('\n');
+}
+
+function visualMediumInstructions(input: CharacterVisualShotInput, language: 'zh' | 'en') {
+  const zh = language === 'zh';
+  const requirements = getVisualRequirements(input.visualIdentity, language).trim();
+  return [
+    characterImageMedium(language),
+    requirements && (zh ? '长期画面要求：' : 'Saved image request: ') + requirements,
+    currentShotRequest(input, language),
+  ].filter(Boolean).join('\n');
+}
+
 function visualShotInstructions(input: CharacterVisualShotInput, language: 'zh' | 'en') {
   const zh = language === 'zh';
   const direction = input.direction?.trim();
   return [
     input.sheetReference ? (zh
-      ? '以随图设定卡确定外貌和画风，不另行设计长相。仅描绘一个瞬间，不复刻设定卡布局。'
-      : 'Use the supplied character sheet for identity and medium. Describe one moment without redesigning the subject or copying the sheet layout.') : input.variation ? (zh
-      ? '衍生图：图片模型将收到主图。最终提示词须明确要求以主图为准，保持同一角色的脸部比例、发型、体态、标志性特征和画风。只调整本次画面，不要拼图。'
-      : 'Variation: the image model will receive the primary image. Explicitly instruct it to preserve the subject’s facial proportions, hair, build, distinguishing features and medium from that reference. Change the shot only. No collage.') : '',
-    direction ? (zh ? `本次画面要求（优先满足，未指定项自行补全）：${direction}` : `Honor this shot request and fill in unspecified details: ${direction}`)
+      ? '以随图设定卡确定外貌，画风服从画面要求，不另行设计长相。仅描绘一个瞬间，不复刻设定卡布局。'
+      : 'Use the supplied character sheet for identity, following the requested medium. Describe one moment without redesigning the subject or copying the sheet layout.') : input.variation ? (zh
+      ? '衍生图：图片模型将收到主图。最终提示词须明确要求以主图为准，保持同一角色的脸部比例、发型、体态和标志性特征。只调整本次画面，不要拼图。'
+      : 'Variation: the image model will receive the primary image. Explicitly instruct it to preserve the subject’s facial proportions, hair, build and distinguishing features from that reference. Change the shot only. No collage.') : '',
+    direction ? (zh ? '优先满足本次画面要求，未指定项自行补全。' : 'Honor the current shot request and fill in unspecified details.')
       : input.variation ? (zh ? '自行设计一个不同于主图的新角度、自然表情或动作。' : 'Choose a fresh angle, natural expression or action different from the reference.')
       : (zh ? '根据角色外貌和经历自行设计最贴合人物的瞬间。' : 'Choose a moment that fits the appearance and personal history.'),
   ].filter(Boolean).join('\n');
@@ -92,13 +112,13 @@ export function buildFallbackCharacterVisualImagePrompt(input: CharacterVisualSh
   const requirements = getVisualRequirements(visual, language).trim();
   const portrait = portraitShot(input, language);
   return [
+    visualMediumInstructions(input, language),
     portrait && requirements ? (language === 'zh' ? '未指定构图时采用以下默认肖像。' : 'Use this portrait only as the default framing.') : '',
     portrait?.framing,
     language === 'zh' ? `为聊天角色“${input.name.trim() || '未命名角色'}”生成一张标志性形象图。` : `Generate an iconic character image for the chat character "${input.name.trim() || 'Unnamed character'}".`,
     visual.description?.trim() ? (language === 'zh' ? `视觉形象：${visual.description.trim()}` : `Visual identity: ${visual.description.trim()}`) : '',
     input.background?.trim() ? (language === 'zh' ? `角色设定：${input.background.trim()}` : `Character definition: ${input.background.trim()}`) : '',
     input.speakingStyle?.trim() ? (language === 'zh' ? `表达气质：${input.speakingStyle.trim()}` : `Speaking vibe: ${input.speakingStyle.trim()}`) : '',
-    requirements ? (language === 'zh' ? `画面要求：${requirements}` : `Image requirements: ${requirements}`) : '',
     portrait?.direction ?? (language === 'zh'
       ? '按要求设计单人画面，保留可见的标志性特征，环境与光影服务于人物。'
       : 'Honor the requested shot of a single subject. Preserve visible distinguishing features and let the setting and lighting support them.'),
@@ -147,6 +167,7 @@ export async function generateCharacterVisualGenerationPlan(config: APIConfig, i
   const personality = input.personality;
   const source = [
     visualDirectorSource(input, language),
+    currentShotRequest(input, language),
     habits && (language === 'zh' ? `惯常神态与表达：${habits}` : `Typical expressions: ${habits}`),
     personality && (language === 'zh'
       ? `性格倾向（满分 100，仅供推敲神态）：外向 ${personality.extroversion ?? 50}，亲和 ${personality.agreeableness ?? 50}，坚定 ${personality.assertiveness ?? 50}，幽默 ${personality.humor ?? 50}`
@@ -154,14 +175,14 @@ export async function generateCharacterVisualGenerationPlan(config: APIConfig, i
     visualShotInstructions(input, language),
   ].filter(Boolean).join('\n\n');
   const system = language === 'zh'
-    ? `你是角色形象图的视觉导演。只输出严格 JSON：{"prompt":"...","negativePrompt":"...","caption":"..."}。prompt 是独立完整、直接交给图片模型的中文提示词，约 300–500 字。图片模型不会另收到人物档案或画面要求。把画面要求中的画风、服装、动作和场景落实到 prompt，把排除项改写为正向画面描述并同时列入 negativePrompt。
+    ? `你是角色形象图的视觉导演。只输出严格 JSON：{"prompt":"...","negativePrompt":"...","caption":"..."}。prompt 是独立完整、直接交给图片模型的中文提示词，约 300–500 字。图片模型不会另收到人物档案。把画面要求中的画风、服装、动作和场景落实到 prompt，把排除项改写为正向画面描述并同时列入 negativePrompt。
 caption 是相册里的照片名，用 4–10 个汉字写出这张画面独有的衣着、神态、动作或环境细节。自然简短，不用功能名、镜头术语、生成指令和引号。
 ${portrait ? `画面要求未指定构图时采用以下构图，直接描写镜头里的这个人，省略角色名、性格分数与拍摄指令。\n${portrait.framing}\n${portrait.direction}` : '优先落实本次画面要求，用户只指定一部分时，自行设计其余部分。结合角色经历和气质，描绘一个具体地点、正在进行的动作、眼神和嘴角的细微变化、身体重心、景别、角度、背景层次和有明确来源的光影。只选一个可信瞬间。'}
-保留既有外貌特征，沿用长期艺术方向。根据实际景别细化可见部位：脸型与下颌转折、眉眼间距和眼尾走向、鼻唇轮廓、肤色和纹理、发际线与发丝从分缝到发梢的走向、肩颈体态、衣料剪裁与磨损、配饰的位置和材质。非人角色按自身形态处理。衍生图优先遵循主图，避免编造会改变身份的新特征。不要套用固定审美、堆砌画质词或罗列备选方案。`
-    : `Direct one character image. Return strict JSON only: {"prompt":"...","negativePrompt":"...","caption":"..."}. Write a standalone English image prompt of about 180–300 words. The image model receives no separate profile or written request. Honor the requested style, outfit, action and scene in prompt. Express exclusions as positive visual constraints in prompt and also list them in negativePrompt.
+${characterImageMedium(language)}不要把用户指定的画风列入排除项。保留既有外貌特征。根据实际景别细化可见部位：脸型与下颌转折、眉眼间距和眼尾走向、鼻唇轮廓、肤色和纹理、发际线与发丝从分缝到发梢的走向、肩颈体态、衣料剪裁与磨损、配饰的位置和材质。非人角色按自身形态处理。衍生图以主图为身份参考，避免编造会改变身份的新特征。不要套用固定审美、堆砌画质词或罗列备选方案。`
+    : `Direct one character image. Return strict JSON only: {"prompt":"...","negativePrompt":"...","caption":"..."}. Write a standalone English image prompt of about 180–300 words. The image model receives no separate character profile. Honor the requested style, outfit, action and scene in prompt. Express exclusions as positive visual constraints in prompt and also list them in negativePrompt.
 Write a natural 2–6 word album title in caption. Pick a distinctive visible detail of this outfit, expression, action or setting. Omit feature names, camera terms, instructions and quotation marks.
 ${portrait ? `Use the following framing unless the request specifies another. Describe this person in the frame. Omit names, trait scores and instructions.\n${portrait.framing}\n${portrait.direction}` : 'Honor all specified shot choices and invent only what is missing. Use personal history and temperament to choose one moment, setting, physical action, gaze, subtle expression, weight distribution, framing, viewpoint, depth and motivated lighting.'}
-Preserve recognizable features and art direction. Detail what the framing reveals: jaw and cheek contours, brow spacing, eye tilt, nose and lips, skin tone and texture, hairline, part and curl, neck and shoulders, garment cut, fabric wear and accessory placement. Adapt to nonhuman anatomy. For variations defer to the reference and avoid inventing identity changes. Avoid beauty defaults, quality tags and alternatives.`;
+${characterImageMedium(language)} Keep the requested style out of negativePrompt. Preserve recognizable features. Detail what the framing reveals: jaw and cheek contours, brow spacing, eye tilt, nose and lips, skin tone and texture, hairline, part and curl, neck and shoulders, garment cut, fabric wear and accessory placement. Adapt to nonhuman anatomy. For variations use the reference for identity and avoid inventing identity changes. Avoid beauty defaults, quality tags and alternatives.`;
   const request = async (repair = false) => {
     signal?.throwIfAborted();
     const content = await generateResponse(config, system, [{ role: 'user', content: repair
@@ -172,7 +193,7 @@ Preserve recognizable features and art direction. Detail what the framing reveal
   const plan = await request() || await request(true);
   if (!plan) throw new Error(language === 'zh' ? '视觉导演未返回有效的形象图方案，请稍后重试。' : 'The visual director did not return a valid image plan. Please try again.');
   return {
-    prompt: portrait && !input.visualIdentity?.styleHint?.trim() ? `${portrait.framing}\n${plan.prompt}` : plan.prompt,
+    prompt: [visualMediumInstructions(input, language), portrait && !input.visualIdentity?.styleHint?.trim() && portrait.framing, plan.prompt].filter(Boolean).join('\n'),
     portrait: Boolean(portrait),
     caption: visualCaption(input.name, language, plan.caption),
     negativePrompt: [characterVisualGlobalNegativePrompt(language), input.visualIdentity?.negativePrompt?.trim(), plan.negativePrompt].filter(Boolean).join(language === 'zh' ? '；' : '; '),
@@ -204,11 +225,11 @@ export interface CharacterVoiceProfileDraftInput {
 
 const VOICE_PROFILE_RULES = `Always complete voiceProfile for each character, independently of speech synthesis or provider availability. Choose a consistent vocal gender, apparent vocal age (child, young, adult or senior), spoken language (BCP-47), energy (low, medium or high) and 2–6 timbre traits. Use the character’s established background, appearance and speech, including the details you create for a new fictional character. Use female or male only when established by the character, neutral for an intentionally neutral voice, unknown only when genuinely indeterminate. Do not infer gender from occupation or stereotypes. When no age is stated, choose a plausible vocal age for the role. Keep acoustic traits distinct from these fields. Never return provider voice IDs.`;
 
-const VISUAL_IDENTITY_RULES = `- Expand even a one-phrase idea into a distinctive visualIdentity.description in the requested language. Give an artist enough visible detail to draw the same character consistently from several angles. Preserve explicit traits, exclusions and established facts. Fill creative gaps in a way that fits the role, era, personality and history. Choose one coherent design per character; vary silhouettes and details across a cast.
+const VISUAL_IDENTITY_RULES = `- Expand even a one-phrase idea into a distinctive visualIdentity.description in the requested language. Describe enough visible detail to recognize the same character from several angles. Preserve explicit traits, exclusions and established facts. Fill creative gaps in a way that fits the role, era, personality and history. Choose one coherent design per character; vary silhouettes and details across a cast.
 - Write freely, with no fixed headings, checklist or length. Replace abstract labels with concrete shapes, proportions, colors, materials and placement. For a person, make age, bearing, facial structure and hair recognizable. Where clothing defines the look, coordinate the cut, layers, fastenings, footwear and accessories from head to toe. Where a tool matters, show its scale, how it is carried and signs of use. For nonhumans, follow their actual anatomy, surfaces and mechanisms. Select only relevant details; do not force measurements, fashion or props.
 - Make details reinforce each other. For example, a bow's velvet might echo a jacket's lapels, or a courier's worn shoulder strap might match a faded patch on their coat. Invent details specific to this character instead of copying examples.
 - Keep signature items in description. Keep one-off actions, locations, lighting, framing and sheet layout out of it.
-- Write visualIdentity.styleHint as one concise image request in the requested language. Preserve user requirements for medium, lighting, clothing, action, setting and exclusions. Do not repeat the wardrobe, prescribe sheet layout, invent restrictions or add a random seed.`;
+- Write visualIdentity.styleHint as one concise image request in the requested language. Preserve user requirements for medium, lighting, clothing, action, setting and exclusions. Do not invent a visual medium. Default to live-action photography for both the sheet and portrait unless the user explicitly requests another style. Do not repeat the wardrobe, prescribe sheet layout, invent restrictions or add a random seed.`;
 
 export const CHARACTER_GENERATOR_SYSTEM_PROMPT = `You generate structured AI role profiles for a group chat app.
 Keep profile fields semantically distinct:

@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { buildFallbackCharacterVisualGenerationPlan } from './characterGenerator';
 import { DEFAULT_IMAGE_AI_PROFILE } from '../types/settings';
 import { describeSheetFailure, prepareCharacterShot, sheetFailureMessage } from './characterSheet';
 
@@ -14,6 +15,29 @@ it('creates one sheet only when needed and separates shot instructions from appe
   const retry = prepareCharacterShot(character, identity, DEFAULT_IMAGE_AI_PROFILE, 'zh', { create: true });
   expect(retry.queue.sheet).toBeUndefined();
   expect(retry.queue.referenceImage?.url).toBe(sheet.url);
+});
+
+it.each(['', '明亮柔和的时尚写实风格，不要眼镜'])('defaults both images to photography for %s', styleHint => {
+  const shot = prepareCharacterShot(character, { styleHint }, DEFAULT_IMAGE_AI_PROFILE, 'zh', { create: true });
+  const portrait = buildFallbackCharacterVisualGenerationPlan(shot.directorInput, 'zh');
+  for (const prompt of [shot.queue.sheet?.prompt, portrait.prompt]) {
+    expect(prompt).toContain('真人摄影');
+    expect(prompt).toContain('自然皮肤纹理');
+    if (styleHint) expect(prompt).toContain(styleHint);
+  }
+  expect(shot.queue.sheet?.prompt).toContain('同一模特在同一影棚');
+  expect(portrait.prompt).not.toContain('同一影棚');
+});
+
+it('carries an explicit new medium through the stage and its follow-up portrait', () => {
+  const shot = prepareCharacterShot(character, { ...identity, styleHint: '暖色油画' }, DEFAULT_IMAGE_AI_PROFILE, 'zh',
+    { stage: '改成水彩风格', generatePortrait: true });
+  const portrait = buildFallbackCharacterVisualGenerationPlan(shot.directorInput, 'zh');
+  for (const prompt of [shot.queue.sheet?.prompt, portrait.prompt]) {
+    expect(prompt).toContain('本次要求优先于长期要求');
+    expect(prompt).toContain('改成水彩风格');
+    expect(prompt).not.toMatch(/沿用原笔触|确定外貌和画风/);
+  }
 });
 
 it('allows the sheet to feature nonhuman structures without a fixed expression grid', () => {
@@ -57,7 +81,6 @@ it.each([{ create: true }, { stage: '初始设定', generatePortrait: true }])(
   'passes the first result through the queue and Gemini adapter as the sole portrait reference for %o', async options => {
   const { vi } = await import('vitest');
   const { avatarGenerationQueue } = await import('./avatarGenerationQueue');
-  const { buildFallbackCharacterVisualGenerationPlan } = await import('./characterGenerator');
   const profile = { ...DEFAULT_IMAGE_AI_PROFILE, provider: 'google', model: 'gemini-2.5-flash-image', baseUrl: 'https://example.test/v1beta' };
   const shot = prepareCharacterShot(character, { description: '黑发，圆眼镜' }, profile, 'zh', options);
   const plan = buildFallbackCharacterVisualGenerationPlan(shot.directorInput, 'zh');
@@ -72,6 +95,7 @@ it.each([{ create: true }, { stage: '初始设定', generatePortrait: true }])(
     const result = await avatarGenerationQueue.waitForTask(task);
     const bodies = request.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).contents[0].parts);
     expect(bodies).toHaveLength(2);
+    expect(bodies[1][0].text).toContain('Follow the medium specified in the prompt');
     expect(bodies[0]).toEqual([{ text: expect.stringContaining('黑发，圆眼镜') }]);
     expect(bodies[1]).toEqual([{ text: expect.stringMatching(/eyewear.*single scene/) }, { inlineData: { mimeType: 'image/png', data: 'AQID' } }]);
     expect(result.generatedSheet?.url).toBe('data:image/png;base64,AQID');

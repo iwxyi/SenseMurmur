@@ -91,6 +91,13 @@ export interface SheetRequest {
   previous?: { url: string; mimeType?: string };
 }
 
+// Keep the rule in the image request even if the text planner omits the medium.
+export function characterImageMedium(language: 'zh' | 'en') {
+  return language === 'zh'
+    ? '画面媒介以用户明确指定的画风为准，本次要求优先于长期要求，均优先于参考图。指定其他画风时全图采用该画风，忽略摄影默认值。未指定画风或仅要求写实时，采用真人摄影：真实人体比例、自然皮肤纹理和发丝、真实衣料与光影，避免二次元、卡通、手绘和三维渲染感。非人角色保留原有形态，按实物拍摄。'
+    : 'Use the explicitly requested medium throughout. Current instructions override saved preferences and both override the reference. For a different requested style, disregard the photographic default. Otherwise, including requests for realism, use live-action photography with natural proportions, skin texture, hair, fabric and light. Avoid anime, cartoon, illustration or CGI in photographic mode. Photograph nonhuman subjects in their own form.';
+}
+
 export function prepareCharacterShot<T extends CharacterVisualIdentityDraftInput>(
   input: T, identity: CharacterVisualIdentity, profile: AIModelProfile, language: 'zh' | 'en',
   options: { create?: boolean; stage?: string; generatePortrait?: boolean; variation?: boolean; sheetLayout?: string; references?: CharacterDraftReference[]; referenceUse?: string } = {},
@@ -105,15 +112,17 @@ export function prepareCharacterShot<T extends CharacterVisualIdentityDraftInput
     references,
     previous: active && supportsReference ? { url: active.url, mimeType: active.mimeType } : undefined,
     prompt: [
-      zh ? '竖版角色设定卡，整页只展示同一角色。' : 'Vertical character design sheet for one consistent character.',
+      characterImageMedium(language),
+      getVisualRequirements(identity, language).trim(),
+      zh ? '竖版角色档案，整页只展示同一角色。摄影模式下，主图、正侧背三视图与特写都用同一模特在同一影棚分角度拍摄的照片排版，保持光线与造型一致。'
+        : 'Vertical profile of one consistent subject. In photographic mode, arrange studio photographs of the same subject taken from different angles, including all close-ups, with consistent styling and lighting.',
       input.name.trim() && (zh ? '角色名：' : 'Name: ') + input.name.trim(),
       active && supportsReference
-        ? (zh ? '在参考卡原图上修改。除本次明确的变化外，逐项保持原人物、标志配饰和画面媒介。原图为照片时，每个视图都沿用真人摄影、真实皮肤与布料质感，不转为绘画或描边插画。原图为绘画时沿用原笔触与画风。'
-          : 'Edit the supplied sheet in place. Except for requested changes, retain identity, signature accessories and the exact medium in every view. Keep photos photographic with real skin and fabric, never cartoon outlines. Preserve the original technique for artwork.')
+        ? (zh ? '参考旧卡的人物身份与标志配饰，按本次画面媒介重新呈现。除明确要求的变化外保留可辨认的特征。'
+          : 'Use the previous sheet for identity and signature accessories. Render them in the requested medium, retaining recognizable features except for explicit changes.')
         : identity.description?.trim() || input.background?.trim(),
-      getVisualRequirements(identity, language),
       zh ? `按人物轮廓、姿态和随身物件的尺寸决定版式。大幅全身主图留足空间，可偏左、偏右或居中，沿轮廓留白安排等比例正面、侧面、背面三视图和细节区，避免遮挡。各视图的脸、年龄、比例、服饰和配件位置一致。
-挑出最能认出此角色、最值得放大看的特征，按重要性分配特写数量与大小。可以是眉眼神态与不同表情、发饰固定方式、衣料拼接与纹理、手与工具的握持关系、装备结构与磨损，或非人形态的独特构造。只画符合设定的内容，不凑栏目。阶段有变化时重点展示变化处。
+挑出最能认出此角色、最值得放大看的特征，按重要性分配特写数量与大小。可以是眉眼神态与不同表情、发饰固定方式、衣料拼接与纹理、手与工具的握持关系、装备结构与磨损，或非人形态的独特构造。只展示符合设定的内容，不凑栏目。阶段有变化时重点展示变化处。
 从角色本身提取配色，让背景、光线和细边框呼应其气质与时代。主图可有环境氛围，辅助视图用干净底色。按需加入色样和简短资料，仅使用已知信息，无长文或水印。`
         : `Compose around the silhouette, pose and size of carried items. Place a large full-body hero left, right or center as space permits. Fit aligned front, side and back views at equal scale and detail panels into open space without overlap. Keep face, age, proportions, outfit and accessory placement consistent.
 Choose and size close-ups by what makes this character recognizable. Consider expressions, hair fastenings, fabric seams, the grip on a tool, equipment wear or distinctive nonhuman structures. Show only relevant features. Emphasize any changes for this stage.
@@ -130,6 +139,7 @@ Derive colors, setting, lighting and fine borders from the character and era. Ke
     ...input,
     visualIdentity: usesSheet ? { ...identity, description: '' } : identity,
     sheetReference: usesSheet,
+    sheetStage: options.generatePortrait ? options.stage?.trim() : undefined,
   };
   return {
     directorInput,
