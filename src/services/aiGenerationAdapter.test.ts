@@ -163,3 +163,28 @@ describe('official requests carry the active chat lease', () => {
     } finally { clearChatExecutionFence('chat-image', fence); }
   });
 });
+
+it('uses only the active sheet for appearances, keeping legacy portraits and respecting opt-out', async () => {
+  const { normalizeCharacter, getCharacterAvatar, DEFAULT_PERSONALITY } = await import('../types/character');
+  const image = (id: string) => ({ id, assetId: id, url: '/' + id, createdAt: 1 });
+  const character = normalizeCharacter({ id: 'c', name: '角色', avatar: '', personality: DEFAULT_PERSONALITY, expertise: [], speakingStyle: '', background: '', isPreset: false, createdAt: 1, updatedAt: 1, visualIdentity: {
+    defaults: { usePrimaryAsAvatar: true, useReferenceImages: true },
+    sheets: [image('past'), image('present')], activeSheetId: 'present', appearanceState: '左手缠绷带',
+    referenceImages: [image('portrait')], description: '旧外貌',
+  } });
+  const request = (overrides: Partial<Parameters<typeof resolveImageGenerationRequest>[0]> = {}) => resolveImageGenerationRequest({ character, profile: DEFAULT_IMAGE_AI_PROFILE, prompt: '自拍',
+    intent: 'chat-image', allowCharacterReferenceImages: true, useCharacterReferenceImages: true, ...overrides });
+  expect(request().referenceImages?.map(item => item.url)).toEqual(['/present']);
+  expect(request().prompt).toContain('左手缠绷带');
+  expect(request().prompt).not.toContain('旧外貌');
+  expect(getCharacterAvatar(character)).toBe('/portrait');
+  const edit = { referenceImages: [{ url: '/original' }], editingImage: true };
+  const single = { ...DEFAULT_IMAGE_AI_PROFILE, imageCapabilities: { referenceImage: true, multiReferenceImage: false } };
+  expect(request({ ...edit, profile: single }).referenceImages?.map(item => item.url)).toEqual(['/original']);
+  expect(request(edit).referenceImages?.map(item => item.url)).toEqual(['/original', '/present']);
+  expect(request({ ...edit, editingImage: false, profile: single }).referenceImages?.map(item => item.url)).toEqual(['/present']);
+  character.visualIdentity!.sheets = [];
+  expect(request().referenceImages?.map(item => item.url)).toEqual(['/portrait']);
+  character.visualIdentity!.defaults!.useReferenceImages = false;
+  expect(request().referenceImages).toBeUndefined();
+});

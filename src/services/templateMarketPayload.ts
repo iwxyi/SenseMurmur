@@ -20,7 +20,8 @@ function pickCharacterTemplate(character: AICharacter) {
     personality: character.personality,
     coreProfile: character.coreProfile || {},
     visualIdentity: character.visualIdentity ? {
-      ...character.visualIdentity, referenceImages: character.visualIdentity.referenceImages?.map(publicVisualImage),
+      ...character.visualIdentity, sheets: undefined, activeSheetId: undefined, appearanceState: undefined,
+      referenceImages: character.visualIdentity.referenceImages?.map(publicVisualImage),
     } : null,
     visualReferenceImages: character.visualReferenceImages?.map(publicVisualImage) || [],
     voiceConfig: character.voiceConfig || {},

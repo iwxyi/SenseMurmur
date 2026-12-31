@@ -185,6 +185,20 @@ async function createCharacterRemote(charData: CharacterCreatePayload) {
     bubbleStyleId: charData.bubbleStyleId,
   });
   const created = normalizeCharacter(result as unknown as AICharacter);
+  const localSheets = charData.visualIdentity?.sheets?.filter(sheet => sheet.url.startsWith('data:image/')) || [];
+  if (localSheets.length) {
+    const sheets = [];
+    for (const sheet of localSheets) {
+      const saved = await api.createCharacterVisualAsset(created.id, { dataUrl: sheet.url, label: sheet.label, source: 'sheet' });
+      sheets.push({ id: saved.id, url: saved.url, mimeType: saved.mimeType, label: sheet.label, createdAt: saved.createdAt });
+    }
+    created.visualIdentity = { ...created.visualIdentity, sheets };
+    const selected = localSheets.findIndex(sheet => sheet.id === charData.visualIdentity?.activeSheetId);
+    if (selected >= 0) {
+      created.visualIdentity.activeSheetId = sheets[selected].id;
+      await api.updateCharacter(created.id, { visualIdentity: created.visualIdentity });
+    }
+  }
   if (!localImages.length) return created;
   // The visual asset API needs the server character ID. Let the existing
   // create operation retry both steps if an upload fails.
@@ -435,7 +449,15 @@ function assertUniqueCharacterNameBatch(characters: AICharacter[], charsData: Ar
 
 // A summary carries only the linked primary. Keep the full gallery and the independent avatar.
 function mergeSummaryVisualIdentity(local: AICharacter, remote: AICharacter) {
-  const identity = local.visualIdentity;
+  const active = remote.visualIdentity?.sheets?.[0];
+  const localSheets = local.visualIdentity?.sheets || [];
+  const identity = active ? {
+    ...local.visualIdentity,
+    activeSheetId: active.id,
+    appearanceState: remote.visualIdentity?.appearanceState,
+    defaults: { ...local.visualIdentity?.defaults, useReferenceImages: true },
+    sheets: localSheets.some(sheet => sheet.id === active.id) ? localSheets : [...localSheets, active],
+  } : local.visualIdentity;
   const linked = remote.visualIdentity?.defaults?.usePrimaryAsAvatar === true;
   if (!linked && !identity?.defaults?.usePrimaryAsAvatar) return identity;
   const defaults = { ...identity?.defaults, usePrimaryAsAvatar: linked };
@@ -717,6 +739,7 @@ interface CharacterStore extends PersistedCharacterState {
   addCharacter: (char: Omit<AICharacter, 'id' | 'createdAt' | 'updatedAt' | 'isPreset'>) => Promise<AICharacter>;
   addCharacters: (chars: Array<Omit<AICharacter, 'id' | 'createdAt' | 'updatedAt' | 'isPreset'>>) => Promise<AICharacter[]>;
   updateCharacter: (id: string, updates: Partial<AICharacter>) => Promise<void>;
+  applyCharacterSheets: (id: string, sheets: NonNullable<AICharacter['visualIdentity']>['sheets'], activeSheetId?: string) => void;
   applyLocalCharacterVisualAssets: (id: string, assets: CharacterVisualReferenceImage[], primaryReferenceImageId: string | null) => void;
   updateCharacters: (patches: Array<{ id: string; updates: Partial<AICharacter> }>) => Promise<void>;
   deleteCharacter: (id: string) => Promise<void>;
@@ -894,6 +917,7 @@ async function executeCharacterOperation(operation: PendingCharacterOperation) {
       id: operation.entityId,
       operationId: operation.id,
     });
+    if (created.visualIdentity?.sheets?.length) useCharacterStore.getState().applyCharacterSheets(created.id, created.visualIdentity.sheets, created.visualIdentity.activeSheetId);
     if (created.visualReferenceImages?.length) {
       useCharacterStore.getState().applyLocalCharacterVisualAssets(created.id, created.visualReferenceImages, created.visualIdentity?.primaryReferenceImageId || null);
     }
@@ -1575,6 +1599,11 @@ export const useCharacterStore = create<CharacterStore>()(
           }
           await get().syncPatch(id, updates, 'patch');
         },
+
+        applyCharacterSheets: (id, sheets, activeSheetId) => set(state => ({
+          characters: state.characters.map(character => character.id === id
+            ? { ...character, visualIdentity: { ...character.visualIdentity, sheets, activeSheetId: activeSheetId ?? character.visualIdentity?.activeSheetId } } : character),
+        })),
 
         applyLocalCharacterVisualAssets: (id, assets, primaryReferenceImageId) => {
           set((state) => {

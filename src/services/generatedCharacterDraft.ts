@@ -6,7 +6,7 @@ export function buildGeneratedCharacterDraft(name: string, profile: ReturnType<t
   const { avatar, personality, behavior, expertise, speakingStyle, background, speechProfile, coreProfile, visualIdentity } = profile;
   return {
     name, avatar, personality, behavior, expertise, speakingStyle, background, speechProfile, coreProfile,
-    visualIdentity: { ...visualIdentity, defaults: { usePrimaryAsAvatar: true } },
+    visualIdentity: { ...visualIdentity, defaults: { usePrimaryAsAvatar: true, useReferenceImages: true } },
     voiceConfig: { ...profile.voiceConfig, enabled: Boolean(profile.voiceConfig?.enabled), voiceProfile: profile.voiceProfile },
     bubbleStyle: { ...profile.bubbleStyle, id: createCharacterBubbleStyleId() },
     relationships: [],

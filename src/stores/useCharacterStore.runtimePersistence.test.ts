@@ -111,6 +111,30 @@ describe('character runtime persistence', () => {
     }
   });
 
+  it('uploads staged sheets separately and remaps the selected draft sheet without making it an avatar', async () => {
+    const { api } = await import('../services/api');
+    const { __characterRuntimePersistenceForTests: persistence } = await import('./useCharacterStore');
+    const create = vi.spyOn(api, 'createCharacter').mockResolvedValue({ ...character() });
+    const update = vi.spyOn(api, 'updateCharacter').mockResolvedValue({});
+    const upload = vi.spyOn(api, 'createCharacterVisualAsset').mockImplementation(async (characterId, data) => ({
+      id: 'saved-' + data.label, characterId, url: '/sheet-' + data.label, mimeType: 'image/png', sizeBytes: 1,
+      source: 'sheet', isPrimary: false, createdAt: 2,
+    }));
+    try {
+      const sheets = ['first', 'second'].map((id, i) => ({ id, label: id, createdAt: i, url: 'data:image/png;base64,AA==' }));
+      const saved = await persistence.createCharacterRemote(character({ visualIdentity: { sheets, activeSheetId: 'second' } }));
+      expect(upload).toHaveBeenCalledTimes(2);
+      expect(saved.visualIdentity?.sheets?.map(item => item.id)).toEqual(['saved-first', 'saved-second']);
+      expect(saved.visualIdentity?.activeSheetId).toBe('saved-second');
+      expect(saved.visualIdentity?.referenceImages).toEqual([]);
+      expect(update).toHaveBeenCalledWith(saved.id, expect.objectContaining({ visualIdentity: expect.objectContaining({ activeSheetId: 'saved-second' }) }));
+    } finally {
+      create.mockRestore();
+      update.mockRestore();
+      upload.mockRestore();
+    }
+  });
+
   it('keeps the full local absence through restart and pending patch replay', async () => {
     const { __characterRuntimePersistenceForTests: persistence } = await import('./useCharacterStore');
     const { isCharacterAvailableForScheduling } = await import('../services/characterAvailability');

@@ -18,6 +18,8 @@ interface Props {
   seed?: number | string | null;
   onSeedChange: (seed: string | null) => void;
   primaryUrl?: string;
+  hasSheet?: boolean;
+  twoImages?: boolean;
   useReferences: boolean;
   onToggle: () => void;
   disabledReason: string;
@@ -29,7 +31,7 @@ interface Props {
   onGenerate: (direction: string, variation: boolean, callPortrait: boolean) => void;
 }
 
-export default function VisualAssetActions({ mode, onModeChange, seed, onSeedChange, primaryUrl, useReferences, onToggle, disabledReason, busy, canCancel, onCancel, onGeneratePortrait, onGenerate, onUpload }: Props) {
+export default function VisualAssetActions({ mode, onModeChange, seed, onSeedChange, primaryUrl, hasSheet, twoImages, useReferences, onToggle, disabledReason, busy, canCancel, onCancel, onGeneratePortrait, onGenerate, onUpload }: Props) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith('zh');
   const noteColor = useTheme().palette.mode === 'dark' ? 'grey.400' : 'grey.600';
@@ -41,8 +43,8 @@ export default function VisualAssetActions({ mode, onModeChange, seed, onSeedCha
     onModeChange(null);
   };
   const portrait = zh
-    ? ['正面肖像', '保留主图的长相和画风，自然正视镜头，发顶留白，双肩和上臂入画，眼睛和嘴唇清晰，背景柔和。']
-    : ['Front portrait', 'Keep the face and art style of the primary image. Look toward the lens at eye level. Leave space above the hair and show both shoulders and upper arms, with clear eyes and lips against a soft background.'];
+    ? ['正面肖像', '保留参考图的长相和画风，自然正视镜头，发顶留白，双肩和上臂入画，眼睛和嘴唇清晰，背景柔和。']
+    : ['Front portrait', 'Keep the face and art style of the reference image. Look toward the lens at eye level. Leave space above the hair and show both shoulders and upper arms, with clear eyes and lips against a soft background.'];
   const presets = zh ? [
     portrait,
     ['45° 侧脸', '向左转头约 45°，取肩部以上近景，清晰呈现眉骨、鼻梁和下颌线。'],
@@ -58,8 +60,8 @@ export default function VisualAssetActions({ mode, onModeChange, seed, onSeedCha
     ['Setting', 'Look back at the camera on a street at dusk with a softly blurred background.'],
     ['Details', 'Show the materials, textures and placement of existing clothing and accessories up close.'],
   ];
-  const title = zh ? '基于主图生成衍生图' : 'Generate a variation from the primary image';
-  const portraitTitle = zh ? '生成形象图' : 'Generate portrait';
+  const title = hasSheet ? (zh ? '基于当前设定卡生成衍生图' : 'Generate a variation from the active sheet') : zh ? '基于主图生成衍生图' : 'Generate a variation from the primary image';
+  const portraitTitle = twoImages ? (zh ? '生成设定卡和形象图（2 张）' : 'Sheet and portrait (2 images)') : zh ? '生成形象图' : 'Generate portrait';
   const more = zh ? '更多' : 'More';
   return (
     <>
@@ -86,7 +88,7 @@ export default function VisualAssetActions({ mode, onModeChange, seed, onSeedCha
           <Box>
             {zh ? '出镜' : 'Reference'}
             <Typography variant="caption" sx={{ display: 'block', color: noteColor }}>
-              {zh ? '聊天生图时优先使用角色参考图' : 'Prefer character references in chat images'}
+              {zh ? '聊天和朋友圈优先使用当前设定卡，无卡时使用形象图' : 'Prefer character references in chat images'}
             </Typography>
           </Box>
           <Switch size="small" checked={useReferences} slotProps={{ input: { readOnly: true, tabIndex: -1, 'aria-hidden': true } }} sx={{ pointerEvents: 'none' }} />
@@ -117,7 +119,7 @@ export default function VisualAssetActions({ mode, onModeChange, seed, onSeedCha
         <DialogTitle>{variation ? title : portraitTitle}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ pt: 1 }}>
-            {variation && <Box component="img" src={primaryUrl} alt={zh ? '主图' : 'Primary image'}
+            {variation && <Box component="img" src={primaryUrl} alt={zh ? '参考图' : 'Reference image'}
               sx={{ width: '100%', maxHeight: '26vh', objectFit: 'contain', borderRadius: 1, bgcolor: 'action.hover' }} />}
             {variation && <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 0.75 }}>
               {presets.map(([label, text]) => (
@@ -139,7 +141,7 @@ export default function VisualAssetActions({ mode, onModeChange, seed, onSeedCha
           <Button variant="contained" disabled={busy || (variation && Boolean(disabledReason))} onClick={() => {
             onGenerate(direction.trim(), variation, variation && direction.trim() === portrait[1]);
             closeDialog();
-          }}>{zh ? '生成 1 张' : 'Generate 1 image'}</Button>
+          }}>{!variation && twoImages ? portraitTitle : (zh ? '生成 1 张' : 'Generate 1 image')}</Button>
         </DialogActions>
       </Dialog>
     </>

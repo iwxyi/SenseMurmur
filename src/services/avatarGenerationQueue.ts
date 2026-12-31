@@ -3,7 +3,8 @@ import type { AIModelProfile } from '../types/settings';
 import { generateImageWithAdapter, type ImageReferenceInput } from './aiGenerationAdapter';
 import { useCharacterStore } from '../stores/useCharacterStore';
 import { useAuthStore } from '../stores/useAuthStore';
-import type { CharacterVisualReferenceImage } from '../types/character';
+import type { SheetRequest } from './characterSheet';
+import type { CharacterSheet, CharacterVisualReferenceImage } from '../types/character';
 import { api } from './api';
 import { logRecoverableError } from './diagnostics';
 import { prepareAvatarUploadDataUrl, prepareGeneratedPortraitUpload } from '../utils/avatarUpload';
@@ -19,6 +20,8 @@ export interface AvatarGenerationTaskState {
   error: string | null;
   imageDataUrl: string | null;
   isVariation?: boolean;
+  generatedSheet?: CharacterSheet;
+  generatingSheet?: boolean;
   generationPrompt?: string;
   characterId?: string | null;
   accountAvatar?: boolean;
@@ -32,6 +35,8 @@ interface AvatarGenerationTask extends AvatarGenerationTaskState {
   portrait?: boolean;
   galleryCharacterId?: string;
   referenceImage?: ImageReferenceInput;
+  sheet?: SheetRequest;
+  appearanceState?: string;
   prompt: string;
   profile: AIModelProfile;
   negativePrompt?: string;
@@ -68,7 +73,7 @@ class AvatarGenerationQueueService {
   private dismissedErrorIds = new Set<string>();
   private runningTaskId: string | null = null;
 
-  enqueue(profile: AIModelProfile, prompt: string, options: { galleryCharacterId?: string; targetKey: string; referenceImage?: ImageReferenceInput; characterId?: string | null; accountAvatar?: boolean; negativePrompt?: string; seed?: string | number | null; description?: string; portrait?: boolean; errorReporting?: 'queue' | 'caller' }) {
+  enqueue(profile: AIModelProfile, prompt: string, options: { sheet?: SheetRequest; isVariation?: boolean; appearanceState?: string; galleryCharacterId?: string; targetKey: string; referenceImage?: ImageReferenceInput; characterId?: string | null; accountAvatar?: boolean; negativePrompt?: string; seed?: string | number | null; description?: string; portrait?: boolean; errorReporting?: 'queue' | 'caller' }) {
     assertWorkspaceActive();
     if (options.referenceImage && (!profile.imageCapabilities?.referenceImage || !options.referenceImage.url.trim())) {
       throw new Error('A primary image and reference-image support are required.');
@@ -90,7 +95,10 @@ class AvatarGenerationQueueService {
       prompt,
       profile,
       referenceImage: options.referenceImage,
-      isVariation: Boolean(options.referenceImage),
+      isVariation: options.isVariation ?? Boolean(options.referenceImage),
+      sheet: options.sheet,
+      generatingSheet: !!options.sheet,
+      appearanceState: options.appearanceState,
       negativePrompt: options.negativePrompt,
       seed: options.seed,
       status: 'queued',
@@ -127,7 +135,7 @@ class AvatarGenerationQueueService {
     }
   }
 
-  private async savePortrait(id: string, task: AvatarGenerationTask, url: string, signal: AbortSignal) {
+  private async saveVisualAsset(id: string, task: AvatarGenerationTask, url: string, signal: AbortSignal, sheet?: CharacterSheet) {
     const current = () => useCharacterStore.getState().characters.find((item) => item.id === id && !item.deletedAt);
     if (!current()) return;
     const pending = () => useCharacterStore.getState().pendingOperations.find((op) => op.kind === 'create' && op.entityId === id);
@@ -148,6 +156,17 @@ class AvatarGenerationQueueService {
     }
     signal.throwIfAborted();
     if (!current()) return;
+    if (sheet) {
+      const saved = shouldSkipCloudSync() ? sheet : await api.createCharacterVisualAsset(id, {
+        dataUrl: url, label: sheet.label, source: 'sheet',
+      });
+      signal.throwIfAborted();
+      if (!current()) return;
+      const sheets = current()?.visualIdentity?.sheets || [];
+      useCharacterStore.getState().applyCharacterSheets(id, [...sheets.filter(item => item.id !== saved.id),
+        { id: saved.id, url: saved.url, label: saved.label || undefined, mimeType: saved.mimeType, createdAt: saved.createdAt }]);
+      return;
+    }
     const assets = () => current()?.visualIdentity?.referenceImages || current()?.visualReferenceImages || [];
     const isPrimary = !task.isVariation && !assets().length;
     const localId = 'local-visual-' + task.id;
@@ -331,9 +350,35 @@ class AvatarGenerationQueueService {
     this.emit(task);
 
     try {
+      if (task.sheet) {
+        const [image] = await generateImageWithAdapter({
+          profile: task.profile, prompt: task.sheet.prompt, count: 1, intent: 'character-reference',
+          aiUsage: { type: 'character_visual_identity', label: '角色设定卡生成' },
+          ...(/^gpt-image-/i.test(task.profile.model) ? { size: '1024x1536' } : { aspectRatio: '3:4' }),
+          referenceImages: task.sheet.previous ? [task.sheet.previous] : undefined,
+          seed: task.seed, signal: task.controller.signal,
+        });
+        task.controller.signal.throwIfAborted();
+        if (!image?.dataUrl) throw new Error('No character sheet returned');
+        const sheet = { id: 'local-sheet-' + task.id, url: image.dataUrl, mimeType: image.mimeType, label: task.sheet.label, createdAt: Date.now() };
+        if (task.galleryCharacterId) await this.saveVisualAsset(task.galleryCharacterId, task, sheet.url, task.controller.signal, sheet);
+        else task.generatedSheet = sheet;
+        task.controller.signal.throwIfAborted();
+        task.generatingSheet = false;
+        if (task.sheet.only) {
+          task.status = 'succeeded';
+          this.emit(task);
+          return;
+        }
+        if (task.profile.imageCapabilities?.referenceImage) {
+          task.referenceImage = { url: sheet.url, mimeType: sheet.mimeType, sheet: true };
+        }
+        this.emit(task);
+        task.controller.signal.throwIfAborted();
+      }
       const images = await generateImageWithAdapter({
         profile: task.profile,
-        prompt: task.prompt,
+        prompt: task.appearanceState ? task.prompt + '\nCurrent appearance (overrides reference): ' + task.appearanceState : task.prompt,
         count: 1,
         referenceImages: task.referenceImage ? [task.referenceImage] : undefined,
         ...(task.portrait
@@ -368,7 +413,7 @@ class AvatarGenerationQueueService {
         }
       }
       if (task.galleryCharacterId) {
-        await this.savePortrait(task.galleryCharacterId, task, firstImage.dataUrl, task.controller.signal);
+        await this.saveVisualAsset(task.galleryCharacterId, task, firstImage.dataUrl, task.controller.signal);
       }
       if (task.accountAvatar) {
         const avatarForUpload = await prepareAvatarUploadDataUrl(firstImage.dataUrl);
@@ -425,6 +470,8 @@ class AvatarGenerationQueueService {
       error: task.error,
       imageDataUrl: task.imageDataUrl,
       isVariation: task.isVariation,
+      generatedSheet: task.generatedSheet,
+      generatingSheet: task.generatingSheet,
       generationPrompt: task.status === 'succeeded' && 'prompt' in task && (task.targetKey.startsWith('character-visual:') || task.targetKey.startsWith('character-form:visual-draft:'))
         ? task.prompt : undefined,
       characterId: task.characterId || null,

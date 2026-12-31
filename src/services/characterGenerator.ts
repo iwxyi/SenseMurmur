@@ -43,6 +43,7 @@ interface CharacterVisualShotInput extends CharacterVisualIdentityDraftInput {
   direction?: string;
   variation?: boolean;
   callPortrait?: boolean;
+  sheetReference?: boolean;
 }
 
 export interface CharacterVisualGenerationPlan {
@@ -74,7 +75,9 @@ function visualShotInstructions(input: CharacterVisualShotInput, language: 'zh' 
   const zh = language === 'zh';
   const direction = input.direction?.trim();
   return [
-    input.variation ? (zh
+    input.sheetReference ? (zh
+      ? '以随图设定卡确定外貌和画风，不另行设计长相。仅描绘一个瞬间，不复刻设定卡布局。'
+      : 'Use the supplied character sheet for identity and medium. Describe one moment without redesigning the subject or copying the sheet layout.') : input.variation ? (zh
       ? '衍生图：图片模型将收到主图。最终提示词须明确要求以主图为准，保持同一角色的脸部比例、发型、体态、标志性特征和画风。只调整本次画面，不要拼图。'
       : 'Variation: the image model will receive the primary image. Explicitly instruct it to preserve the subject’s facial proportions, hair, build, distinguishing features and medium from that reference. Change the shot only. No collage.') : '',
     direction ? (zh ? `本次画面要求（优先满足，未指定项自行补全）：${direction}` : `Honor this shot request and fill in unspecified details: ${direction}`)

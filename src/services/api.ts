@@ -14,6 +14,8 @@ import { getChatExecutionFence } from './chatExecutionFence';
 // Pending operations replay locally with their calendar links intact.
 // Only scheduling information may leave the device, including backup restores.
 function characterForUpload(data: Record<string, unknown>) {
+  const visual = data.visualIdentity as AICharacter['visualIdentity'];
+  if (visual?.sheets) data = { ...data, visualIdentity: { ...visual, sheets: undefined } };
   const presence = data.presence as AICharacter['presence'];
   if (!presence) return data;
   const { status, updatedAt, unavailableUntil, lastAwayAt } = presence;
@@ -1633,14 +1635,14 @@ class ApiClient {
   async listCharacterVisualAssets(characterId: string) {
     return this.request<Array<{
       id: string; characterId: string; url: string; mimeType: string; sizeBytes: number; checksum?: string; label?: string | null; generationPrompt?: string;
-      source: 'uploaded' | 'generated'; isPrimary: boolean; createdAt: number;
+      source: 'uploaded' | 'generated' | 'sheet'; isPrimary: boolean; createdAt: number;
     }>>('GET', `/characters/${characterId}/visual-assets`);
   }
 
-  async createCharacterVisualAsset(characterId: string, data: {
-    dataUrl: string; label?: string | null; generationPrompt?: string; source?: 'uploaded' | 'generated'; isPrimary?: boolean;
+  async createCharacterVisualAsset<S extends 'uploaded' | 'generated' | 'sheet' = 'uploaded' | 'generated'>(characterId: string, data: {
+    dataUrl: string; label?: string | null; generationPrompt?: string; source?: S; isPrimary?: boolean;
   }) {
-    return this.request<{ id: string; assetId?: string; characterId: string; url: string; mimeType: string; sizeBytes: number; checksum?: string; label?: string | null; generationPrompt?: string; source: 'uploaded' | 'generated'; isPrimary: boolean; createdAt: number }>('POST', `/characters/${characterId}/visual-assets`, data);
+    return this.request<{ id: string; assetId?: string; characterId: string; url: string; mimeType: string; sizeBytes: number; checksum?: string; label?: string | null; generationPrompt?: string; source: S; isPrimary: boolean; createdAt: number }>('POST', `/characters/${characterId}/visual-assets`, data);
   }
 
   async updateCharacterVisualAsset(characterId: string, assetId: string, data: { isPrimary?: boolean; label?: string }) {

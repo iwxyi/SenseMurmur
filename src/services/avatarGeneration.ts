@@ -4,6 +4,7 @@ import { getPreferredAIProfile, isAIProfileUsable } from '../types/settings';
 import { avatarGenerationQueue } from './avatarGenerationQueue';
 import { generateResponse } from './aiClient';
 import { buildFallbackCharacterVisualGenerationPlan, generateCharacterVisualGenerationPlan, parseGeneratedJsonPayload } from './characterGenerator';
+import { prepareCharacterShot } from './characterSheet';
 import { notifyDiagnosticToast } from './diagnostics';
 
 export interface AvatarPromptCharacterInput {
@@ -261,7 +262,12 @@ export async function enqueuePortraitsForNewCharacters(
   const textProfile = configured('text');
   for (const character of characters) {
     if (character.visualIdentity?.referenceImages?.length) continue;
-    const input = { ...character, visualIdentity: character.visualIdentity ?? undefined };
+    const { directorInput: input, queue } = prepareCharacterShot({ ...character, visualIdentity: character.visualIdentity ?? undefined },
+      character.visualIdentity || {}, imageProfile, language, { create: true });
+    if (!imageProfile.imageCapabilities?.referenceImage) notifyDiagnosticToast({
+      message: language === 'zh' ? '图片模型未启用参考图，形象图将使用文字描述。' : 'References disabled. Portraits will use text only.',
+      severity: 'warning', location: 'character-generation:sheet',
+    });
     let plan = buildFallbackCharacterVisualGenerationPlan(input, language);
     if (isAIProfileUsable(textProfile)) {
       try {
@@ -275,7 +281,7 @@ export async function enqueuePortraitsForNewCharacters(
       }
     }
     avatarGenerationQueue.enqueue(imageProfile, plan.prompt, {
-      targetKey: `character-visual:${character.id}`, galleryCharacterId: character.id,
+      ...queue, targetKey: `character-visual:${character.id}`, galleryCharacterId: character.id,
       description: plan.caption, portrait: plan.portrait, negativePrompt: plan.negativePrompt,
       seed: character.visualIdentity?.seed,
     });

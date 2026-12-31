@@ -27,6 +27,7 @@ import { usePaneLayout } from '../components/layout/PaneLayoutContext';
 import { getVisualRequirements, canDeleteCharacterGroup, getCharacterGroupList, getCharactersInGroup, normalizeCharacter, normalizeCharacterGroup, normalizeCharacterName, getDuplicateCharacterBannerText, getDuplicateCharacterCount, getDuplicateCharacters } from '../types/character';
 import { enqueueAvatarGenerationForCharacter } from '../services/avatarGeneration';
 import { avatarGenerationQueue } from '../services/avatarGenerationQueue';
+import { prepareCharacterShot } from '../services/characterSheet';
 import { prepareGeneratedPortraitUpload } from '../utils/avatarUpload';
 import { buildFallbackCharacterVisualGenerationPlan, generateCharacterBasicProfileDraft, generateCharacterProfileDraft, generateCharacterVisualGenerationPlan, generateCharacterVisualIdentityDraft, generateCharacterVoiceProfileDraft } from '../services/characterGenerator';
 import { buildCharacterProfileCompletionPatch, isCharacterProfileCompletionMissing } from '../services/characterProfileCompletion';
@@ -768,7 +769,7 @@ export default function CharacterLibraryPage() {
             }
             const imageProfile = getPreferredAIProfile(aiProfiles, 'image');
             if (!isAIProfileUsable(imageProfile)) throw new Error('请先配置图片 AI 模型');
-            const directorInput = { name: current.name, background: current.background, speakingStyle: current.speakingStyle, expertise: current.expertise, group: current.group, personality: current.personality, coreProfile: current.coreProfile, visualIdentity };
+            const { directorInput, queue } = prepareCharacterShot({ name: current.name, background: current.background, speakingStyle: current.speakingStyle, expertise: current.expertise, group: current.group, personality: current.personality, coreProfile: current.coreProfile, visualIdentity }, visualIdentity, imageProfile, language);
             let visualPlan = buildFallbackCharacterVisualGenerationPlan(directorInput, language);
             if (!fallbackReason && isAIProfileUsable(textProfile)) {
               try {
@@ -786,7 +787,7 @@ export default function CharacterLibraryPage() {
               notifyDiagnosticToast({ message: fallbackWarning, severity: 'warning', location: 'character-library:visual-plan' });
             }
             const taskId = avatarGenerationQueue.enqueue(imageProfile, visualPlan.prompt, {
-              targetKey: `character-visual:${current.id}`, characterId: null, errorReporting: 'caller',
+              ...queue, targetKey: `character-visual:${current.id}`, characterId: null, errorReporting: 'caller',
               description: `${current.name.trim() || '未命名角色'} · 形象图${visualPlan.fallbackUsed ? '（基础模板）' : ''}`,
               portrait: visualPlan.portrait, negativePrompt: visualPlan.negativePrompt, seed: visualIdentity.seed,
             });

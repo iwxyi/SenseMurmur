@@ -117,3 +117,29 @@ describe('avatar queue account cancellation', () => {
     }
   });
 });
+
+describe('character sheet pipeline', () => {
+  const sheet = { dataUrl: 'data:image/png;base64,AQID', mimeType: 'image/png' };
+  const portrait = { ...sheet, dataUrl: 'data:image/png;base64,BAUG' };
+  const options = { targetKey: 'character-form:visual-draft:sheet', sheet: { prompt: 'design sheet', label: '初始设定' } };
+
+  it('generates the card first and uses it for a primary portrait', async () => {
+    vi.mocked(generateImageWithAdapter).mockResolvedValueOnce([sheet]).mockResolvedValueOnce([portrait]);
+    const id = avatarGenerationQueue.enqueue(DEFAULT_IMAGE_AI_PROFILE, 'portrait', options);
+    const result = await avatarGenerationQueue.waitForTask(id);
+    expect(generateImageWithAdapter).toHaveBeenNthCalledWith(1, expect.objectContaining({ prompt: 'design sheet', count: 1 }));
+    expect(generateImageWithAdapter).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      prompt: 'portrait', referenceImages: [expect.objectContaining({ url: sheet.dataUrl, sheet: true })],
+    }));
+    expect(result).toMatchObject({ generatedSheet: { url: sheet.dataUrl }, imageDataUrl: portrait.dataUrl, isVariation: false });
+  });
+
+  it('keeps the draft sheet after a failed portrait and stops after a failed sheet', async () => {
+    vi.mocked(generateImageWithAdapter).mockResolvedValueOnce([sheet]).mockRejectedValueOnce(new Error('portrait failed'));
+    await expect(avatarGenerationQueue.waitForTask(avatarGenerationQueue.enqueue(DEFAULT_IMAGE_AI_PROFILE, 'portrait', options))).rejects.toThrow();
+    expect(avatarGenerationQueue.getLatestTaskForTarget(options.targetKey)?.generatedSheet?.url).toBe(sheet.dataUrl);
+    vi.mocked(generateImageWithAdapter).mockRejectedValueOnce(new Error('sheet failed'));
+    await expect(avatarGenerationQueue.waitForTask(avatarGenerationQueue.enqueue(DEFAULT_IMAGE_AI_PROFILE, 'portrait', options))).rejects.toThrow();
+    expect(generateImageWithAdapter).toHaveBeenCalledTimes(3);
+  });
+});

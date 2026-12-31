@@ -51,6 +51,9 @@ import type { BubbleStyleDefinition } from '../../types/bubbleStyle';
 import { DEFAULT_PERSONALITY, DEFAULT_CHARACTER_BEHAVIOR, DEFAULT_CHARACTER_MEMORY, DEFAULT_CHARACTER_INTERVENTION, DEFAULT_CORE_PROFILE } from '../../types/character';
 import VisualAssetGallery from './VisualAssetGallery';
 import { shouldSkipCloudSync } from '../../stores/storeSyncHelpers';
+import CharacterSheets from './CharacterSheets';
+import { prepareCharacterShot } from '../../services/characterSheet';
+import { activeCharacterSheet, type CharacterSheet } from '../../types/character';
 import VisualAssetActions, { type VisualDialogMode } from './VisualAssetActions';
 import { buildFallbackCharacterVisualGenerationPlan, generateCharacterFromDescription, generateCharacterProfileDraft, generateCharacterVisualGenerationPlan, generateCharacterVisualIdentityDraft, generateCharacterVoiceProfileDraft } from '../../services/characterGenerator';
 import { buildGeneratedCharacterDraft } from '../../services/generatedCharacterDraft';
@@ -385,13 +388,14 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const [speakingStyle, setSpeakingStyle] = useState(initial?.speakingStyle || '');
   const [background, setBackground] = useState(initial?.background || '');
   const [visualDraft, setVisualDraft] = useState<CharacterVisualIdentity>(() => ({
+    ...initial?.visualIdentity,
     description: initial?.visualIdentity?.description || '',
     styleHint: initial?.visualIdentity?.styleHint || '',
     negativePrompt: initial?.visualIdentity?.negativePrompt || '',
     seed: initial?.visualIdentity?.seed ?? null,
     referenceImages: initial?.visualIdentity?.referenceImages || initial?.visualReferenceImages || [],
     primaryReferenceImageId: initial?.visualIdentity?.primaryReferenceImageId ?? null,
-    defaults: { usePrimaryAsAvatar: !initial, ...initial?.visualIdentity?.defaults },
+    defaults: { useReferenceImages: !initial, usePrimaryAsAvatar: !initial, ...initial?.visualIdentity?.defaults },
     live2dModelUrl: initial?.visualIdentity?.live2dModelUrl,
   }));
   const [speechProfile, setSpeechProfile] = useState<CharacterSpeechProfile | undefined>(initial?.speechProfile);
@@ -475,6 +479,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   // The queue updates an existing gallery independently of the unsaved form fields.
   const visualIdentity = initial?.id ? {
     ...visualDraft,
+    sheets: initial.visualIdentity?.sheets,
     referenceImages: initial.visualIdentity?.referenceImages || initial.visualReferenceImages,
     primaryReferenceImageId: initial.visualIdentity?.primaryReferenceImageId,
   } : visualDraft;
@@ -521,6 +526,11 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const canGenerateImage = isAIProfileUsable(selectedImageProfile) && selectedImageProfile.imageCapabilities?.textToImage !== false;
   const avatarBusy = avatarTaskStatus === 'queued' || avatarTaskStatus === 'running';
   const avatarControlsBusy = avatarBusy || generatingVisualDescription;
+  const sheet = activeCharacterSheet(visualIdentity);
+  const [generatingSheet, setGeneratingSheet] = useState(false);
+  const addSheet = useCallback((item: CharacterSheet) => {
+    setVisualDraft(prev => prev.sheets?.some(s => s.id === item.id) ? prev : { ...prev, sheets: [...(prev.sheets || []), item] });
+  }, []);
   const primaryVisual = getPrimaryVisualReferenceImage({ visualIdentity });
   const usePrimaryAsAvatar = Boolean(visualIdentity.defaults?.usePrimaryAsAvatar);
   const avatarCharacter = { name, avatar: customAvatar, visualIdentity };
@@ -541,7 +551,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     }
     setUsePrimaryAsAvatar(checked);
   };
-  const variationDisabledReason = !primaryVisual?.url
+  const variationDisabledReason = !sheet && !primaryVisual?.url
     ? (isZh ? '请先上传或生成主图' : 'Upload or generate a primary image first')
     : !isAIProfileUsable(selectedImageProfile) || !selectedImageProfile.imageCapabilities?.referenceImage
       ? (isZh ? '请配置支持参考图的图片模型并启用参考图' : 'Enable reference images on a compatible model')
@@ -588,6 +598,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     });
     setVoiceConfig(initial.voiceConfig || { enabled: false });
     setVisualDraft({
+      ...initial.visualIdentity,
       description: initial.visualIdentity?.description || '',
       styleHint: initial.visualIdentity?.styleHint || '',
       negativePrompt: initial.visualIdentity?.negativePrompt || '',
@@ -658,7 +669,11 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
 
     return avatarGenerationQueue.subscribeTarget(visualImageTargetKey, (state) => {
       setVisualImageTaskStatus(state.status);
-      setVisualImageTaskError(state.error ? (i18n.language.startsWith('zh') ? '形象图生成失败，请检查图片模型后重试。' : 'Portrait generation failed. Check the image model and retry.') : null);
+      setGeneratingSheet(!!state.generatingSheet);
+      if (!initial?.id && state.generatedSheet) addSheet(state.generatedSheet);
+      setVisualImageTaskError(state.error && state.generatingSheet
+        ? (i18n.language.startsWith('zh') ? '设定卡生成或保存失败，请检查模型和存储空间后重试。' : 'Could not generate or save the sheet. Check your model and storage.')
+        : state.error ? (i18n.language.startsWith('zh') ? '形象图生成失败，请检查图片模型后重试。' : 'Portrait generation failed. Check the image model and retry.') : null);
       setVisualImageTaskId(state.status === 'queued' || state.status === 'running' ? state.id : null);
       if (state.status === 'succeeded' && state.imageDataUrl) {
         if (initial?.id || processedVisualImageTaskIdsRef.current.has(state.id)) return;
@@ -678,7 +693,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         commitVisualAssets([...visualAssetsRef.current, localAsset], localAsset.isPrimary ? localAsset.id : undefined);
       }
     });
-  }, [initial?.id, i18n.language, visualImageTargetKey, commitVisualAssets]);
+  }, [initial?.id, i18n.language, visualImageTargetKey, commitVisualAssets, addSheet]);
 
 
   const handleGenerate = async (confirmed = false) => {
@@ -1033,6 +1048,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     direction = '',
     variation = false,
     callPortrait?: boolean,
+    stage?: string,
   ) => {
     if (imageBusy || generatingVisualDescription || (variation && variationDisabledReason)) return;
     const imageProfile = selectedImageProfile;
@@ -1049,7 +1065,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     const nextVisualIdentity = { ...visualIdentity, ...source.visualIdentity };
     if (visualDialog === 'avatar') {
       setVisualIdentityExpanded(true);
-      if (!nextVisualIdentity.description?.trim()) {
+      if (!sheet && !nextVisualIdentity.description?.trim()) {
         const fields = await handleGenerateVisualDescription();
         if (!fields) return;
         // React applies the draft on the next render. Use the new description for this request too.
@@ -1058,11 +1074,20 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       setUsePrimaryAsAvatar(true);
     }
     setVisualImageTaskStatus('queued');
-    const directorInput = {
+    const { directorInput, queue } = prepareCharacterShot({
       name: source.name, background: source.background, speakingStyle: source.speakingStyle, expertise: source.expertise,
       group, personality: source.personality, coreProfile: source.coreProfile, visualIdentity: nextVisualIdentity,
       direction, variation, callPortrait,
-    };
+    }, nextVisualIdentity, imageProfile, language, { create: !initial && !variation && !visualAssets.length, stage, variation });
+    if (!imageProfile.imageCapabilities?.referenceImage && (sheet || queue.sheet)) {
+      setVisualImagePlanWarning(isZh ? '当前模型未启用参考图，将使用文字描述生成。' : 'References disabled. Using text only.');
+    }
+    if (queue.sheet?.only) {
+      avatarGenerationQueue.enqueue(imageProfile, queue.sheet.prompt, {
+        ...queue, targetKey: visualImageTargetKey, galleryCharacterId: initial?.id, description: stage,
+      });
+      return;
+    }
     let visualPlan = buildFallbackCharacterVisualGenerationPlan(directorInput, language);
     if (isAIProfileUsable(textProfile)) {
       try {
@@ -1072,7 +1097,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
       }
     }
     if (visualPlan.fallbackUsed) {
-      setVisualImagePlanWarning(isZh ? '未能生成视觉方案，已使用基础模板继续生成。' : 'Using a basic template because the visual plan was unavailable.');
+      setVisualImagePlanWarning(previous => previous || (isZh ? '未能生成视觉方案，已使用基础模板继续生成。' : 'Using a basic template because the visual plan was unavailable.'));
     }
     try {
       avatarGenerationQueue.enqueue(imageProfile, visualPlan.prompt, {
@@ -1081,7 +1106,8 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         negativePrompt: visualPlan.negativePrompt,
         description: visualPlan.caption,
         portrait: visualPlan.portrait,
-        referenceImage: variation ? { url: primaryVisual.url, mimeType: primaryVisual.mimeType } : undefined,
+        ...queue,
+        referenceImage: queue.referenceImage ?? (variation && primaryVisual ? { url: primaryVisual.url, mimeType: primaryVisual.mimeType } : undefined),
         seed: variation ? undefined : nextVisualIdentity.seed,
       });
     } catch (error) {
@@ -1662,8 +1688,26 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                 maxRows={6}
                 fullWidth
               />
+              <CharacterSheets identity={visualIdentity} busy={imageBusy || isSaving || generating}
+                onChange={patch => setVisualDraft(prev => ({ ...prev, ...patch }))}
+                onGenerate={stage => void handleGenerateVisualImage(undefined, '', false, false, stage)}
+                onUpload={async (file, label) => {
+                  const dataUrl = await new Promise<string>((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => resolve(String(reader.result));
+                    reader.onerror = () => reject(reader.error);
+                    reader.readAsDataURL(file);
+                  });
+                  const item = initial?.id && !shouldSkipCloudSync()
+                    ? await api.createCharacterVisualAsset(initial.id, { dataUrl, label, source: 'sheet' })
+                    : { id: 'local-sheet-' + Date.now(), url: dataUrl, createdAt: Date.now(), mimeType: file.type };
+                  const uploaded = { ...item, label };
+                  if (!initial?.id) addSheet(uploaded);
+                  else useCharacterStore.getState().applyCharacterSheets(initial.id,
+                    [...(visualIdentity.sheets || []).filter(s => s.id !== uploaded.id), uploaded]);
+                }} />
               {visualImageTaskStatus === 'queued' || visualImageTaskStatus === 'running' ? (
-                <Alert severity="info">{i18n.language.startsWith('zh') ? '正在生成形象图...' : 'Generating visual identity image...'}</Alert>
+                <Alert severity="info">{generatingSheet ? (isZh ? '正在生成角色设定卡…' : 'Generating character sheet…') : (isZh ? '正在生成形象图…' : 'Generating portrait…')}</Alert>
               ) : null}
               {visualImagePlanWarning ? <Alert severity="warning">{visualImagePlanWarning}</Alert> : null}
               {visualImageTaskError ? <Alert severity="error">{visualImageTaskError}</Alert> : null}
@@ -1685,7 +1729,9 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
                   canCancel={Boolean(visualImageTaskId)}
                   onCancel={() => visualImageTaskId && avatarGenerationQueue.cancel(visualImageTaskId)}
                   onUpload={() => visualAssetInputRef.current?.click()}
-                  primaryUrl={primaryVisual?.url}
+                  primaryUrl={sheet?.url || primaryVisual?.url}
+                  hasSheet={!!sheet}
+                  twoImages={!initial && !sheet && !visualAssets.length}
                   useReferences={Boolean(visualIdentity.defaults?.useReferenceImages)}
                   onToggle={() => setVisualDraft((prev) => ({
                     ...prev,
@@ -2099,7 +2145,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
               </Stack>
               <Box>
                 <Stack direction="row" sx={{ flexWrap: 'wrap', columnGap: 2 }}>
-                  <FormControlLabel disabled={!canGenerateImage || generating} label={isZh ? '生成形象图' : 'Generate portrait'}
+                  <FormControlLabel disabled={!canGenerateImage || generating} label={!sheet && !initial && !visualAssets.length ? (isZh ? '生成设定卡和形象图（共 2 张）' : 'Generate sheet and portrait (2 images)') : (isZh ? '生成形象图' : 'Generate portrait')}
                     control={<Checkbox checked={canGenerateImage && generateImage} onChange={(_, checked) => setGenerateImage(checked)} />} />
                   <FormControlLabel disabled={!canConfigureVoice || generating} label={isZh ? '配置语音' : 'Configure voice'}
                     control={<Checkbox checked={canConfigureVoice && configureVoice} onChange={(_, checked) => setConfigureVoice(checked)} />} />

@@ -473,7 +473,7 @@ function resolveAttachmentReferenceImages(attachment: MessageAttachment, message
     return ref ? [ref] : [];
   });
   const seen = new Set<string>();
-  const merged = [...explicit, ...resolved].filter((image) => {
+  const merged = (attachment.targetImageIds?.length ? [...resolved, ...explicit] : [...explicit, ...resolved]).filter((image) => {
     if (seen.has(image.url)) return false;
     seen.add(image.url);
     return true;
@@ -705,6 +705,7 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
         character: referenceCharacters.length ? null : entry.character,
         characters: referenceCharacters,
         referenceImages,
+        editingImage: Boolean(attachment.targetImageIds?.length),
         aspectRatio: attachment.aspectRatio,
         imageSize: attachment.quickImage ? '1K' : attachment.imageSize,
         allowCharacterReferenceImages: true,

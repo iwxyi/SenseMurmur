@@ -101,10 +101,13 @@ describe('template market payload builders', () => {
 it('keeps private generation prompts out of both market image lists', () => {
   const character = characterFixture('test', 'Lin');
   const image = { id: 'cover', assetId: 'cover', url: '/cover.png', createdAt: 123, generationPrompt: 'Private shot request' };
-  character.visualIdentity = { referenceImages: [image] };
+  character.visualIdentity = {
+    referenceImages: [image], sheets: [{ ...image, id: 'private-stage', url: '/private-sheet.png' }],
+    activeSheetId: 'private-stage', appearanceState: 'private-injury',
+  };
   character.visualReferenceImages = [image];
   const payload = buildCharacterMarketPayload(character);
-  expect(JSON.stringify(payload)).not.toContain('Private shot request');
+  expect(JSON.stringify(payload)).not.toMatch(/Private shot request|private-stage|private-sheet|private-injury/);
   expect(payload.character.visualReferenceImages[0].url).toBe(image.url);
   expect(image.generationPrompt).toBe('Private shot request');
 });

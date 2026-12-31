@@ -1120,6 +1120,7 @@ describe('processRichMessageMedia', () => {
     });
 
     expect(generateImageWithAdapter).toHaveBeenCalledWith(expect.objectContaining({
+      editingImage: true,
       referenceImages: [{
         url: 'data:image/png;base64,source',
         mimeType: 'image/png',

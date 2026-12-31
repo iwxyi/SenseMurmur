@@ -1,4 +1,4 @@
-import { getVisualRequirements, type AICharacter, type CharacterVisualReferenceImage } from '../types/character';
+import { activeCharacterSheet, getVisualRequirements, type AICharacter, type CharacterVisualReferenceImage } from '../types/character';
 import type { APIConfig, AIModelProfile } from '../types/settings';
 import { normalizeImageCapabilities, normalizeImageGenerationSize, normalizeVideoGenerationDefaults } from '../types/settings';
 import { assertMultimediaGenerationPermission, reportMultimediaPermissionError } from './multimediaPermission';
@@ -32,6 +32,7 @@ export type GenerationIntent =
   | 'audio-transcription';
 
 export interface ImageReferenceInput {
+  sheet?: boolean;
   url: string;
   mimeType?: string;
   characterId?: string;
@@ -51,6 +52,7 @@ export interface ImageGenerationAdapterOptions {
   referenceImages?: ImageReferenceInput[];
   character?: AICharacter | null;
   characters?: AICharacter[];
+  editingImage?: boolean;
   allowCharacterReferenceImages?: boolean;
   useCharacterReferenceImages?: boolean;
   signal?: AbortSignal;
@@ -123,6 +125,11 @@ function collectCharacterReferenceImages(params: ImageGenerationAdapterOptions):
   for (const character of uniqueCharacters) {
     const visualIdentity = character.visualIdentity;
     if (!visualIdentity?.defaults?.useReferenceImages) continue;
+    const sheet = activeCharacterSheet(visualIdentity);
+    if (sheet) {
+      references.push({ url: sheet.url, mimeType: sheet.mimeType, characterId: character.id, label: character.name, sheet: true });
+      continue;
+    }
     const images = sortReferenceImages(visualIdentity.referenceImages || [], visualIdentity.primaryReferenceImageId);
     for (const image of images) {
       if (!image.url) continue;
@@ -159,9 +166,12 @@ function appendVisualIdentityText(prompt: string, params: ImageGenerationAdapter
 }
 
 function normalizeReferenceImages(params: ImageGenerationAdapterOptions): ImageReferenceInput[] {
+  const characterImages = params.useCharacterReferenceImages ? collectCharacterReferenceImages(params) : [];
+  const explicit = params.referenceImages || [];
+  const sheets = characterImages.filter(image => image.sheet);
   const requested = [
-    ...(params.referenceImages || []),
-    ...(params.useCharacterReferenceImages ? collectCharacterReferenceImages(params) : []),
+    ...(params.editingImage ? [...explicit, ...sheets] : [...sheets, ...explicit]),
+    ...characterImages.filter(image => !image.sheet),
   ].filter((item) => item.url);
 
   const unique = Array.from(new Map(requested.map((item) => [item.url, item])).values());
@@ -174,7 +184,14 @@ export function resolveImageGenerationRequest(params: ImageGenerationAdapterOpti
   const capabilities = normalizeImageCapabilities(params.profile.imageCapabilities);
   const referenceImages = normalizeReferenceImages(params);
   const canUseReferences = capabilities.referenceImage && referenceImages.length > 0;
-  const prompt = canUseReferences ? params.prompt : appendVisualIdentityText(params.prompt, params);
+  const subjects = new Map([...(params.character ? [params.character] : []), ...(params.characters || [])].map(c => [c.id, c]));
+  const notes = referenceImages.flatMap((image, index) => image.sheet
+    ? [`Reference ${index + 1} (${image.label || 'subject'}) is a character sheet. Preserve identity, age, proportions and medium. Unless specifically changed, retain signature features and accessories seen throughout the reference, especially eyewear and frame shape. Keep eyes visible through clear lenses. Show each subject once in a single scene. Do not copy grids, captions, swatches or repeated views.`] : []);
+  for (const character of subjects.values()) {
+    const state = character.visualIdentity?.defaults?.useReferenceImages && character.visualIdentity.appearanceState?.trim();
+    if (state) notes.push(`${character.name} current appearance (overrides reference): ${state}`);
+  }
+  const prompt = [canUseReferences ? params.prompt : appendVisualIdentityText(params.prompt, params), ...notes].join('\n');
 
   return {
     prompt,
