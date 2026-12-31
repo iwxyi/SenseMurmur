@@ -1,13 +1,13 @@
 import { expect, it, vi } from 'vitest';
 import { beginSpokenTurn, createCallVoiceDetector, createCallSpeechBandDetector } from './avatarCallInterruption';
 
-it('stops immediately and waits for both the old turn and remote stop before sending', async () => {
+it('stops on confirmed speech and waits for both the old turn and remote stop before sending', async () => {
   let settle!: () => void;
   let confirm!: (ok: boolean) => void;
   const old = new Promise<void>(resolve => { settle = resolve; });
   const stop = vi.fn(() => new Promise<boolean>(resolve => { confirm = resolve; }));
   const send = vi.fn();
-  const turn = beginSpokenTurn(old, stop, false, vi.fn())().then(ok => ok && send());
+  const turn = beginSpokenTurn(old, stop, vi.fn())('等一下')!.then(ok => ok && send());
   expect(stop).toHaveBeenCalledOnce();
   settle();
   await Promise.resolve();
@@ -19,9 +19,9 @@ it('stops immediately and waits for both the old turn and remote stop before sen
 
 it('does not interrupt silence or start another turn after a failed stop', async () => {
   const stop = vi.fn(async () => false);
-  expect(await beginSpokenTurn(null, stop, false, vi.fn())()).toBe(true);
+  expect(await beginSpokenTurn(null, stop, vi.fn())('嗯')).toBe(true);
   expect(stop).not.toHaveBeenCalled();
-  expect(await beginSpokenTurn(Promise.resolve(), stop, false, vi.fn())()).toBe(false);
+  expect(await beginSpokenTurn(Promise.resolve(), stop, vi.fn())('等一下')).toBe(false);
 });
 
 it('ignores weak echo and isolated loud sounds, then keeps listening through a short pause', () => {
@@ -91,12 +91,15 @@ it('does not restart the entire pause for a late syllable, but waits on a correc
   }
 });
 
-it('keeps a thinking reply alive through noise and interrupts once on confirmed speech', async () => {
+it('keeps replies alive through noise and short acknowledgements and interrupts once at three characters', async () => {
   const stop = vi.fn(async () => true);
-  const confirm = beginSpokenTurn(Promise.resolve(), stop, true, vi.fn());
+  const confirm = beginSpokenTurn(Promise.resolve(), stop, vi.fn());
+  for (const text of ['', '嗯', '好的', '好 的。', '好的！', '…', '👏👏👏', '等', '等一']) {
+    expect(confirm(text)).toBeUndefined();
+  }
   expect(stop).not.toHaveBeenCalled();
-  const first = confirm();
-  expect(confirm()).toBe(first);
+  const first = confirm('等一下');
+  expect(confirm('等一下，我想说')).toBe(first);
   expect(await first).toBe(true);
   expect(stop).toHaveBeenCalledOnce();
 });
@@ -104,9 +107,10 @@ it('keeps a thinking reply alive through noise and interrupts once on confirmed 
 it('handles a rejected stop even if the utterance never produces a final transcript', async () => {
   const failed = vi.fn();
   const error = new DOMException('interrupted', 'AbortError');
-  const confirm = beginSpokenTurn(Promise.resolve(), async () => { throw error; }, false, failed);
+  const confirm = beginSpokenTurn(Promise.resolve(), async () => { throw error; }, failed);
+  void confirm('先暂停');
   await vi.waitFor(() => expect(failed).toHaveBeenCalledWith(error));
-  expect(await confirm()).toBe(false);
+  expect(await confirm('先暂停')).toBe(false);
 });
 
 it.each([44100, 48000])('rejects rumble and hiss without muting soft speech at %i Hz', rate => {

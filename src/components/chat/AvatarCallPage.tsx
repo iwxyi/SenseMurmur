@@ -2275,7 +2275,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     lastUserReply.current = undefined;
     pendingReaction.current?.abort();
   };
-  const spokenTurn = useRef<{ record: CallRecord; branch: string; interrupt: () => Promise<boolean> } | null>(null);
+  const spokenTurn = useRef<{ record: CallRecord; branch: string; confirm: ReturnType<typeof beginSpokenTurn> } | null>(null);
   const [waitingForStop, setWaitingForStop] = useState(false);
   const microphoneBlocked = !inCall || !readyForInput || transportPaused || interrupting || sendingText ||
     waitingForStop || stopNeedsRetry || !micEnabled || textInputOpen;
@@ -2286,12 +2286,31 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     getBaseText: () => '',
     onTranscript: (text) => {
       setLiveTranscript(text);
-      if (text.trim()) spokenTurn.current?.interrupt();
+      const turn = spokenTurn.current;
+      if (turn && turn.record === callRecord.current && turn.branch === readBranchName()) void turn.confirm(text);
     },
     onVoiceSamples: (samples, rate, end) => sound.current?.push(samples, rate, end),
     onVoiceEmotion: emotion => { cues.current = { ...cues.current, emotion }; },
     onUtteranceStart: () => {
       sound.current?.reset();
+      cues.current = undefined;
+      const record = callRecord.current;
+      const previous = replySettled.current;
+      spokenTurn.current = record ? {
+        record, branch: readBranchName(),
+        confirm: beginSpokenTurn(previous, async () => {
+          // A late transcript must never interrupt a different reply.
+          if (replySettled.current !== previous) return !replySettled.current;
+          takeUserTurn();
+          return interruptReply();
+        }, (failure: unknown) => {
+          if (!isGenerationCancelledError(failure) && mounted.current && callRecord.current === record) {
+            logDeveloperDiagnostic('avatar-call:interrupt-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
+            setError('未能确认上一轮回复已停止，请重试。');
+          }
+        }),
+      } : null;
+      if (previous) return;
       const cue = activeAction.current;
       const active = session.current;
       const carried = active && active.id === cue?.sessionId && !controller.current && !playbackRequest.current
@@ -2310,20 +2329,9 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
           if (session.current === active && activeAction.current === cue) cancelCurrentAction(active, true);
         }, Math.max(gestureResetDelay(0), (cue.nextBeatAt ?? 0) - performance.now() + 1000));
       }
-      cues.current = undefined;
       presenceCue.confirmSpeech(Date.now(), Boolean(carried));
       takeUserTurn();
       clearCaption();
-      const record = callRecord.current;
-      spokenTurn.current = record ? {
-        record, branch: readBranchName(),
-        interrupt: beginSpokenTurn(replySettled.current, interruptReply, replyStage === 'thinking', (failure: unknown) => {
-          if (!isGenerationCancelledError(failure) && mounted.current && callRecord.current === record) {
-            logDeveloperDiagnostic('avatar-call:interrupt-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
-            setError('未能确认上一轮回复已停止，请重试。');
-          }
-        }),
-      } : null;
       if (!carried && session.current && (!activeAction.current?.listening || activeAction.current.presence === 'waiting')) cancelCurrentAction(session.current, true);
     },
     onLevel: (level) => recordAudioLevel('mic', level),
@@ -2334,12 +2342,14 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     onFinalized: (text) => {
       setLiveTranscript('');
       const turn = spokenTurn.current;
-      if (!text.trim() || !turn) return;
+      if (!turn || turn.record !== callRecord.current || turn.branch !== readBranchName()) return;
+      const confirmed = turn.confirm(text);
+      if (!confirmed) return;
       const voiceEnd = lastVoiceSignal.current;
       logDeveloperDiagnostic('avatar-call:transcript-final', { fromVoiceEndMs: Date.now() - voiceEnd }, 'debug', 'avatar-call');
       showCaption(text, 1400, true);
       setWaitingForStop(true);
-      void turn.interrupt().then((stopped) => {
+      void confirmed.then((stopped) => {
         if (!mounted.current || spokenTurn.current !== turn || callRecord.current !== turn.record ||
           readBranchName() !== turn.branch || textSubmission.current) return;
         if (!stopped || unconfirmedStop.current || controller.current || !readyForInput || transportPaused) {

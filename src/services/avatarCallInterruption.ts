@@ -1,16 +1,18 @@
-// Interrupt audible output at speech onset. While thinking, a microphone spike
-// alone must not cancel the reply. Wait for the first non-empty transcript.
+// Only a new transcript can take over an active reply. Count Unicode letters
+// and numbers in the current hypothesis, not repeated partial updates.
 export function beginSpokenTurn(previous: Promise<void> | null, interrupt: () => Promise<boolean>,
-  thinking: boolean, onFailure: (error: unknown) => void) {
+  onFailure: (error: unknown) => void) {
   let ready: Promise<boolean> | undefined;
-  const confirm = () => ready ??= previous
-    ? Promise.all([interrupt(), previous]).then(([stopped]) => stopped).catch((error: unknown) => {
-      onFailure(error);
-      return false;
-    })
-    : Promise.resolve(true);
-  if (!thinking) void confirm();
-  return confirm;
+  return (text: string) => {
+    if (!text.trim()) return undefined;
+    if (previous && !ready && (text.match(/[\p{L}\p{N}]/gu)?.length ?? 0) < 3) return undefined;
+    return ready ??= previous
+      ? Promise.all([interrupt(), previous]).then(([stopped]) => stopped).catch((error: unknown) => {
+        onFailure(error);
+        return false;
+      })
+      : Promise.resolve(true);
+  };
 }
 
 // Fans can sit inside the speech band. Compare each band with its recent
