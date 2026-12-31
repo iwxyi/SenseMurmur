@@ -1,3 +1,4 @@
+import { isCompleteJson, preferComplete, rejectsStreaming, rememberComplete } from './callStreaming';
 import { logDeveloperDiagnostic } from './developerDiagnostics';
 import { api } from './api';
 import type { APIConfig, AIModelProfile } from '../types/settings';
@@ -107,12 +108,30 @@ export async function transcribeSpeech(request: SpeechTranscriptionRequest) {
 }
 
 export async function streamSpeechTranscription(request: SpeechTranscriptionRequest, onPartial: (text: string) => void, signal: AbortSignal) {
+  const key = JSON.stringify(['stt', request.providerCode, request.modelId]);
+  const complete = async () => {
+    signal.throwIfAborted();
+    return api.transcribeSpeech(request, { signal });
+  };
+  if (preferComplete(key)) return complete();
   const response = await api.fetchWithAuth(backendUrl('/api/speech/stt'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...request, stream: true }),
     signal,
   });
+  if (await rejectsStreaming(response)) {
+    signal.throwIfAborted();
+    rememberComplete(key);
+    return complete();
+  }
+  if (isCompleteJson(response)) {
+    const result = await response.json();
+    signal.throwIfAborted();
+    if (typeof result?.text !== 'string') throw new Error('语音转写未返回最终结果');
+    rememberComplete(key);
+    return { text: result.text as string };
+  }
   let text: string | undefined;
   await parseSSEStream(response, (event) => {
     if (event.type === 'transcription_failed') throw new Error(String(event.message || '语音转写失败'));
@@ -125,11 +144,30 @@ export async function streamSpeechTranscription(request: SpeechTranscriptionRequ
 }
 
 export async function streamCallPcm(request: SpeechSynthesisRequest, signal: AbortSignal, receive: (bytes: Uint8Array) => void) {
+  const key = JSON.stringify(['pcm', request.providerCode, request.modelId, request.voice]);
+  const complete = async () => {
+    signal.throwIfAborted();
+    return (await synthesizeSpeech(request, { signal })).audioDataUrl;
+  };
+  if (preferComplete(key)) return complete();
   const startedAt = performance.now();
   const response = await api.fetchWithAuth(backendUrl('/api/speech/tts'), {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...request, streamPcm: true }), signal,
   });
+  if (await rejectsStreaming(response)) {
+    signal.throwIfAborted();
+    rememberComplete(key);
+    return complete();
+  }
+  if (isCompleteJson(response)) {
+    const result = await response.json();
+    if (typeof result?.audioDataUrl !== 'string' || !/^data:audio\/[^,]+;base64,.+/i.test(result.audioDataUrl)) {
+      throw new Error('通话语音格式无效');
+    }
+    rememberComplete(key);
+    return result.audioDataUrl as string;
+  }
   let finished = false;
   let first = true;
   await parseSSEStream(response, event => {
@@ -147,6 +185,8 @@ export async function streamCallPcm(request: SpeechSynthesisRequest, signal: Abo
 }
 
 export function usesCallSeedVoice(profile?: AIModelProfile | null) {
-  return Boolean(profile && usesManagedSpeechProfile(profile) &&
+  if (!profile || !usesManagedSpeechProfile(profile)) return false;
+  const provider = managedSpeechProviderCode(profile.provider);
+  return Boolean((!provider || provider === 'volcengine') &&
     (profile.model.endsWith(':seed3') || profile.model === 'tts-volcengine'));
 }

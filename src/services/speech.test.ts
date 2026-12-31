@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { api } from './api';
-import { describeMicrophoneAccessError, normalizeAudioDataUrl, realtimeSpeechUrl, usesCallSeedVoice, streamSpeechTranscription } from './speech';
+import { describeMicrophoneAccessError, normalizeAudioDataUrl, realtimeSpeechUrl, usesCallSeedVoice, streamCallPcm, streamSpeechTranscription } from './speech';
 
 describe('describeMicrophoneAccessError', () => {
   it.each([
@@ -71,4 +71,51 @@ it('requests TLS preparation only for managed Seed call playback', () => {
   expect(usesCallSeedVoice(undefined)).toBe(false);
   expect(usesCallSeedVoice({ provider: 'official', model: 'tts-volcengine:seed3' } as import('../types/settings').AIModelProfile)).toBe(true);
   expect(usesCallSeedVoice({ provider: 'official', model: 'tts-minimax' } as import('../types/settings').AIModelProfile)).toBe(false);
+});
+
+describe('call PCM negotiation', () => {
+  const audioDataUrl = 'data:audio/wav;base64,AAAA';
+  it('uses complete audio directly and skips streaming on subsequent requests', async () => {
+    const fetch = vi.spyOn(api, 'fetchWithAuth').mockResolvedValueOnce(Response.json({ audioDataUrl }));
+    const plain = vi.spyOn(api, 'synthesizeSpeech').mockResolvedValue({ provider: 'test', mimeType: 'audio/wav', audioDataUrl });
+    const request = { modelId: 'complete', text: '好呀' };
+    try {
+      const run = () => streamCallPcm(request, new AbortController().signal, vi.fn());
+      expect(await run()).toBe(audioDataUrl);
+      expect(plain).not.toHaveBeenCalled();
+      expect(await run()).toBe(audioDataUrl);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(plain).toHaveBeenCalledTimes(1);
+    } finally { vi.restoreAllMocks(); }
+  });
+  it('falls back only before audio, never after an interrupted PCM stream', async () => {
+    vi.spyOn(api, 'fetchWithAuth').mockResolvedValueOnce(Response.json({ code: 'stream_not_supported' }, { status: 422 }))
+      .mockResolvedValueOnce(new Response('data: {"type":"pcm","data":"AAAA"}\n\n'));
+    const plain = vi.spyOn(api, 'synthesizeSpeech').mockResolvedValue({ provider: 'test', mimeType: 'audio/wav', audioDataUrl });
+    const receive = vi.fn();
+    const run = (modelId: string) => streamCallPcm({ modelId, text: '好' }, new AbortController().signal, receive);
+    try {
+      expect(await run('rejected')).toBe(audioDataUrl);
+      await expect(run('partial')).rejects.toThrow('未完整返回');
+      expect(receive).toHaveBeenCalledOnce();
+      expect(plain).toHaveBeenCalledOnce();
+    } finally { vi.restoreAllMocks(); }
+  });
+});
+
+it('accepts final-only transcription and cancels before retrying a rejected stream', async () => {
+  const controller = new AbortController();
+  const request = { modelId: 'final-only', audioDataUrl: 'data:audio/wav;base64,AAAA' };
+  const plain = vi.spyOn(api, 'transcribeSpeech');
+  vi.spyOn(api, 'fetchWithAuth').mockResolvedValueOnce(Response.json({ text: '你好' }))
+    .mockImplementationOnce(async () => {
+      controller.abort();
+      return Response.json({ code: 'stream_not_supported' }, { status: 400 });
+    });
+  try {
+    expect(await streamSpeechTranscription(request, vi.fn(), controller.signal)).toEqual({ text: '你好' });
+    await expect(streamSpeechTranscription({ ...request, modelId: 'reject' }, vi.fn(), controller.signal))
+      .rejects.toMatchObject({ name: 'AbortError' });
+    expect(plain).not.toHaveBeenCalled();
+  } finally { vi.restoreAllMocks(); }
 });

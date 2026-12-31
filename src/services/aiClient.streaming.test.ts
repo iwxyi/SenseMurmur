@@ -15,7 +15,7 @@ describe('AI streaming lifecycle', () => {
   it('observes usage without modifying the request or forwarding response content', async () => {
     const usage = { prompt_tokens: 42, completion_tokens: 7 };
     const data = { choices: [{ delta: { content: '好' } }], usage };
-    const fetchMock = vi.fn((_url: unknown, _init: RequestInit) =>
+    const fetchMock = vi.fn<(url: unknown, init: RequestInit) => Promise<Response>>(() =>
       Promise.resolve(new Response('data: ' + JSON.stringify(data) + '\n\ndata: [DONE]\n\n')));
     vi.stubGlobal('fetch', fetchMock);
     const config = { provider: 'openai', apiKey: 'test', model: 'test', baseUrl: 'https://example.test/v1' };
@@ -74,5 +74,37 @@ describe('AI streaming lifecycle', () => {
     await rejection;
     expect(console.error).toHaveBeenCalledWith('[ai-request:timeout]', expect.objectContaining({ timeoutMs: 300_000 }));
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('call transport negotiation', () => {
+  const config = { provider: 'openai', apiKey: 'test', model: 'no-stream', baseUrl: 'https://example.test/v1' };
+  const options = { callStreamFallback: true, responseFormat: 'json' } as const;
+  const content = JSON.stringify({ text: '好呀', action: '抬手' });
+  const full = () => Response.json({ choices: [{ message: { content } }], usage: { completion_tokens: 7 } });
+  it('retries once on explicit refusal and remembers only that model', async () => {
+    const send = vi.fn().mockResolvedValueOnce(Response.json({ error: { message: 'Model does not support streaming' } }, { status: 400 }))
+      .mockResolvedValueOnce(full()).mockResolvedValueOnce(full()).mockResolvedValueOnce(full());
+    vi.stubGlobal('fetch', send);
+    for (const model of [config.model, config.model, 'different']) {
+      expect(await generateResponse({ ...config, model }, 'role', [], vi.fn(), options)).toBe(content);
+    }
+    const bodies = send.mock.calls.map(call => JSON.parse(call[1].body));
+    expect(bodies.map(body => body.stream)).toEqual([true, false, false, true]);
+    expect(bodies[1]).toEqual({ ...bodies[0], stream: false });
+  });
+  it('uses complete JSON received on a streaming request without resending', async () => {
+    const send = vi.fn().mockResolvedValueOnce(full());
+    vi.stubGlobal('fetch', send);
+    const onUsage = vi.fn();
+    expect(await generateResponse({ ...config, model: 'silent' }, 'role', [], vi.fn(), { ...options, onUsage })).toBe(content);
+    expect(onUsage).toHaveBeenCalledWith({ completion_tokens: 7 });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  it.each([401, 402, 429, 500, 400])('does not retry unrelated failure %i', async status => {
+    const send = vi.fn().mockResolvedValueOnce(Response.json({ error: { message: status === 400 ? 'unsupported stream_options' : 'streaming not supported' } }, { status }));
+    vi.stubGlobal('fetch', send);
+    await expect(generateResponse({ ...config, model: 'errors' }, 'role', [], vi.fn(), options)).rejects.toThrow();
+    expect(send).toHaveBeenCalledTimes(1);
   });
 });

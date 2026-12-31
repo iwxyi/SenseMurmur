@@ -1628,8 +1628,8 @@ class ApiClient {
     fileName?: string;
     language?: string;
     prompt?: string;
-  }) {
-    return this.request<{ provider: string; text: string; raw?: Record<string, unknown> }>('POST', '/speech/stt', data);
+  }, options: { signal?: AbortSignal } = {}) {
+    return this.request<{ provider: string; text: string; raw?: Record<string, unknown> }>('POST', '/speech/stt', data, options);
   }
 
   async listCharacterVisualAssets(characterId: string) {

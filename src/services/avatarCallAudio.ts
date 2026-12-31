@@ -103,6 +103,11 @@ export async function synthesizeAvatarAudio(
       URL.revokeObjectURL(audio.objectUrl);
     }
   }
+  return decodeCallAudio(source, profile, signal, expression, mimeType);
+}
+
+async function decodeCallAudio(source: ArrayBuffer, profile: AIModelProfile, signal: AbortSignal,
+  expression: Pick<AvatarCallPerformance, 'voiceStyle' | 'voiceDelivery'>, mimeType?: string) {
   signal.throwIfAborted();
   const decoder = new OfflineAudioContext(1, 1, 24_000);
   const decoded = profile.provider === 'google' && mimeType && /^audio\/l16(?:;|$)/i.test(mimeType)
@@ -190,12 +195,15 @@ export function prepareCallAudio(mode: 'voice' | 'video', ...args: Parameters<ty
           emitReady();
         };
         try {
-          await streamCallPcm(request, signal, chunk => {
+          const complete = await streamCallPcm(request, signal, chunk => {
             pending.push(chunk);
             bytes += chunk.length;
             emitReady();
           });
-          flush();
+          if (complete) {
+            const source = await (await fetch(complete, { signal })).arrayBuffer();
+            push(await decodeCallAudio(source, profile, signal, expression));
+          } else flush();
         } finally {
           requestVideoBlock = undefined;
         }

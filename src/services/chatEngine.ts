@@ -3262,6 +3262,7 @@ async function generateWithPrompt(params: {
     requestMessages,
     rawChunkHandler,
     {
+      ...(params.avatarCall && { callStreamFallback: true }),
       signal: params.signal,
       ...(meter && { onUsage: meter.onUsage }),
       responseFormat: useJsonResponseFormat ? 'json' : 'text',

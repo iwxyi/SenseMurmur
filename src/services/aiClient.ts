@@ -1,3 +1,4 @@
+import { isCompleteJson, preferComplete, rejectsStreaming, rememberComplete } from './callStreaming';
 import { withChatPriority, withBackgroundSlot } from './chatRequestBudget';
 import type { APIConfig, AIModelProfile, AIModelType } from '../types/settings';
 import { normalizeAIModelAdvancedOptions, normalizeMaxOutputTokens, DEFAULT_MAX_OUTPUT_TOKENS } from '../types/settings';
@@ -74,6 +75,7 @@ function reportUsage(report: GenerateResponseOptions['onUsage'], data: object) {
 }
 
 export type GenerateResponseOptions = {
+  callStreamFallback?: boolean;
   onUsage?: (data: unknown) => void;
   responseFormat?: 'text' | 'json';
   maxTokens?: number;
@@ -639,6 +641,27 @@ function buildOfficialMessages(messages: ChatMessage[], systemPrompt: string, in
   return buildOpenAICompatibleMessages(messages, systemPrompt, includeJsonInputInstruction);
 }
 
+class CallStreamUnsupported extends Error {}
+
+async function readCompleteCallReply(response: Response, options: GenerateResponseOptions) {
+  if (!options.callStreamFallback) return;
+  if (await rejectsStreaming(response)) throw new CallStreamUnsupported('当前模型不支持流式回复');
+  if (!isCompleteJson(response)) return;
+  type Text = string | { text?: string }[];
+  type Choices = { choices?: { message?: { content?: Text } }[] };
+  const result: Choices & {
+    content?: Text;
+    candidates?: { content?: { parts?: Text } }[];
+    output?: Choices;
+  } = await response.json();
+  const content = result?.choices?.[0]?.message?.content ?? result?.content ??
+    result?.candidates?.[0]?.content?.parts ?? result?.output?.choices?.[0]?.message?.content;
+  const text = Array.isArray(content) ? content.map(part => part.text || '').join('') : content;
+  if (!text || typeof text !== 'string') throw new Error('通话模型未返回有效回复');
+  reportUsage(options.onUsage, result);
+  return text;
+}
+
 async function parseOfficialProxyResponse(response: Response, onUsage?: GenerateResponseOptions['onUsage']) {
   const result = await parseJsonResponse<{
     choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
@@ -956,6 +979,8 @@ async function generateAnthropicResponse(
       signal: options.signal,
     });
 
+    const complete = await readCompleteCallReply(response, options);
+    if (complete !== undefined) return complete;
     await parseSSEStream(response, (parsed) => {
       if (options.onUsage) reportUsage(options.onUsage, parsed);
       const delta = parsed.delta as { text?: string } | undefined;
@@ -1032,6 +1057,8 @@ async function generateGeminiResponse(
       signal: options.signal,
     });
 
+    const complete = await readCompleteCallReply(response, options);
+    if (complete !== undefined) return complete;
     await parseSSEStream(response, (parsed) => {
       if (options.onUsage) reportUsage(options.onUsage, parsed);
       const candidates = parsed.candidates as Array<{ content?: { parts?: Array<{ text?: string }> } }> | undefined;
@@ -1093,6 +1120,8 @@ async function generateZhipuResponse(
       signal: options.signal,
     });
 
+    const complete = await readCompleteCallReply(response, options);
+    if (complete !== undefined) return complete;
     await parseSSEStream(response, (parsed) => {
       if (options.onUsage) reportUsage(options.onUsage, parsed);
       const choices = parsed.choices as Array<{ delta?: { content?: string } }> | undefined;
@@ -1161,6 +1190,8 @@ async function generateQwenResponse(
       signal: options.signal,
     });
 
+    const complete = await readCompleteCallReply(response, options);
+    if (complete !== undefined) return complete;
     await parseSSEStream(response, (parsed) => {
       if (options.onUsage) reportUsage(options.onUsage, parsed);
       const output = parsed.output as {
@@ -1232,6 +1263,8 @@ async function generateOpenAICompatibleResponse(
       signal: options.signal,
     });
 
+    const complete = await readCompleteCallReply(response, options);
+    if (complete !== undefined) return complete;
     await parseSSEStream(response, (parsed) => {
       if (options.onUsage) reportUsage(options.onUsage, parsed);
       const choices = parsed.choices as Array<{ delta?: { content?: string } }> | undefined;
@@ -1292,6 +1325,8 @@ async function generateOfficialResponse(
 
   if (onChunk) {
     let fullResponse = '';
+    const complete = await readCompleteCallReply(response, options);
+    if (complete !== undefined) return complete;
     await parseSSEStream(response, (parsed) => {
       if (options.onUsage) reportUsage(options.onUsage, parsed);
       const choices = parsed.choices as Array<{ delta?: { content?: string } }> | undefined;
@@ -1821,14 +1856,35 @@ export const generateResponse = async (
   const preparedMessages = await materializeLocalChatImages(messages, effectiveOptions.signal);
   assertTextInputWithinBudget(effectiveSystemPrompt, preparedMessages, effectiveOptions);
   const send = () => withTextRequestDeadline(config, effectiveOptions, async (timedOptions) => {
-    if (usesOfficialProxy(config)) {
-      return generateOfficialResponse(config, effectiveSystemPrompt, preparedMessages, onChunk, timedOptions);
+    const handler = usesOfficialProxy(config) ? generateOfficialResponse
+      : isOpenAICompatibleEndpoint(config) ? generateOpenAICompatibleResponse
+      : providerHandlers[config.provider] || generateOpenAICompatibleResponse;
+    const request = (chunk?: typeof onChunk) => handler(config, effectiveSystemPrompt, preparedMessages, chunk, timedOptions);
+    if (!onChunk || !options.callStreamFallback) return request(onChunk);
+    const key = JSON.stringify(['text', config.provider, config.baseUrl.split(/[?#]/)[0], config.model, options.responseFormat]);
+    let emitted = false;
+    const deliver = async (stream: boolean) => {
+      const result = await request(stream ? chunk => {
+        emitted = true;
+        onChunk(chunk);
+      } : undefined);
+      timedOptions.signal?.throwIfAborted();
+      if (!emitted && result) {
+        if (stream) rememberComplete(key);
+        onChunk(result);
+      }
+      return result;
+    };
+    if (preferComplete(key)) return deliver(false);
+    try {
+      return await deliver(true);
+    } catch (error) {
+      // Only raised while inspecting the initial HTTP response, before any delta.
+      if (emitted || !(error instanceof CallStreamUnsupported)) throw error;
+      timedOptions.signal?.throwIfAborted();
+      rememberComplete(key);
+      return deliver(false);
     }
-    if (isOpenAICompatibleEndpoint(config)) {
-      return generateOpenAICompatibleResponse(config, effectiveSystemPrompt, preparedMessages, onChunk, timedOptions);
-    }
-    const handler = providerHandlers[config.provider] || generateOpenAICompatibleResponse;
-    return handler(config, effectiveSystemPrompt, preparedMessages, onChunk, timedOptions);
   });
   return priorityChatTypes.has(options.aiUsage?.type || '') ? withChatPriority(send) : send();
 };
