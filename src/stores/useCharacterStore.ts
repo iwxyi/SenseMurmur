@@ -207,7 +207,7 @@ async function createCharacterRemote(charData: CharacterCreatePayload) {
   for (const image of localImages) {
     const dataUrl = image.source === 'generated' ? await prepareGeneratedPortraitUpload(image.url) : image.url;
     const saved = await api.createCharacterVisualAsset(created.id, {
-      dataUrl, label: image.label, generationPrompt: image.generationPrompt, source: image.source, isPrimary: image.isPrimary,
+      dataUrl, label: image.label, visionDescription: image.visionDescription, generationPrompt: image.generationPrompt, source: image.source, isPrimary: image.isPrimary,
     });
     assets.push({ ...saved, assetId: saved.assetId || saved.id, label: saved.label || undefined });
   }

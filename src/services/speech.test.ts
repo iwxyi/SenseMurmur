@@ -74,6 +74,18 @@ it('requests TLS preparation only for managed Seed call playback', () => {
 });
 
 describe('call PCM negotiation', () => {
+  it('keeps the provider transcript separate from PCM and subtitles', async () => {
+    const inspect = vi.fn();
+    const receive = vi.fn();
+    const fetch = vi.spyOn(api, 'fetchWithAuth').mockResolvedValueOnce(new Response(
+      'data: {"type":"pcm","data":"AAE="}\n\ndata: {"type":"final","synthesisText":"嗯，[laughs]真的？"}\n\n',
+      { headers: { 'Content-Type': 'text/event-stream' } }));
+    try {
+      await streamCallPcm({ text: '嗯，真的？', inspectSpeech: true }, new AbortController().signal, receive, inspect);
+      expect(inspect).toHaveBeenCalledWith('嗯，[laughs]真的？');
+      expect(receive).toHaveBeenCalledWith(new Uint8Array([0, 1]));
+    } finally { fetch.mockRestore(); }
+  });
   const audioDataUrl = 'data:audio/wav;base64,AAAA';
   it('uses complete audio directly and skips streaming on subsequent requests', async () => {
     const fetch = vi.spyOn(api, 'fetchWithAuth').mockResolvedValueOnce(Response.json({ audioDataUrl }));

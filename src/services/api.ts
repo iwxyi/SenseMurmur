@@ -1157,8 +1157,8 @@ class ApiClient {
     return this.request<{ success: true }>('POST', `/calls/sessions/${encodeURIComponent(id)}/interrupt`, turnId ? { turnId } : undefined, { signal });
   }
 
-  async sendAvatarCallAction(id: string, action: string, signal: AbortSignal, actionId?: string, previousActionId?: string) {
-    return this.request<{ success: true; actionSent?: boolean }>('POST', `/calls/sessions/${encodeURIComponent(id)}/action`, { action, actionId, previousActionId }, { signal });
+  async sendAvatarCallAction(id: string, action: string, signal: AbortSignal, actionId?: string, previousActionId?: string, joinReply?: boolean) {
+    return this.request<{ success: true; actionSent?: boolean }>('POST', `/calls/sessions/${encodeURIComponent(id)}/action`, { action, actionId, previousActionId, joinReply }, { signal });
   }
 
   async cancelAvatarCallAction(id: string, actionId: string, signal: AbortSignal, finishPose?: boolean) {
@@ -1537,6 +1537,7 @@ class ApiClient {
   }
 
   async synthesizeSpeech(data: {
+    inspectSpeech?: boolean;
     workflowUsage?: import('../types/workflowUsage').WorkflowUsageReference;
     providerCode?: string;
     modelId?: string;
@@ -1557,6 +1558,7 @@ class ApiClient {
       provider: string;
       mimeType: string;
       audioDataUrl: string;
+      synthesisText?: string;
       cached?: boolean;
       asset?: { id: string; url: string; mimeType: string; sizeBytes: number; checksum?: string };
     }>('POST', '/speech/tts', { ...data, ...(fence ? { executionFence: fence } : {}) }, options);
@@ -1622,18 +1624,18 @@ class ApiClient {
 
   async listCharacterVisualAssets(characterId: string) {
     return this.request<Array<{
-      id: string; characterId: string; url: string; mimeType: string; sizeBytes: number; checksum?: string; label?: string | null; generationPrompt?: string;
+      id: string; characterId: string; url: string; mimeType: string; sizeBytes: number; checksum?: string; label?: string | null; visionDescription?: string; generationPrompt?: string;
       source: 'uploaded' | 'generated' | 'sheet'; isPrimary: boolean; createdAt: number;
     }>>('GET', `/characters/${characterId}/visual-assets`);
   }
 
   async createCharacterVisualAsset<S extends 'uploaded' | 'generated' | 'sheet' = 'uploaded' | 'generated'>(characterId: string, data: {
-    dataUrl: string; label?: string | null; generationPrompt?: string; source?: S; isPrimary?: boolean;
+    dataUrl: string; label?: string | null; visionDescription?: string; generationPrompt?: string; source?: S; isPrimary?: boolean;
   }) {
-    return this.request<{ id: string; assetId?: string; characterId: string; url: string; mimeType: string; sizeBytes: number; checksum?: string; label?: string | null; generationPrompt?: string; source: S; isPrimary: boolean; createdAt: number }>('POST', `/characters/${characterId}/visual-assets`, data);
+    return this.request<{ id: string; assetId?: string; characterId: string; url: string; mimeType: string; sizeBytes: number; checksum?: string; label?: string | null; visionDescription?: string; generationPrompt?: string; source: S; isPrimary: boolean; createdAt: number }>('POST', `/characters/${characterId}/visual-assets`, data);
   }
 
-  async updateCharacterVisualAsset(characterId: string, assetId: string, data: { isPrimary?: boolean; label?: string }) {
+  async updateCharacterVisualAsset(characterId: string, assetId: string, data: { isPrimary?: boolean; label?: string; visionDescription?: string; onlyIfMissing?: boolean }) {
     return this.request<{ success: boolean }>('PATCH', `/characters/${characterId}/visual-assets/${assetId}`, data);
   }
 

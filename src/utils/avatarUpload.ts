@@ -60,7 +60,7 @@ export async function prepareAvatarUploadDataUrl(dataUrl: string, options?: { ma
   return fallback?.size ? readDataUrl(fallback) : dataUrl;
 }
 
-function readDataUrl(image: Blob) {
+export function readDataUrl(image: Blob) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));

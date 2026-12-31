@@ -117,6 +117,7 @@ export interface CharacterVisualReferenceImage {
   checksum?: string;
   label?: string;
   generationPrompt?: string;
+  visionDescription?: string;
   source?: 'uploaded' | 'generated';
   isPrimary?: boolean;
   createdAt: number;
@@ -232,6 +233,7 @@ export function normalizeCharacterVisualIdentity(input?: CharacterVisualIdentity
         checksum: image.checksum,
         label: image.label,
         generationPrompt: image.generationPrompt,
+        visionDescription: typeof image.visionDescription === 'string' ? image.visionDescription.trim().slice(0, 180) || undefined : undefined,
         source: image.source === 'generated' ? 'generated' : 'uploaded',
         isPrimary: Boolean(image.isPrimary),
         createdAt: Number(image.createdAt || Date.now()),

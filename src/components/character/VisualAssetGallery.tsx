@@ -33,13 +33,13 @@ export default function VisualAssetGallery({ characterName, assets, busy, onPrim
   assets: Asset[];
   busy: boolean;
   onPrimary: (id: string) => Promise<void>;
-  onDescribe: (id: string, label: string) => Promise<void>;
+  onDescribe: (id: string, label: string, visionDescription?: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
 }) {
   const zh = useTranslation().i18n.language.startsWith('zh');
   const [menu, setMenu] = useState<{ asset: Asset; top: number; left: number } | null>(null);
   const [promptAsset, setPromptAsset] = useState<Asset | null>(null);
-  const [editing, setEditing] = useState<{ asset: Asset; text: string } | null>(null);
+  const [editing, setEditing] = useState<{ asset: Asset; text: string; visionDescription?: string } | null>(null);
   const [deleting, setDeleting] = useState<Asset | null>(null);
   const [working, setWorking] = useState(false);
   const [notice, setNotice] = useState<{ text: string; severity: 'error' | 'success' } | null>(null);
@@ -86,7 +86,7 @@ export default function VisualAssetGallery({ characterName, assets, busy, onPrim
           {zh ? '设为主形象图' : 'Set as primary image'}
         </MenuItem>
         <MenuItem disabled={busy || working} onClick={() => {
-          if (selected) setEditing({ asset: selected, text: visualImageDescription(selected, characterName) || '' });
+          if (selected) setEditing({ asset: selected, visionDescription: selected.visionDescription, text: visualImageDescription(selected, characterName) || '' });
           setMenu(null);
         }}>{zh ? '编辑画面描述' : 'Edit image description'}</MenuItem>
         <MenuItem onClick={() => { setPromptAsset(selected || null); setMenu(null); }}>{zh ? '查看提示词' : 'View prompt'}</MenuItem>
@@ -109,14 +109,20 @@ export default function VisualAssetGallery({ characterName, assets, busy, onPrim
           <Box component="img" src={editing.asset.url} alt="" sx={{ width: '100%', height: 'min(24dvh, 180px)', objectFit: 'contain', mb: 2 }} />
           <TextField autoFocus fullWidth multiline minRows={2} disabled={working} value={editing.text}
             placeholder={zh ? '例如，半身近景，双手放在桌上' : 'For example, waist up with hands on the table'}
-            helperText={zh ? '通话时，角色会参考画面描述来选择动作。' : 'Helps the character choose gestures during video calls.'}
+            label={editing.visionDescription !== undefined ? (zh ? '图片标题' : 'Image title') : undefined}
+            helperText={editing.visionDescription !== undefined ? undefined : zh ? '通话时，角色会参考画面描述来选择动作。' : 'Helps the character choose gestures during video calls.'}
             slotProps={{ htmlInput: { maxLength: 200, 'aria-label': zh ? '画面描述' : 'Image description' } }}
             onChange={event => setEditing({ ...editing, text: event.target.value })} />
+          {editing.visionDescription !== undefined && <TextField sx={{ mt: 2 }} fullWidth multiline minRows={3}
+            label={zh ? '通话画面描述' : 'Video call description'} disabled={working} value={editing.visionDescription}
+            helperText={zh ? '根据图片自动识别，可修正取景和姿势。清空后下次视频通话将重新识别。' : 'Check the detected framing and pose. Clear to analyze again on the next video call.'}
+            slotProps={{ htmlInput: { maxLength: 180 } }}
+            onChange={event => setEditing({ ...editing, visionDescription: event.target.value })} />}
         </DialogContent>}
         <DialogActions>
           <Button disabled={working} onClick={() => setEditing(null)}>{zh ? '取消' : 'Cancel'}</Button>
           <Button disabled={working || busy} onClick={() => editing && void run(async () => {
-            await onDescribe(editing.asset.id, editing.text.trim());
+            await onDescribe(editing.asset.id, editing.text.trim(), editing.visionDescription?.trim());
             setEditing(null);
           }, zh ? '保存画面描述失败' : 'Could not save the description')}>{zh ? '保存' : 'Save'}</Button>
         </DialogActions>

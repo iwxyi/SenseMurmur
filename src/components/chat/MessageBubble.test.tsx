@@ -440,6 +440,10 @@ it('shows the simulated time only inside the owning simulation room', async () =
     content: '出发了。', timestamp: 1000, emotion: 0, isDeleted: false, metadata: { simulationMinute: 1560 } };
   const bubble = (simulationRoomId?: string, row = message) => renderToStaticMarkup(
     <MemoryRouter><ThemeProvider theme={theme}><MessageBubble message={row} simulationRoomId={simulationRoomId} /></ThemeProvider></MemoryRouter>);
+  const call = bubble(undefined, { ...message, metadata: { avatarCall: { id: 'call', startedAt: 100 },
+    callExpression: { voiceStyle: '起声：轻笑', action: '抬眼' } } });
+  expect(call).toContain('出发了。');
+  expect(call).not.toMatch(/查看演绎标签|轻笑|抬眼/);
   expect(bubble('room')).toContain('第 2 天 02:00');
   expect(bubble()).not.toContain('第 2 天');
   expect(bubble('other')).not.toContain('第 2 天');

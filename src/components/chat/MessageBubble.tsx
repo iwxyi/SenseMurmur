@@ -42,6 +42,8 @@ import { rememberFailedAvatarUrl, resolveSafeAvatarSrc } from '../../utils/avata
 import { formatTimestamp } from '../../utils/format';
 import { MessageContent, NarrativeParagraphContent, PendingTypingDots } from './ChatMessageContent';
 import { VoicePlaybackBar } from './VoicePlaybackBar';
+import { expressionLabel } from '../../services/callExpression';
+import { readSpeechTrace } from '../../services/callSpeechDebug';
 import MessageParametersDialog from './MessageParametersDialog';
 import DebugChip from '../common/DebugChip';
 import AppSnackbar from '../common/AppSnackbar';
@@ -198,6 +200,10 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
   const { fileActions, fileNotice } = useImageFileActions();
   const [downloadFailed, setDownloadFailed] = useState(false);
   const [promptDialogOpen, setPromptDialogOpen] = useState(false);
+  const [expressionOpen, setExpressionOpen] = useState(false);
+  const inspectCall = developerMode && !pending && message.metadata?.avatarCall && !message.metadata.withdrawal?.withdrawn;
+  const expression = inspectCall ? expressionLabel(message) : '';
+  const synthesis = inspectCall && message.type === 'ai' ? readSpeechTrace(message.metadata?.avatarCall?.speechTrace) : undefined;
   const [parametersDialogOpen, setParametersDialogOpen] = useState(false);
   const [menuPosition, setMenuPosition] = useState<MenuPosition | null>(null);
   const [avatarMenuPosition, setAvatarMenuPosition] = useState<MenuPosition | null>(null);
@@ -939,6 +945,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
         messageActions={[
           ...(message.content.trim() ? [{ label: '复制消息', run: () => void handleCopy() }] : []),
           ...(canExport ? [{ label: '导出文档', run: () => setExportOpen(true) }] : []),
+          ...(expression || synthesis ? [{ label: '查看演绎标签', run: () => setExpressionOpen(true) }] : []),
           ...(developerMode && message.type === 'ai' && !pending ? [{ label: '查看参数', run: () => setParametersDialogOpen(true) }] : []),
           ...(canRegenerate ? [{ label: '重新回答', run: handleRegenerate }]
             : canEditRevision ? [{ label: '编辑消息文字', run: openRevisionEditor }] : []),
@@ -976,6 +983,10 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
           <ListItemIcon sx={{ minWidth: 32 }}><DescriptionOutlinedIcon fontSize="small" /></ListItemIcon>
           导出文档
         </MenuItem>}
+        {expression || synthesis ? <MenuItem onClick={() => { closeMenus(); setExpressionOpen(true); }}>
+          <ListItemIcon sx={{ minWidth: 32 }}><TuneIcon fontSize="small" /></ListItemIcon>
+          查看演绎标签
+        </MenuItem> : null}
         {developerMode && message.type === 'ai' && !pending ? <MenuItem onClick={() => { closeMenus(); setParametersDialogOpen(true); }}>
           <ListItemIcon sx={{ minWidth: 32 }}><TuneIcon fontSize="small" /></ListItemIcon>
           查看参数
@@ -1038,6 +1049,18 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
           </MenuItem>
         ) : null}
       </Menu>
+      {expressionOpen && (expression || synthesis) ? <Dialog open onClose={() => setExpressionOpen(false)} fullWidth maxWidth="sm">
+        <DialogTitle>演绎标签</DialogTitle>
+        <DialogContent sx={{ overflowWrap: 'anywhere', userSelect: 'text' }}>
+          {expression && <Typography>{message.type === 'ai' ? '角色演绎意图' : '声音线索（可能有误）'}</Typography>}
+          {expression && <Typography variant="body2">{expression}</Typography>}
+          {message.type === 'ai' && <>
+            <Typography sx={{ mt: 2 }}>语音引擎输入原文</Typography>
+            <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap' }}>{synthesis || '没有本次调试会话的合成原文'}</Typography>
+          </>}
+        </DialogContent>
+        <DialogActions><Button onClick={() => setExpressionOpen(false)}>关闭</Button></DialogActions>
+      </Dialog> : null}
       {developerMode && parametersDialogOpen ? <MessageParametersDialog message={message} members={characters} open onClose={() => setParametersDialogOpen(false)} /> : null}
       {promptDialogOpen && <ImagePromptDialog promptAttachment={promptAttachment ?? drawingPrompt} onClose={closePromptDialog} />}
       <Dialog open={feedbackDialogOpen} onClose={() => setFeedbackDialogOpen(false)} maxWidth="xs" fullWidth>

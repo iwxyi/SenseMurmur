@@ -2,6 +2,7 @@ import type { AICharacter } from '../types/character';
 import type { GroupChat } from '../types/chat';
 import type { Message } from '../types/message';
 import type { RuntimeEventV2 } from '../types/runtimeEvent';
+import { expressionLabel } from './callExpression';
 import { isSharedAvatarCallMessage } from './avatarCall';
 import { buildCharacterRelationshipStance } from './characterMindProjection';
 import { buildCompanionshipRelationshipDelta } from './companionshipLedgerBackflow';
@@ -229,9 +230,12 @@ export function buildAvatarCallSituation(params: {
   // Reconsider the scene when the more recent source changes, even if both descriptions stay the same.
   const evidenceOrder = Math.sign(recordedActivityAt - observedPresenceAt);
   const sceneKey = JSON.stringify([presence.locationHint, presence.activity, latestActivity?.title, latestActivity?.location, latestActivity?.summary, evidenceOrder]);
-  const recentDialogue = messages.slice(-12).map(({ type, content, timestamp }) => ({
-    who: type === 'user' ? '来电者' : '角色', text: content.slice(0, 600), timestamp,
-  }));
+  const recentDialogue = messages.slice(-12).map(message => {
+    const { type, content, timestamp } = message;
+    const expression = expressionLabel(message);
+    return { ...(expression ? { expression } : {}),
+      who: type === 'user' ? '来电者' : '角色', text: content.slice(0, 600), timestamp };
+  });
   return {
     sceneKey,
     recentDialogue,

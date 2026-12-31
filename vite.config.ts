@@ -1,3 +1,5 @@
+import { createRequire } from 'node:module'
+import { dirname } from 'node:path'
 import { defineConfig, loadEnv } from 'vite'
 import type { Plugin, PluginOption, ProxyOptions, UserConfig } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -243,7 +245,7 @@ export default defineConfig(({ mode }) => {
     base: appBase,
     // The local composition worker is lazy-loaded. Keep its ESM entry out of
     // Vite's optimizer so an old dependency hash cannot block the first load.
-    optimizeDeps: { exclude: ['@ffmpeg/ffmpeg'] },
+    optimizeDeps: { exclude: ['@ffmpeg/ffmpeg', 'call-audio-lib'] },
     server: {
       host: '127.0.0.1',
       port: 5173,
@@ -351,6 +353,7 @@ export default defineConfig(({ mode }) => {
     ],
     resolve: {
       alias: {
+        'call-audio-lib': dirname(createRequire(import.meta.url).resolve('@mediapipe/tasks-audio')),
         '@': '/src',
       },
     },

@@ -21,6 +21,8 @@ type SpeechInputOptions = {
   onStartError?: (message: string) => void;
   onLevel?: (level: number) => void;
   onCandidate?: (text?: string) => void;
+  onVoiceEmotion?: (emotion: string) => void;
+  onVoiceSamples?: (samples: Float32Array, rate: number, end: boolean) => void;
   onUtteranceStart?: () => void;
   takePreparedStream?: () => MediaStream | null;
 };
@@ -84,7 +86,7 @@ interface SpeechRecorder {
 
 const microphoneEndedNotice = '麦克风已断开。请重新连接设备后开启麦克风，或先用键盘输入。';
 
-export function useSpeechInput({ profile, disabled, autoStop = false, prepareSeed = false, outputPlaying = false, language = 'zh', getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onCandidate, onUtteranceStart, takePreparedStream }: SpeechInputOptions) {
+export function useSpeechInput({ profile, disabled, autoStop = false, prepareSeed = false, outputPlaying = false, language = 'zh', getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onCandidate, onUtteranceStart, onVoiceEmotion, onVoiceSamples, takePreparedStream }: SpeechInputOptions) {
   const [isRecording, setIsRecording] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
@@ -98,8 +100,8 @@ export function useSpeechInput({ profile, disabled, autoStop = false, prepareSee
   const transcriptionRef = useRef<AbortController | null>(null);
   const stopRecordingRef = useRef<() => void>(() => undefined);
   const baseTextRef = useRef('');
-  const optionsRef = useRef({ outputPlaying, getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onCandidate, onUtteranceStart, takePreparedStream });
-  optionsRef.current = { outputPlaying, getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onCandidate, onUtteranceStart, takePreparedStream };
+  const optionsRef = useRef({ outputPlaying, getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onCandidate, onUtteranceStart, onVoiceEmotion, onVoiceSamples, takePreparedStream });
+  optionsRef.current = { outputPlaying, getBaseText, onTranscript, onFinalized, onError, onFallbackNotice, onStartError, onLevel, onCandidate, onUtteranceStart, onVoiceEmotion, onVoiceSamples, takePreparedStream };
   const present = useCallback((speech: string) => {
     const text = speech.trim();
     const base = baseTextRef.current.trim();
@@ -206,7 +208,7 @@ export function useSpeechInput({ profile, disabled, autoStop = false, prepareSee
           (optionsRef.current.onFallbackNotice ?? optionsRef.current.onError)('当前 STT 配置不支持服务端实时转写，将在录音结束后进行整段转写。');
           return null;
         }
-        const socket = new WebSocket(realtimeSpeechUrl(profile, undefined, autoStop && prepareSeed));
+        const socket = new WebSocket(realtimeSpeechUrl(profile, undefined, autoStop && prepareSeed, autoStop && !!optionsRef.current.onVoiceEmotion));
         const next: RealtimeSession = { socket, ready: false, failed: false, final: false, transcript: '', pending: [], failureReason: '', failureReported: false };
         const fail = (reason: string) => {
           next.failed = true;
@@ -224,7 +226,7 @@ export function useSpeechInput({ profile, disabled, autoStop = false, prepareSee
         socket.onmessage = (event) => {
           if (realtimeRef.current !== next || next.failed) return;
           try {
-            const message = JSON.parse(String(event.data || '')) as { type?: string; text?: string; error?: string; final?: boolean };
+            const message = JSON.parse(String(event.data || '')) as { type?: string; text?: string; error?: string; final?: boolean; emotion?: string };
             if (message.type === 'ready') {
               next.ready = true;
               window.clearTimeout(next.readyTimer);
@@ -232,6 +234,7 @@ export function useSpeechInput({ profile, disabled, autoStop = false, prepareSee
               next.pending = [];
             }
             if (message.type === 'transcript' && typeof message.text === 'string') {
+              if (typeof message.emotion === 'string') optionsRef.current.onVoiceEmotion?.(message.emotion);
               next.final = message.final === true;
               if (message.text.trim() || next.final) {
                 const previous = next.transcript;
@@ -296,10 +299,12 @@ export function useSpeechInput({ profile, disabled, autoStop = false, prepareSee
         }
         if (state === 'start') {
           optionsRef.current.onUtteranceStart?.();
+          for (const buffered of chunks) optionsRef.current.onVoiceSamples?.(buffered, context.sampleRate, false);
           session = connectRealtime();
           realtimeRef.current = session;
           if (session) for (const buffered of chunks) sendPcm(session, buffered);
         }
+        if (state !== 'start') optionsRef.current.onVoiceSamples?.(chunk, context.sampleRate, state === 'end');
         if (state === 'end') stopRecordingRef.current();
       };
       const onTrackEnded = () => {

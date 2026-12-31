@@ -1,3 +1,4 @@
+import { portraitVisionProfile } from '../../services/characterImageVision';
 import { useVoicePreview } from './useVoicePreview';
 import {
   PhoneIcon as CallOutlinedIcon,
@@ -526,6 +527,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const canGenerateImage = isAIProfileUsable(selectedImageProfile) && selectedImageProfile.imageCapabilities?.textToImage !== false;
   const avatarBusy = avatarTaskStatus === 'queued' || avatarTaskStatus === 'running';
   const avatarControlsBusy = avatarBusy || generatingVisualDescription;
+  const visionProfile = portraitVisionProfile(settings.aiProfiles, selectedTextProfile);
   const sheet = activeCharacterSheet(visualIdentity);
   const [generatingSheet, setGeneratingSheet] = useState(false);
   const addSheet = useCallback((item: CharacterSheet) => {
@@ -982,6 +984,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
             sizeBytes: saved.sizeBytes,
             checksum: saved.checksum,
             label: saved.label || undefined,
+            visionDescription: saved.visionDescription,
             source: saved.source,
             isPrimary: saved.isPrimary,
             createdAt: saved.createdAt,
@@ -1014,11 +1017,11 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     reader.readAsDataURL(file);
   };
 
-  const handleDescribeVisualAsset = async (assetId: string, label: string) => {
+  const handleDescribeVisualAsset = async (assetId: string, label: string, visionDescription?: string) => {
     if (initial?.id && !shouldSkipCloudSync() && !assetId.startsWith('local-')) {
-      await api.updateCharacterVisualAsset(initial.id, assetId, { label });
+      await api.updateCharacterVisualAsset(initial.id, assetId, { label, visionDescription });
     }
-    commitVisualAssets(visualAssetsRef.current.map(asset => asset.id === assetId ? { ...asset, label: label || undefined } : asset));
+    commitVisualAssets(visualAssetsRef.current.map(asset => asset.id === assetId ? { ...asset, label: label || undefined, visionDescription: visionDescription || undefined } : asset));
   };
 
   const handleSetPrimaryVisualAsset = async (assetId: string) => {
@@ -1709,6 +1712,11 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
               {visualImageTaskStatus === 'queued' || visualImageTaskStatus === 'running' ? (
                 <Alert severity="info">{generatingSheet ? (isZh ? '正在生成角色设定卡…' : 'Generating character sheet…') : (isZh ? '正在生成形象图…' : 'Generating portrait…')}</Alert>
               ) : null}
+              <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+                {visionProfile
+                  ? (isZh ? `首次用于视频通话时，未分析的形象图及生成提示词将由「${visionProfile.name}」识别一次，用于通话动作，可能产生模型费用。` : `On first video use, the portrait and its prompt are analyzed once by ${visionProfile.name} for call gestures. Model charges may apply.`)
+                  : (isZh ? '未配置可读图模型，可在形象图菜单中手动填写画面描述。' : 'No vision model available. Add a description from the image menu.')}
+              </Typography>
               {visualImagePlanWarning ? <Alert severity="warning">{visualImagePlanWarning}</Alert> : null}
               {visualImageTaskError ? <Alert severity="error">{visualImageTaskError}</Alert> : null}
 

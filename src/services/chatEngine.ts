@@ -86,6 +86,7 @@ import { getPromptSpeakerLabel, getPromptTurnTypeLabel, isHumanDirectedMessage }
 import { generateDuringTyping } from './typingDelay';
 import { GenerationCancelledError } from './generationCancellation';
 import { selectDominantInteraction } from './roomStateSynthesizer';
+import { expressionHistory, performanceTags } from './callExpression';
 import { describeCallDelivery, readAvatarCallPerformance, type AvatarCallReplyReviewer } from './avatarCall';
 
 type GeneratedPartRouting = Pick<Message, 'addressedTargetIds' | 'primaryAddressedTargetId' | 'replyDebtTargetIds' | 'primaryReplyDebtTargetId'>;
@@ -4439,8 +4440,9 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
   const enginePromptContext = mergePromptContexts(scenarioPromptContext, stylePromptContext);
   const promptPrefix = enginePromptContext?.promptPrefix ? `${enginePromptContext.promptPrefix.trim()}\n\n` : '';
   const promptSuffix = enginePromptContext?.promptSuffix ? `\n\n${enginePromptContext.promptSuffix.trim()}` : '';
-  const additionalConstraints = enginePromptContext?.additionalConstraints?.length
-    ? `\n- ${enginePromptContext.additionalConstraints.join('\n- ')}`
+  const deliveryHistory = params.chat.type === 'direct' ? expressionHistory(activeMessages) : '';
+  const additionalConstraints = deliveryHistory || enginePromptContext?.additionalConstraints?.length
+    ? `\n- ${[...(enginePromptContext?.additionalConstraints ?? []), deliveryHistory].filter(Boolean).join('\n- ')}`
     : '';
   const sessionEngine = params.generationContext?.sessionEngine || await getSessionEngine(params.chat);
   const runtimeContextBundle = sessionEngine.buildRuntimeContextBundle?.({
@@ -4889,7 +4891,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     const needsEvidence = needsCallEvidence() || activityUpdate || envelope?.presenceUpdate || intent.scene || intent.actionRequiresScene;
     const reviewed = await params.reviewAvatarSpeech({
       draft: generated.fullResponse, api: resolvedApi, signal: params.signal,
-      ...(intent.action && !params.audioOnlyCall ? { action: intent.action,
+      ...(intent.action && !params.audioOnlyCall ? { action: intent.action, actionScope: intent.actionScope,
         actionDelivery: { tone: describeCallDelivery(intent), timing: intent.actionTiming ?? 'speaking' } } : {}),
       activityUpdate, recalled: callHistory?.used ? callHistory.read : undefined,
       reactionOnly: needsEvidence ? false : envelope?.reactionOnly,
@@ -5179,6 +5181,12 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     metadata: contribution ? { ...baseMetadata, groupText: contribution, memoryAudience: ['user', ...params.chat.memberIds] }
       : simulationMinute === undefined ? baseMetadata : { ...baseMetadata, simulationMinute },
   });
+  const tags = call && performanceTags(performance);
+  if (tags) {
+    if (actionAllowed === false) { delete tags.action; delete tags.actionTiming; }
+    completedMessage.metadata = { ...completedMessage.metadata, callExpression: tags };
+    for (const part of messageParts ?? []) part.metadata = { ...part.metadata, callExpression: tags };
+  }
   const visibleMessage: GeneratedRoundMessage = maybeAutoWithdrawMessage(completedMessage, { language: 'zh' });
   if (visibleMessage.metadata?.withdrawal?.withdrawn) {
     const withdrawnMessage = { ...visibleMessage };

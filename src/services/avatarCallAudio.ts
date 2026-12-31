@@ -1,3 +1,4 @@
+import { captureSpeechText } from './callSpeechDebug';
 import { modelVoiceName } from './modelVoice';
 import { characterVoiceStyle } from './characterVoiceStyle';
 import type { AICharacter } from '../types/character';
@@ -86,13 +87,14 @@ function decodeMonoPcm(source: ArrayBuffer, mimeType: string, context: OfflineAu
 
 export async function synthesizeAvatarAudio(
   profile: AIModelProfile, character: AICharacter, text: string, language: string, signal: AbortSignal,
-  expression: Pick<AvatarCallPerformance, 'voiceStyle' | 'voiceDelivery'>,
+  expression: Pick<AvatarCallPerformance, 'voiceStyle' | 'voiceDelivery'> & { speechTrace?: string },
 ) {
   const { options, request } = callSpeechRequest(profile, character, text, language, expression);
   let source: ArrayBuffer;
   let mimeType: string | undefined;
   if (usesManagedSpeechProfile(profile)) {
-    const audio = await synthesizeSpeech(request, { signal });
+    const audio = await synthesizeSpeech(expression.speechTrace ? { ...request, inspectSpeech: true } : request, { signal });
+    captureSpeechText(expression.speechTrace, audio.synthesisText);
     source = await (await fetch(audio.audioDataUrl, { signal })).arrayBuffer();
   } else {
     const audio = await synthesizeSpeechWithAdapter({ ...options, profile, input: text, format: 'wav', intent: 'chat-audio', signal });
@@ -195,11 +197,11 @@ export function prepareCallAudio(mode: 'voice' | 'video', ...args: Parameters<ty
           emitReady();
         };
         try {
-          const complete = await streamCallPcm(request, signal, chunk => {
+          const complete = await streamCallPcm(expression.speechTrace ? { ...request, inspectSpeech: true } : request, signal, chunk => {
             pending.push(chunk);
             bytes += chunk.length;
             emitReady();
-          });
+          }, text => captureSpeechText(expression.speechTrace, text));
           if (complete) {
             const source = await (await fetch(complete, { signal })).arrayBuffer();
             push(await decodeCallAudio(source, profile, signal, expression));
@@ -209,7 +211,7 @@ export function prepareCallAudio(mode: 'voice' | 'video', ...args: Parameters<ty
         }
       } else {
         // Preserve exact inline cues and avoid splitting short conversational turns.
-        const split = text.length > 28 && !expression.voiceStyle?.includes('；')
+        const split = text.length > 28 && !/[；;]/.test(expression.voiceStyle ?? '')
           ? /^.{6,40}?[。！？!?](?=.{8})/u.exec(text)?.[0] : undefined;
         push(await synthesizeAvatarAudio(...argsFor(split || text)));
         if (split) push(await synthesizeAvatarAudio(...argsFor(text.slice(split.length))));

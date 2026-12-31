@@ -1,5 +1,5 @@
-import { expect, it } from 'vitest';
-import { carryPresenceUntilSpeech, createActivityHistory, createAvatarPresence, createVoiceDynamics, followsListeningTurn } from './avatarCallPresence';
+import { expect, it, vi } from 'vitest';
+import { carryIntoListening, scheduleGestureEnd, gestureResetDelay, canContinuePresence, createActivityHistory, createAvatarPresence, createVoiceDynamics, followsListeningTurn } from './avatarCallPresence';
 
 it('paces autonomous requests and lets the model extend the quiet interval', () => {
   const cue = createAvatarPresence();
@@ -14,10 +14,14 @@ it('paces autonomous requests and lets the model extend the quiet interval', () 
 
 it('retains recent open-ended actions without an action dictionary', () => {
   const history = createActivityHistory();
-  for (let i = 0; i < 7; i++) history.remember('动作' + i);
-  expect(history.recent()).toEqual(['动作2','动作3','动作4','动作5','动作6']);
+  for (let i = 0; i < 7; i++) history.remember('动作' + i, 'a');
+  expect(history.recent('a')).toEqual(['动作2','动作3','动作4','动作5','动作6']);
+  expect(history.recent('b')).toEqual([]);
+  history.remember('新动作', 'b');
+  expect(history.recent('a')).toEqual([]);
+  expect(history.recent('b')).toEqual(['新动作']);
   history.clear();
-  expect(history.recent()).toEqual([]);
+  expect(history.recent('b')).toEqual([]);
 });
 
 it('makes an emphatic passage eligible earlier without prescribing an emotion', () => {
@@ -50,13 +54,12 @@ it('allows one caller commit, never a rewritten history, repeated turn or a role
 
 it('bridges only confirmed conversational cues while waiting for audible Vidu output', () => {
   for (const mode of ['listening', 'thinking'] as const) {
-    expect(carryPresenceUntilSpeech(mode, true, true, false)).toBe(true);
-    expect(carryPresenceUntilSpeech(mode, false, true, false)).toBe(false);
-    expect(carryPresenceUntilSpeech(mode, true, false, false)).toBe(false);
-    expect(carryPresenceUntilSpeech(mode, true, true, true)).toBe(false);
+    expect(canContinuePresence(mode, true, true)).toBe(true);
+    expect(canContinuePresence(mode, false, true)).toBe(false);
+    expect(canContinuePresence(mode, true, false)).toBe(false);
   }
-  expect(carryPresenceUntilSpeech('waiting', true, true, false)).toBe(false);
-  expect(carryPresenceUntilSpeech(undefined, true, true, false)).toBe(false);
+  expect(canContinuePresence('waiting', true, true)).toBe(false);
+  expect(canContinuePresence(undefined, true, true)).toBe(false);
 });
 
 it('lets a new caller speak during a long idle cooldown without scheduling back-to-back gestures', () => {
@@ -86,4 +89,87 @@ it('uses confirmed speech on the next tick without bypassing cooldowns or leakin
   cue.confirmSpeech(10000);
   expect(cue.due(11000, 'listening')).toBe(false);
   expect(cue.due(11300, 'listening')).toBe(true);
+});
+
+it('gives acoustic evidence a bounded lead, with no second settling delay', () => {
+  for (let offset = 0; offset < 200; offset++) {
+    const cue = createAvatarPresence();
+    cue.confirmSpeech(1000);
+    expect(cue.due(1000 + offset, 'listening', false, true)).toBe(false);
+    expect(cue.due(1200 + offset, 'listening', false, true)).toBe(false);
+    const tick = 1000 + offset + Math.ceil((500 - offset) / 200) * 200;
+    expect(cue.due(tick, 'listening', false, true)).toBe(true);
+    expect(cue.due(tick + 200, 'thinking')).toBe(false);
+  }
+});
+
+it('can react early to sound without a transcript and keeps the cooldown', () => {
+  const cue = createAvatarPresence();
+  cue.confirmSpeech(100);
+  expect(cue.due(150, 'listening', false, true)).toBe(false);
+  expect(cue.due(350, 'listening', false, false)).toBe(true);
+  cue.confirmSpeech(800);
+  expect(cue.due(900, 'listening', true, false)).toBe(false);
+  cue.confirmSpeech(9100);
+  expect(cue.due(9200, 'listening', true, true)).toBe(true);
+});
+
+it('allows remote body motion to finish without restarting its clock at speech end', () => {
+  expect(gestureResetDelay(2000)).toBe(7500);
+  expect(gestureResetDelay(12000)).toBe(12000);
+  expect(gestureResetDelay(600, 3200)).toBe(4300);
+  expect(gestureResetDelay(600, 6300)).toBe(1200);
+  expect(gestureResetDelay(600, 7600)).toBe(600);
+});
+
+it('only advances an accepted current beat in an uninterrupted quiet interval', () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', globalThis);
+  try {
+    const finish = vi.fn();
+    const advance = vi.fn();
+    const scope = new AbortController();
+    let quiet = true;
+    const sequence = { remaining: ['伸手', '收手'], intervalsMs: [6600, 9700, 12000], valid: () => quiet, scope: scope.signal };
+    const schedule = (current = true, accepted = true) =>
+      scheduleGestureEnd(3500, sequence, () => current, () => accepted, finish, advance);
+    schedule();
+    vi.advanceTimersByTime(6599);
+    expect(advance).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(advance).toHaveBeenCalledWith('伸手', expect.objectContaining({ remaining: ['收手'], intervalsMs: [9700, 12000] }));
+    expect(finish).not.toHaveBeenCalled();
+    schedule(false);
+    schedule(true, false);
+    vi.advanceTimersByTime(6600);
+    expect(finish).toHaveBeenCalledTimes(1);
+    schedule();
+    quiet = false;
+    vi.advanceTimersByTime(6600);
+    quiet = true;
+    schedule();
+    scope.abort();
+    vi.advanceTimersByTime(6600);
+    expect(finish).toHaveBeenCalledTimes(3);
+    expect(advance).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
+it('keeps a submitted activity when speech starts, but never carries an expired gesture or spoken turn', () => {
+  const cue = { text: '视线下移，同时伸手', presence: 'waiting' as const, submitted: true, remaining: ['抬眼微笑'] };
+  const activity = carryIntoListening(cue);
+  expect(activity).toEqual({ current: cue.text, remaining: cue.remaining });
+  expect(activity?.remaining).not.toBe(cue.remaining);
+  expect(carryIntoListening({ ...cue, stillRelevant: () => false })).toBeUndefined();
+  expect(carryIntoListening({ ...cue, presence: undefined })).toBeUndefined();
+  expect(carryIntoListening({ ...cue, submitted: false })).toBeUndefined();
+  const clock = createAvatarPresence();
+  clock.due(0, 'waiting');
+  expect(clock.due(4500, 'waiting')).toBe(true);
+  clock.confirmSpeech(5000, true);
+  expect(clock.due(5100, 'listening')).toBe(true);
+  expect(clock.due(5300, 'listening')).toBe(false);
 });

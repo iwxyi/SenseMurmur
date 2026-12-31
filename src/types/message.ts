@@ -284,7 +284,18 @@ export interface MessageMetadata {
   replyRouting?: MessageRouting;
   groupText?: import('../services/groupText').TextContribution;
   simulationMinute?: number;
-  avatarCall?: { id: string; startedAt: number; endedAt?: number; mode?: 'voice' | 'video' };
+  /** Private delivery cues. Never render these as message text or subtitles. */
+  callExpression?: {
+    voiceStyle?: string;
+    voiceDelivery?: { pace?: 'slow' | 'normal' | 'fast'; loudness?: 'soft' | 'normal' | 'firm' };
+    action?: string;
+    actionTiming?: 'listening';
+    emotion?: string;
+    sound?: string;
+    pitchSpan?: number;
+    volumeSpan?: number;
+  };
+  avatarCall?: { speechTrace?: string; id: string; startedAt: number; endedAt?: number; mode?: 'voice' | 'video' };
   directReplyToUserMessageId?: string;
   assistantReplyToUserMessageId?: string;
   assistantReplyRunId?: string;

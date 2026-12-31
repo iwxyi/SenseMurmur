@@ -1,5 +1,5 @@
-export async function imageBlob(url: string) {
-  const response = await fetch(url);
+export async function imageBlob(url: string, signal?: AbortSignal) {
+  const response = await fetch(url, { signal });
   if (!response.ok) throw new Error('Image unavailable');
   const blob = await response.blob();
   if (!blob.type.startsWith('image/')) throw new Error('Invalid image');

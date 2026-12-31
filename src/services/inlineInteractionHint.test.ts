@@ -64,6 +64,11 @@ describe('envelope rejection diagnostics', () => {
     expect(ordinaryContract).not.toContain('actionTiming');
     expect(callContract).toContain('角色此刻愿意分享的部分');
     expect(callContract).toContain('短暂、自然收住的可见变化');
+    expect(callContract).toContain('掩饰或混合感受');
+    expect(callContract).toContain('说话时留出口型');
+    expect(callContract).toContain('峰值过后');
+    expect(callContract).toContain('不要只换措辞重演');
+    expect(voiceContract).not.toContain('实际画风');
     expect(voiceContract).not.toContain('眉眼和视线');
     expect(ordinaryContract).not.toContain('眉眼和视线');
   });

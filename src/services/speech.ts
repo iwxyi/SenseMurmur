@@ -60,10 +60,11 @@ export function normalizeAudioDataUrl(value: string) {
 export function realtimeSpeechUrl(
   profile: Pick<APIConfig, 'provider' | 'model'>,
   environment = realtimeEnvironment(),
-  prepareSeed = false,
+  prepareSeed = false, callCues = false,
 ) {
   const providerCode = managedSpeechProviderCode(profile.provider);
   const params = new URLSearchParams();
+  if (callCues) params.set('callCues', '1');
   if (prepareSeed) params.set('callTts', 'seed3');
   if (environment.token) params.set('token', environment.token);
   if (providerCode && providerCode !== 'official') params.set('providerCode', providerCode);
@@ -143,11 +144,13 @@ export async function streamSpeechTranscription(request: SpeechTranscriptionRequ
   return { text };
 }
 
-export async function streamCallPcm(request: SpeechSynthesisRequest, signal: AbortSignal, receive: (bytes: Uint8Array) => void) {
+export async function streamCallPcm(request: SpeechSynthesisRequest, signal: AbortSignal, receive: (bytes: Uint8Array) => void, inspect?: (text: unknown) => void) {
   const key = JSON.stringify(['pcm', request.providerCode, request.modelId, request.voice]);
   const complete = async () => {
     signal.throwIfAborted();
-    return (await synthesizeSpeech(request, { signal })).audioDataUrl;
+    const audio = await synthesizeSpeech(request, { signal });
+    inspect?.(audio.synthesisText);
+    return audio.audioDataUrl;
   };
   if (preferComplete(key)) return complete();
   const startedAt = performance.now();
@@ -166,13 +169,14 @@ export async function streamCallPcm(request: SpeechSynthesisRequest, signal: Abo
       throw new Error('通话语音格式无效');
     }
     rememberComplete(key);
+    inspect?.(result.synthesisText);
     return result.audioDataUrl as string;
   }
   let finished = false;
   let first = true;
   await parseSSEStream(response, event => {
     signal.throwIfAborted();
-    if (event.type === 'final') finished = true;
+    if (event.type === 'final') { finished = true; inspect?.(event.synthesisText); }
     else if (!finished && event.type === 'pcm' && typeof event.data === 'string') {
       if (first) {
         first = false;

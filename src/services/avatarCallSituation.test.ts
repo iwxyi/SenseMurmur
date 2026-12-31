@@ -1,3 +1,4 @@
+import { expressionHistory, expressionLabel, performanceTags } from './callExpression';
 import { describe, expect, it } from 'vitest';
 import { createTestCharacter, createTestChat } from '../test/fixtures';
 import { DEFAULT_CHARACTER_MEMORY, DEFAULT_PERSONALITY } from '../types/character';
@@ -23,6 +24,28 @@ function activity(id: string, locationHint: string, patch: Partial<RuntimeEventV
 }
 
 describe('call situation grounding', () => {
+  it('restores delivery on redial without polluting transcript or exposing withdrawn speech', () => {
+    const style = '语带笑意；在「回来」前：轻笑；在「那天」前：停顿';
+    const tags = performanceTags({ voiceStyle: style, action: '拢起耳边的头发', takeReviewedAction: () => false });
+    const previous: Message = { ...message, type: 'ai', senderId: 'actor', content: '等你回来，再说那天的事。',
+      metadata: { avatarCall: { id: 'previous', startedAt: now - 5000 }, callExpression: tags } };
+    const restored: Message = JSON.parse(JSON.stringify(previous));
+    const history = expressionHistory([restored, message]);
+    expect(history).toContain('轻笑');
+    expect(history).toContain('拢起耳边的头发');
+    expect(history).toContain('2026-06-01');
+    expect(restored.content).toBe(previous.content);
+    expect(expressionLabel(message)).toBe('');
+    expect(expressionHistory([{ ...restored, isDeleted: true }])).toBe('');
+    expect(expressionHistory([{ ...restored, metadata: { ...restored.metadata, withdrawal: { withdrawn: true } } }])).toBe('');
+  });
+
+  it('retains the same preview for neutral results, but honors new vocal evidence', () => {
+    const line = (emotion?: string) => expressionHistory([{ ...message, metadata: { callExpression: { emotion, pitchSpan: 7 } } }]);
+    expect(line('neutral')).toEqual(line());
+    expect(line('angry')).toContain('angry');
+    expect(line('angry')).not.toContain('辱骂');
+  });
   it('keeps authored dialogue and audio while leaving image and video descriptions out of speech generation', () => {
     const character = createTestCharacter();
     const chat = createTestChat({ id: 'call', type: 'direct', memberIds: [character.id] });

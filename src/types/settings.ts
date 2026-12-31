@@ -117,7 +117,6 @@ export function inferTextInputCapabilities(provider: AIProvider, model: string):
   const normalizedModel = model.trim().toLowerCase();
   const base = normalizeInputCapabilities();
   const multiImage = { ...base, imageInput: true, multiImageInput: true, maxAttachments: 10 };
-  const singleImage = { ...base, imageInput: true, multiImageInput: false, maxAttachments: 1 };
   const multiImageWithFiles = {
     ...multiImage,
     fileInput: true,
@@ -133,12 +132,9 @@ export function inferTextInputCapabilities(provider: AIProvider, model: string):
   ) {
     return multiImage;
   }
-  if (
-    (normalizedProvider === 'deepseek' || normalizedProvider === 'official-1' || normalizedProvider === 'official-deepseek')
-    && (normalizedModel.startsWith('deepseek-v4') || normalizedModel.includes('deepseek-v4'))
-  ) {
-    return singleImage;
-  }
+  // Both legacy Flash names route to the vision-capable Flash model.
+  if (/(?:^|[/:])deepseek-(?:flash|v4-flash(?:-vision-exp)?)$/.test(normalizedModel)) return multiImage;
+  if (/(?:^|[/:])deepseek-v4-pro$/.test(normalizedModel)) return base;
   if (!normalizedModel) return base;
   if (normalizedModel.includes('gemini')) return multiImageWithFiles;
   if (
@@ -260,17 +256,16 @@ export function buildTextInputCapabilityPatch(provider: AIProvider, model: strin
 
 export function getAttachmentUiCapabilitySummary(profile?: Pick<AIModelProfile, 'provider' | 'model' | 'type' | 'inputCapabilities'> | null, language: Language = 'zh') {
   const capabilities = resolveAIModelInputCapabilities(profile);
-  const reasoningSupport = profile ? inferReasoningModeSupport(profile.provider, profile.model) : { source: 'unsupported' as const };
   if (language === 'zh') {
     if (!capabilities.imageInput && !capabilities.fileInput) return '未开启图片/附件输入能力';
     const parts = [] as string[];
-    if (capabilities.imageInput) parts.push(reasoningSupport.source === 'deepseek-v4' ? '图片文字识别' : (capabilities.multiImageInput ? `图片（多图 ${capabilities.maxAttachments}）` : '图片'));
+    if (capabilities.imageInput) parts.push(capabilities.multiImageInput ? `图片（多图 ${capabilities.maxAttachments}）` : '图片');
     if (capabilities.fileInput) parts.push('附件');
     return parts.join(' / ');
   }
   if (!capabilities.imageInput && !capabilities.fileInput) return 'Image/file input not enabled';
   const parts = [] as string[];
-  if (capabilities.imageInput) parts.push(reasoningSupport.source === 'deepseek-v4' ? 'image OCR' : (capabilities.multiImageInput ? `images (${capabilities.maxAttachments})` : 'image'));
+  if (capabilities.imageInput) parts.push(capabilities.multiImageInput ? `images (${capabilities.maxAttachments})` : 'image');
   if (capabilities.fileInput) parts.push('file');
   return parts.join(' / ');
 }
@@ -287,12 +282,6 @@ export function getInputCapabilitySource(profile?: Pick<AIModelProfile, 'provide
 
 export function getInputCapabilityWarning(profile?: Pick<AIModelProfile, 'provider' | 'model'> | null, language: Language = 'zh') {
   if (getInputCapabilitySource(profile) !== 'third-party-inferred') return '';
-  const support = profile ? inferReasoningModeSupport(profile.provider, profile.model) : { source: 'unsupported' as const };
-  if (support.source === 'deepseek-v4') {
-    return language === 'zh'
-      ? 'DeepSeek V4 的图片输入主要用于识别图片中的文字，不等同于通用视觉理解。'
-      : 'DeepSeek V4 image input is mainly for OCR, not general visual understanding.';
-  }
   return language === 'zh'
     ? '按模型名推断当前第三方模型可能支持图片输入，但实际兼容性取决于服务商实现，发送失败时请关闭该能力。'
     : 'This third-party model is inferred by name to support image input, but actual compatibility depends on the provider implementation.';

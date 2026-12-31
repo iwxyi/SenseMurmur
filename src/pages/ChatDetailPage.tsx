@@ -1,3 +1,4 @@
+import { performanceTags, type CallExpression } from '../services/callExpression';
 import type { CallInference } from '../services/avatarCallInference';
 import { isWorldSimulation } from '../services/simulationClock';
 import { ReplyCache } from '../services/replyCache';
@@ -3447,6 +3448,7 @@ export default function ChatDetailPage() {
     onLocalReply?: (text: string) => void;
     callInference?: CallInference;
     prepareCallVoice?: PrepareCallVoice;
+    callExpression?: CallExpression;
     onAvatarPerformance?: (value: unknown, sceneStillCurrent?: () => boolean) => void; sceneContext?: string; previousTone?: string;
   }) => {
     if (!chat || !id) return;
@@ -3464,7 +3466,7 @@ export default function ChatDetailPage() {
         content,
         emotion: 0,
         timestamp: getNextMessageTimestamp(),
-        metadata: callReply?.call ? { avatarCall: callReply.call }
+        metadata: callReply?.call ? { avatarCall: callReply.call, callExpression: callReply.callExpression }
           : attachments.length || mentions.length ? { attachments, mentions } : undefined,
       });
       onLocalMessage?.(userMessage);
@@ -5563,14 +5565,14 @@ export default function ChatDetailPage() {
                     metadata: { avatarCall: call }, timestamp: getNextMessageTimestamp() });
                 });
               }}
-              onCharacterSpeech={async (text, signal, call, clientKey, stillCurrent) => {
+              onCharacterSpeech={async (text, signal, call, clientKey, stillCurrent, expression) => {
                 let saved: Message | undefined;
                 await enqueueManualInput(async () => {
                   signal.throwIfAborted();
                   if (!stillCurrent()) return;
                   const message = await addMessageStable({ chatId: chat.id, type: 'ai', senderId: callCharacter.id,
                     senderName: callCharacter.name, clientKey,
-                    content: text, emotion: 0, metadata: { avatarCall: call }, timestamp: getNextMessageTimestamp() },
+                    content: text, emotion: 0, metadata: { avatarCall: { ...call, speechTrace: expression?.speechTrace }, callExpression: performanceTags(expression) }, timestamp: getNextMessageTimestamp() },
                   () => !signal.aborted && stillCurrent());
                   saved = message;
                   if (!signal.aborted && stillCurrent()) {
@@ -5580,13 +5582,13 @@ export default function ChatDetailPage() {
                 const messageId = saved?.id;
                 return messageId ? { stillCurrent, withdrawUnplayedReply: () => useMessageStore.getState().withdrawMessage(messageId) } : undefined;
               }}
-              onSend={async (text, signal, call, sceneContext, previousTone, prepareVoice, callInference) => {
+              onSend={async (text, signal, call, sceneContext, previousTone, prepareVoice, callInference, callExpression) => {
                 let reply = '';
                 let delivery: AvatarCallReplyDelivery | undefined;
                 let performance: unknown;
                 let sceneStillCurrent: (() => boolean) | undefined;
                 await handleMemberSpeakSend(text, [], [], undefined, { signal, call, sceneContext, previousTone,
-                  callInference, prepareCallVoice: prepareVoice,
+                  callExpression, callInference, prepareCallVoice: prepareVoice,
                   onLocalReply: (line) => {
                     if (sceneStillCurrent?.() !== false) prepareVoice?.(line, readAvatarCallPerformance(performance));
                   },

@@ -121,6 +121,15 @@ describe('avatar call reply interruption', () => {
     expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ turnId: 'test-turn' });
   });
 
+  it('identifies a late gesture as part of the current reply', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({ success: true, actionSent: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    await api.sendAvatarCallAction('call-id', '转身', new AbortController().signal, 'reply', 'cue', true);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      action: '转身', actionId: 'reply', previousActionId: 'cue', joinReply: true,
+    });
+  });
+
   it('cancels an action without sending a reply interrupt and reads the reset dispatch result', async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({ success: true }))
       .mockResolvedValueOnce(jsonResponse({ success: true, resetSent: false }));

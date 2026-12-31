@@ -282,6 +282,7 @@ export async function runDirectUserReplyFlow(params: {
       const legacyFirstExchange = reactionOnly === undefined && !situation.memoryEvidence.length && !latestRecordedActivity &&
         !currentPresence.activity && !currentPresence.location &&
         !situation.generationInputs.messages.some((message) => message.type === 'ai');
+      if (canUseDraft && reactionOnly && reply.action && reply.actionScope === 'self') return { actionAllowed: true };
       if (canUseDraft && !reply.action && (reactionOnly || legacyFirstExchange)) return;
       const { reviewAvatarCallReply } = await import('./avatarCallScene');
       const reviewOptions = { ...reply, renderContext: params.avatarSceneContext,
@@ -437,7 +438,7 @@ function callConstraints(callSituation: ReturnType<Situation> | undefined, param
 // execution queue, message commit, speech callbacks or action callbacks.
 export async function previewDirectCall(input: Parameters<Situation>[0], profiles: AIModelProfile[],
   call: NonNullable<Message['metadata']>['avatarCall'], candidate: CallInference['candidate'],
-  avatarSceneContext?: string, previousTone?: string) {
+  avatarSceneContext?: string, previousTone?: string, callExpression?: NonNullable<Message['metadata']>['callExpression']) {
   if (input.chat.type !== 'direct' || input.character.characterDetailLoaded === false || !profiles.length) return;
   const [{ buildAvatarCallSituation }, { resolveSessionEngine }, { generateSpeakerMessage }, { useAuthStore }] = await Promise.all([
     import('./avatarCallSituation'), import('./sessionEngineRegistry'), import('./chatEngine'), import('../stores/useAuthStore'),
@@ -447,7 +448,7 @@ export async function previewDirectCall(input: Parameters<Situation>[0], profile
   const character = { ...input.character, ...directRuntimePatch };
   const user: Message = { chatId: input.chat.id, id: crypto.randomUUID(), type: 'user', senderId: 'user',
     senderName: useAuthStore.getState().user?.nickname?.trim() || '我', content: candidate.text,
-    metadata: { avatarCall: call }, timestamp: Date.now(), isDeleted: false, emotion: 0 };
+    metadata: { avatarCall: call, callExpression }, timestamp: Date.now(), isDeleted: false, emotion: 0 };
   const situation = buildAvatarCallSituation({ ...input, character,
     characters: input.characters.map(item => item.id === character.id ? character : item),
     messages: [...input.messages, user] });

@@ -3,7 +3,7 @@ import { avatarCallReactionScene, collectAvatarSceneAssets, planAvatarScene, pre
 import { generateJsonResponse } from './aiClient';
 import { generateImageWithAdapter, generateJsonWithAdapter } from './aiGenerationAdapter';
 import { buildAvatarCallSituation } from './avatarCallSituation';
-import { describeCallDelivery, avatarCallCamera, avatarCallImageIssue, avatarCallImages, avatarCallPreview } from './avatarCall';
+import { avatarActingContext, facialPerformancePrompt, quietActivity, describeCallDelivery, avatarCallCamera, avatarCallImageIssue, avatarCallImages, avatarCallPreview } from './avatarCall';
 import { directConversationInitiative } from './recallOpportunity';
 import { rememberRecallHold } from './recentRecallHold';
 import { getWorkspaceSignal } from './workspaceLifecycle';
@@ -30,6 +30,7 @@ const imageProfile = {
 } satisfies AIModelProfile;
 
 describe('avatar call reactions', () => {
+  afterEach(() => { vi.mocked(generateJsonWithAdapter).mockClear(); });
   function pauseOptions(userText: string, response: string) {
     const character = createTestCharacter({ name: '林遥' });
     const chat = createTestChat({ type: 'direct', memberIds: [character.id] });
@@ -42,11 +43,126 @@ describe('avatar call reactions', () => {
       trigger: 'pause' as const, assets: [], audioOnly: true };
   }
 
+  it('reviews linked and overlapping movements together and keeps time for the last beat', async () => {
+    const options = pauseOptions('我等你。', '好。');
+    const model = vi.mocked(generateJsonWithAdapter);
+    const action = ['低头看向桌面，肩膀同时前倾', '手指触到书角，视线跟随手指', '松手坐直，抬眼看向镜头'];
+    model.mockResolvedValueOnce(JSON.stringify({ action, actionScope: 'self', actionSeconds: 2, scene: '窗外', referenceKind: 'background' }))
+      .mockResolvedValueOnce('{"actionGrounded":true,"actionActivityClaims":[]}');
+    const plan = await planAvatarScene({ ...options, audioOnly: false, trigger: 'presence', camera: '起始画面：半身，双手在桌上，面前有书',
+      presence: { mode: 'waiting', emphasized: false } });
+    expect(plan.action).toBe(action.join('；') + '。');
+    expect(plan.sequence).toMatchObject({ beats: action, intervalsMs: [4200, 4200, 4200] });
+    expect(plan.scene).toBeUndefined();
+    expect(model.mock.calls[0][0].systemPrompt).toContain('多个部位同时配合');
+    await expect(plan.reviewPerformance?.(options.signal)).resolves.toMatchObject({ action: true });
+    expect(JSON.parse(String(model.mock.calls[1][0].messages[0].content)).actionCandidate).toBe(plan.action);
+  });
+
+  it('drops malformed or overlong sequences as a whole and keeps them out of listening', async () => {
+    const options = pauseOptions('我等你。', '好。');
+    for (const action of [['抬手', 42], ['抬手', '。'], ['抬手', '放下'.repeat(100)], ['抬手', '转身', '回头', '微笑', '起身', '坐下']]) {
+      vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce(JSON.stringify({ action }));
+      const plan = await planAvatarScene({ ...options, audioOnly: false, trigger: 'presence',
+        presence: { mode: 'waiting', emphasized: false } });
+      expect(plan.action).toBeUndefined();
+    }
+    vi.mocked(generateJsonWithAdapter).mockResolvedValueOnce(JSON.stringify({ action: ['抬手', '放下'] }));
+    const listening = await planAvatarScene({ ...options, audioOnly: false, trigger: 'presence',
+      presence: { mode: 'listening', emphasized: false } });
+    expect(listening.action).toBeUndefined();
+  });
+
+  it('keeps the same object description on each cue within the full instruction budget', () => {
+    const continuity = '一只带把手的蓝色杯子，杯把朝画面右侧；全程一只，不换手';
+    const sequence = quietActivity(['望向蓝杯', '握住杯把'], 6, continuity + '。');
+    expect(sequence?.beats).toEqual([continuity + '，望向蓝杯', continuity + '，握住杯把']);
+    expect(quietActivity(['望向蓝杯', '握住杯把'], 6, '物'.repeat(180))).toBeUndefined();
+  });
+
+  it('lets the model vary the pace, hold an existing pose or choose silence', async () => {
+    const options = { ...pauseOptions('你继续。', '嗯。'), audioOnly: false, trigger: 'presence' as const };
+    const model = vi.mocked(generateJsonWithAdapter);
+    const action = ['视线落下', '翻看书页', '抬眼'];
+    model.mockResolvedValueOnce(JSON.stringify({ action, beatSeconds: [3, 14, 8] }))
+      .mockResolvedValueOnce('{"action":null,"holdSeconds":11}')
+      .mockResolvedValueOnce('{"nextCheckSeconds":48}');
+    const waiting = { mode: 'waiting' as const, emphasized: false, secondsSinceAction: 9 };
+    expect((await planAvatarScene({ ...options, presence: waiting })).sequence?.intervalsMs).toEqual([4200, 14000, 8000]);
+    expect(JSON.parse(String(model.mock.calls[0][0].messages[0].content)).presence.secondsSinceAction).toBe(9);
+    const hold = await planAvatarScene({ ...options, presence: { mode: 'listening', emphasized: false,
+      activity: { current: '翻看书页', remaining: ['抬眼'] } } });
+    expect(hold.holdMs).toBe(11000);
+    expect(hold.action).toBeUndefined();
+    const quiet = await planAvatarScene({ ...options, presence: waiting });
+    expect(quiet.reconsiderSeconds).toBe(48);
+    expect(quiet.action).toBeUndefined();
+    expect(quietActivity(action, 18, undefined, [9])?.intervalsMs).toEqual([6000, 6000, 6000]);
+  });
+
+  it('allows an AI listening decision to resume only the remaining steps of an active plan', async () => {
+    const options = { ...pauseOptions('别着急。', '好。'), audioOnly: false, trigger: 'presence' as const };
+    const model = vi.mocked(generateJsonWithAdapter);
+    const activity = { current: '伸手拿起蓝杯', remaining: ['抿一口', '放回桌面'] };
+    const presence = { mode: 'listening' as const, emphasized: false, activity };
+    model.mockResolvedValueOnce('{"resumeActivity":true,"action":null,"remaining":["换一个杯子"]}');
+    const resume = await planAvatarScene({ ...options, presence });
+    expect(resume).toEqual({ resumeActivity: true });
+    expect(JSON.parse(String(model.mock.calls[0][0].messages[0].content)).presence.activity).toEqual(activity);
+    expect(model.mock.calls[0][0].systemPrompt).toContain('不必因为对方开口');
+    model.mockResolvedValueOnce('{"resumeActivity":true}');
+    expect((await planAvatarScene({ ...options, presence: { ...presence, activity: undefined } })).resumeActivity).toBeUndefined();
+    model.mockResolvedValueOnce('{"action":["低头时嘴角上扬","轻轻放下原物"],"continuity":"一只蓝杯。","actionSeconds":12}')
+      .mockResolvedValueOnce('{"actionGrounded":true,"actionActivityClaims":[]}');
+    const changed = await planAvatarScene({ ...options, presence });
+    expect(changed.sequence).toMatchObject({ beats: ['一只蓝杯，低头时嘴角上扬', '一只蓝杯，轻轻放下原物'], intervalsMs: [6000, 6000] });
+    await expect(changed.reviewPerformance?.(options.signal)).resolves.toMatchObject({ action: true });
+    expect(JSON.parse(String(model.mock.calls.at(-1)?.[0].messages[0].content)).ongoingCue).toBe(activity.current);
+  });
+
+  it('grounds a silent expression in style, personal habits and the prior turn without an extra inference', async () => {
+    const options = pauseOptions('你可别笑。', '我没笑呀。');
+    const character = createTestCharacter({ name: '林遥', visualIdentity: { styleHint: '水彩画 https://example.org/private' },
+      coreProfile: { expressionHabits: ['忍笑时先垂眼'], interactionHabits: ['等对方说完'] } });
+    const { chat, messages } = options.situation.generationInputs;
+    const situation = buildAvatarCallSituation({ chat, character, characters: [character], messages, knownConversations: [] });
+    const model = vi.mocked(generateJsonWithAdapter);
+    const action = '视线先避开镜头，一侧嘴角抬起又收住，肩膀跟着轻颤';
+    model.mockResolvedValueOnce(JSON.stringify({ action, actionScope: 'self' }));
+    const plan = await planAvatarScene({ ...options, situation, audioOnly: false, trigger: 'presence',
+      camera: '起始画面：日式平涂，脸和肩入镜', previousTone: '强忍笑意', presence: { mode: 'listening', emphasized: false } });
+    expect(plan.action).toBe(action);
+    const request = model.mock.calls[0][0];
+    expect(request.systemPrompt).toContain(facialPerformancePrompt);
+    const context = JSON.parse(request.messages[0].content);
+    expect(context.visualStyle).toContain('水彩画');
+    expect(context.visualStyle).not.toContain('example.org');
+    expect(context).toMatchObject({ character: { expressionHabits: ['忍笑时先垂眼'], interactionHabits: ['等对方说完'] },
+      camera: '起始画面：日式平涂，脸和肩入镜', previousTone: '强忍笑意' });
+    expect(avatarActingContext(character)).toContain('忍笑时先垂眼');
+    expect(avatarActingContext(character)).not.toContain('example.org');
+    expect(model).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses one request for a self-contained listening gesture and respects cancellation', async () => {
+    const options = pauseOptions('你听我说。', '嗯。');
+    const model = vi.mocked(generateJsonWithAdapter);
+    model.mockResolvedValueOnce(JSON.stringify({ action: '肩膀放松，抬眼看向镜头', actionScope: 'self' }));
+    const plan = await planAvatarScene({ ...options, audioOnly: false, trigger: 'presence', camera: '半身',
+      presence: { mode: 'listening', emphasized: false, sound: '笑声', pitchSpan: 6, volumeSpan: 12 } });
+    const context = JSON.parse(String(model.mock.calls[0][0].messages[0].content));
+    expect(context.presence).toMatchObject({ sound: '笑声', pitchSpan: 6, volumeSpan: 12 });
+    expect(context.presence.transcript).toBeUndefined();
+    await expect(plan.reviewPerformance?.(options.signal)).resolves.toMatchObject({ action: true, speech: false });
+    await expect(plan.reviewPerformance?.(options.signal, undefined, () => false)).resolves.toMatchObject({ action: false });
+    expect(model).toHaveBeenCalledTimes(1);
+  });
+
   it('reviews an open-ended silent gesture and uses the model timing without changing clothes or speaking', async () => {
     const options = pauseOptions('你听我说。', '嗯。');
     const model = vi.mocked(generateJsonWithAdapter);
     model.mockResolvedValueOnce(JSON.stringify({ action: '肩膀稍稍向镜头靠近', actionSeconds: 9,
-      nextCheckSeconds: 31, utterance: '抢话', scene: '蓝外套', referenceKind: 'garment', asset: 1 }))
+      nextCheckSeconds: 31, actionScope: 'self', utterance: '抢话', scene: '蓝外套', referenceKind: 'garment', asset: 1 }))
       .mockResolvedValueOnce('{"actionGrounded":true,"actionActivityClaims":[]}');
     const plan = await planAvatarScene({ ...options, audioOnly: false, trigger: 'presence', camera: '半身',
       presence: { mode: 'listening', emphasized: true }, recentActions: ['稍稍抬眼'] });
@@ -874,6 +990,10 @@ describe('avatar call reactions', () => {
     expect(avatarCallCamera(other)).toBe('近景');
     const upload = { ...other, isPrimary: false, label: 'IMG_9981 private.JPEG' };
     expect(avatarCallCamera(upload)).toBeUndefined();
+    const analyzed = { ...upload, visionDescription: '全身，双脚入镜' };
+    expect(avatarCallCamera(analyzed)).toBe('全身，双脚入镜');
+    expect(avatarCallCamera({ ...analyzed, label: '雨天' })).toBe('全身，双脚入镜');
+    expect(avatarCallCamera(analyzed, {})).toBeUndefined();
     expect(collectAvatarSceneAssets([], { referenceImages: [upload] })).toEqual([]);
     expect(avatarCallCamera(primary, { description: '仅脸部特写' })).toBe('仅脸部特写');
     expect(avatarCallCamera(primary, {})).toBeUndefined();
