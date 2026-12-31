@@ -291,7 +291,23 @@ export default defineConfig(({ mode }) => {
           skipWaiting: false,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
           globIgnores: ['**/icon-lucide-*.js', '**/icon-phosphor-*.js', '**/ReplyBoard-*.js', '**/ffmpeg-core*', '**/typescript-*.js', '**/AvatarCallPage-*.js', '**/AgoraRTC_N-production-*.js', '**/avatarCallAudio-*.js', '**/avatarCallScene-*.js', '**/avatarCallSituation-*.js', '**/Live2DCharacterPortrait-*.js', '**/vendor-live2d-*.js', '**/cubism4.es-*.js'],
+          // Route navigations explicitly so a reload can bypass the cached shell.
+          directoryIndex: null,
+          navigateFallback: null,
           runtimeCaching: [
+            {
+              urlPattern: ({ request, url }) => request.mode === 'navigate' && (
+                request.cache === 'reload' || request.cache === 'no-cache' || url.searchParams.has('__app_reload')
+              ),
+              handler: 'NetworkOnly',
+              options: { precacheFallback: { fallbackURL: 'index.html' } },
+            },
+            {
+              // Reuse the revisioned precache entry, never cache a separate HTML copy per chat.
+              urlPattern: ({ request }) => request.mode === 'navigate',
+              handler: 'CacheOnly',
+              options: { precacheFallback: { fallbackURL: 'index.html' } },
+            },
             {
               urlPattern: /\/assets\/icon-(lucide|phosphor)-[^/]+\.js$/,
               handler: 'CacheFirst',

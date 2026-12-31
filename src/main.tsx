@@ -2,8 +2,10 @@ import './services/workspaceLifecycleBootstrap';
 import { createRoot } from 'react-dom/client';
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import App from './App';
+import { clearReloadParam, isModuleLoadError, reloadLatest, tryModuleReload } from './services/moduleReload';
 import './services/diagnosticsBootstrap';
 
+clearReloadParam();
 
 const style = document.createElement('style');
 style.textContent = `
@@ -12,26 +14,31 @@ style.textContent = `
 `;
 document.head.appendChild(style);
 
-class StartupErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
-  state: { error: Error | null } = { error: null };
+class StartupErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null; recovering: boolean }> {
+  state = { error: null as Error | null, recovering: false };
 
   static getDerivedStateFromError(error: Error) {
-    return { error };
+    return { error, recovering: isModuleLoadError(error) };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
+    if (this.state.recovering) {
+      if (tryModuleReload()) return;
+      this.setState({ recovering: false });
+    }
     console.error('[pneumata] application render failed', error, info.componentStack);
   }
 
   render() {
+    if (this.state.recovering) return <main role="status">正在重新加载…</main>;
     if (this.state.error) {
       return (
         <main style={{ minHeight: '100%', padding: 24, fontFamily: 'system-ui, sans-serif', color: '#333' }}>
-          <h1 style={{ fontSize: 20, marginBottom: 12 }}>页面加载失败</h1>
+          <h1 style={{ fontSize: 20, marginBottom: 12 }}>暂时无法打开页面</h1>
           <p style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: '#666' }}>
-            {this.state.error.message || '应用初始化时发生未知错误'}
+            {isModuleLoadError(this.state.error) ? '请检查网络连接后重试。' : '请重新加载页面后再试。'}
           </p>
-          <button type="button" onClick={() => window.location.reload()} style={{ marginTop: 16, padding: '8px 14px' }}>
+          <button type="button" onClick={reloadLatest} style={{ marginTop: 16, padding: '8px 14px' }}>
             重新加载
           </button>
         </main>

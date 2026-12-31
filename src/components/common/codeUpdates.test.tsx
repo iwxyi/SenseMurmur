@@ -117,6 +117,19 @@ describe('development code updates', () => {
 });
 
 describe('PWA code updates', () => {
+  it('automatically applies updates for regular users after the call ends', () => {
+    vi.stubEnv('DEV', false);
+    harness.pending = true;
+    harness.updateRef.current = harness.updateSW;
+    PwaUpdatePrompt({ ready: true, defer: true });
+    harness.effects[1]();
+    expect(harness.updateSW).not.toHaveBeenCalled();
+    harness.effects = [];
+    PwaUpdatePrompt({ ready: true });
+    harness.effects[1]();
+    expect(harness.updateSW).toHaveBeenCalledWith(true);
+  });
+
   it.each([false, true])('applies pending updates only when the setting is enabled (%s)', (enabled) => {
     vi.stubEnv('DEV', false);
     harness.settings = { developerMode: true, developerUI: { autoApplyCodeUpdates: enabled } };
