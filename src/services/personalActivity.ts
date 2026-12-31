@@ -115,7 +115,7 @@ export function validInterestExcerpt(excerpt: string) {
 // Bind at most one reminder to an actual committed send. Calendar updates
 // already have their own review source and take precedence.
 export function rememberInterest(chat: GroupChat, actor: string, rows: Message[], excerpt?: string,
-  source?: Inspiration, current: Message[] = rows) {
+  source?: Inspiration, current: Message[] = rows, days?: number) {
   if (!allowsQuietPlans(chat) || !chat.isActive || !chat.memberIds.includes(actor) || actor === 'user'
     || recallScope(chat) !== 'history') return;
   const eligible = rows.filter(m => m.chatId === chat.id && m.type === 'ai' && m.senderId === actor
@@ -134,13 +134,15 @@ export function rememberInterest(chat: GroupChat, actor: string, rows: Message[]
   const candidate = source ?? repeated;
   const peer = candidate && !promise && verifiedInspiration(chat, row, current, candidate);
   const selected = peer && (!repeated || (excerpt && hasClause(peer, excerpt))) ? candidate : undefined;
+  const reviewAt = chat.scenarioState?.allowQuietPlans === 'follow' && days && Number.isInteger(days) && days >= 2 && days <= 12
+    ? row.timestamp + days * day : undefined;
   const prior = chat.runtimeEventsV2 ?? [];
   const event: RuntimeEventV2 = { id: 'interest-' + row.id, conversationId: chat.id, kind: 'artifact',
     visibility: 'role_private', actorIds: [actor], evidenceMessageIds: selected ? [row.id, selected.id] : [row.id], createdAt: row.timestamp,
     summary: promise ? '本人接下的事项' : '角色希望以后再想想', payload: { artifactType: 'personal_interest',
       ...(selected ? { [repeated ? 'earlierQuoteDigest' : 'inspirationDigest']: selected.digest } : {}),
       ...(promise ? { commitmentKey: promise.key, excerpt: promise.evidenceText,
-        reviewAt: personalReviewAt(promise.evidenceText, row.timestamp) } : { excerpt }) } };
+        reviewAt: personalReviewAt(promise.evidenceText, row.timestamp) } : { excerpt, ...(reviewAt ? { reviewAt } : {}) }) } };
   if (prior.some(e => e.id === event.id)) return;
   return { runtimeEventsV2: { baseIds: prior.map(e => e.id), upserts: [event],
     orderedIds: retainRuntimeEvents([...prior, event], 160).map(e => e.id) } };
@@ -164,7 +166,8 @@ function quietActivities(chat: GroupChat, actor: string) {
     merged ??= new Map(history);
     merged.set(e.id, [{ id: e.id, messageId: e.evidenceMessageIds[0], time: e.createdAt,
       stage: 'planned', title: quote, quote, reviewKind: pledge ? 'commitment' : 'interest',
-      reviewAt: pledge && typeof reviewAt === 'number' ? reviewAt : undefined }]);
+      reviewAt: typeof reviewAt === 'number' && (pledge || (Number.isSafeInteger(reviewAt)
+        && reviewAt >= e.createdAt + 2 * day && reviewAt <= e.createdAt + 12 * day)) ? reviewAt : undefined }]);
   }
   return merged ?? history;
 }
@@ -563,18 +566,6 @@ export function quietPlan(chat: GroupChat, actor: string, now: number, read: (so
   }
 }
 
-// A short restatement may omit words but must preserve the order of
-// every character in its opening clause. This only nominates a fact check.
-function containsInOrder(text: string, phrase: string) {
-  let from = 0;
-  for (const char of phrase) {
-    const index = text.indexOf(char, from);
-    if (index < 0) return false;
-    from = index + char.length;
-  }
-  return true;
-}
-
 export function replyTargets(message: Message) {
   return message.addressedTargetIds?.length ? message.addressedTargetIds
     : message.primaryAddressedTargetId ? [message.primaryAddressedTargetId] : [];
@@ -645,11 +636,13 @@ export function interestContext(chat: GroupChat, actor: string, plan: Step, rows
   const lead = reply?.content.match(/^(\p{Script=Han}{5,})(?=[。！？!?；;，,])/u)?.[1];
   const quoted = Boolean(reply && lead && clause.includes(lead) && !eligible.some(row =>
     row.id !== own.id && row.timestamp < reply.timestamp && row.content.includes(lead)));
-  const restated = Boolean(!quoted && reply && lead && !replyTargets(reply).length
-    && terms.filter(term => lead.includes(term)).length >= 2 && containsInOrder(original, lead)
+  // An adjacent comment may rephrase the subject in any order. This only
+  // nominates a pair for the speaker and the independent public fact check.
+  const shared = reply ? terms.filter(term => reply.content.includes(term)) : [];
+  const adjacent = Boolean(reply && !replyTargets(reply).length && shared.length >= 2
     && !rows.some(row => row.id !== own.id && row.id !== reply.id && row.timestamp >= own.timestamp && row.timestamp <= reply.timestamp)
-    && !eligible.some(row => row.id !== own.id && row.timestamp < reply.timestamp && containsInOrder(row.content, lead)));
-  return { original: original || plan.quote, quoted, restated, reply: reply && semanticText(reply.content, 200),
+    && !eligible.some(row => row.id !== own.id && row.timestamp < reply.timestamp && shared.every(term => row.content.includes(term))));
+  return { original: original || plan.quote, quoted, adjacent, reply: reply && semanticText(reply.content, 200),
     replyId: reply?.id, sender: reply?.senderId };
 }
 
@@ -708,8 +701,9 @@ function lifeAfter(chat: GroupChat, actor: string, step: Step, before: number, v
   const inspired = purpose === 'diary' && step.reviewKind === 'interest' && event.evidenceMessageIds?.length === 2
     && chat.runtimeEventsV2?.some(e => e.id === step.id && 'inspirationDigest' in e.payload
       && typeof e.payload.inspirationDigest === 'string' && e.evidenceMessageIds?.[1] === event.evidenceMessageIds?.[1]);
-  const data = readLifeChoice(event.payload, inspired || ('followUpId' in event.payload && typeof event.payload.followUpId === 'string')
-    || (purpose === 'diary' && 'continuationDigest' in event.payload && typeof event.payload.continuationDigest === 'string'));
+  // The diary rechecks the two visible sources below. Drafts never become public cues.
+  const pairedDraft = purpose === 'diary' && step.reviewKind === 'interest' && event.evidenceMessageIds?.length === 2;
+  const data = readLifeChoice(event.payload, pairedDraft || ('followUpId' in event.payload && typeof event.payload.followUpId === 'string'));
   if (!data.text) return;
   // The later invitation and answer follow the original evidence. Neither
   // can stand in for the optional comment that prompted the first decision.
@@ -788,6 +782,11 @@ export function quietOpening(chat: GroupChat, wake: QuietPlanWake, historyRows: 
   const receptive = (id: string) => available.has(id) && !boundaries.some(m =>
     m.senderId === id && (m.metadata?.outingReport?.state === 'declined' || m.metadata?.outingReport?.state === 'withdrawn'
       || /别再|不想|不喜欢|没兴趣|别约|想静静|不愿意|不同意|别聊/.test(m.content)));
+  // A public expression of interest can support an invitation in its own right.
+  // Extra discussion evidence cannot authorize participation in an activity.
+  const permitted = rows === historyRows ? undefined : new Set(historyRows.map(row => row.id));
+  const suggestion = (!permitted || permitted.has(step.messageId))
+    && commonInterestOpening(actor, step.title, permitted ? recent.filter(row => permitted.has(row.id)) : recent, receptive);
   // Only reconnect with the author of the actual reply used in this decision.
   // A response is not an offer to take part in an activity.
   if (step.reviewKind === 'interest' && life.replyId) {
@@ -807,7 +806,7 @@ export function quietOpening(chat: GroupChat, wake: QuietPlanWake, historyRows: 
     const targets = replyTargets(peer);
     const addressed = targets.length ? targets.includes(actor) : name && name !== actor && semanticText(name, 32)
       && context.reply.replace(/^[@＠]/, '').startsWith(name);
-    if (addressed || (!targets.length && (context.quoted || context.restated))) {
+    if (addressed || (!targets.length && (context.quoted || (context.adjacent && !suggestion)))) {
       const evidence = JSON.stringify({ original: context.original, peer: peer.senderName, comment: context.reply });
       return { key: life.id, peerId: peer.senderId, peerMessageId: peer.id, evidence,
         discussion: { originalId: step.messageId, original: context.original, comment: context.reply },
@@ -816,11 +815,6 @@ export function quietOpening(chat: GroupChat, wake: QuietPlanWake, historyRows: 
     // Topic overlap alone is insufficient. The ordinary invitation still
     // requires independent evidence of the peer's interest.
   }
-  // Extra verification evidence may justify a response to a specific comment,
-  // never a new invitation to participate in an activity.
-  const permitted = rows === historyRows ? undefined : new Set(historyRows.map(row => row.id));
-  const suggestion = (!permitted || permitted.has(step.messageId))
-    && commonInterestOpening(actor, step.title, permitted ? recent.filter(row => permitted.has(row.id)) : recent, receptive);
   if (!suggestion) {
     onBlocked?.(step.reviewKind === 'interest' && life.replyId ? 'no_direct_reply' : 'no_shared_interest');
     return;

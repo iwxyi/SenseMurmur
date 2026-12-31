@@ -356,3 +356,10 @@ describe('roomTemplates story seeds', () => {
     ]));
   });
 });
+
+it('offers three quiet plan choices for new groups without adding them to story rooms', () => {
+  const field = (key: RoomTemplateKey) => getRoomTemplate(key).configGroups?.flatMap(group => group.fields)
+    .find(item => item.key === 'allowQuietPlans');
+  expect(field('open_chat')?.options?.map(item => item.value)).toEqual(['false', 'true', 'follow']);
+  expect(field('story_reader')).toBeUndefined();
+});

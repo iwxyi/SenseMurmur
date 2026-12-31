@@ -157,11 +157,11 @@ describe('daily moments from character memories', () => {
       }
     });
 
-  it.each(['prior', 'prior draft', 'prior copy', 'prior denied', 'prior edit', 'prior withdrawn', 'visible', 'late withdrawal', 'new values', 'restricted', 'unrelated', 'expired'])('checks public context again before a private choice (%s)', async mode => {
+  it.each(['reply draft', 'prior', 'prior draft', 'prior copy', 'prior denied', 'prior edit', 'prior withdrawn', 'visible', 'late withdrawal', 'new values', 'restricted', 'unrelated', 'expired'])('checks public context again before a private choice (%s)', async mode => {
     const previous = useMessageStore.getState();
     const room = chats[0];
     room.memberIds = ['a', 'b'];
-    const write = ['prior draft','prior copy','prior denied'].includes(mode);
+    const write = ['reply draft','prior draft','prior copy','prior denied'].includes(mode);
     room.scenarioState = { allowQuietPlans: write && mode !== 'prior denied' ? 'follow' : true };
     actor = createTestCharacter({ id: 'a', name: '甲', generationPreferences: { diaries: 'on', moments: 'off' },
       coreProfile: { values: ['节制用纸'] }, personalityDrift: { openness: 5 },
@@ -202,7 +202,15 @@ describe('daily moments from character memories', () => {
       if (mode === 'prior edit' || mode === 'late withdrawal' || mode === 'new values') expect(result).toBeUndefined();
       else expect(result).toMatchObject({ visibility: 'role_private', evidenceMessageIds: witnessed ? ['own','reply'] : ['own'] });
       if (write) {
-        expect(result?.payload).toMatchObject({ choice: mode === 'prior draft' ? 'draft' : 'rejected', discuss: false });
+        expect(result?.payload).toMatchObject({ choice: mode === 'prior draft' || mode === 'reply draft' ? 'draft' : 'rejected', discuss: false });
+        if (mode === 'reply draft') {
+          const drafts = (id: string) => diaryActivities(chats, id, Date.now(), currentActivityMessages)
+            .filter(item => item.sourceTag === 'private_draft');
+          expect(drafts('a')).toMatchObject([{ text: '干印的纸背留着一行山脊。', visibility: 'private' }]);
+          expect(drafts('b')).toEqual([]);
+          useMessageStore.setState({ messages: [own, { ...reply, isDeleted: true }] });
+          expect(drafts('a')).toEqual([]);
+        }
         expect(chats[0].scenarioState?.quietPlanWake?.followUpId).toBeUndefined();
         expect(vi.mocked(generateJsonWithAdapter)).toHaveBeenCalledOnce();
       }

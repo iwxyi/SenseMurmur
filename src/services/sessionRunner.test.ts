@@ -686,7 +686,7 @@ describe('runSessionLoop', () => {
     expect(runOneRoundMock).toHaveBeenCalledTimes(2);
   });
 
-  it.each(['sent', 'stay', 'ordinary leave', 'withdrawn', 'revoked', 'removed', 'branch', 'duplicate'])(
+  it.each(['sent', 'topic', 'stay', 'ordinary leave', 'withdrawn', 'revoked', 'removed', 'branch', 'duplicate'])(
     'only keeps the departing author’s explicit private booking after commit (%s)', async mode => {
       const chat = buildChat({ mode: 'open_chat', sessionKind: { topology: 'group', family: 'conversation',
         scenarioId: 'open-chat', surfaceProfile: 'text' }, scenarioState: { allowQuietPlans: 'follow' } });
@@ -712,13 +712,20 @@ describe('runSessionLoop', () => {
       });
       runOneRoundMock.mockImplementation(async (_chat, _actors, _rows, _api, hooks) => {
         await hooks.onMessageComplete({ chatId: chat.id, type: 'ai', senderId: 'a', senderName: '甲',
-          content: '风挺大的。', emotion: 0, leaveAfterSend: mode !== 'stay', privateTimeDays: mode === 'ordinary leave' ? undefined : 3 });
+          content: '风挺大的。', revisit: mode === 'topic' ? '风挺大' : undefined, emotion: 0, leaveAfterSend: mode !== 'stay', privateTimeDays: mode === 'ordinary leave' ? undefined : 3 });
       });
-      await runSessionLoop({ ...params, executionMode: 'single_turn', updateChat: update } as never);
+      const applyChatRuntimeDelta = vi.fn();
+      await runSessionLoop({ ...params, executionMode: 'single_turn', updateChat: update, applyChatRuntimeDelta } as never);
       expect(params.onLoopError).not.toHaveBeenCalled();
       expect(messages).toHaveLength(1);
       expect(messages[0]).not.toHaveProperty('privateTimeDays');
       expect(update).toHaveBeenCalledTimes(mode === 'sent' ? 1 : 0);
+      if (mode === 'topic') {
+        expect(messages[0]).not.toHaveProperty('revisit');
+        expect(applyChatRuntimeDelta.mock.calls[0][1].runtimeEventsV2.upserts).toMatchObject([{
+          visibility: 'role_private', payload: { excerpt: '风挺大', reviewAt: messages[0].timestamp + 3 * 86400000 },
+        }]);
+      }
       if (mode === 'sent') expect(latest?.scenarioState?.personalTimeRequests).toMatchObject([{ actorId: 'a', days: 3 }]);
     });
 

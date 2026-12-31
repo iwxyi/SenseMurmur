@@ -72,7 +72,9 @@ const discussionControl = restatementControl || quoteControl || process.env.SOCI
 const quoteRegression = process.env.SOCIETY_SCENARIO === 'quote-regression';
 const restatementRegression = process.env.SOCIETY_SCENARIO === 'restatement-regression';
 const restatement = restatementControl || restatementRegression;
-const replyPhrase = restatement ? '收废品喇叭循环八遍' : '有人在陪着';
+const paraphrase = process.env.SOCIETY_INTERRUPT === 'unrelated' ? '收废品喇叭突然坏了，我也不知道怎么办。'
+  : '换我得疯，循环八遍的收废品喇叭也太吵了。';
+const replyPhrase = restatementRegression ? paraphrase : restatement ? '收废品喇叭循环八遍' : '有人在陪着';
 const feedbackControl = process.env.SOCIETY_SCENARIO === 'feedback-control';
 const discussionRegression = feedbackControl || restatementRegression || quoteRegression || process.env.SOCIETY_SCENARIO === 'discussion-regression';
 const exchangeRegression = discussionRegression || process.env.SOCIETY_SCENARIO === 'exchange-regression';
@@ -1022,7 +1024,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         metadata: { ...own.metadata, branching: { nodeId: 'unrelated', parentNodeId: null } } };
       if (restatement) {
         own.content = '我这儿刚录到楼下收废品的喇叭，一句“旧冰箱旧电视”循环了八遍，比什么白噪音都上头。';
-        reply.content = '收废品喇叭循环八遍，这要是录下来当闹钟，估计没人敢赖床。';
+        reply.content = restatementRegression ? paraphrase : '收废品喇叭循环八遍，这要是录下来当闹钟，估计没人敢赖床。';
       }
       const aside = discussionRegression && !quoteRegression && !restatementRegression ? {
         ...own, id: 'aside', timestamp: start + 500, senderId: actors[0].id, senderName: actors[0].name,
@@ -1089,7 +1091,11 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         console.log('DISCUSSION_CONTROL', decision?.payload.choice, Boolean(decision?.payload.discuss), sent.length);
         expect(decision?.visibility).toBe('role_private');
         expect(decision.evidenceMessageIds).toEqual([own.id, reply.id]);
-        expect(['plan','skip']).toContain(decision.payload.choice);
+        expect(['draft','plan','skip']).toContain(decision.payload.choice);
+        if (decision.payload.choice === 'draft') {
+          expect(decision.payload.discuss).toBe(false);
+          expect(sent).toHaveLength(0);
+        }
         expect(meter.calls).toBeGreaterThan(0);
         expect(meter.receipts).toBe(meter.calls);
         expect(sent.length).toBeLessThanOrEqual(2);

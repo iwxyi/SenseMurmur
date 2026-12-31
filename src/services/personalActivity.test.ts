@@ -549,7 +549,7 @@ it('recognizes a quoted response from group 414 without assuming its routing or 
   expect(interestContext(room, 'a', plan, [own, { ...peer, content: '白噪音卖不了几个钱。' }])?.quoted).toBe(false);
 });
 
-it('offers group 415’s adjacent paraphrase for checking only when the lead has one public source', async () => {
+it('nominates adjacent paraphrases for model verification without enforcing Chinese word order', async () => {
   const { quietOpening, rememberInterest, afterGroupSilence } = await import('./personalActivity');
   const room = createTestChat({ memberIds: ['a','b','c'], isActive: true, lastMessageAt: start + 1000,
     scenarioState: { allowQuietPlans: 'follow' } });
@@ -572,13 +572,17 @@ it('offers group 415’s adjacent paraphrase for checking only when the lead has
   expect(offer(peer, other)).toBeUndefined();
   expect(offer(peer, { ...other, timestamp: start + 500, content: '等等。' })).toBeUndefined();
   expect(offer(peer, { ...other, type: 'user', senderId: 'user', timestamp: start + 500, content: '等等。' })).toBeUndefined();
-  expect(offer({ ...peer, content: '喇叭收废品循环八遍，这可真绕。' })).toBeUndefined();
+  const reordered = '换我得疯，循环八遍的收废品喇叭也太吵了。';
+  expect(offer({ ...peer, content: reordered })?.discussion).toMatchObject({ comment: reordered, original: own.content });
   // Independent interest can still qualify for an ordinary invitation.
   const suggestion = offer({ ...peer, content: '喇叭收废品循环八遍，我有点好奇。' });
   expect(suggestion?.peerId).toBe('b');
   expect(suggestion?.discussion).toBeUndefined();
   expect(offer({ ...peer, addressedTargetIds: ['c'] })).toBeUndefined();
-  expect(offer({ ...peer, content: '收废品喇叭突然坏了，我也不知道怎么办。' })).toBeUndefined();
+  // A different story about the same object can reach verification, not publication.
+  // The unrelated restatement integration case exercises rejection before commit.
+  const unrelated = '收废品喇叭突然坏了，我也不知道怎么办。';
+  expect(offer({ ...peer, content: unrelated })?.discussion?.comment).toBe(unrelated);
   expect(offer({ ...peer, content: '喇叭循环播放，跟我昨天遇到的一样。' })).toBeUndefined();
 });
 
@@ -663,4 +667,18 @@ it('retains a unique earlier occurrence of a chosen line without inventing an en
   expect(read({ ...peer, isDeleted: true })?.replyId).toBeUndefined();
   const later = { ...peer, id: 'later', senderId: 'c', timestamp: start + 2, addressedTargetIds: ['a'] };
   expect(read(peer, later)?.replyId).toBe(later.id);
+});
+
+it('keeps the chosen topic and date together without booking a second private task', async () => {
+  const { afterGroupSilence, rememberInterest, quietPlan } = await import('./personalActivity');
+  const room = createTestChat({ isActive: true, lastMessageAt: start, memberIds: ['a','b'], scenarioState: { allowQuietPlans: 'follow' } });
+  const own = { id: 'mine', type: 'ai', chatId: room.id, senderId: 'a', timestamp: start, content: '想再听听雨声。' } as Message;
+  room.runtimeEventsV2 = rememberInterest(room, 'a', [own], '雨声', undefined, [own], 5)!.runtimeEventsV2.upserts;
+  Object.assign(room, afterGroupSilence(room, start + 1000));
+  const wake = room.scenarioState!.quietPlanWake!;
+  expect(wake.at).toBe(start + 5 * day);
+  expect(wake.remaining).toBeUndefined();
+  room.scenarioState!.quietPlanWake = { ...wake, claimed: true, claimStage: 'private' };
+  expect(quietPlan(room, 'a', wake.at - 1, () => [own], wake)).toBeUndefined();
+  expect(quietPlan(room, 'a', wake.at, () => [own], wake)).toMatchObject({ quote: '雨声', reviewKind: 'interest' });
 });

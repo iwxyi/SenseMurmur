@@ -170,8 +170,16 @@ function setFieldValue(field: RoomTemplateFieldDefinition, value: string, props:
   }
 }
 
+// Keep the saved scope when editing an older room. Never promote it to follow.
+const legacyQuietLabels: Record<string, string> = {
+  offer: '一人回顾，可发言',
+  each: '各自回顾，可发言',
+  exchange: '各自回顾，可一问一答',
+};
+
 function renderField(field: RoomTemplateFieldDefinition, props: GameplaySectionProps) {
   const value = getFieldValue(field, props);
+  const legacy = field.key === 'allowQuietPlans' && legacyQuietLabels[String(value)];
   return (
     <TextField
       key={field.key}
@@ -188,6 +196,7 @@ function renderField(field: RoomTemplateFieldDefinition, props: GameplaySectionP
       helperText={field.helperText}
       slotProps={field.kind === 'number' ? { htmlInput: { min: 1 } } : undefined}
     >
+      {legacy && <MenuItem value={String(value)}>{legacy}（原设置）</MenuItem>}
       {field.kind === 'single_select'
         ? (field.options || []).map((option) => <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>)
         : null}
