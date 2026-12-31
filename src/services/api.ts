@@ -1523,7 +1523,7 @@ class ApiClient {
     }, options);
   }
 
-  async listFiles(params?: { trash?: boolean | 'unreferenced'; category?: string; from?: number; to?: number; limit?: number; offset?: number }) {
+  async listFiles(params?: { trash?: boolean | 'unreferenced'; category?: string; from?: number; to?: number; limit?: number; offset?: number }, signal?: AbortSignal) {
     const query = new URLSearchParams();
     if (params?.trash === true) query.set('trash', 'true');
     if (params?.category && params.category !== 'all') query.set('category', params.category);
@@ -1532,7 +1532,7 @@ class ApiClient {
     if (params?.limit) query.set('limit', String(params.limit));
     if (params?.offset) query.set('offset', String(params.offset));
     if (params?.trash === 'unreferenced') query.set('unreferenced', 'true');
-    return this.request<{ hasMore?: boolean; items: Array<{ id: string; name: string; url: string; mimeType: string; sizeBytes: number; kind: string; category: string; createdAt: number; deletedAt: number | null; chatId: string; messageId: string; attachmentId?: string; checksum?: string; description?: string; promptText?: string; syncStatus?: 'local-only' | 'cloud-only' | 'synced' | 'metadata-only' | 'missing'; characterId?: string; characterName?: string; sourceType?: string }> }>('GET', `/files${query.toString() ? `?${query}` : ''}`);
+    return this.request<{ hasMore?: boolean; items: Array<{ id: string; name: string; url: string; mimeType: string; sizeBytes: number; kind: string; category: string; createdAt: number; deletedAt: number | null; chatId: string; messageId: string; attachmentId?: string; checksum?: string; description?: string; promptText?: string; syncStatus?: 'local-only' | 'cloud-only' | 'synced' | 'metadata-only' | 'missing'; characterId?: string; characterName?: string; sourceType?: string }> }>('GET', `/files${query.toString() ? `?${query}` : ''}`, undefined, signal ? { signal } : undefined);
   }
 
   async deleteFiles(ids: string[]) {

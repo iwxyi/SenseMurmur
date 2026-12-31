@@ -4712,6 +4712,17 @@ describe('chatEngine streaming preview', () => {
     else expect(message.metadata?.activityUpdate).toBeUndefined();
   });
 
+  it('passes a missing visual intent recovered during call review to the renderer', async () => {
+    generateResponseMock.mockResolvedValue(JSON.stringify({ delivery: 'send', messages: [{ content: '我换给你看。' }] }));
+    const actor = buildCharacter('actor', '余夏');
+    const onAvatarPerformance = vi.fn();
+    const visualIntent = { referenceKind: 'garment', scene: '上次夸过的白裙子' };
+    await generateSpeakerMessage({ chat: buildChat({ type: 'direct', memberIds: [actor.id] }),
+      speaker: actor, characters: [actor], messages: [buildUserMessage('换上次那件吧。', 2)],
+      apiConfig: buildProfiles(), onAvatarPerformance, reviewAvatarSpeech: vi.fn().mockResolvedValue({ visualIntent }) });
+    expect(onAvatarPerformance).toHaveBeenCalledWith(expect.objectContaining(visualIntent));
+  });
+
   it('forwards the revised call reply with its pending action review and scene requirement', async () => {
     const action = '向镜头点头';
     generateResponseMock.mockResolvedValue(JSON.stringify({ delivery: 'send', messages: [{ content: '收完东西了。' }],
@@ -4724,7 +4735,7 @@ describe('chatEngine streaming preview', () => {
       speaker: actor, characters: [actor], messages: [buildUserMessage('你忙完了吗？', 2)],
       apiConfig: buildProfiles(), onAvatarPerformance, reviewAvatarSpeech });
     expect(message.content).toBe('还在收拾。');
-    expect(onAvatarPerformance).toHaveBeenCalledWith(expect.objectContaining({ action, actionRequiresScene: true, takeReviewedAction }));
+    expect(onAvatarPerformance).toHaveBeenCalledWith(expect.objectContaining({ action, actionRequiresScene: true, scene: '工作间', takeReviewedAction }));
     expect(takeReviewedAction).not.toHaveBeenCalled();
   });
 

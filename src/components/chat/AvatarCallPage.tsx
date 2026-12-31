@@ -61,7 +61,7 @@ const idlePoseResetDelayMs = 1_200;
 const openingActionSceneWaitMs = 1_600;
 type AudioSource = 'mic' | 'avatar';
 // A confirmed location can outlive a reply. Its relevance is checked against the branch and scene.
-type SceneRequest = { key: string; description?: string; epoch: number | undefined; stillRelevant?: () => boolean };
+type SceneRequest = { replySignal?: AbortSignal; key: string; description?: string; epoch: number | undefined; stillRelevant?: () => boolean };
 type AppliedReference = Pick<SceneRequest, 'key' | 'description'>;
 type ReplayableAudio = Pick<AvatarCallPerformance, 'voiceStyle' | 'voiceDelivery' | 'speechTrace'> & {
   sessionId: string;
@@ -744,8 +744,10 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     if (pendingBackground.current !== background) return;
     const active = session.current;
     const signal = sceneController.current?.signal;
+    // A reference selected for this reply can render alongside its audio. Full avatar swaps still wait.
+    const sameReply = background.kind !== 'appearance' && background.replySignal === controller.current?.signal;
     if (!active || !signal || signal.aborted || !callVideoAvailable() || poseRestoration.current ||
-      controller.current || pendingInterrupt.current || unconfirmedStop.current || textSubmission.current ||
+      (controller.current && !sameReply) || pendingInterrupt.current || unconfirmedStop.current || textSubmission.current ||
       phaseRef.current !== 'connected' || connectedAt.current == null) return;
     pendingBackground.current = null;
     const references = appliedReferences.current;
@@ -1074,7 +1076,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
   }, [phase, videoReady, transportPaused, showPendingBackground, showOpeningAction]);
 
   const prepareBackground = useCallback(async (
-    plan: AvatarCallPerformance, epoch: number | undefined, assets: AvatarSceneAsset[], stillRelevant?: () => boolean, referenceSelected = false,
+    plan: AvatarCallPerformance, epoch: number | undefined, assets: AvatarSceneAsset[], stillRelevant?: () => boolean, referenceSelected = false, replySignal?: AbortSignal,
   ): Promise<boolean> => {
     const signal = sceneController.current?.signal;
     const asset = plan.asset ? assets[plan.asset - 1] : undefined;
@@ -1086,7 +1088,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     if (key === appliedBackground.current?.key) return false;
     if (key === sceneRequest.current?.key && epoch === sceneRequest.current.epoch &&
       sceneRequest.current.stillRelevant?.() !== false) return false;
-    const request = { key, description, epoch, stillRelevant };
+    const request = { key, description, epoch, stillRelevant, replySignal };
     sceneRequest.current = request;
     pendingBackground.current = null;
     const isCurrent = () => sceneRequest.current === request && !signal.aborted &&
@@ -1198,7 +1200,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       recent.length ? `近期动作提示（执行结果未确认，顺着可能的落点自然衔接，不必先回正，避免重复）：${recent.join('、')}` : '',
       shownGarments.current.length ? `本次通话已提交并收到确认的试衣参考，按先后排列：${shownGarments.current.join('、')}。结合来电者评价决定是否再换一套，除非要求回看，否则避免重复。` : '',
       '请自己决定这一轮最能传达角色态度的可见动作，放入 avatarPerformance.action，不需要来电者点名动作。回应问候、分享见闻或表达意外时也能主动用身体语言交流。动作应符合取景，可自然收尾。',
-      '如果正在移动，可按实际进展描写周边视角的变化。试穿时每轮只展示一套，以 garment 表达换装意图并给出 scene，留出对方评价的时间。',
+      '自主判断是否要展示画面。scene 写明检索特征、历史指代或可自由挑选，系统依次查当前对话、历史、资源库。指代不清可自然追问，未确认不说已换好。如果正在移动，可按实际进展描写周边视角的变化。试穿时每轮只展示一套，以 garment 表达换装意图并给出 scene，留出对方评价的时间。',
       observedReferences.garment?.description ? `渲染服务最近确认的服装参考：${observedReferences.garment.description}` : '',
       observedReferences.object?.description ? `渲染服务最近确认的手持物参考：${observedReferences.object.description}` : '',
     ].filter(Boolean).join('\n');
@@ -1349,7 +1351,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
             delivery?.stillCurrent() !== false;
           void (async () => {
             try {
-              const [{ buildAvatarCallSituation }, { collectAvatarSceneAssets, selectAvatarCallReplyReference }] = await Promise.all([
+              const [{ buildAvatarCallSituation }, { collectAvatarSceneAssets, searchCallReference }] = await Promise.all([
                 import('../../services/avatarCallSituation'), import('../../services/avatarCallScene'),
               ]);
               if (!canSelect()) return;
@@ -1369,11 +1371,11 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
                   JSON.stringify(collectAvatarSceneAssets(current.sceneMessages, current.generationInputs.speaker.visualIdentity, currentAssetId)) === assetsKey;
               };
               const canGenerate = allowSceneGeneration && Boolean(avatarCallProfile(speaker, profiles, 'image'));
-              const selected = await selectAvatarCallReplyReference({ intent: result, profile: textProfile, assets, situation,
+              const selected = await searchCallReference({ intent: result, profile: textProfile, assets, situation,
                 callerLine: prompt.trim(), shownGarments: shownGarments.current, previousScene: observedBackground?.description, allowBackgroundGeneration: canGenerate, signal: selectionSignal });
               if (!selected || !isCurrent()) return;
-              actionBackgroundKey = avatarCallBackgroundKey(selected, assets);
-              await prepareBackground(selected, epoch, assets, isCurrent, true);
+              actionBackgroundKey = avatarCallBackgroundKey(selected.plan, selected.assets);
+              await prepareBackground(selected.plan, epoch, selected.assets, isCurrent, true, abort.signal);
             } catch (failure) {
               if (canSelect()) logDeveloperDiagnostic('avatar-call:reply-reference-selection-failed', {
                 errorType: failure instanceof Error ? failure.name : 'unknown',
@@ -2207,7 +2209,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       const current = () => !signal.aborted && session.current === active && sameTurn() &&
         readBranchName() === branch && references === appliedReferences.current && background === readPresentedBackground();
       try {
-        const [{ buildAvatarCallSituation }, { collectAvatarSceneAssets, planAvatarScene, selectAvatarCallReplyReference }] = await Promise.all([
+        const [{ buildAvatarCallSituation }, { collectAvatarSceneAssets, planAvatarScene, searchCallReference }] = await Promise.all([
           import('../../services/avatarCallSituation'), import('../../services/avatarCallScene'),
         ]);
         if (!current() || modeNow(Boolean(carried)) !== mode || (carried && activeAction.current !== carried)) return;
@@ -2269,9 +2271,9 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
           }
         }
         if (mode === 'waiting' && plan.scene && valid(true) && !userInputPending.current && !controller.current) {
-          const selected = await selectAvatarCallReplyReference({ profile, situation, assets, intent: plan, callerLine: '',
+          const selected = await searchCallReference({ profile, situation, assets, intent: plan, callerLine: '',
             previousScene: background?.description, allowBackgroundGeneration: allowSceneGeneration, signal: request });
-          if (selected && valid(true)) await prepareBackground(selected, epoch, assets, () => !lifetime.aborted &&
+          if (selected && valid(true)) await prepareBackground(selected.plan, epoch, selected.assets, () => !lifetime.aborted &&
             session.current === active && epoch === interactionEpoch.current && readBranchName() === branch &&
             situation.activityKey === buildAvatarCallSituation(situationInput()).activityKey, true);
         }

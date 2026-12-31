@@ -21,6 +21,7 @@ export type AvatarCallReplyDraft = {
 export type AvatarCallReplyReviewer = (options: AvatarCallReplyDraft & { recalled?: () => string[] }) =>
   Promise<{
     line?: string;
+    visualIntent?: Pick<AvatarCallPerformance, 'scene' | 'referenceKind'>;
     actionAllowed?: boolean;
     activityUpdateAllowed?: boolean;
     takeReviewedAction?: TakeReviewedAction;

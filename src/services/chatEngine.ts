@@ -4883,6 +4883,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     const days = allowPrivateTime && generated.parsedEnvelope.privateTimeDays;
     return { delivery: 'no_send', speakerId: params.speaker.id, ...(days ? { privateTimeDays: days } : {}) };
   }
+  let recoveredVisual: Pick<ReturnType<typeof readAvatarCallPerformance>, 'scene' | 'referenceKind'> | undefined;
   let actionAllowed: boolean | undefined;
   let takeReviewedAction: (() => boolean) | undefined;
   if (generated.fullResponse && params.reviewAvatarSpeech) {
@@ -4900,10 +4901,11 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     if (params.signal?.aborted) throw new GenerationCancelledError();
     actionAllowed = reviewed?.actionAllowed;
     takeReviewedAction = reviewed?.takeReviewedAction;
+    if (!params.audioOnlyCall && !intent.scene) recoveredVisual = reviewed?.visualIntent;
     const revised = reviewed?.line;
     if (revised) {
-      const revisedVisualIntent = intent.referenceKind && intent.scene
-        ? { scene: intent.scene, referenceKind: intent.referenceKind } : undefined;
+      const revisedVisualIntent = intent.scene
+        ? { scene: intent.scene, referenceKind: intent.referenceKind } : recoveredVisual;
       const reviewedAction = takeReviewedAction || actionAllowed === true ? {
         action: intent.action, actionTiming: intent.actionTiming, actionRequiresScene: intent.actionRequiresScene,
       } : undefined;
@@ -4919,7 +4921,8 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
       generated.parsedEnvelope = { ...generated.parsedEnvelope, activityUpdate: null };
     }
   }
-  const performance = generated.parsedEnvelope?.avatarPerformance;
+  const originalPerformance = generated.parsedEnvelope?.avatarPerformance;
+  const performance = recoveredVisual ? { ...readAvatarCallPerformance(originalPerformance), ...recoveredVisual } : originalPerformance;
   params.onAvatarPerformance?.(performance && (actionAllowed === false || takeReviewedAction)
     ? { ...readAvatarCallPerformance(performance), ...(actionAllowed === false ? { action: undefined, actionTiming: undefined } : { takeReviewedAction }) }
     : performance);

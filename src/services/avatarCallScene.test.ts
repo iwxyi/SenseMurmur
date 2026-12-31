@@ -391,6 +391,18 @@ describe('avatar call reactions', () => {
     })).resolves.toBeUndefined();
   });
 
+  it('recovers an agreed visual reference only in video review', async () => {
+    const actor = createTestCharacter({});
+    const chat = createTestChat({ type: 'direct', memberIds: [actor.id] });
+    const situation = buildAvatarCallSituation({ chat, character: actor, characters: [actor], messages: [], knownConversations: [] });
+    const options = { api: DEFAULT_API_CONFIG, situation, draft: '行，我拿给你看。' };
+    const visualIntent = { referenceKind: 'object', scene: '黄色向日葵' };
+    const decision = JSON.stringify({ verdict: 'keep', history: false, activityClaims: [], visualIntent });
+    vi.mocked(generateJsonResponse).mockResolvedValueOnce(decision).mockResolvedValueOnce(decision);
+    await expect(reviewAvatarCallReply({ ...options, renderContext: '全身' })).resolves.toMatchObject({ visualIntent });
+    await expect(reviewAvatarCallReply(options)).resolves.toBeUndefined();
+  });
+
   it('checks an ordinary reply with scoped evidence and requires a usable decision', async () => {
     const actor = createTestCharacter({
       presence: { status: 'online', activity: '收工具', locationHint: '工坊', updatedAt: 1 },
