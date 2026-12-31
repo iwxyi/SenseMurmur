@@ -76,7 +76,7 @@ describe('detailed fact recording notifications', () => {
   });
 
   it('rechecks only the bound peer after both turns leave the local window', async () => {
-    const { rememberInterest, selectedInspiration, afterGroupSilence, quietPlan, interestContext } = await import('./personalActivity');
+    const { rememberInterest, selectedInspiration, afterGroupSilence, quietPlan, interestContext, diaryActivities } = await import('./personalActivity');
     const { createTestChat } = await import('../test/fixtures');
     const now = new Date(2026, 11, 1, 12).getTime();
     const room = createTestChat({ id: 'street', memberIds: ['a','b'], isActive: true, lastMessageAt: now,
@@ -122,7 +122,21 @@ describe('detailed fact recording notifications', () => {
     expect(read().map(m => m.id)).toEqual(['own']);
     store.setDeletion(room.id, 'peer:0', false, false);
     expect(read()).toHaveLength(2);
+    const draft = '花瓣像半透明的信纸。';
+    room.runtimeEventsV2.push({ id: 'written', conversationId: room.id, kind: 'artifact', createdAt: wake.at,
+      actorIds: ['a'], visibility: 'role_private', evidenceMessageIds: [own.id, peer.id], summary: '私人草稿',
+      payload: { artifactType: 'life_step', planId: wake.planId, choice: 'draft', discuss: false, text: draft } });
+    delete room.scenarioState!.quietPlanWake;
+    const drafts = (id = 'a') => diaryActivities([room], id, wake.at + 1, currentActivityMessages)
+      .filter(item => item.sourceTag === 'private_draft');
+    expect(read().map(m => m.id)).toEqual(['own']);
+    expect(drafts('b')).toEqual([]);
+    expect(drafts()).toEqual([expect.objectContaining({ ownerId: 'a', visibility: 'private', text: draft })]);
+    store.setDeletion(room.id, 'peer:0', true, false);
+    expect(drafts()).toEqual([]);
+    store.setDeletion(room.id, 'peer:0', false, false);
     store.invalidate([own.id]);
+    expect(drafts()).toEqual([]);
     expect(read()).toEqual([]);
   });
 

@@ -157,11 +157,12 @@ describe('daily moments from character memories', () => {
       }
     });
 
-  it.each(['prior', 'prior edit', 'prior withdrawn', 'visible', 'late withdrawal', 'new values', 'restricted', 'unrelated', 'expired'])('checks public context again before a private choice (%s)', async mode => {
+  it.each(['prior', 'prior draft', 'prior copy', 'prior denied', 'prior edit', 'prior withdrawn', 'visible', 'late withdrawal', 'new values', 'restricted', 'unrelated', 'expired'])('checks public context again before a private choice (%s)', async mode => {
     const previous = useMessageStore.getState();
     const room = chats[0];
     room.memberIds = ['a', 'b'];
-    room.scenarioState = { allowQuietPlans: true };
+    const write = ['prior draft','prior copy','prior denied'].includes(mode);
+    room.scenarioState = { allowQuietPlans: write && mode !== 'prior denied' ? 'follow' : true };
     actor = createTestCharacter({ id: 'a', name: '甲', generationPreferences: { diaries: 'on', moments: 'off' },
       coreProfile: { values: ['节制用纸'] }, personalityDrift: { openness: 5 },
       emotionalState: { irritation: 80, affection: 0, insecurity: 0, excitement: 0, embarrassment: 0 },
@@ -181,6 +182,7 @@ describe('daily moments from character memories', () => {
       if (mode === 'prior edit') useMessageStore.setState({ messages: [{ ...reply, content: '还是可以试试干印。' }, own] });
       if (mode === 'new values') actor.coreProfile = { values: ['认真练习'] };
       if (mode === 'late withdrawal') useMessageStore.setState({ messages: [own, { ...reply, isDeleted: true }] });
+      if (write) return JSON.stringify({ choice: 'draft', text: mode === 'prior copy' ? reply.content : '干印的纸背留着一行山脊。', discuss: true, returnInDays: 3 });
       return JSON.stringify({ choice: 'plan', text: '我想再研究一下。' });
     });
     try {
@@ -189,7 +191,7 @@ describe('daily moments from character memories', () => {
       await runQuietGroupPlan(room, ops(), new AbortController().signal);
       const input = JSON.stringify(vi.mocked(generateJsonWithAdapter).mock.calls[0][0].messages);
       expect(input).toContain(own.content);
-      const witnessed = ['prior', 'prior edit', 'visible', 'late withdrawal', 'new values'].includes(mode);
+      const witnessed = write || ['prior', 'prior edit', 'visible', 'late withdrawal', 'new values'].includes(mode);
       expect(input.includes(reply.content)).toBe(witnessed);
       expect(input).toContain('节制用纸');
       expect(input).toContain('烦躁');
@@ -199,6 +201,11 @@ describe('daily moments from character memories', () => {
       const result = chats[0].runtimeEventsV2?.find(e => 'artifactType' in e.payload && e.payload.artifactType === 'life_step');
       if (mode === 'prior edit' || mode === 'late withdrawal' || mode === 'new values') expect(result).toBeUndefined();
       else expect(result).toMatchObject({ visibility: 'role_private', evidenceMessageIds: witnessed ? ['own','reply'] : ['own'] });
+      if (write) {
+        expect(result?.payload).toMatchObject({ choice: mode === 'prior draft' ? 'draft' : 'rejected', discuss: false });
+        expect(chats[0].scenarioState?.quietPlanWake?.followUpId).toBeUndefined();
+        expect(vi.mocked(generateJsonWithAdapter)).toHaveBeenCalledOnce();
+      }
     } finally { useMessageStore.setState(previous); }
   });
 

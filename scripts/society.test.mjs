@@ -289,6 +289,7 @@ async function transport(prompt, messages, format, onUsage, decision) {
   }
   if (inspirationControl && decision) {
     const material = JSON.parse(messages.at(-1).content);
+    expect(prompt.includes('draft|plan|skip')).toBe(follow);
     expect(material.original).toBe('试试录音');
     expect(material.inspiration).toBe('可以试试录一段' + sound + '。');
     const neutral = JSON.stringify(payload).replace(sound, '');
@@ -327,6 +328,10 @@ async function transport(prompt, messages, format, onUsage, decision) {
         }
         if (sound) {
           expect(evidence).toMatchObject({ original: '试试录音', inspiration: '可以试试录一段' + sound + '。' });
+          if (follow) {
+            expect(prompt).toContain('draft|plan|skip');
+            return JSON.stringify({ choice: 'draft', text: '声音从远处滚来，落在脚边。', discuss: true, returnInDays: 3 });
+          }
           return JSON.stringify({ choice: 'plan', text: '我想试试录音。', discuss: false });
         }
         expect(evidence.inspiration).toBe('别离得太近，声音会炸。');
@@ -501,7 +506,7 @@ async function transport(prompt, messages, format, onUsage, decision) {
 }
 
 it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic characters without user messages', async () => {
-  if (inspirationControl && (!independent || !evictInterest || !sound || process.env.SOCIETY_OFFER))
+  if (inspirationControl && (!independent || !evictInterest || !sound || (process.env.SOCIETY_OFFER && !follow)))
     throw Error('冷窗口对照只允许一次独立私人决定和指定的合成建议');
   if (feedbackControl && (!independent || !follow || !suggestion || interruption || process.env.SOCIETY_DECLINE))
     throw Error('回应对照需要独立进程、跟进授权和一条指定的合成回应');
@@ -1345,13 +1350,22 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       expect(fixtureTurns).toBe(interruption === 'aside' ? 2 : interruption === 'answer' ? 4 : 3);
       expect(stopReason).toBe(interruption === 'answer' ? 'all_passed' : 'no_listener');
     }
-    if (inspirationControl) {
-      expect(meter.calls).toBe(1);
-      expect(meter.receipts).toBe(1);
+    if (inspirationControl || (evictInterest && sound && follow)) {
+      expect(meter.calls).toBe(inspirationControl ? 1 : 0);
+      expect(meter.receipts).toBe(meter.calls);
       expect(messages()).toHaveLength(0);
       const [step] = room.runtimeEventsV2.filter(e => e.payload.artifactType === 'life_step');
       expect(step).toMatchObject({ visibility: 'role_private', evidenceMessageIds: evictedInterestRows.map(row => row.id).reverse() });
       const text = step.payload.text ?? '';
+      if (!inspirationControl) expect(step.payload.choice).toBe('draft');
+      if (step.payload.choice === 'draft') {
+        expect(step.payload.discuss).toBe(false);
+        expect(step.payload.reviewAt).toBeUndefined();
+        const owners = actors.filter(actor => diaryActivities([room], actor.id, Date.now(), currentActivityMessages)
+          .some(item => item.sourceTag === 'private_draft' && item.text === text));
+        expect(owners.map(actor => actor.id)).toEqual(step.actorIds);
+        expect(currentGroupTexts(room, step.actorIds[0])).toEqual([]);
+      }
       console.log('SOUND_RESULT', step.payload.choice, JSON.stringify({ bridge: /桥|回声/.test(text), reeds: /芦苇|摩擦/.test(text) }));
       return;
     }

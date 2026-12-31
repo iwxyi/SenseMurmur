@@ -792,10 +792,8 @@ export function currentGroupTexts(chat: GroupChat, viewer: string) {
 // excerpt, the current branch head. Never persist it as message metadata.
 const quietProofs = new WeakMap<Message, { digest: string; workspace: AbortSignal }>();
 
-function quietSource(chat: GroupChat, actor: string, rows: Message[]) {
-  const wake = currentQuietWake(chat);
-  if (!wake || wake.actorId !== actor) return;
-  const event = chat.runtimeEventsV2?.find(e => e.id === wake.planId);
+function interestSources(chat: GroupChat, actor: string, rows: Message[], planId: string) {
+  const event = chat.runtimeEventsV2?.find(e => e.id === planId);
   if (event?.kind !== 'artifact' || !('artifactType' in event.payload) || event.payload.artifactType !== 'personal_interest'
     || !event.evidenceMessageIds?.length || event.evidenceMessageIds.length > 2 || event.actorIds?.[0] !== actor || event.visibility !== 'role_private'
     || event.conversationId !== chat.id || event.actorIds.length !== 1) return;
@@ -811,15 +809,24 @@ function quietSource(chat: GroupChat, actor: string, rows: Message[]) {
   const { inspirationDigest, earlierQuoteDigest } = event.payload as Record<string, unknown>;
   if (inspirationDigest !== undefined && earlierQuoteDigest !== undefined) return;
   const prior = inspirationDigest ?? earlierQuoteDigest;
-  let peers: Message[] = [];
+  const peers: Message[] = [];
   if (event.evidenceMessageIds.length === 2) {
     if (!row || !peerId || typeof prior !== 'string') return;
     const candidates = matches(peerId);
     if (candidates.length !== 1) return;
     const peer = verifiedInspiration(chat, row, candidates, { id: peerId, digest: prior });
     if (!peer) return;
-    peers = [peer];
+    peers.push(peer);
   } else if (prior !== undefined) return;
+  return { event, id, quote, row, peerId, prior, inspirationDigest, earlierQuoteDigest, peers, matches };
+}
+
+function quietSource(chat: GroupChat, actor: string, rows: Message[]) {
+  const wake = currentQuietWake(chat);
+  if (!wake || wake.actorId !== actor) return;
+  const sources = interestSources(chat, actor, rows, wake.planId);
+  if (!sources) return;
+  const { event, id, quote, row, peerId, prior, inspirationDigest, earlierQuoteDigest, peers, matches } = sources;
   if (row && inspirationDigest === undefined) {
     const active = storedBranchHead(chat.messageBranchState) && collectActiveBranchEvidence(chat, rows, () => true);
     peers.push(...rows.filter(m => m.type === 'ai' && m.senderId !== actor && chat.memberIds.includes(m.senderId)
@@ -860,7 +867,7 @@ export async function warmQuietSources(chat: GroupChat, signal: AbortSignal) {
 }
 
 export function currentActivityMessages(chat: GroupChat, actor: string, before: number, includePeers = false,
-  archiveKind: 'outing' | 'text' | 'discussion' | { messageId: string; quote: string; liveOnly?: true } = 'outing'): Message[] {
+  archiveKind: 'outing' | 'text' | 'discussion' | { messageId: string; quote: string; liveOnly?: true; diaryDecisionId?: string } = 'outing'): Message[] {
   if (!chat.memberIds.includes(actor)) return [];
   const branch = chat.messageBranchState;
   const active = branch?.activeBranchName || 'main';
@@ -915,8 +922,14 @@ export function currentActivityMessages(chat: GroupChat, actor: string, before: 
         allowed.has(e.messageId + ':' + i) ? [] : f.sourceIds)));
   };
   const wake = includePeers && typeof archiveKind === 'object' ? currentQuietWake(chat) : undefined;
-  const peerId = wake?.claimed && wake.claimStage === 'private' && wake.actorId === actor
-    ? chat.runtimeEventsV2?.find(event => event.id === wake.planId)?.evidenceMessageIds?.[1] : undefined;
+  const diary = includePeers && typeof archiveKind === 'object' && archiveKind.diaryDecisionId
+    ? chat.runtimeEventsV2?.find(e => e.id === archiveKind.diaryDecisionId && e.conversationId === chat.id
+      && e.visibility === 'role_private' && e.actorIds?.length === 1 && e.actorIds[0] === actor
+      && e.evidenceMessageIds?.[0] === archiveKind.messageId && e.evidenceMessageIds.length === 2) : undefined;
+  const planId = diary?.kind === 'artifact' && 'artifactType' in diary.payload && diary.payload.artifactType === 'life_step'
+    && 'planId' in diary.payload && typeof diary.payload.planId === 'string' ? diary.payload.planId
+    : wake?.claimed && wake.claimStage === 'private' && wake.actorId === actor ? wake.planId : undefined;
+  const peerId = planId ? chat.runtimeEventsV2?.find(event => event.id === planId)?.evidenceMessageIds?.[1] : undefined;
   let prior: Message | undefined;
   const append = (node: FactEvidence) => {
     // Revalidate a single private reminder against its public source. Never
@@ -982,8 +995,8 @@ export function currentActivityMessages(chat: GroupChat, actor: string, before: 
   }
   // Only the exact earlier public source bound at commit can accompany a
   // private reminder. Never infer a later reply from archived topic overlap.
-  if (prior && typeof archiveKind === 'object') {
-    const binding = quietSource(chat, actor, [...visible, prior]);
+  if (prior && planId && typeof archiveKind === 'object' && (!diary || diary.evidenceMessageIds?.[1] === prior.id)) {
+    const binding = interestSources(chat, actor, [...visible, prior], planId);
     if (binding?.row && binding.id === archiveKind.messageId && binding.quote === archiveKind.quote
       && binding.peers.includes(prior)) visible.push(prior);
   }

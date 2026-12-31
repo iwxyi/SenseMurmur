@@ -360,7 +360,7 @@ export function personalActivityCue(chat: GroupChat, actor: string, turn: Messag
 // Diary-only projection. Solo calendar entries retain their stage, while
 // reciprocal exchanges keep the two speakers separate.
 export function diaryActivities(chats: GroupChat[], actor: string, now: number,
-  read: (chat: GroupChat, actor: string, before: number, includePeers?: boolean, kind?: 'text' | 'discussion' | (Pick<Step, 'messageId' | 'quote'> & { liveOnly?: true })) => Message[]): MemoryItem[] {
+  read: (chat: GroupChat, actor: string, before: number, includePeers?: boolean, kind?: 'text' | 'discussion' | (Pick<Step, 'messageId' | 'quote'> & { liveOnly?: true; diaryDecisionId?: string })) => Message[]): MemoryItem[] {
   const result: MemoryItem[] = [];
   for (const chat of chats) {
     if (allowsQuietPlans(chat) && chat.memberIds.includes(actor) && recallScope(chat) === 'history') {
@@ -406,7 +406,9 @@ export function diaryActivities(chats: GroupChat[], actor: string, now: number,
           const version = textContinuation(works, actor, step);
           if (!version || version.digest !== life.continuationDigest || version.replyId !== life.replyId) continue;
         } else if (life?.replyId) {
-          const sources = currentQuietWake(chat)?.planId === step.id
+          const sources = life.inspired
+            ? read(chat, actor, now + 1, true, { messageId: step.messageId, quote: step.quote, diaryDecisionId: life.id })
+            : currentQuietWake(chat)?.planId === step.id
             ? read(chat, actor, now + 1, true, { messageId: step.messageId, quote: step.quote, liveOnly: true })
             : discussion ??= read(chat, actor, now + 1, true, 'discussion');
           if (interestContext(chat, actor, step, sources)?.replyId !== life.replyId) continue;
@@ -697,13 +699,16 @@ function lifeAfter(chat: GroupChat, actor: string, step: Step, before: number, v
       if (!earlier || !visible.get(earlier.messageId)?.includes(earlier.quote)) return;
     }
   }
-  const data = readLifeChoice(event.payload, ('followUpId' in event.payload && typeof event.payload.followUpId === 'string')
+  const inspired = purpose === 'diary' && step.reviewKind === 'interest' && event.evidenceMessageIds?.length === 2
+    && chat.runtimeEventsV2?.some(e => e.id === step.id && 'inspirationDigest' in e.payload
+      && typeof e.payload.inspirationDigest === 'string' && e.evidenceMessageIds?.[1] === event.evidenceMessageIds?.[1]);
+  const data = readLifeChoice(event.payload, inspired || ('followUpId' in event.payload && typeof event.payload.followUpId === 'string')
     || (purpose === 'diary' && 'continuationDigest' in event.payload && typeof event.payload.continuationDigest === 'string'));
   if (!data.text) return;
   // The later invitation and answer follow the original evidence. Neither
   // can stand in for the optional comment that prompted the first decision.
   const sources = 'exchangeDigest' in event.payload ? event.evidenceMessageIds?.slice(0, -2) : event.evidenceMessageIds;
-  return { ...data, id: event.id, time: event.createdAt, replyId: step.reviewKind && sources?.[1],
+  return { ...data, inspired, id: event.id, time: event.createdAt, replyId: step.reviewKind && sources?.[1],
     continuationDigest: 'continuationDigest' in event.payload ? event.payload.continuationDigest : undefined };
 }
 
