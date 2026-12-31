@@ -44,6 +44,7 @@ let readingBoundary;
 let selectedActor;
 let offeredWorks;
 let fixtureTurns = 0;
+let ordinaryInputs;
 const textAudit = createTextAudit();
 const peerRegression = process.env.SOCIETY_SCENARIO === 'peer-regression';
 const peerCheck = peerRegression || process.env.SOCIETY_SCENARIO === 'peer-check';
@@ -147,6 +148,12 @@ async function transport(prompt, messages, format, onUsage, decision) {
       expect(hasCue).toBe(true);
       return JSON.stringify({ delivery: 'no_send', messages: [] });
     }
+  }
+  if (ordinaryInputs && !prompt.includes('story-reader narrative engine')) {
+    ordinaryInputs.push(JSON.stringify(payload));
+    if (messages.some(m => m.content.includes('newMessageId'))) return '{"facts":[]}';
+    if (ordinaryInputs.length > 1) return JSON.stringify({ delivery: 'no_send', messages: [] });
+    return JSON.stringify({ delivery: 'send', attention: 'leave', messages: [{ content: '街口的路灯修好了。' }] });
   }
   if (storyControl) {
     expect(prompt).toContain('story-reader narrative engine');
@@ -880,6 +887,26 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
           expect(saved.scenarioState.storyChoiceSourceId).toBeTruthy();
           if (storyRegression) {
             expect(saved.scenarioState.choiceHistory[0].outcome).toContain('拒绝外借');
+            const pending = structuredClone(saved.scenarioState);
+            // Speaker cooldowns in the ordinary room need an advancing clock.
+            vi.useRealTimers();
+            ordinaryInputs = [];
+            const home = { ...room, id: 'home', memberIds: story.memberIds, speed: 3, isActive: false };
+            useChatStore.setState({ chats: [saved, home] });
+            await startGroupBackgroundConversation(home.id);
+            await flushFactRecording();
+            const [ordinaryRun] = await listGroupBackgroundConversations(home.id);
+            expect(ordinaryRun.tasks[0].output?.outcome).toBe('committed');
+            expect(ordinaryRun.tasks.at(-1).output?.reason).toBe('all_passed');
+            expect(useChatStore.getState().getChat(home.id).isActive).toBe(false);
+            expect(ordinaryInputs.length).toBeGreaterThan(0);
+            expect(ordinaryInputs.join(' ')).not.toMatch(/代抄一页|手札|辨认背面的字迹|追向门外|铜版画/);
+            const homeRows = useMessageStore.getState().messageWindowsByChatId[home.id]?.messages || [];
+            expect(homeRows.filter(row => row.type === 'ai').map(row => row.content)).toEqual(['街口的路灯修好了。']);
+            await startGroupBackgroundConversation(story.id);
+            expect(useChatStore.getState().getChat(story.id).scenarioState).toEqual(pending);
+            const [waiting] = await listGroupBackgroundConversations(story.id);
+            expect(waiting.tasks.at(-1).output?.reason).toBe('waiting_story_choice');
             expect(fixtureTurns).toBe(3);
             expect(meter.calls).toBe(0);
           } else expect(meter.calls).toBe(meter.receipts);
