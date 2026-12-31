@@ -45,6 +45,8 @@ let selectedActor;
 let offeredWorks;
 let fixtureTurns = 0;
 const textAudit = createTextAudit();
+const peerRegression = process.env.SOCIETY_SCENARIO === 'peer-regression';
+const peerCheck = peerRegression || process.env.SOCIETY_SCENARIO === 'peer-check';
 const storyRegression = process.env.SOCIETY_SCENARIO === 'story-regression';
 const storyControl = storyRegression || process.env.SOCIETY_SCENARIO === 'story-control';
 let previousScene;
@@ -82,7 +84,7 @@ function withdrawAnswer() {
   useMessageStore.setState({ messages: rows.map(m => m.id === answer.id ? { ...m, isDeleted: true } : m) });
 }
 let departed;
-const offline = storyRegression || !feedbackControl && (returnRegression || textRegression || exchangeRegression || interestRegression);
+const offline = peerRegression || storyRegression || !feedbackControl && (returnRegression || textRegression || exchangeRegression || interestRegression);
 const answerFixture = process.env.SOCIETY_SCENARIO === 'answer-fixture';
 let fixtureSent = false;
 const follow = privateTimeRegression || process.env.SOCIETY_OFFER === 'follow';
@@ -93,7 +95,7 @@ let discussionEvidence;
 let invitationAttempts = 0;
 let offeredInterest = false;
 let offeredAdvice = false;
-const maxCalls = storyControl ? 4 : feedbackControl ? 1 : revisionControl ? 2 : discussionControl ? 10 : process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
+const maxCalls = peerCheck || storyControl ? 4 : feedbackControl ? 1 : revisionControl ? 2 : discussionControl ? 10 : process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
 const softLimit = feedbackControl || revisionControl ? maxCalls : maxCalls - 4;
 const meter = {
   calls: 0,
@@ -131,6 +133,17 @@ async function request(prompt, messages, format, onUsage, decision) {
 async function transport(prompt, messages, format, onUsage, decision) {
   // Keep the text-only trial on the same JSON input contract as the client.
   const payload = buildOpenAICompatibleMessages(messages.map(({ role, content }) => ({ role, content })), prompt, format === 'json');
+  if (peerCheck) {
+    const cue = '几位群友用了相同的开头。不用跟着逐个表态。有自己想说的话就直接说，听着也行。';
+    const task = messages.at(-1).content;
+    const hasCue = task.includes(cue);
+    const neutral = JSON.stringify(payload).replace('\\n' + cue, '');
+    console.log('PEER_INPUT', hasCue, createHash('sha256').update(neutral).digest('hex'));
+    if (peerRegression) {
+      expect(hasCue).toBe(true);
+      return JSON.stringify({ delivery: 'no_send', messages: [] });
+    }
+  }
   if (storyControl) {
     expect(prompt).toContain('story-reader narrative engine');
     const input = [prompt, ...messages.map(m => m.content)].join(' ');
@@ -518,6 +531,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
   let room = createTestChat({
     ...(night ? { mode: 'werewolf', sessionKind: getRoomTemplate('werewolf').sessionKind,
       scenarioState: { phase: 'night' } } : {}),
+    ...(peerCheck ? { scenarioState: { allowQuietPlans: 'follow' } } : {}),
     ...(elapsedCheck ? { scenarioState: { allowQuietPlans: 'exchange' } } : {}),
     ...(scheduled || autonomous ? { scenarioState: { allowQuietPlans: autonomous && follow ? 'follow' : autonomous && exchange ? 'exchange' : offers ? 'offer' : autonomous && process.env.SOCIETY_OFFER === 'each' ? 'each' : true } } : {}),
     ...(simulation ? { sessionKind: getRoomTemplate('social_simulation').sessionKind,
@@ -784,21 +798,26 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       expect(meter.calls).toBe(meter.receipts);
       return;
     }
-    if (elapsedCheck) {
+    if (elapsedCheck || peerCheck) {
       const { generateSpeakerMessage } = await import('../src/services/chatEngine');
       sync();
-      const rows = [
+      const lines = peerCheck ? [
+        [3, '中午了，群里安静得像断网。谁有好看的片子甩两张，我正琢磨下午要不要骑车出去拍点东西。'],
+        [1, '片子没有，倒是想起以前存过几张旧书页的刻印图。骑车拍东西的话，光别太硬，下午斜一点的时候好看。'],
+        [0, '片子没有，不过下午斜光这个我认。拍花的话逆着光试试，花瓣边缘会透亮。'],
+      ] : [
         [3, '附近有家小馆子，炒菜面都有，走路十分钟。想来的直接跟上，我先过去占个位。'],
         [4, '那我跟苏橙走，十分钟就到。'],
         [0, '那我也去，十分钟后见。苏橙，帮我留个靠窗的位子。'],
         [2, '靠窗归晴禾，我坐灶台边那桌，炒菜声比窗景下饭。'],
         [7, '行，靠窗的事定了。我这就出门，十分钟后到，谁先到谁把人数报给苏橙。'],
-      ].map(([index, content], i) => ({ id: 'travel-' + i, chatId: room.id, senderId: actors[index].id,
+      ];
+      const rows = lines.map(([index, content], i) => ({ id: 'travel-' + i, chatId: room.id, senderId: actors[index].id,
         senderName: actors[index].name, type: 'ai', content, timestamp: start - 8000 + i * 1900, emotion: 0, isDeleted: false }));
-      for (const speaker of [actors[3], actors[4], actors[0]]) {
+      for (const speaker of peerCheck ? [actors[6], actors[5], actors[2]] : [actors[3], actors[4], actors[0]]) {
         const result = await generateSpeakerMessage({ chat: room, speaker, characters: actors,
           messages: rows, apiConfig: [profile], allowNoSend: true });
-        console.log('ELAPSED_RESULT', speaker.name, result.delivery === 'no_send' ? 'no_send' : result.content);
+        console.log(peerCheck ? 'PEER_RESULT' : 'ELAPSED_RESULT', speaker.name, result.content ?? result.delivery);
       }
       expect(meter.calls).toBe(meter.receipts);
       return;

@@ -175,6 +175,19 @@ export function prepareConversationWindow(input: ConversationProjectionInput) {
   return { messages, units, fit };
 }
 
+// Compare only the visible exchange. Never copy a peer's words into instructions.
+function repeatedPeerOpening(recent: Message[], speakerId?: string) {
+  const leads = new Map<string, string>();
+  for (const row of recent.slice(-4).reverse()) {
+    if (row.type !== 'ai' || row.senderId === speakerId) break;
+    const lead = row.content.trim().split(/[，,。！？!?；;、\n]/u, 1)[0].trim();
+    if (lead.length < 3) continue;
+    if (leads.has(lead) && leads.get(lead) !== row.senderId) return true;
+    leads.set(lead, row.senderId);
+  }
+  return false;
+}
+
 function projectWindow(input: ConversationProjectionInput, visible: Message[], latest?: Message): ProjectedChatMessage[] {
   const contentFor = (message: Message) => {
     const text = message === latest ? stripEmbeddedTranscriptJson(message.content).trim() : compactTranscriptContent(message.content);
@@ -223,6 +236,9 @@ function projectWindow(input: ConversationProjectionInput, visible: Message[], l
       if (recent.length) elapsed = '\n最近' + recent.length + '条消息中，最早一条距今' + age(recent[0]) + '秒。'
         + (own ? '你上次发言距今' + age(own) + '秒。' : '')
         + '按实际经过的时间判断进展。消息多不表示时间过得快，预计耗时的事情不能提前当成已经发生。没有新情况无需反复报进度。';
+      if (options.allowNoSend && repeatedPeerOpening(recent, currentSpeakerId)) {
+        elapsed += '\n几位群友用了相同的开头。不用跟着逐个表态。有自己想说的话就直接说，听着也行。';
+      }
     }
     // Keep the generation task outside the transcript, including in an empty room.
     // Historical sends retain their authors instead of becoming first-person examples.

@@ -432,3 +432,22 @@ it('does not treat discussion of a filename or UI label as a delivered card', as
   expect(containsAttachmentCard('[图片] 是什么意思？')).toBe(false);
   expect(containsAttachmentCard('看这里。\n【文件】 随笔.pdf')).toBe(true);
 });
+
+it('notices peers repeating a lead only within the visible optional conversation', () => {
+  const first = message({ id: 'first', senderId: 'a', content: '片子没有，下午斜光好看。' });
+  const second = message({ id: 'second', senderId: 'b', content: '片子没有，不过可以拍花。' });
+  const task = (rows: Message[], allowNoSend = true, simulationMinute?: number) =>
+    prepareConversationWindow({ messages: rows, characters: new Map(), options: {
+      chatType: 'group', groupTurnAt: 5000, currentSpeakerId: 'c', historyFormat: 'room-record', allowNoSend, simulationMinute,
+    } }).fit('', ' 可以不发言。').messages.at(-1)?.content;
+  const cue = '几位群友用了相同的开头';
+  expect(task([first, second])).toContain(cue);
+  expect(task([first, second])).not.toContain('片子没有');
+  expect(task([first, { ...second, senderId: 'a' }])).not.toContain(cue);
+  expect(task([first, { ...second, content: '我有片子，发你看看。' }])).not.toContain(cue);
+  expect(task([{ ...first, isDeleted: true }, second])).not.toContain(cue);
+  expect(task([{ ...first, timestamp: -3600000 }, second])).not.toContain(cue);
+  expect(task([first, second, message({ type: 'user', senderId: 'user', content: '谁有空？' })])).not.toContain(cue);
+  expect(task([first, second], false)).not.toContain(cue);
+  expect(task([first, second], true, 300)).not.toContain(cue);
+});
