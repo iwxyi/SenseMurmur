@@ -1,3 +1,4 @@
+import { useChatFileDrop } from './useChatFileDrop';
 import { useStore } from 'zustand';
 import { createVideoOutbox, type VideoOutbox } from '../../services/chatVideoOutbox';
 import { VideoQueueItem } from './ChatVideoQueue';
@@ -9,7 +10,7 @@ import { flowFeedback } from '../../services/replyFlow';
 import OfficeDialog from './OfficeDialog';
 import { ReplyContext } from './replyContext';
 import BoardDialog from './BoardDialog';
-import { useContext, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ChangeEvent, type DragEvent, type ReactNode, type Ref } from 'react';
+import { useContext, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode, type Ref } from 'react';
 import { Button, Menu, MenuItem, Box, ButtonBase, IconButton, Chip, CircularProgress, Tooltip, Alert, Paper, Typography } from '@mui/material';
 import {
   SendIcon,
@@ -141,7 +142,6 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
     ? (slashCommands?.filter((command) => command.name.startsWith(slashQuery)) ?? [])
     : [];
   const selectedSlash = Math.min(slashIndex, slashMatches.length - 1);
-  const [isImageDragActive, setIsImageDragActive] = useState(false);
   const { t } = useTranslation();
   const { setRightPanelGestureOffset, setRightPanelGestureDragging } = useUIStore(useShallow((state) => ({
     setRightPanelGestureOffset: state.setRightPanelGestureOffset,
@@ -232,7 +232,6 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
   const pendingPanelOffsetRef = useRef<number | null>(null);
   const panelHandleCleanupRef = useRef<(() => void) | null>(null);
   const panelHandleClickSuppressedRef = useRef(false);
-  const imageDragDepthRef = useRef(0);
   const sttModel = useSettingsStore((state) => state.aiProfiles.find((profile) => profile.type === 'stt' && (profile.isDefault || profile.provider))
     || state.aiProfiles.find((profile) => profile.type === 'audio' && (profile.audioCapability === 'stt' || profile.audioCapability === 'both')));
 
@@ -478,71 +477,51 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
     }
   };
 
-  const addImageFiles = useCallback(async (selectedFiles: File[]) => {
-    if (disabled || isSending || showStopReply || !maxAttachments) return;
-    if (!canAttachImages) {
-      onSendError?.(inputCapabilityWarning || '当前模型不支持图片输入');
-      return;
-    }
-    if (!selectedFiles.length) return;
-    const remainingSlots = Math.max(0, maxAttachments - attachments.length);
-    if (remainingSlots <= 0) {
-      onSendError?.(`最多只能添加 ${maxAttachments} 张图片`);
-      return;
-    }
+  const addAttachments = useCallback(async (selected: File[], mode: 'images' | 'files' | 'drop') => {
+    if (disabled || isSending || showStopReply || !selected.length) return;
+    const remaining = maxAttachments - attachments.length;
+    if (remaining <= 0) return onSendError?.('附件数量已达上限');
     const allowed = new Set(capabilities.supportedMimeTypes);
-    const files = selectedFiles
-      .filter((file) => file.type.startsWith('image/') && (allowed.size === 0 || allowed.has(file.type)))
-      .slice(0, remainingSlots);
-    if (!files.length) {
-      onSendError?.(t('common.unsupportedFileType', { defaultValue: '不支持的文件类型' }));
-      return;
-    }
+    const asImage = (file: File) => mode !== 'files' && file.type.startsWith('image/');
+    const supported = selected.filter(file => asImage(file)
+      ? canAttachImages && (!allowed.size || allowed.has(file.type))
+      : mode !== 'images' && canAttachFiles);
+    if (supported.length < selected.length) {
+      onSendError?.(inputCapabilityWarning || t('common.unsupportedFileType', { defaultValue: '不支持的文件类型' }));
+    } else if (supported.length > remaining) onSendError?.(`最多只能添加 ${maxAttachments} 个附件`);
+    const now = Date.now();
     try {
-      const now = Date.now();
-      const nextAttachments = await Promise.all(files.map(async (file, index) => ({
-        id: buildAttachmentId(),
-        kind: 'image' as const,
-        status: 'ready' as const,
-        altText: file.name || `image-${index + 1}`,
-        url: await fileToDataUrl(file),
-        mimeType: file.type,
-        sizeBytes: file.size,
-        createdAt: now,
-        updatedAt: now,
-      })));
-      setAttachments((current) => [...current, ...nextAttachments].slice(0, maxAttachments));
+      const next: MessageAttachment[] = [];
+      for (const file of supported.slice(0, remaining)) {
+        if (asImage(file)) {
+          next.push({ id: buildAttachmentId(), kind: 'image', status: 'ready', altText: file.name || `image-${next.length + 1}`,
+            url: await fileToDataUrl(file), mimeType: file.type, sizeBytes: file.size, createdAt: now, updatedAt: now });
+        } else {
+          const [upload] = await readUploadedChatFiles([file]);
+          if (!upload) {
+            onSendError?.('文件超过大小限制，未添加到附件');
+            continue;
+          }
+          next.push({ id: upload.id, checksum: upload.checksum, kind: 'file', status: 'ready', altText: upload.name,
+            fileName: upload.name, textContent: upload.textContent, url: upload.url, mimeType: upload.mimeType,
+            sizeBytes: upload.sizeBytes, createdAt: now, updatedAt: now });
+        }
+      }
+      if (next.length) setAttachments(current => [...current, ...next].slice(0, maxAttachments));
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      onSendError?.(message || '读取图片失败');
+      onSendError?.(error instanceof Error ? error.message : '读取附件失败');
     }
-  }, [attachments.length, canAttachImages, capabilities.supportedMimeTypes, disabled, inputCapabilityWarning, isSending, maxAttachments, onSendError, showStopReply, t]);
+  }, [attachments.length, canAttachFiles, canAttachImages, capabilities.supportedMimeTypes, disabled, inputCapabilityWarning,
+    isSending, maxAttachments, onSendError, showStopReply, t]);
 
-  const addAnyFiles = useCallback(async (selectedFiles: File[]) => {
-    if (disabled || isSending || showStopReply || !maxAttachments || !selectedFiles.length) return;
-    if (!canAttachFiles) {
-      onSendError?.(inputCapabilityWarning || '当前模型不支持文件输入');
-      return;
-    }
-    try {
-      const remaining = Math.max(0, maxAttachments - attachments.length);
-      const uploaded = await readUploadedChatFiles(selectedFiles, { maxFiles: remaining || 1 });
-      const now = Date.now();
-      const next = uploaded.map((file) => ({ id: file.id, checksum: file.checksum, kind: 'file' as const, status: 'ready' as const, altText: file.name, fileName: file.name, textContent: file.textContent, url: file.url, mimeType: file.mimeType, sizeBytes: file.sizeBytes, createdAt: now, updatedAt: now }));
-      setAttachments((current) => [...current, ...next].slice(0, maxAttachments));
-    } catch (error) {
-      onSendError?.(error instanceof Error ? error.message : '读取文件失败');
-    }
-  }, [attachments.length, canAttachFiles, disabled, inputCapabilityWarning, isSending, maxAttachments, onSendError, showStopReply]);
-
-  const addChatMedia = useCallback(async (selectedFiles: File[]) => {
+  const addChatMedia = useCallback(async (selectedFiles: File[], mode: 'images' | 'drop' = 'images') => {
     const video = selectedFiles.find(file => file.type.startsWith('video/'));
-    if (!video) return addImageFiles(selectedFiles);
+    if (!video) return addAttachments(selectedFiles, mode);
     if (!canAttachVideo || disabled || isSending || showStopReply) return onSendError?.('当前无法添加视频');
     if (selectedFiles.length > 1 || attachments.length) return onSendError?.('一次只能发送一个视频，可附带文字');
     if (queue.store.getState().draft) return onSendError?.('一次只能发送一个视频，可附带文字');
     queue.select(video, buildAttachmentId());
-  }, [addImageFiles, attachments.length, canAttachVideo, disabled, isSending, onSendError, queue, showStopReply]);
+  }, [addAttachments, attachments.length, canAttachVideo, disabled, isSending, onSendError, queue, showStopReply]);
 
   const handlePickImages = (event: ChangeEvent<HTMLInputElement>) => {
     const selectedFiles = Array.from(event.target.files || []);
@@ -550,36 +529,9 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
     void addChatMedia(selectedFiles);
   };
 
-  const dragEventHasFiles = (event: DragEvent) => Array.from(event.dataTransfer.types || []).includes('Files');
-
-  const handleImageDragEnter = useCallback((event: DragEvent<HTMLDivElement>) => {
-    if (!dragEventHasFiles(event)) return;
-    event.preventDefault();
-    imageDragDepthRef.current += 1;
-    if (!disabled && !isSending && !showStopReply) setIsImageDragActive(true);
-  }, [disabled, isSending, showStopReply]);
-
-  const handleImageDragOver = useCallback((event: DragEvent<HTMLDivElement>) => {
-    if (!dragEventHasFiles(event)) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = (canAttachImages || canAttachVideo) && !disabled && !isSending && !showStopReply ? 'copy' : 'none';
-    if (!disabled && !isSending && !showStopReply) setIsImageDragActive(true);
-  }, [canAttachImages, canAttachVideo, disabled, isSending, showStopReply]);
-
-  const handleImageDragLeave = useCallback((event: DragEvent<HTMLDivElement>) => {
-    if (!dragEventHasFiles(event)) return;
-    event.preventDefault();
-    imageDragDepthRef.current = Math.max(0, imageDragDepthRef.current - 1);
-    if (imageDragDepthRef.current === 0) setIsImageDragActive(false);
-  }, []);
-
-  const handleImageDrop = useCallback((event: DragEvent<HTMLDivElement>) => {
-    if (!dragEventHasFiles(event)) return;
-    event.preventDefault();
-    imageDragDepthRef.current = 0;
-    setIsImageDragActive(false);
-    void addChatMedia(Array.from(event.dataTransfer.files || []));
-  }, [addChatMedia]);
+  const isFileDragActive = useChatFileDrop(composerRef,
+    !imageDisabled && !showStopReply && (canAttachFiles || canAttachImages || canAttachVideo),
+    files => addChatMedia(files, 'drop'), onSendError);
 
   useEffect(() => () => {
     cleanupPanelHandleListeners();
@@ -785,17 +737,13 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
       <Box
         ref={composerRef}
         data-chat-composer-surface
-        onDragEnter={handleImageDragEnter}
-        onDragOver={handleImageDragOver}
-        onDragLeave={handleImageDragLeave}
-        onDrop={handleImageDrop}
         onPaste={event => {
           if (event.defaultPrevented || disabled || isSending || showStopReply) return;
           try {
             const files = clipboardImages(event.clipboardData, maxAttachments);
             if (!files.length) return;
             event.preventDefault();
-            void addImageFiles(files);
+            void addAttachments(files, 'images');
           } catch {
             onSendError?.('无法读取剪贴板图片，请尝试上传图片文件');
           }
@@ -810,8 +758,8 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
             if (isSending) return theme.palette.mode === 'light' ? 'rgba(255,255,255,0.70)' : 'rgba(20,22,30,0.54)';
             return composerGlass.bgcolor(theme);
           },
-          outline: isImageDragActive ? '1px solid' : '1px solid transparent',
-          outlineColor: isImageDragActive ? 'primary.main' : 'transparent',
+          outline: isFileDragActive ? '1px solid' : '1px solid transparent',
+          outlineColor: isFileDragActive ? 'primary.main' : 'transparent',
           outlineOffset: 3,
           transition: 'outline-color 160ms ease, background-color 160ms ease',
         }}
@@ -919,7 +867,7 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
           touchAction: 'pan-y',
           position: 'relative',
           borderRadius: 2.5,
-          bgcolor: isImageDragActive ? 'action.hover' : 'transparent',
+          bgcolor: isFileDragActive ? 'action.hover' : 'transparent',
         }}
       >
         {mode === 'speakAs' && characterName && !hideSpeakAsChip ? (
@@ -1006,7 +954,7 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
           {canAttachFiles && <input ref={uploadRef} id="pneumata-chat-file-upload" type="file" multiple hidden onChange={(event) => {
             const files = Array.from(event.target.files || []);
             event.target.value = '';
-            void addAnyFiles(files);
+            void addAttachments(files, 'files');
           }} />}
           {officeEnabled && canAttachFiles && <Menu anchorEl={fileMenu} open={!!fileMenu} onClose={() => setFileMenu(null)}>
             <MenuItem disabled={attachments.length >= maxAttachments} onClick={() => { setFileMenu(null); uploadRef.current?.click(); }}>添加附件</MenuItem>

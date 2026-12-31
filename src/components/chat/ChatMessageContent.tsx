@@ -223,6 +223,16 @@ function MessageImageAttachment({
             component="img"
             src={imageSource}
             data-prompt-attachment={attachment.id}
+            draggable={imageStatus === 'ready'}
+            onDragStart={event => {
+              const src = event.currentTarget.currentSrc || event.currentTarget.src;
+              const mime = attachment.mimeType || /^data:(image\/[^;,]+)/i.exec(src)?.[1];
+              event.dataTransfer.effectAllowed = 'copy';
+              if (mime && /^image\/[a-z0-9.+-]+$/i.test(mime) && /^(https?:|blob:|data:image\/)/i.test(src)) {
+                const extension = mime.split('/')[1].split('+')[0].replace('jpeg', 'jpg');
+                event.dataTransfer.setData('DownloadURL', `${mime}:image.${extension}:${src}`);
+              }
+            }}
             alt={attachment.altText}
             loading="lazy"
             decoding="async"

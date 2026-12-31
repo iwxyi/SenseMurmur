@@ -4899,7 +4899,7 @@ export default function ChatDetailPage() {
 
   return (
     <ReplyContext.Provider value={interactions}>
-    <Box
+    <Box data-chat-drop-zone
       sx={{
         display: 'flex',
         flex: 1,
