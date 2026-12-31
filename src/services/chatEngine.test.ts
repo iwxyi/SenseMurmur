@@ -4609,6 +4609,7 @@ describe('chatEngine streaming preview', () => {
       prepareCallVoice, onChunk, onAvatarPerformance, reviewAvatarSpeech });
     expect(prepareCallVoice).toHaveBeenCalledTimes(caller.startsWith('我想') ? 1 : 0);
     expect(onChunk).not.toHaveBeenCalled();
+    expect(reviewAvatarSpeech.mock.calls[0][0].actionDelivery).toEqual({ tone: '轻声', timing: 'speaking' });
     expect(onAvatarPerformance).toHaveBeenCalledWith(expect.objectContaining({ action: '点头' }));
     expect(reply.content).toBe(draft);
   });

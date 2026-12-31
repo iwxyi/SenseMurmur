@@ -28,7 +28,7 @@ import { speechTextFromMessage, usesCallSeedVoice } from '../../services/speech'
 import { isDeveloperDiagnosticScopeEnabled, logDeveloperDiagnostic } from '../../services/developerDiagnostics';
 import { api, ApiError } from '../../services/api';
 import type { PublicAiRequestError } from '../../services/aiClient';
-import { avatarCallBackgroundKey, avatarCallCamera, avatarCallImageIssue, avatarCallImages, avatarCallPreview, avatarCallProfile, avatarCallVoiceGain, type AvatarCallPerformance, type AvatarCallReplyDelivery, type AvatarCallVisualEffect } from '../../services/avatarCall';
+import { avatarCallBackgroundKey, avatarCallCamera, avatarCallImageIssue, avatarCallImages, avatarCallPreview, avatarCallProfile, avatarCallVoiceGain, describeCallDelivery, type AvatarCallPerformance, type AvatarCallReplyDelivery, type AvatarCallVisualEffect } from '../../services/avatarCall';
 import type { avatarCallReactionScene, AvatarCallReaction, AvatarSceneAsset } from '../../services/avatarCallScene';
 import { captureAvatarScene, coverAvatarPoseRestoration, observeAvatarScenePlayback } from '../../services/avatarCallScenePlayback';
 import { beginSpokenTurn } from '../../services/avatarCallInterruption';
@@ -453,12 +453,10 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     if (scene?.presented && !changingBackground.current && !poseRestoration.current) return scene;
   }, []);
   const priorSpeech = useRef<Pick<ReplayableAudio, 'branchName' | 'voiceStyle' | 'voiceDelivery'> | null>(null);
-  const previousTone = (branchName: string) => {
+  const previousTone = useCallback((branchName: string) => {
     const prior = priorSpeech.current;
-    if (!prior || prior.branchName !== branchName) return;
-    const style = prior.voiceStyle?.replace(/在「[^」]*」前/g, '句中').replace(/[^一-龥，。；、： ]/g, '').slice(0, 80);
-    return [style, prior.voiceDelivery?.pace, prior.voiceDelivery?.loudness].filter(Boolean).join('，');
-  };
+    if (prior?.branchName === branchName) return describeCallDelivery(prior);
+  }, []);
   const shownGarments = useRef<string[]>([]);
   const [activityHistory] = useState(createActivityHistory);
   const [voiceDynamics] = useState(createVoiceDynamics);
@@ -2105,7 +2103,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
           situation.generationInputs.speaker.visualIdentity, references.appearance?.assetId ?? referenceAssetId) : [];
         const camera = avatarCallCamera(reference, references.appearance);
         const request = AbortSignal.any([signal, AbortSignal.timeout(12000)]);
-        const plan = await planAvatarScene({ profile, situation, signal: request, trigger: 'presence', assets, camera,
+        const plan = await planAvatarScene({ profile, situation, signal: request, trigger: 'presence', assets, camera, previousTone: previousTone(branch),
           previousScene: background?.description, recentActions: activityHistory.recent(), shownGarments: shownGarments.current,
           presence: { mode, emphasized, transcript: mode === 'listening' ? transcriptRef.current.trim().slice(-180) : undefined } });
         const valid = (allowOwnAction = false) => {
@@ -2144,7 +2142,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     };
     const timer = window.setInterval(() => { void tick(); }, 200);
     return () => { scope.abort(); window.clearInterval(timer); };
-  }, [activityHistory, allowSceneGeneration, callVideoAvailable, character, phase, prepareBackground, presenceCue, profiles,
+  }, [activityHistory, allowSceneGeneration, callVideoAvailable, character, phase, prepareBackground, presenceCue, previousTone, profiles,
     readBranchName, readPresentedBackground, readyForInput, reference, referenceAssetId, sendQuietAction, showVideo,
     situationInput, transportPaused, voiceDynamics]);
 
@@ -2318,7 +2316,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
         const trigger = opening ? 'opening' : pauseDue ? 'pause' : 'world-change';
         const reactionController = opening || pauseDue ? new AbortController() : undefined;
         if (reactionController) pendingReaction.current = reactionController;
-        const plan = await planAvatarScene({ situation, profile, assets, trigger, audioOnly: !active,
+        const plan = await planAvatarScene({ situation, profile, assets, trigger, audioOnly: !active, previousTone: previousTone(branch),
           signal: reactionController ? AbortSignal.any([signal, reactionController.signal]) : signal,
           recentActions: activityHistory.recent(), shownGarments: shownGarments.current,
           previousAction: recentAction.current?.branchName === branch ? recentAction.current.text : undefined,
@@ -2379,7 +2377,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     void reconsider();
     const timer = window.setInterval(() => { void reconsider(); }, 5_000);
     return () => window.clearInterval(timer);
-  }, [activityHistory, callVideoAvailable, cancelCurrentAction, isStarting, phase, prepareBackground, profiles, reference, referenceAssetId, readBranchName, readPresentedBackground, readyForInput, sendQuietAction, situationInput, transportPaused, videoMode]);
+  }, [activityHistory, callVideoAvailable, cancelCurrentAction, isStarting, phase, prepareBackground, previousTone, profiles, reference, referenceAssetId, readBranchName, readPresentedBackground, readyForInput, sendQuietAction, situationInput, transportPaused, videoMode]);
 
   useEffect(() => {
     if (phase !== 'connected') return undefined;

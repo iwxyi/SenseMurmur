@@ -3,7 +3,7 @@ import { avatarCallReactionScene, collectAvatarSceneAssets, planAvatarScene, pre
 import { generateJsonResponse } from './aiClient';
 import { generateImageWithAdapter, generateJsonWithAdapter } from './aiGenerationAdapter';
 import { buildAvatarCallSituation } from './avatarCallSituation';
-import { avatarCallCamera, avatarCallImageIssue, avatarCallImages, avatarCallPreview } from './avatarCall';
+import { describeCallDelivery, avatarCallCamera, avatarCallImageIssue, avatarCallImages, avatarCallPreview } from './avatarCall';
 import { directConversationInitiative } from './recallOpportunity';
 import { rememberRecallHold } from './recentRecallHold';
 import { getWorkspaceSignal } from './workspaceLifecycle';
@@ -58,6 +58,30 @@ describe('avatar call reactions', () => {
       recentActions: ['稍稍抬眼'], presence: { mode: 'listening', emphasized: true },
     });
     await expect(plan.reviewPerformance?.(options.signal)).resolves.toMatchObject({ action: true, speech: false });
+  });
+
+  it('shares delivery without quoting an inline anchor and checks a handoff without blocking speech', async () => {
+    const { situation } = pauseOptions('我想和你说一件事。', '我听着。');
+    const tone = describeCallDelivery({ voiceStyle: '柔和；在「不复述的原句」前：停顿', voiceDelivery: { loudness: 'soft' } });
+    expect(tone).toBe('柔和；句中：停顿，soft');
+    const review = vi.mocked(generateJsonResponse).mockResolvedValueOnce('{"actionGrounded":false,"actionActivityClaims":[]}');
+    const actionDelivery = { tone, timing: 'listening' as const };
+    const result = await reviewAvatarCallReply({ situation, api: DEFAULT_API_CONFIG, draft: '我听着。',
+      action: '抬眼看向镜头', reactionOnly: true, actionDelivery });
+    expect(JSON.parse(review.mock.lastCall![2][0].content)).toMatchObject({ actionDelivery, finalLine: '我听着。' });
+    expect(result?.takeReviewedAction?.()).toBe(false);
+    expect(result?.line).toBeUndefined();
+  });
+
+  it('carries the last audible tone into planning but reviews the new delivery on its own', async () => {
+    const options = pauseOptions('晚上好。', '晚上好呀。');
+    const model = vi.mocked(generateJsonWithAdapter)
+      .mockResolvedValueOnce(JSON.stringify({ utterance: '你呢？', voiceStyle: '好奇', voiceDelivery: { pace: 'slow' }, action: '抬眉' }))
+      .mockResolvedValueOnce('{"actionGrounded":true,"actionActivityClaims":[],"grounded":true,"timely":true,"activityClaims":[]}');
+    const plan = await planAvatarScene({ ...options, audioOnly: false, camera: '近景', previousTone: '轻柔' });
+    expect(JSON.parse(model.mock.lastCall![0].messages[0].content).previousTone).toBe('轻柔');
+    await plan.reviewPerformance?.(options.signal);
+    expect(JSON.parse(model.mock.lastCall![0].messages[0].content).actionDelivery).toEqual({ tone: '好奇，slow', timing: 'speaking' });
   });
 
   it('keeps moving views separate from the outfit comparison history', async () => {

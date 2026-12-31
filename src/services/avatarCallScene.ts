@@ -1,7 +1,7 @@
 import { generateImageWithAdapter, generateJsonWithAdapter } from './aiGenerationAdapter';
 import { api } from './api';
 import { generateJsonResponse, type PublicAiRequestError } from './aiClient';
-import { avatarCallBackgroundKey, avatarCallCamera, avatarCallExpressionPrompt, avatarCallSpeakingBoundaryPrompt, avatarCallVisualEffectPrompt, avatarCallSpontaneousVoicePrompt, isSharedAvatarCallMessage, readAvatarCallPerformance, type AvatarCallPerformance, type AvatarCallReplyDraft, type AvatarCallReplyReviewer } from './avatarCall';
+import { avatarCallBackgroundKey, avatarCallCamera, avatarCallExpressionPrompt, avatarCallSpeakingBoundaryPrompt, avatarCallVisualEffectPrompt, avatarCallSpontaneousVoicePrompt, describeCallDelivery, isSharedAvatarCallMessage, readAvatarCallPerformance, type AvatarCallPerformance, type AvatarCallReplyDraft, type AvatarCallReplyReviewer } from './avatarCall';
 import type { buildAvatarCallSituation } from './avatarCallSituation';
 import { assertMultimediaGenerationPermission } from './multimediaPermission';
 import { sanitizeUserFacingText } from './displayTextSanitizer';
@@ -141,6 +141,7 @@ function unsupportedActivityClaimParts(candidate: string, claims: unknown[], evi
   return [...new Set([...restrictions, ...unsupportedClaims])];
 }
 
+const deliveryReview = 'actionDelivery 只说明演绎意图，不能作事实证据。speaking 的动作随本句语气，listening 的动作在交还话轮时收住，允许有意的反差。若动作明显违背最终台词和表达意图，只拒绝动作，不因此改写或拒绝台词。';
 const avatarActionReviewInstructions = '单独检查 actionCandidate。点头、微笑、看向镜头等能独立成立的动作可以保留。若动作需要未确认的物品、外观、状态或动作完成结果，或会展示角色明确不愿向来电者透露的细节，actionGrounded 为 false。物品在手边只说明它在场。「仍扶着」或「继续拿着」需要当下确实已经接触该物品的证据；构图看得到手不能为接触作证。「伸手扶住」是此刻才开始的动作，只核对需要的物品和取景。候选台词和动作都不能给彼此作证。动作中关于已有状态、已发生或正在发生的进度放进 actionActivityClaims，每项填写 {"text":"动作中的原样片段","status":"ongoing 或 completed","source":"ongoing、completed 或 dialogue","quote":"从 activityEvidence 原样引用的片段"}。ongoing 不能证明完成。没有依据的断言仍须列出并把 source 和 quote 填 null，actionGrounded 为 false。动作本身正在开始的新表达不属于已发生的进度，没有断言时返回空数组。需要手、腿或全身的动作须有对应取景依据；只看到脸或取景未知时只允许相应的小动作。';
 
 function objectContactStates(line: string) {
@@ -372,11 +373,11 @@ export async function reviewAvatarCallReply(options: AvatarCallReplyDraft & {
     let approved = false;
     void generateJsonResponse(options.api, [
       '仅复核视频通话本轮尚未执行的动作。以最终台词 finalLine 为准，动作应自然配合这句回复。若动作假定了已删去的线索或与最终台词冲突，拒绝该动作。无需改写台词。',
-      avatarActionReviewInstructions,
+      avatarActionReviewInstructions, deliveryReview,
       '以当前处境、来电者关系与 renderContext 的取景信息为准。只返回 JSON {"actionGrounded":false,"actionActivityClaims":[]}，允许时将 actionGrounded 改为 true。',
     ].join('\n'), [{ role: 'user', content: JSON.stringify({
       finalLine, scene, recentDialogue, callerRelationshipNote: callerRelationshipNote || undefined,
-      actionCandidate: action, renderContext: options.renderContext, activityEvidence,
+      actionCandidate: action, actionDelivery: options.actionDelivery, renderContext: options.renderContext, activityEvidence,
     }) }], {
       ...requestOptions, signal, maxTokens: 2048,
       aiUsage: { ...requestOptions.aiUsage, label: '通话回复动作校验' },
@@ -449,7 +450,7 @@ export async function reviewAvatarCallReply(options: AvatarCallReplyDraft & {
         '独立判断 activityUpdateCandidate。只有台词可原样保留且 evidenceText 明确支持该活动的状态变化及其他字段，才返回 activityUpdateAllowed:true。可以保留台词的意图，同时拒绝对应的状态更新。说「一放下锅就过去」或「忙完就过去」不是已经完成或离开，不能记为 completed 或 away。正在发生、已经发生和未来安排分别核对。改写台词时填 false。',
       ] : []),
       ...(actionCandidate ? [
-        avatarActionReviewInstructions,
+        avatarActionReviewInstructions, deliveryReview,
         '按最终台词和 renderContext 核对动作。keep 用 draft，revise 只用改好的 line。动作与最终台词及取景相符时 actionGrounded 填 true，依赖已删去的细节时填 false。拒绝动作不影响正确的台词。',
       ] : []),
       `原样保留示例 ${JSON.stringify(reviewExample)}。需要修改时，verdict 填 revise，必须在同一份 JSON 的 line 中写出改好的完整台词，activityClaims 只引用改后的台词。`,
@@ -461,7 +462,7 @@ export async function reviewAvatarCallReply(options: AvatarCallReplyDraft & {
     ].join('\n');
     const request = [{ role: 'user' as const, content: JSON.stringify({
       ...evidence, draft: options.draft, rejected, activityUpdateCandidate,
-      ...(actionCandidate ? { actionCandidate } : {}),
+      ...(actionCandidate ? { actionCandidate, actionDelivery: options.actionDelivery } : {}),
     }) }];
     const raw = await generateJsonResponse(options.api, prompt, request, requestOptions);
     let result: unknown;
@@ -725,6 +726,7 @@ export async function planAvatarScene(options: {
   shownGarments?: string[];
   audioOnly?: boolean;
   previousAction?: string;
+  previousTone?: string;
   previousScene?: string;
   camera?: string;
 }): Promise<AvatarCallReaction> {
@@ -744,11 +746,12 @@ export async function planAvatarScene(options: {
     (!caller || canContinueDirectExchange(speaker.id, caller, messages, bond))));
   if (audioOnly && !maySpeak()) return {};
   const opening = situation.openingContext();
-  const context = { ...opening, scene: situation.scene, trigger: options.trigger, callerCamera: false };
+  const context = { ...opening, scene: situation.scene, trigger: options.trigger, callerCamera: false, previousTone: options.previousTone };
   const request: Parameters<typeof generateJsonWithAdapter>[0] = {
     profile: options.profile,
     systemPrompt: silent ? [
       '这是视频通话中一个无声瞬间。根据性格、表达习惯、当前活动和最近对话，自主决定此刻是否有自然的可见反应。只返回 JSON，不发言、不更衣、不引入新物品。',
+      '承接角色自己的说话习惯和上一句的余韵。previousTone 是角色上一句的演绎，不代表来电者心情，也不证明动作已发生。对方接话后给他留出空间，新话题可以改变节奏。',
       'presence.mode 是 waiting（自然空档）、listening（对方正在说话）或 thinking（正在组织回应）。emphasized 仅代表相对音量上升，转写片段可能不完整，不能据此推断情绪或改变事实。',
       'action 写一个适合 camera 的自然动作，自主选择继续手头活动、收住短动作或把注意力转向对方。手或全身动作需要取景支持，取景未知时限头部和表情。参考图只是瞬间，recentActions 只是近期指令，不能证明已执行。避免换词重演。无动作可留空。',
       'action 直接写给视频生成器，开头写最明显的一个动作，用一句短话写清运动方向、带动的部位和落稳的姿态。从此刻能开始的动作写起，不假设原先姿势或画面外的物品。画外部位不参与，动作只发生一次，保持镜头稳定。先排除 recentActions 中反复出现的姿势，换个起因或主导部位，左右互换也算重复。不要每次都歪头前倾，也不要用一串“微微、稍稍、略微”削弱动作。自然安静时可以不动。',
@@ -799,7 +802,7 @@ export async function planAvatarScene(options: {
     ].join('\n'),
     messages: [{ role: 'user', content: JSON.stringify(audioOnly ? context : {
       ...(silent ? { trigger: options.trigger, character: opening.character, callerRelationshipNote: opening.callerRelationshipNote,
-        recentDialogue: opening.recentDialogue.slice(-4), callerCamera: false } : context),
+        recentDialogue: opening.recentDialogue.slice(-4), callerCamera: false, previousTone: options.previousTone } : context),
       ongoingActivity: collectActivityEvidence(situation).ongoing,
       presence: options.presence && { ...options.presence, transcript: options.presence.transcript
         ? sanitizeUserFacingText(options.presence.transcript, situation.generationInputs.characters) : undefined },
@@ -873,7 +876,7 @@ export async function planAvatarScene(options: {
         '「刚」需要证据足够近。前一项活动结束、提问、将来打算或猜测不能作证。缺少证据仍应列出该项，source 和 quote 填 null，grounded 为 false。',
         '核对其余明确事实和隐含前提。若包含未确认的物品细节或把猜测的他人心情当成事实，grounded 为 false。',
         ...(audioOnly ? [] : [
-          avatarActionReviewInstructions,
+          avatarActionReviewInstructions, deliveryReview,
           '结合 recentActions 判断是否只是换词重演近期动作，无理由反复表演时 actionGrounded 为 false。动作历史不能证明已经做过。',
           '检查 visual.camera，未提供时用 planningCamera。画面素材和候选动作均不能证明实物已经出现在镜头里。缺少动作时返回 actionGrounded=false 和空数组。',
           '播放或切换画面只有 visual 中的已执行结果可以作证。若候选台词称画面已经换好、让对方看新形象或承诺此刻马上播放短片，但相应画面操作尚未执行，则 grounded 为 false。短片已经播完时，回顾片段可以成立，宣称现在才要播放则不成立。讨论过去或以后想看的画面不受此限。',
@@ -885,8 +888,10 @@ export async function planAvatarScene(options: {
         audioOnly ? '仅返回 JSON {"activityClaims":[],"grounded":false,"timely":false}，事实和发言时机分别判断。' :
           '先列出活动状态及其依据，再独立判断台词事实、发言时机和动作。JSON 格式 {"activityClaims":[],"reason":"依据","grounded":false,"timely":false,"actionActivityClaims":[],"actionGrounded":false}。台词只有事实和时机同时满足才开口；动作单独判断。',
       ];
-      const reviewContext = { ...(silent ? { callerRelationshipNote: opening.callerRelationshipNote,
-        recentDialogue: opening.recentDialogue.slice(-4), callerCamera: false } : context), recentActions: options.recentActions, planningCamera: options.camera, visual, activityEvidence };
+      const actionDelivery = utterance && performance.action && !audioOnly
+        ? { tone: describeCallDelivery(performance), timing: 'speaking' } : undefined;
+      const reviewContext = { actionDelivery, ...(silent ? { callerRelationshipNote: opening.callerRelationshipNote,
+        recentDialogue: opening.recentDialogue.slice(-4), callerCamera: false, previousTone: options.previousTone } : context), recentActions: options.recentActions, planningCamera: options.camera, visual, activityEvidence };
       const reviewRequest = {
         profile: options.profile,
         signal,

@@ -13,6 +13,7 @@ export type AvatarCallReplyDraft = {
   api: APIConfig;
   signal?: AbortSignal;
   action?: string;
+  actionDelivery?: { tone?: string; timing: 'speaking' | 'listening' };
   activityUpdate?: NonNullable<Message['metadata']>['activityUpdate'];
   reactionOnly?: boolean;
 };
@@ -39,9 +40,15 @@ export const avatarCallSpeakingBoundaryPrompt = '结合当前关系、共同经�
 export const avatarCallVoiceDeliveryPrompt = '根据关系、情绪、性格和处境，一起决定台词与实际的说话方式。需要调整语速或音量时，用 voiceDelivery 传给播放器：pace 为 slow、normal 或 fast，loudness 为 soft、normal 或 firm，可以只选一项。角色这句会压低声音时，填写 loudness: soft，不能只在台词里说自己会小声。保持平常语速与音量时省略。voiceStyle 写本句的语气和节奏。起声标记只允许轻笑、笑声、叹气，轻柔等音色描述直接写在语气里。对方要求笑、叹气或停顿时，把演绎放进 voiceStyle，台词直接说要说的话，不复述表演要求，不念动作说明。';
 
 export const avatarCallSpontaneousVoicePrompt = avatarCallVoiceDeliveryPrompt +
-  '语气随情境变化，留出自然的轻重和停连。确有需要时，在 voiceStyle 末尾附加“；起声：轻笑”或“；起声：笑声”或“；起声：叹气”，也可以用“；在「原句中唯一的短语」前：停顿”标明句中变化。少量使用，提示不写入台词。';
+  'previousTone 仅供衔接上一句已播的语气，随情境变化，留出自然的轻重和停连。确有需要时，在 voiceStyle 末尾附加“；起声：轻笑”或“；起声：笑声”或“；起声：叹气”，也可以用“；在「原句中唯一的短语」前：停顿”标明句中变化。少量使用，提示不写入台词。';
 
-export const avatarCallExpressionPrompt = '先想这一刻哪里触动了角色，再决定是否用 action。熟悉的细节、意外或欲言又止，都可以让神态先有反应，无需等对方要求。结合角色惯常神态、心情和亲疏，写一个短暂、自然收住的可见变化。说话时留出口型。近景用眉眼和视线传情；半身或全身时，让肩颈、上身或重心随语气自然变化。用一个有方向的动作带动相邻部位，顺势落稳。保持原取景和原有坐姿或站姿，不为做动作改变镜头。避免持续歪头、定格摆拍和换词重复上个动作。结合个人表达习惯变化动作，安静的人可以只收敛视线，活泼的人可随语气舒展肩颈。参考图中喝水或整理头发等短动作应自然收住，避免持续重复。';
+export const avatarCallExpressionPrompt = '从角色本人的表达习惯和当下感受出发，先决定这句话怎么说，再决定是否用 action。让语气、眉眼和身体表达同一层意思。对方想看表情且角色愿意时，把可见的变化写入 action，哪怕只是眼神短暂柔和下来，别只在台词里描述。选择一个最有表现力的变化，其他部位自然跟随。声音和动作的强弱可以不同，角色在掩饰心情或打趣时也能有意反差。熟悉的细节、意外或欲言又止，都可以让神态先有反应，无需等对方要求。结合角色惯常神态、心情和亲疏，写一个短暂、自然收住的可见变化。说话时留出口型。近景用眉眼和视线传情；半身或全身时，让肩颈、上身或重心随语气自然变化。用一个有方向的动作带动相邻部位，顺势落稳。保持原取景和原有坐姿或站姿，不为做动作改变镜头。避免持续歪头、定格摆拍和换词重复上个动作。同样一句话也要有这个人的习惯和分寸，避免每次把一种语气配成同一种动作。参考图中喝水或整理头发等短动作应自然收住，避免持续重复。';
+
+// Keep phrase anchors in the synthesizer. A previous line is not dialogue evidence.
+export function describeCallDelivery(value: Pick<AvatarCallPerformance, 'voiceStyle' | 'voiceDelivery'>) {
+  const style = value.voiceStyle?.replace(/在「[^」]*」前/g, '句中').replace(/[^一-龥，。；、： ]/g, '').slice(0, 80);
+  return [style, value.voiceDelivery?.pace, value.voiceDelivery?.loudness].filter(Boolean).join('，') || undefined;
+}
 
 export function avatarCallVoiceGain(delivery?: AvatarCallVoiceDelivery) {
   return delivery?.loudness === 'soft' ? 0.72 : delivery?.loudness === 'firm' ? 1.12 : 1;

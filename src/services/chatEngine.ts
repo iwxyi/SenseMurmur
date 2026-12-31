@@ -86,7 +86,7 @@ import { getPromptSpeakerLabel, getPromptTurnTypeLabel, isHumanDirectedMessage }
 import { generateDuringTyping } from './typingDelay';
 import { GenerationCancelledError } from './generationCancellation';
 import { selectDominantInteraction } from './roomStateSynthesizer';
-import { readAvatarCallPerformance, type AvatarCallReplyReviewer } from './avatarCall';
+import { describeCallDelivery, readAvatarCallPerformance, type AvatarCallReplyReviewer } from './avatarCall';
 
 type GeneratedPartRouting = Pick<Message, 'addressedTargetIds' | 'primaryAddressedTargetId' | 'replyDebtTargetIds' | 'primaryReplyDebtTargetId'>;
 
@@ -4889,7 +4889,9 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     const needsEvidence = needsCallEvidence() || activityUpdate || envelope?.presenceUpdate || intent.scene || intent.actionRequiresScene;
     const reviewed = await params.reviewAvatarSpeech({
       draft: generated.fullResponse, api: resolvedApi, signal: params.signal,
-      action: params.audioOnlyCall ? undefined : intent.action, activityUpdate, recalled: callHistory?.used ? callHistory.read : undefined,
+      ...(intent.action && !params.audioOnlyCall ? { action: intent.action,
+        actionDelivery: { tone: describeCallDelivery(intent), timing: intent.actionTiming ?? 'speaking' } } : {}),
+      activityUpdate, recalled: callHistory?.used ? callHistory.read : undefined,
       reactionOnly: needsEvidence ? false : envelope?.reactionOnly,
     });
     if (params.signal?.aborted) throw new GenerationCancelledError();
