@@ -1,4 +1,4 @@
-import { useLocalVideo } from '../../hooks/useLocalVideo';
+import { useVideoPreview } from '../../hooks/useVideoPreview';
 import { VideoDuration } from './VideoDuration';
 import { chatMediaMaxHeight, getAttachmentKnownSize, parseAttachmentRatio, readVideoInfo, useChatMediaWidth } from './chatMediaLayout';
 import { Box, Button, CircularProgress, Typography } from '@mui/material';
@@ -8,12 +8,13 @@ import { getUsablePreferredAIProfile } from '../../types/settings';
 import type { PendingChatItem, VideoOutbox } from '../../services/chatVideoOutbox';
 
 const labels = { reading: '正在读取', compressing: '正在压缩', waiting: '等待发送', uploading: '正在上传',
-  understanding: '正在理解视频', sending: '正在发送', failed: '发送失败' };
+  recovering: '正在查询上次结果', understanding: '正在理解视频', sending: '正在发送', failed: '发送失败' };
 
 export function VideoQueueItem({ item, queue, draft = false }: { item: PendingChatItem; queue: VideoOutbox; draft?: boolean }) {
   const video = item.attachments.find(entry => entry.kind === 'video');
-  const { src: preview } = useLocalVideo(video?.url || item.preview);
   const ready = draft && item.phase === 'waiting';
+  const { src, poster, previewRef } = useVideoPreview(video?.url || item.preview, ready);
+  const preview = poster || src;
   const progress = item.phase === 'compressing' || item.phase === 'uploading';
   const label = labels[item.phase];
   const size = item.videoInfo ?? (video ? getAttachmentKnownSize(video) : null);
@@ -32,9 +33,11 @@ export function VideoQueueItem({ item, queue, draft = false }: { item: PendingCh
     {preview && <Box sx={{ position: 'relative', width: draft ? Math.min(width, 220, 160 * ratio) : width,
       maxWidth: '100%', maxHeight: chatMediaMaxHeight, ml: 'auto', mr: draft ? 'auto' : undefined, aspectRatio: String(ratio), containerType: 'size',
       borderRadius: 1.5, overflow: 'hidden', bgcolor: 'black', color: 'white' }}>
-      <Box component="video" key={preview === item.preview ? 'source' : 'prepared'} src={preview} playsInline
+      {poster ? <Box component="img" alt="" src={poster}
+        sx={{ display: 'block', width: '100%', height: '100%', objectFit: 'contain', opacity: 0.48 }} />
+        : <Box component="video" key={ready ? 'interactive' : 'preview'} ref={previewRef} src={previewRef ? undefined : src} playsInline
         onLoadedMetadata={readMetadata} onDurationChange={readMetadata} controls={ready} muted={!ready} preload="metadata" aria-label="视频预览"
-        sx={{ display: 'block', width: '100%', height: '100%', objectFit: 'contain', opacity: ready ? 1 : 0.48 }} />
+        sx={{ display: 'block', width: '100%', height: '100%', objectFit: 'contain', opacity: ready ? 1 : 0.48 }} />}
       {!ready && <Box sx={{ position: 'absolute', inset: 0, display: 'grid', placeContent: 'center', justifyItems: 'center', gap: 0.5,
         '@container (max-height: 112px)': { '& .video-ring': { display: 'none' }, '& .compact-progress': { display: 'inline' } } }}>
         {item.phase !== 'failed' && item.phase !== 'waiting' &&
@@ -58,7 +61,7 @@ export function VideoQueueItem({ item, queue, draft = false }: { item: PendingCh
       {item.phase === 'failed' && <Button size="small" onClick={() => {
         if (item.unconfirmed && !window.confirm('请先确认聊天记录里没有这条消息，继续可能重复发送。')) return;
         queue.retry(item, getUsablePreferredAIProfile(useSettingsStore.getState().aiProfiles, 'videoUnderstanding') ?? undefined);
-      }}>{item.restored ? '继续发送' : '重试'}</Button>}
+      }}>{item.lookup ? '查询并继续发送' : item.resubmit ? '重新提交' : item.restored ? '继续发送' : '重试'}</Button>}
       {(!preview || ready) && cancel}
     </Box>
   </Box>;

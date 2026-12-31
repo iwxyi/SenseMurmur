@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { MessageAttachment } from '../types/message';
 import type { AIModelProfile } from '../types/settings';
+import { api } from './api';
 import { createVideoOutbox } from './chatVideoOutbox';
 
 const profile: AIModelProfile = { id: 'v', name: 'Video', type: 'videoUnderstanding', provider: 'custom',
@@ -72,4 +73,35 @@ it('cancels a video without sending its caption or accepting a late result', asy
   await queue.advance(deliver, true);
   expect(deliver).toHaveBeenCalledTimes(1);
   expect(deliver.mock.calls[0][0].content).toBe('下一条');
+});
+
+it('never resubmits during recovery, including after switching to a third-party profile', async () => {
+  const queue = createVideoOutbox();
+  const deliver = vi.fn();
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const official = vi.spyOn(api, 'fetchWithAuth')
+    .mockRejectedValueOnce(new Error('connection lost'))
+    .mockResolvedValueOnce(Response.json({ state: 'processing' }))
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce(Response.json({ state: 'missing' }));
+  const custom = vi.fn().mockResolvedValueOnce(success());
+  vi.stubGlobal('fetch', custom);
+  const head = () => queue.store.getState().items[0];
+  queue.enqueue('clip', '配文', [clip], [], { ...profile, provider: 'official-2', baseUrl: '/api/ai' });
+  await queue.advance(deliver, true);
+  for (const expected of ['处理中', '查询上次结果失败', '再次产生费用']) {
+    queue.retry(head(), profile);
+    await queue.advance(deliver, true);
+    expect(head().error).toContain(expected);
+    expect(custom).not.toHaveBeenCalled();
+    expect(deliver).not.toHaveBeenCalled();
+  }
+  expect(official.mock.calls.map(call => call[1]?.method)).toEqual(['POST', 'GET', 'GET', 'GET']);
+  expect(head().resubmit).toBe(true);
+  queue.retry(head(), profile);
+  await queue.advance(deliver, true);
+  expect(custom).toHaveBeenCalledTimes(1);
+  expect(head().attachments[0].videoDescription).toBe('海面有船');
+  queue.dispose();
 });

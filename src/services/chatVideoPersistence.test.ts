@@ -33,8 +33,9 @@ it('restores queued messages without credentials or automatic resubmission, then
   const deliver = vi.fn();
   await next.advance(deliver, true);
   expect(send).not.toHaveBeenCalled();
-  next.retry(head(), profile);
-  await next.advance(deliver, true);
+  // The account can recover a completed result after the original profile was removed.
+  next.retry(head());
+  await next.advance(deliver, false);
   expect(send).toHaveBeenCalledTimes(1);
   expect(send.mock.calls[0][1]?.method).toBe('GET');
   expect(head().attachments[0].videoDescription).toBe('红色');

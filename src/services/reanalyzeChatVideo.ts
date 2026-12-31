@@ -4,7 +4,9 @@ import { useMessageStore } from '../stores/useMessageStore';
 import { api } from './api';
 import { refreshChatExecutionLeaseBeforeWrite } from './chatExecutionLease';
 import { isLocalOnlyMediaMode } from './richMessageMedia';
-import { describeChatVideo } from './videoUnderstanding';
+import { describeChatVideo, recoverVideoResult } from './videoUnderstanding';
+import { usesOfficialProxy } from './aiClient';
+import { workflowJsonDigest } from './workflowToolRequest';
 import { setVideoBusy } from './videoWork';
 import { getWorkspaceSignal } from './workspaceLifecycle';
 
@@ -31,7 +33,15 @@ export async function reanalyzeChatVideo(message: Message, attachment: MessageAt
   try {
     const local = isLocalOnlyMediaMode();
     if (!latest().serverId && !local && message.id.startsWith('local-message-')) throw new Error('请等待消息同步');
-    const result = await describeChatVideo(profile, attachment, message.content, signal, undefined, crypto.randomUUID());
+    // A successful metadata write advances updatedAt. Until then, a retry (including
+    // after reload) belongs to the same analysis of this attachment revision.
+    const requestId = usesOfficialProxy(profile) ? 'reanalyze_' + workflowJsonDigest([
+      message.chatId, message.serverId || message.id, attachment.id, attachment.updatedAt,
+      message.content, profile.provider, profile.model,
+    ]) : undefined;
+    const recovered = requestId ? await recoverVideoResult(attachment, requestId, signal) : undefined;
+    latest();
+    const result = recovered ?? await describeChatVideo(profile, attachment, message.content, signal, undefined, requestId);
     function updated() {
       const current = latest();
       const attachments = current.metadata?.attachments?.map(row => row.id === attachment.id ? { ...row,
