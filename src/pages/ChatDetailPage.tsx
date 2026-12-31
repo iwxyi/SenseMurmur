@@ -1,3 +1,6 @@
+import { useStore } from 'zustand';
+import { chatVideoOutbox } from '../services/chatVideoOutbox';
+import ChatVideoQueue from '../components/chat/ChatVideoQueue';
 import { performanceTags, type CallExpression } from '../services/callExpression';
 import type { CallInference } from '../services/avatarCallInference';
 import { isWorldSimulation } from '../services/simulationClock';
@@ -1335,6 +1338,8 @@ export default function ChatDetailPage() {
 
   const remoteDeletedChat = remoteDeletedChats.find((c) => c.id === id);
   const chat = chats.find((c) => c.id === id) || remoteDeletedChat;
+  const videoOutbox = chatVideoOutbox(chat?.id ?? '', chat?.messageBranchState?.activeBranchName || 'main');
+  const queuedCount = useStore(videoOutbox.store, state => state.items.length);
   const groupBackgroundRevision = useSyncExternalStore(subscribeGroupBackgroundConversations, getGroupBackgroundRevision, getGroupBackgroundRevision);
   const [groupBackgroundError, setGroupBackgroundError] = useState<string | null>(null);
   useEffect(() => {
@@ -5192,17 +5197,20 @@ export default function ChatDetailPage() {
             bottomInset={messageListBottomInset}
             emptyContent={isStoryRoom && storyRoomOpeningPreview ? <StoryRoomOpeningEmptyState preview={storyRoomOpeningPreview} /> : undefined}
             privateConversation={chat.type !== 'group'}
-            tailContent={activeHtmlPreview ? (
-              <Box sx={{ px: 2, py: 1, maxWidth: 760 }}>
-                <Button size="small" onClick={() => setHtmlPreview(null)}>关闭预览</Button>
-                <AssistantHtmlMessageBlock key={activeHtmlPreview.id}
-                  artifactRef={{ id: activeHtmlPreview.id, versionId: activeHtmlPreview.currentVersionId, kind: 'html', title: activeHtmlPreview.title }}
-                  previewArtifact={activeHtmlPreview}
-                  onOpenFullscreen={() => setHtmlPreviewOpen(true)}
-                  onSubmit={({ payload }) => setSlashResult({ chatId: chat.id, title: '表单预览结果', text: JSON.stringify(payload, null, 2) })}
-                />
-              </Box>
-            ) : undefined}
+            tailContent={activeHtmlPreview || queuedCount ? <>
+              {activeHtmlPreview ? (
+                <Box sx={{ px: 2, py: 1, maxWidth: 760 }}>
+                  <Button size="small" onClick={() => setHtmlPreview(null)}>关闭预览</Button>
+                  <AssistantHtmlMessageBlock key={activeHtmlPreview.id}
+                    artifactRef={{ id: activeHtmlPreview.id, versionId: activeHtmlPreview.currentVersionId, kind: 'html', title: activeHtmlPreview.title }}
+                    previewArtifact={activeHtmlPreview}
+                    onOpenFullscreen={() => setHtmlPreviewOpen(true)}
+                    onSubmit={({ payload }) => setSlashResult({ chatId: chat.id, title: '表单预览结果', text: JSON.stringify(payload, null, 2) })}
+                  />
+                </Box>
+              ) : null}
+              {queuedCount > 0 && <ChatVideoQueue queue={videoOutbox} />}
+            </> : undefined}
             storyChoiceMessageId={displayedStoryChoiceMessageId}
             storyChoiceOptions={displayedStoryChoiceOptions}
             storyChoiceSubmittingValue={displayedStoryChoiceSubmittingValue}
@@ -5306,6 +5314,7 @@ export default function ChatDetailPage() {
             </Box>
           ) : null}
           <SessionComposerHost
+            videoOutbox={videoOutbox}
             key={chat.id}
             chatId={chat.id}
             isStoryRoom={isStoryRoom}
@@ -5374,8 +5383,8 @@ export default function ChatDetailPage() {
                 if (isRunningRef.current) cancelActiveConversationLoop('user_started_before_opening');
               }
             }}
-            onSubmitText={async (submission, surface, origin) => {
-              const onLocalMessage = origin ? (message: Message) => {
+            onSubmitText={async (submission, surface, origin, committed) => {
+              const onLocalMessage = committed ?? (origin ? (message: Message) => {
                 if (activeChatIdRef.current === message.chatId) {
                   setOutgoingMessageMotion(createOutgoingMessageMotion(
                     getMessageRenderIdentity(message),
@@ -5383,7 +5392,7 @@ export default function ChatDetailPage() {
                     () => getChatSendAnimation() === origin.animation,
                   ));
                 }
-              } : undefined;
+              } : undefined);
               const [, commandName, argument = ''] = /^\/([a-z-]+)(?:\s+([\s\S]*))?$/i.exec(submission.content.trim()) || [];
               const command = commandName?.toLowerCase();
               if (developerMode && !argument && !submission.attachments?.length && (command === 'test-html-small' || command === 'test-html-large')) {

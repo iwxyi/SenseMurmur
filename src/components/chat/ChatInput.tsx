@@ -1,4 +1,7 @@
-import { describeChatVideo, validateVideoFile, videoMimeTypes } from '../../services/videoUnderstanding';
+import { useStore } from 'zustand';
+import { createVideoOutbox, type VideoOutbox } from '../../services/chatVideoOutbox';
+import { VideoQueueItem } from './ChatVideoQueue';
+import { videoMimeTypes } from '../../services/videoUnderstanding';
 import { resourceOwner, saveLibraryFile, syncOptions } from '../../services/resourceFiles';
 import { clipboardImages } from '../../utils/clipboardImages';
 import { FlowEditor } from './ReplyFlow';
@@ -61,9 +64,10 @@ interface ChatInputProps {
   inputHandleRef?: Ref<ChatInputHandle>;
   mentionCharacters?: AICharacter[];
   draftKey?: string;
+  videoOutbox?: VideoOutbox;
   mode: 'guide' | 'speakAs' | 'memberSpeak';
   characterName?: string;
-  onSend: (content: string, attachments?: MessageAttachment[], mentions?: CharacterMention[], origin?: ComposerSendOrigin) => void | Promise<void>;
+  onSend: (content: string, attachments?: MessageAttachment[], mentions?: CharacterMention[], origin?: ComposerSendOrigin, committed?: () => void) => void | Promise<void>;
   onClose?: () => void;
   placeholderOverride?: string;
   isStoryRoom?: boolean;
@@ -122,7 +126,7 @@ function buildAttachmentId() {
   return `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export default function ChatInput({ chatId, slashCommands, inputHandleRef, mentionCharacters = [], draftKey, mode, characterName, onSend, onClose, placeholderOverride, isStoryRoom = false, sendingLabel, hideSpeakAsChip, onSendError, onOpenPanel, onDraftActivity, inputCapabilities, inputCapabilityWarning, autoFocus, topContent, injectedAttachments, onInjectedAttachmentsConsumed, isReplyPending = false, onStopReply, disabled = false, disabledReason, composerState }: ChatInputProps) {
+export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHandleRef, mentionCharacters = [], draftKey, mode, characterName, onSend, onClose, placeholderOverride, isStoryRoom = false, sendingLabel, hideSpeakAsChip, onSendError, onOpenPanel, onDraftActivity, inputCapabilities, inputCapabilityWarning, autoFocus, topContent, injectedAttachments, onInjectedAttachmentsConsumed, isReplyPending = false, onStopReply, disabled = false, disabledReason, composerState }: ChatInputProps) {
   const [text, setText] = useState(() => readComposerDraft(draftKey).text);
   const [mentions, setMentions] = useState<CharacterMention[]>(() => readComposerDraft(draftKey).mentions);
   const [attachments, setAttachments] = useState<MessageAttachment[]>(() => readComposerDraft(draftKey).attachments);
@@ -148,9 +152,11 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
   const canAttachVideo = Boolean(composerState?.canAttachVideo);
   const mediaLabel = canAttachVideo ? (canAttachImages ? '添加图片或视频' : '添加视频') : '添加图片';
   const pendingVideo = attachments.find(item => item.kind === 'video');
-  const [videoProgress, setVideoProgress] = useState('');
-  const videoRequest = useRef<AbortController | null>(null);
-  useEffect(() => () => videoRequest.current?.abort(), [draftKey]);
+  const [localQueue] = useState(createVideoOutbox);
+  const queue = videoOutbox ?? localQueue;
+  const draftVideo = useStore(queue.store, state => mode === 'speakAs' ? undefined : state.draft);
+  const head = useStore(queue.store, state => state.items[0]);
+  const delivering = useStore(queue.store, state => state.delivering);
   const replies = useContext(ReplyContext);
   const boardEnabled = replies?.canAttach && replies.enabled('board');
   const [imageMenu, setImageMenu] = useState<HTMLElement | null>(null);
@@ -169,7 +175,7 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
   const [officeOpen, setOfficeOpen] = useState(false);
   const [fileMenu, setFileMenu] = useState<HTMLElement | null>(null);
   const uploadRef = useRef<HTMLInputElement>(null);
-  const maxAttachments = !pendingVideo && capabilities.multiImageInput ? capabilities.maxAttachments : 1;
+  const maxAttachments = draftVideo ? 0 : !pendingVideo && capabilities.multiImageInput ? capabilities.maxAttachments : 1;
   const imageDisabled = disabled || isSending || attachments.length >= maxAttachments;
   const imagePress = useRef<{ timer: number; x: number; y: number } | null>(null);
   const suppressImageClick = useRef(false);
@@ -179,11 +185,34 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
   }, []);
   useEffect(() => cancelImagePress, [boardEnabled, canAttachImages, imageDisabled, draftKey, cancelImagePress]);
   const acceptMimeTypes = capabilities.supportedMimeTypes.join(',');
-  const hasDraftContent = Boolean(text.trim() || attachments.length > 0);
+  const hasDraftContent = Boolean(draftVideo || text.trim() || attachments.length > 0);
   const { pending: effectivePending, showStop: showStopReply, sendDisabled: effectiveDisabled, buttonDisabled } = resolveComposerControls({
     state: composerState, legacyPending: isReplyPending, canStop: Boolean(onStopReply),
     disabled, submitting: isSending, hasDraft: hasDraftContent,
   });
+  const submit = useCallback(async (content: string, outgoingAttachments: MessageAttachment[], outgoingMentions: CharacterMention[],
+    origin?: ComposerSendOrigin, committed?: () => void) => {
+    const owner = resourceOwner();
+    await onSend(content, outgoingAttachments.length ? outgoingAttachments : undefined, outgoingMentions.length ? outgoingMentions : undefined, origin, committed);
+    if (owner && resourceOwner() === owner) {
+      for (const file of outgoingAttachments) {
+        if (file.kind !== 'file' || !file.url?.startsWith('blob:')) continue;
+        void fetch(file.url).then(response => response.blob()).then(blob =>
+          saveLibraryFile(owner, file.fileName || file.altText, blob, syncOptions(owner).files, { source: 'chat', chatId }))
+          .catch(() => onSendError?.('消息已发送，文件未能存入资源库。'));
+      }
+    }
+  }, [chatId, onSend, onSendError]);
+
+  useEffect(() => {
+    if (head?.phase !== 'waiting' || delivering || disabled || effectiveDisabled || effectivePending || isSending || mode === 'speakAs') return;
+    const current = getUsablePreferredAIProfile(useSettingsStore.getState().aiProfiles, 'videoUnderstanding');
+    const unchanged = head.profile && current && (['id', 'provider', 'model', 'baseUrl', 'apiKey'] as const)
+      .every(key => head.profile?.[key] === current[key]);
+    void queue.advance((item, committed) => submit(item.content, item.attachments, item.mentions, undefined, committed),
+      canAttachVideo && Boolean(unchanged))
+      .catch(() => onSendError?.('消息已发送，AI 回复失败'));
+  }, [queue, head, delivering, disabled, effectiveDisabled, effectivePending, isSending, mode, canAttachVideo, submit, onSendError]);
   const panelHandleDragRef = useRef<{ startY: number; latestY: number; moved: boolean; lastDirection: 'up' | 'down' | null } | null>(null);
   const textInputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const pendingInsertionCaretRef = useRef<number | null>(null);
@@ -214,7 +243,7 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
   }, [autoFocus]);
 
   useEffect(() => {
-    if (!injectedAttachments?.length) return;
+    if (!injectedAttachments?.length || draftVideo) return;
     setAttachments((current) => {
       const existingKeys = new Set(current.map((item) => item.url || item.assetId || item.id));
       const next = [...current];
@@ -231,7 +260,7 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
     window.requestAnimationFrame(() => {
       textInputRef.current?.focus({ preventScroll: true });
     });
-  }, [injectedAttachments, maxAttachments, onInjectedAttachmentsConsumed]);
+  }, [injectedAttachments, maxAttachments, onInjectedAttachmentsConsumed, draftVideo]);
 
   const cleanupPanelHandleListeners = useCallback(() => {
     panelHandleCleanupRef.current?.();
@@ -340,30 +369,14 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
 
   const handleSend = async (commandText?: string) => {
     const { content, mentions: outgoingMentions } = trimMentionDraft(commandText ?? text, commandText === undefined ? mentions : []);
-    let outgoingAttachments = attachments;
-    if (effectiveDisabled || (!content && outgoingAttachments.length === 0) || isSending || effectivePending) return;
-    if (pendingVideo) {
+    const outgoingAttachments = attachments;
+    if (effectiveDisabled || (!content && !draftVideo && !attachments.length) || isSending || effectivePending) return;
+    if (pendingVideo || draftVideo) {
       if (!canAttachVideo) return onSendError?.('当前无法添加视频');
-      if (attachments.length !== 1) return onSendError?.('视频请单独发送，可附带文字');
-      const request = new AbortController();
-      videoRequest.current = request;
-      setIsSending(true);
-      setVideoProgress('正在理解视频…');
-      try {
-        const videoProfile = getUsablePreferredAIProfile(useSettingsStore.getState().aiProfiles, 'videoUnderstanding');
-        outgoingAttachments = [await describeChatVideo(videoProfile, pendingVideo, content, request.signal)];
-      } catch (error) {
-        if (!request.signal.aborted) {
-          console.warn('视频理解失败', error instanceof Error ? error.name : 'UnknownError');
-          onSendError?.('视频理解失败，视频和配文已保留。请检查模型配置或网络后重新发送。');
-        }
-        setIsSending(false);
-        return;
-      } finally {
-        videoRequest.current = null;
-        setVideoProgress('');
-      }
+      if (attachments.length + Number(Boolean(draftVideo)) !== 1) return onSendError?.('视频请单独发送，可附带文字');
     }
+    if (mode === 'speakAs' && queue.store.getState().items.length) return onSendError?.('请先返回本人身份完成视频发送');
+    const queued = Boolean(pendingVideo || draftVideo || queue.store.getState().items.length || delivering);
     let origin: ComposerSendOrigin | undefined;
     const animation = getChatSendAnimation();
     const shortSend = isShortSendAnimation(animation);
@@ -373,7 +386,7 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
     const composer = composerRef.current;
     const editor = textInputRef.current;
     jellyLaunchRef.current?.cancel();
-    if (animation !== 'off' && (!reduce || composerFlight)) {
+    if (!queued && animation !== 'off' && (!reduce || composerFlight)) {
       if (commandText === undefined && mode !== 'speakAs' && composer && editor) {
         const plainText = !reduce && !outgoingAttachments.length && !outgoingMentions.length
           && (!composerFlight || !shouldUseRichMarkdown(content)) ? content : '';
@@ -398,7 +411,7 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
       }
     }
     setReceipt(undefined);
-    setIsSending(true);
+    if (!queued) setIsSending(true);
     setText('');
     setMentions([]);
     setAttachments([]);
@@ -407,17 +420,14 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
     window.requestAnimationFrame(() => {
       textInputRef.current?.focus({ preventScroll: true });
     });
+    if (queued) {
+      const profile = draftVideo || pendingVideo
+        ? getUsablePreferredAIProfile(useSettingsStore.getState().aiProfiles, 'videoUnderstanding') : null;
+      queue.enqueue(buildAttachmentId(), content, outgoingAttachments, outgoingMentions, profile ?? undefined);
+      return;
+    }
     try {
-      const owner = resourceOwner();
-      await onSend(content, outgoingAttachments.length ? outgoingAttachments : undefined, outgoingMentions.length ? outgoingMentions : undefined, origin);
-      if (owner && resourceOwner() === owner) {
-        for (const file of outgoingAttachments) {
-          if (file.kind !== 'file' || !file.url?.startsWith('blob:')) continue;
-          void fetch(file.url).then(response => response.blob()).then(blob =>
-            saveLibraryFile(owner, file.fileName || file.altText, blob, syncOptions(owner).files, { source: 'chat', chatId }))
-            .catch(() => onSendError?.('消息已发送，文件未能存入资源库。'));
-        }
-      }
+      await submit(content, outgoingAttachments, outgoingMentions, origin);
     } catch (error) {
       origin?.jelly?.cancel();
       if (!draftRef.current.text) {
@@ -466,7 +476,7 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
   };
 
   const addImageFiles = useCallback(async (selectedFiles: File[]) => {
-    if (disabled || isSending || showStopReply) return;
+    if (disabled || isSending || showStopReply || !maxAttachments) return;
     if (!canAttachImages) {
       onSendError?.(inputCapabilityWarning || '当前模型不支持图片输入');
       return;
@@ -506,7 +516,7 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
   }, [attachments.length, canAttachImages, capabilities.supportedMimeTypes, disabled, inputCapabilityWarning, isSending, maxAttachments, onSendError, showStopReply, t]);
 
   const addAnyFiles = useCallback(async (selectedFiles: File[]) => {
-    if (disabled || isSending || showStopReply || !selectedFiles.length) return;
+    if (disabled || isSending || showStopReply || !maxAttachments || !selectedFiles.length) return;
     if (!canAttachFiles) {
       onSendError?.(inputCapabilityWarning || '当前模型不支持文件输入');
       return;
@@ -522,27 +532,19 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
     }
   }, [attachments.length, canAttachFiles, disabled, inputCapabilityWarning, isSending, maxAttachments, onSendError, showStopReply]);
 
-  const handlePickImages = async (event: ChangeEvent<HTMLInputElement>) => {
-    const selectedFiles = Array.from(event.target.files || []);
-    event.target.value = '';
+  const addChatMedia = useCallback(async (selectedFiles: File[]) => {
     const video = selectedFiles.find(file => file.type.startsWith('video/'));
     if (!video) return addImageFiles(selectedFiles);
     if (!canAttachVideo || disabled || isSending || showStopReply) return onSendError?.('当前无法添加视频');
     if (selectedFiles.length > 1 || attachments.length) return onSendError?.('一次只能发送一个视频，可附带文字');
-    try {
-      validateVideoFile(video);
-      setIsSending(true);
-      setVideoProgress('正在读取视频…');
-      const url = await fileToDataUrl(video);
-      const now = Date.now();
-      setAttachments([{ id: buildAttachmentId(), kind: 'video', status: 'ready', url,
-        mimeType: video.type, altText: '视频', sizeBytes: video.size, createdAt: now, updatedAt: now }]);
-    } catch (error) {
-      onSendError?.(error instanceof Error ? error.message : '读取视频失败');
-    } finally {
-      setIsSending(false);
-      setVideoProgress('');
-    }
+    if (queue.store.getState().draft) return onSendError?.('一次只能发送一个视频，可附带文字');
+    queue.select(video, buildAttachmentId());
+  }, [addImageFiles, attachments.length, canAttachVideo, disabled, isSending, onSendError, queue, showStopReply]);
+
+  const handlePickImages = (event: ChangeEvent<HTMLInputElement>) => {
+    const selectedFiles = Array.from(event.target.files || []);
+    event.target.value = '';
+    void addChatMedia(selectedFiles);
   };
 
   const dragEventHasFiles = (event: DragEvent) => Array.from(event.dataTransfer.types || []).includes('Files');
@@ -557,9 +559,9 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
   const handleImageDragOver = useCallback((event: DragEvent<HTMLDivElement>) => {
     if (!dragEventHasFiles(event)) return;
     event.preventDefault();
-    event.dataTransfer.dropEffect = canAttachImages && !disabled && !isSending && !showStopReply ? 'copy' : 'none';
+    event.dataTransfer.dropEffect = (canAttachImages || canAttachVideo) && !disabled && !isSending && !showStopReply ? 'copy' : 'none';
     if (!disabled && !isSending && !showStopReply) setIsImageDragActive(true);
-  }, [canAttachImages, disabled, isSending, showStopReply]);
+  }, [canAttachImages, canAttachVideo, disabled, isSending, showStopReply]);
 
   const handleImageDragLeave = useCallback((event: DragEvent<HTMLDivElement>) => {
     if (!dragEventHasFiles(event)) return;
@@ -573,8 +575,8 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
     event.preventDefault();
     imageDragDepthRef.current = 0;
     setIsImageDragActive(false);
-    void addImageFiles(Array.from(event.dataTransfer.files || []));
-  }, [addImageFiles]);
+    void addChatMedia(Array.from(event.dataTransfer.files || []));
+  }, [addChatMedia]);
 
   useEffect(() => () => {
     cleanupPanelHandleListeners();
@@ -832,9 +834,8 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
           {topContent}
         </Box>
         ) : null}
-        {videoProgress && <Box role="status" sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1 }}>
-          <Typography variant="body2">{videoProgress}</Typography>
-          {videoRequest.current && <Button size="small" onClick={() => videoRequest.current?.abort()}>取消</Button>}
+        {draftVideo && <Box sx={{ width: 220, maxWidth: '65vw', mb: 0.75 }}>
+          <VideoQueueItem item={draftVideo} queue={queue} draft />
         </Box>}
         {attachments.length ? (
         <Box
@@ -1047,7 +1048,7 @@ export default function ChatInput({ chatId, slashCommands, inputHandleRef, menti
             publishDraftActivity(text, false);
           }}
           inputRef={textInputRef}
-          disabled={disabled || Boolean(videoProgress) || (effectiveDisabled && composerState?.canDraft !== true)}
+          disabled={disabled || (effectiveDisabled && composerState?.canDraft !== true)}
         />
         <Tooltip title={showStopReply ? '停止当前处理' : effectivePending ? (composerState?.label || '处理中') : isSending ? (sendingLabel || '发送中') : ''} disableHoverListener={!showStopReply && !effectivePending && !isSending} arrow>
           <span>

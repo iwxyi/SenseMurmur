@@ -1,3 +1,4 @@
+import type { VideoOutbox } from '../../services/chatVideoOutbox';
 import { Box, Button, Checkbox, Collapse, FormControlLabel, FormLabel, IconButton, MenuItem, Radio, RadioGroup, Stack, TextField, Typography } from '@mui/material';
 import { XIcon as CloseIcon } from '../../icons';
 import { useTranslation } from 'react-i18next';
@@ -22,10 +23,11 @@ interface SessionComposerHostProps {
   inputHandleRef?: Ref<ChatInputHandle>;
   mentionCharacters?: AICharacter[];
   chatId?: string;
+  videoOutbox?: VideoOutbox;
   isStoryRoom?: boolean;
   draftActorId?: string;
   surfaces: SessionInputSurfaceDefinition[];
-  onSubmitText: (submission: SessionTextComposerSubmission, surface: SessionInputSurfaceDefinition, origin?: ComposerSendOrigin) => void | Promise<void>;
+  onSubmitText: (submission: SessionTextComposerSubmission, surface: SessionInputSurfaceDefinition, origin?: ComposerSendOrigin, committed?: () => void) => void | Promise<void>;
   onSubmitForm?: (submission: SessionFormComposerSubmission, surface: SessionInputSurfaceDefinition) => void;
   onSubmitBoard?: (submission: SessionBoardComposerSubmission, surface: SessionInputSurfaceDefinition) => void;
   speakAsCharacterName?: string;
@@ -48,7 +50,7 @@ interface SessionComposerHostProps {
   composerState?: ComposerState;
 }
 
-export default function SessionComposerHost({ immediateFormKey, onDismissSurface, slashCommands, inputHandleRef, mentionCharacters, chatId, isStoryRoom, draftActorId, surfaces, onSubmitText, onSubmitForm, onSubmitBoard, speakAsCharacterName, onCloseSpeakAs, sendingLabel, hideSpeakAsChip, onSendError, onOpenPanel, onDraftActivity, inputCapabilities, inputCapabilityWarning, autoFocus, topContent, injectedAttachments, onInjectedAttachmentsConsumed, isReplyPending, onStopReply, disabled = false, disabledReason, composerState }: SessionComposerHostProps) {
+export default function SessionComposerHost({ videoOutbox, immediateFormKey, onDismissSurface, slashCommands, inputHandleRef, mentionCharacters, chatId, isStoryRoom, draftActorId, surfaces, onSubmitText, onSubmitForm, onSubmitBoard, speakAsCharacterName, onCloseSpeakAs, sendingLabel, hideSpeakAsChip, onSendError, onOpenPanel, onDraftActivity, inputCapabilities, inputCapabilityWarning, autoFocus, topContent, injectedAttachments, onInjectedAttachmentsConsumed, isReplyPending, onStopReply, disabled = false, disabledReason, composerState }: SessionComposerHostProps) {
   const { t } = useTranslation();
   const [dismissed, setDismissed] = useState<Set<string>>(() => new Set());
   const primarySurface = surfaces.find((surface) => surface.type === 'text') || surfaces[0];
@@ -291,7 +293,8 @@ export default function SessionComposerHost({ immediateFormKey, onDismissSurface
           mode={speakAsCharacterName ? 'speakAs' : 'memberSpeak'}
           isStoryRoom={isStoryRoom}
           characterName={speakAsCharacterName || undefined}
-          onSend={(content, attachments, mentions, origin) => onSubmitText({ content, attachments, mentions }, { key: 'fallback-text', type: 'text', mode: speakAsCharacterName ? 'speakAs' : 'memberSpeak' }, origin)}
+          videoOutbox={videoOutbox}
+          onSend={(content, attachments, mentions, origin, committed) => onSubmitText({ content, attachments, mentions }, { key: 'fallback-text', type: 'text', mode: speakAsCharacterName ? 'speakAs' : 'memberSpeak' }, origin, committed)}
           onClose={speakAsCharacterName ? onCloseSpeakAs : undefined}
           sendingLabel={sendingLabel}
           hideSpeakAsChip={hideSpeakAsChip}
@@ -333,7 +336,8 @@ export default function SessionComposerHost({ immediateFormKey, onDismissSurface
             isStoryRoom={isStoryRoom}
             characterName={mode === 'speakAs' ? speakAsCharacterName : undefined}
             placeholderOverride={placeholderOverride}
-            onSend={(content, attachments, mentions, origin) => onSubmitText({ content, actorId: primarySurface.actorId, attachments, mentions }, primarySurface, origin)}
+            videoOutbox={videoOutbox}
+            onSend={(content, attachments, mentions, origin, committed) => onSubmitText({ content, actorId: primarySurface.actorId, attachments, mentions }, primarySurface, origin, committed)}
             onClose={mode === 'speakAs' ? onCloseSpeakAs : undefined}
             sendingLabel={sendingLabel}
             hideSpeakAsChip={hideSpeakAsChip}

@@ -1,12 +1,9 @@
 import { FFmpeg } from '@ffmpeg/ffmpeg';
-import coreURL from '@ffmpeg/core?url';
-import wasmURL from '@ffmpeg/core/wasm?url';
-import classWorkerURL from '../workers/mediaComposition.worker?worker&url';
+import { loadLocalMediaEngine } from './localMediaEngine';
 import type { MediaCompositionPlan } from './mediaCompositionPlan';
 import { fetchMediaAssetContent } from './mediaAssetContent';
 
 const MAX_INPUT_BYTES = 256 * 1024 * 1024;
-const ENGINE_LOAD_TIMEOUT_MS = 60_000;
 
 export function canComposeMediaLocally() {
   return typeof Worker !== 'undefined' && typeof WebAssembly !== 'undefined' && Boolean(globalThis.navigator?.locks?.request);
@@ -65,20 +62,7 @@ export async function composeLocalMedia(params: {
     try {
       params.signal.throwIfAborted();
       params.onProgress?.('正在加载本地合成引擎');
-      let engineLoadTimedOut = false;
-      const loadTimer = setTimeout(() => {
-        engineLoadTimedOut = true;
-        ffmpeg.terminate();
-      }, ENGINE_LOAD_TIMEOUT_MS);
-      try {
-        await ffmpeg.load({ coreURL: new URL(coreURL, document.baseURI).href, wasmURL: new URL(wasmURL, document.baseURI).href,
-          classWorkerURL: new URL(classWorkerURL, document.baseURI).href });
-      } catch (error) {
-        if (engineLoadTimedOut) throw new Error('本地合成引擎加载超时，请重试', { cause: error });
-        throw error;
-      } finally {
-        clearTimeout(loadTimer);
-      }
+      await loadLocalMediaEngine(ffmpeg);
       const files = new Map<string, { file: string; probe: Probe }>();
       let totalBytes = 0;
       const sources = new Map<string, 'video' | 'audio'>();

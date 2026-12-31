@@ -80,6 +80,7 @@ function reportUsage(report: GenerateResponseOptions['onUsage'], data: object) {
 export type GenerateResponseOptions = {
   callStreamFallback?: boolean;
   onUsage?: (data: unknown) => void;
+  onUploadProgress?: (percent: number) => void;
   responseFormat?: 'text' | 'json';
   maxTokens?: number;
   maxInputChars?: number;
@@ -1078,6 +1079,7 @@ async function generateGeminiResponse(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(requestBody),
     signal: options.signal,
+    ...(options.onUploadProgress ? { onUploadProgress: options.onUploadProgress } : {}),
   });
 
   if (!response.ok) {
@@ -1144,6 +1146,7 @@ async function generateZhipuResponse(
     },
     body: JSON.stringify(requestBody),
     signal: options.signal,
+    ...(options.onUploadProgress ? { onUploadProgress: options.onUploadProgress } : {}),
   });
 
   if (!response.ok) {
@@ -1219,6 +1222,7 @@ async function generateQwenResponse(
     },
     body: JSON.stringify(requestBody),
     signal: options.signal,
+    ...(options.onUploadProgress ? { onUploadProgress: options.onUploadProgress } : {}),
   });
 
   if (!response.ok) {
@@ -1287,6 +1291,7 @@ async function generateOpenAICompatibleResponse(
     },
     body: JSON.stringify(requestBody),
     signal: options.signal,
+    ...(options.onUploadProgress ? { onUploadProgress: options.onUploadProgress } : {}),
   });
 
   const result = await parseJsonResponse<{
@@ -1323,6 +1328,7 @@ async function generateOfficialResponse(
     },
     body: JSON.stringify(requestBody),
     signal: options.signal,
+    ...(options.onUploadProgress ? { onUploadProgress: options.onUploadProgress } : {}),
   });
 
   if (onChunk) {

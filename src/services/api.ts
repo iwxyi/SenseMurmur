@@ -8,7 +8,7 @@ import type { Message } from '../types/message';
 import type { AssistantArtifactItem } from '../types/assistantArtifact';
 import { dispatchAuthSessionExpired } from './authSession';
 import { backendUrl } from './backendUrl';
-import { assertWorkspaceActive, getResponseWorkspaceSignal, getWorkspaceSignal, workspaceFetch as fetch } from './workspaceLifecycle';
+import { assertWorkspaceActive, getResponseWorkspaceSignal, getWorkspaceSignal, workspaceFetch as fetch, type WorkspaceRequestInit } from './workspaceLifecycle';
 import { readAuthSnapshot, updateAuthSnapshot } from './authSnapshot';
 import { getChatExecutionFence } from './chatExecutionFence';
 
@@ -768,7 +768,7 @@ class ApiClient {
   }
 
   /** Backend session requests, including streaming and multipart responses. */
-  async fetchWithAuth(url: string, options: RequestInit = {}): Promise<Response> {
+  async fetchWithAuth(url: string, options: WorkspaceRequestInit = {}): Promise<Response> {
     const workspaceSignal = getWorkspaceSignal();
     assertWorkspaceActive(workspaceSignal);
     const send = (token = this.getToken()) => {

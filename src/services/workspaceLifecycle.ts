@@ -120,13 +120,48 @@ export function initializeWorkspaceLifecycle(onAccountChange: (path?: string) =>
   };
 }
 
+export type WorkspaceRequestInit = RequestInit & { onUploadProgress?: (percent: number) => void };
+
+// Fetch has no upload progress event. Only opt in for non-streaming video JSON requests.
+function uploadJson(url: string, init: WorkspaceRequestInit, signal: AbortSignal, progress: (percent: number) => void) {
+  return new Promise<Response>((resolve, reject) => {
+    signal.throwIfAborted();
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    new Headers(init.headers).forEach((value, name) => xhr.setRequestHeader(name, value));
+    const abort = () => xhr.abort();
+    xhr.upload.onprogress = event => {
+      if (event.lengthComputable && event.total) progress(Math.min(99, Math.floor(event.loaded * 100 / event.total)));
+    };
+    xhr.upload.onload = () => progress(100);
+    xhr.onload = () => {
+      if (!xhr.status) return reject(new TypeError('视频上传失败'));
+      const headers = new Headers();
+      for (const line of xhr.getAllResponseHeaders().split(/\r?\n/)) {
+        const split = line.indexOf(':');
+        if (split > 0) headers.append(line.slice(0, split), line.slice(split + 1).trim());
+      }
+      resolve(new Response([204, 205, 304].includes(xhr.status) ? null : xhr.responseText, { status: xhr.status, headers }));
+    };
+    xhr.onerror = () => reject(new TypeError('视频上传失败'));
+    xhr.onabort = () => reject(signal.reason ?? new DOMException('已取消', 'AbortError'));
+    xhr.onloadend = () => signal.removeEventListener('abort', abort);
+    signal.addEventListener('abort', abort, { once: true });
+    progress(0);
+    xhr.send(String(init.body));
+  });
+}
+
 /** One abort signal covers backend requests, third-party AI and response streams. */
-export async function workspaceFetch(input: RequestInfo | URL, init: RequestInit = {}) {
+export async function workspaceFetch(input: RequestInfo | URL, init: WorkspaceRequestInit = {}) {
   const signal = getWorkspaceSignal();
   assertWorkspaceActive(signal);
   const callerSignal = init.signal || (input instanceof Request ? input.signal : null);
   const requestSignal = callerSignal ? AbortSignal.any([signal, callerSignal]) : signal;
-  const response = await globalThis.fetch(input, { ...init, signal: requestSignal });
+  const response = init.onUploadProgress && typeof input === 'string' && init.method === 'POST' && typeof init.body === 'string'
+    && typeof XMLHttpRequest !== 'undefined'
+    ? await uploadJson(input, init, requestSignal, init.onUploadProgress)
+    : await globalThis.fetch(input, { ...init, signal: requestSignal });
   assertWorkspaceActive(signal);
   responseSignals.set(response, signal);
   return response;

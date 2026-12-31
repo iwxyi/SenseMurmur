@@ -5,7 +5,7 @@ import { api } from './api';
 import { formatVideoUsage, readVideoUsage } from './videoUsage';
 import { generateResponse, testConnection } from './aiClient';
 import { projectConversationForModel } from './conversationProjection';
-import { describeChatVideo, validateVideoFile } from './videoUnderstanding';
+import { describeChatVideo, prepareChatVideo } from './videoUnderstanding';
 
 const config: AIModelProfile = {
   id: 'video', name: 'Video', type: 'videoUnderstanding', provider: 'custom',
@@ -99,12 +99,21 @@ describe('video understanding', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('rejects empty, unsupported and oversized files and incomplete profiles', async () => {
+  it('keeps files at the upload limit unchanged and honors cancellation', async () => {
+    const file = new File([new Uint8Array(12 * 1024 * 1024)], 'video.webm', { type: 'video/webm' });
+    const controller = new AbortController();
+    const progress = vi.fn();
+    expect(await prepareChatVideo(file, controller.signal, progress)).toBe(file);
+    expect(progress).not.toHaveBeenCalled();
+    controller.abort();
+    await expect(prepareChatVideo(file, controller.signal, progress)).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('rejects empty and unsupported files and incomplete profiles', async () => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
-    for (const file of [new File([], 'empty', { type: 'video/mp4' }), new File(['x'], 'x'),
-      new File([new Uint8Array(12 * 1024 * 1024 + 1)], 'large', { type: 'video/webm' })]) {
-      expect(() => validateVideoFile(file)).toThrow();
+    for (const file of [new File([], 'empty', { type: 'video/mp4' }), new File(['x'], 'x')]) {
+      await expect(prepareChatVideo(file, new AbortController().signal, vi.fn())).rejects.toThrow();
     }
     await expect(describeChatVideo(null, video, '', new AbortController().signal)).rejects.toThrow();
     await expect(describeChatVideo({ ...config, apiKey: '' }, video, '', new AbortController().signal)).rejects.toThrow('测试视频理解模型');
