@@ -2,7 +2,7 @@ type PlayoutStats = Pick<RTCInboundRtpStreamStats, 'id' | 'estimatedPlayoutTimes
   'jitterBufferDelay' | 'jitterBufferTargetDelay' | 'jitterBufferMinimumDelay' |
   'jitterBufferEmittedCount' | 'concealedSamples' | 'silentConcealedSamples' |
   'insertedSamplesForDeceleration' | 'removedSamplesForAcceleration' |
-  'framesReceived' | 'framesDecoded' | 'framesDropped' | 'freezeCount' | 'totalFreezesDuration'>;
+  'framesReceived' | 'framesDecoded' | 'totalDecodeTime' | 'framesDropped' | 'freezeCount' | 'totalFreezesDuration'>;
 
 export interface AvatarCallPlayoutSample {
   audio?: PlayoutStats;
@@ -140,7 +140,9 @@ export function avatarCallVideoBufferState(before: AvatarCallPlayoutSample, afte
   const skew = audioAhead(after);
   if (skew === undefined || audioBuffer === undefined || videoBuffer === undefined) return;
   const extraVideoBuffer = videoBuffer - audioBuffer;
-  if (skew >= 2_000 && extraVideoBuffer >= 1_500) return 'lagging';
+  // A continuously decoding track can be over 1.5 s behind without ever
+  // stalling. Require both clocks and buffer deltas across consecutive windows.
+  if (skew >= 1_500 && extraVideoBuffer >= 1_500) return 'lagging';
   if (Math.abs(skew) <= 500 && Math.abs(extraVideoBuffer) <= 500) return 'aligned';
 }
 
@@ -156,6 +158,8 @@ export function avatarCallPlayoutMetrics(before: AvatarCallPlayoutSample | undef
   }).sort((left, right) => left - right) : [];
   const lowerMiddle = Math.floor((pairSamples.length - 1) / 2);
   const upperMiddle = Math.floor(pairSamples.length / 2);
+  const decodeSeconds = sameVideo ? counterDelta(before.video?.totalDecodeTime, after.video?.totalDecodeTime) : undefined;
+  const decoded = sameVideo ? counterDelta(before.video?.framesDecoded, after.video?.framesDecoded) : undefined;
   const freezeSeconds = sameVideo ? counterDelta(before.video?.totalFreezesDuration, after.video?.totalFreezesDuration) : undefined;
   return {
     audioAheadMs: audioAheadMs === undefined ? undefined : Math.round(audioAheadMs),
@@ -175,7 +179,8 @@ export function avatarCallPlayoutMetrics(before: AvatarCallPlayoutSample | undef
     audioRemovedSamples: counterDelta(audioBefore?.removedSamplesForAcceleration, after.audio?.removedSamplesForAcceleration),
     videoBufferMinimumMs: bufferMs(before?.video, after.video, 'jitterBufferMinimumDelay'),
     videoFramesReceived: sameVideo ? counterDelta(before.video?.framesReceived, after.video?.framesReceived) : undefined,
-    videoFramesDecoded: sameVideo ? counterDelta(before.video?.framesDecoded, after.video?.framesDecoded) : undefined,
+    videoFramesDecoded: decoded,
+    videoDecodeMsPerFrame: decoded && decodeSeconds !== undefined ? Math.round(decodeSeconds * 1000 / decoded) : undefined,
     videoFramesDropped: sameVideo ? counterDelta(before.video?.framesDropped, after.video?.framesDropped) : undefined,
     videoFreezeCount: sameVideo ? counterDelta(before.video?.freezeCount, after.video?.freezeCount) : undefined,
     videoFreezeMs: freezeSeconds === undefined ? undefined : Math.round(freezeSeconds * 1000),

@@ -145,7 +145,8 @@ function callSpeechRequest(profile: AIModelProfile, character: AICharacter, text
 // Keep the whole line in one Seed request. Web Audio can queue small blocks
 // directly, while each video continuation costs a separate HTTP round trip.
 export function prepareCallAudio(mode: 'voice' | 'video', ...args: Parameters<typeof synthesizeAvatarAudio>) {
-  const continuationMs = mode === 'voice' ? 80 : 1500;
+  let requestVideoBlock: (() => void) | undefined;
+  let consumed = 0;
   const [profile, character, text, language, signal, expression] = args;
   const seed = usesCallSeedVoice(profile);
   const parts: AudioBuffer[] = [];
@@ -175,13 +176,29 @@ export function prepareCallAudio(mode: 'voice' | 'video', ...args: Parameters<ty
           bytes = 0;
           pending = [];
         };
-        await streamCallPcm(request, signal, chunk => {
-          pending.push(chunk);
-          bytes += chunk.length;
-          const targetMs = parts.length ? continuationMs : 350;
-          if (bytes >= targetMs * 48) flush(); // 24 kHz, mono, 16-bit PCM
-        });
-        flush();
+        // While Vidu is sending a block, batch whatever arrives. As soon as
+        // the sender is free, don't wait for a full batch if a packet is ready.
+        let waiting = false;
+        const emitReady = () => {
+          const targetMs = !parts.length ? 350 : mode === 'voice' ? 80 : waiting ? 350 : 3000;
+          if (bytes < targetMs * 48) return; // 24 kHz, mono, 16-bit PCM
+          waiting = false;
+          flush();
+        };
+        if (mode === 'video') requestVideoBlock = () => {
+          waiting = true;
+          emitReady();
+        };
+        try {
+          await streamCallPcm(request, signal, chunk => {
+            pending.push(chunk);
+            bytes += chunk.length;
+            emitReady();
+          });
+          flush();
+        } finally {
+          requestVideoBlock = undefined;
+        }
       } else {
         // Preserve exact inline cues and avoid splitting short conversational turns.
         const split = text.length > 28 && !expression.voiceStyle?.includes('；')
@@ -201,13 +218,17 @@ export function prepareCallAudio(mode: 'voice' | 'video', ...args: Parameters<ty
     async first() {
       const result = await reader.read();
       if (result.done) throw new Error('没有收到通话语音');
+      consumed++;
       return result.value;
     },
     async *remaining() {
       for (;;) {
+        signal.throwIfAborted();
+        if (consumed === parts.length) requestVideoBlock?.();
         const result = await reader.read();
         signal.throwIfAborted();
         if (result.done) return;
+        consumed++;
         yield result.value;
       }
     },

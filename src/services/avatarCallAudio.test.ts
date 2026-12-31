@@ -117,6 +117,17 @@ it.each(['voice', 'video'] as const)('streams %s Seed PCM before final and recon
     expect((await first).getChannelData(0)[0]).toBeCloseTo(.5);
     expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toMatchObject({ streamPcm: true, text: '我在听。' });
     const remaining = voice.remaining();
+    if (mode === 'video') {
+      // Two packets arrived while the first request was in flight. Their
+      // combined 750 ms is available immediately upon acknowledgement.
+      for (let i = 0; i < 2; i++) await send({ type: 'pcm', data: btoa('\x00\x40'.repeat(9000)) });
+      // Backpressure on the next read confirms both packets reached the SSE parser.
+      await writer.write(new TextEncoder().encode(': keep-alive\n\n'));
+      expect((await remaining.next()).value).toMatchObject({ length: 18000 });
+      const waiting = remaining.next();
+      await send({ type: 'pcm', data: btoa('\x00\x40'.repeat(9000)) });
+      expect((await waiting).value).toMatchObject({ length: 9000 });
+    }
     const second = remaining.next();
     // Local playback must receive the next 80 ms even if the provider stalls here.
     await send({ type: 'pcm', data: btoa('\x00\x40'.repeat(1920)) });
@@ -128,7 +139,7 @@ it.each(['voice', 'video'] as const)('streams %s Seed PCM before final and recon
     if (mode === 'video') expect((await second).value).toMatchObject({ length: 1921 });
     for await (const part of remaining) lengths.push(part.length);
     expect(lengths).toEqual(mode === 'voice' ? [1] : []);
-    expect(voice.complete().length).toBe(10321);
+    expect(voice.complete().length).toBe(mode === 'video' ? 37321 : 10321);
     expect(voice.complete().getChannelData(0).slice(-2)).toEqual(new Float32Array([16384 / 32767, -1]));
     expect(request).toHaveBeenCalledOnce();
   } finally {

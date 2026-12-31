@@ -143,6 +143,29 @@ describe('avatar call video progress', () => {
     expect(recovery).toHaveBeenCalledTimes(1);
   });
 
+  it('recovers the measured growing backlog before two seconds, without reacting to one spike', async () => {
+    // Audio and video buffer durations and estimated audio lead, in ms.
+    const windows = [[166, 1518, 1566], [169, 1642, 1477], [147, 1772, 1663], [116, 1800, 1892]];
+    let tick = 0;
+    let audioDelay = 0;
+    let videoDelay = 0;
+    const recovery = vi.fn();
+    observeAvatarCallVideoLag(async () => {
+      const [audio, video, skew] = windows[tick - 1] ?? [0, 0, 0];
+      audioDelay += audio * 48;
+      videoDelay += video * 25 / 1000;
+      tick++;
+      return {
+        audio: { id: 'a', estimatedPlayoutTimestamp: tick * 1000, jitterBufferDelay: audioDelay, jitterBufferEmittedCount: tick * 48000 },
+        video: { id: 'v', estimatedPlayoutTimestamp: tick * 1000 - skew, jitterBufferDelay: videoDelay, jitterBufferEmittedCount: tick * 25 },
+      };
+    }, recovery);
+    await advance(4000);
+    expect(recovery).not.toHaveBeenCalled();
+    await advance(1000);
+    expect(recovery).toHaveBeenCalledOnce();
+  });
+
   it('rearms after sustained alignment on the replacement track and recovers a second episode', async () => {
     let tick = 0;
     let delay = 0;

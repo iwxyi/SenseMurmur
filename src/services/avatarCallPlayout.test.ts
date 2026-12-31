@@ -208,14 +208,14 @@ describe('avatarCallPlayoutMetrics', () => {
 
   it('distinguishes renderer drops from receiver drops and freezes', () => {
     const baseline = {
-      video: { ...before.video, framesReceived: 1_050, freezeCount: 2, totalFreezesDuration: 0.5 },
+      video: { ...before.video, totalDecodeTime: 5, framesReceived: 1_050, freezeCount: 2, totalFreezesDuration: 0.5 },
       player: { totalVideoFrames: 990, droppedVideoFrames: 11 },
     };
     expect(avatarCallPlayoutMetrics(baseline, {
-      video: { ...baseline.video, framesReceived: 1_144, framesDecoded: 1_073, freezeCount: 3, totalFreezesDuration: 1.15 },
+      video: { ...baseline.video, totalDecodeTime: 7.92, framesReceived: 1_144, framesDecoded: 1_073, freezeCount: 3, totalFreezesDuration: 1.15 },
       player: { totalVideoFrames: 1_063, droppedVideoFrames: 21 },
     })).toMatchObject({
-      videoFramesReceived: 94, videoFramesDecoded: 73, videoFramesDropped: 0,
+      videoFramesReceived: 94, videoFramesDecoded: 73, videoDecodeMsPerFrame: 40, videoFramesDropped: 0,
       videoFreezeCount: 1, videoFreezeMs: 650, playerTotalFrames: 73, playerDroppedFrames: 10,
     });
     expect(avatarCallPlayoutMetrics(baseline, {
