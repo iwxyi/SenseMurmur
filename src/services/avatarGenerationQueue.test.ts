@@ -77,6 +77,30 @@ it('publishes the new primary portrait through the gallery when regenerating in 
   expect(store.updateCharacter).not.toHaveBeenCalled();
 });
 
+it('keeps the newly selected primary and does not restore deleted portraits when a library task finishes', async () => {
+  const selected = { id: 'chosen', url: '/chosen.png', isPrimary: true, createdAt: 1 };
+  const character = { id: 'changing', visualIdentity: {
+    defaults: { usePrimaryAsAvatar: true, useReferenceImages: true }, primaryReferenceImageId: 'old',
+    referenceImages: [{ ...selected, id: 'old' }, selected],
+  } };
+  store.characters.push(character);
+  try {
+    vi.mocked(generateImageWithAdapter).mockImplementationOnce(async () => {
+      character.visualIdentity.primaryReferenceImageId = 'chosen';
+      character.visualIdentity.referenceImages = [selected];
+      return [{ dataUrl: 'data:image/png;base64,AQID', mimeType: 'image/png' }];
+    });
+    const task = avatarGenerationQueue.enqueue(DEFAULT_IMAGE_AI_PROFILE, 'portrait', {
+      targetKey: 'character-visual:changing', galleryCharacterId: 'changing', primaryPortrait: { previousId: 'old' },
+    });
+    await avatarGenerationQueue.waitForTask(task);
+    expect(store.applyLocalCharacterVisualAssets).toHaveBeenCalledWith('changing',
+      [selected, expect.objectContaining({ isPrimary: false })], 'chosen');
+  } finally {
+    store.characters.pop();
+  }
+});
+
 describe('gallery variations', () => {
   it.each([
     [false, 'nano-banana-pro', { size: '1024x1024' }],

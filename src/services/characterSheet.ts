@@ -1,3 +1,6 @@
+import { characterImageContentUrl } from './backendUrl';
+import { imageBlob } from '../utils/downloadImage';
+import { readDataUrl } from '../utils/avatarUpload';
 import type { PublicAiRequestError } from './aiClient';
 import { referenceOrder, type CharacterDraftReference } from './characterDraftReferences';
 import { activeCharacterSheet, getVisualRequirements, type CharacterVisualIdentity } from '../types/character';
@@ -96,6 +99,15 @@ export function characterImageMedium(language: 'zh' | 'en') {
   return language === 'zh'
     ? '画面媒介以用户明确指定的画风为准，本次要求优先于长期要求，均优先于参考图。指定其他画风时全图采用该画风，忽略摄影默认值。未指定画风或仅要求写实时，采用真人摄影：真实人体比例、自然皮肤纹理和发丝、真实衣料与光影，避免二次元、卡通、手绘和三维渲染感。非人角色保留原有形态，按实物拍摄。'
     : 'Use the explicitly requested medium throughout. Current instructions override saved preferences and both override the reference. For a different requested style, disregard the photographic default. Otherwise, including requests for realism, use live-action photography with natural proportions, skin texture, hair, fabric and light. Avoid anime, cartoon, illustration or CGI in photographic mode. Photograph nonhuman subjects in their own form.';
+}
+
+// A queued request must keep its source even if the user deletes the cloud asset.
+export async function snapshotCharacterReference(reference: { url: string; mimeType?: string }) {
+  const url = characterImageContentUrl(reference.url);
+  if (!url.includes('/uploads/visual-identity/') || reference.url.startsWith('data:')) return;
+  const blob = await imageBlob(url, AbortSignal.timeout(60_000));
+  reference.url = await readDataUrl(blob);
+  reference.mimeType = blob.type;
 }
 
 export function prepareCharacterShot<T extends CharacterVisualIdentityDraftInput>(

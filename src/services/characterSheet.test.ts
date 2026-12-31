@@ -1,7 +1,7 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { buildFallbackCharacterVisualGenerationPlan } from './characterGenerator';
 import { DEFAULT_IMAGE_AI_PROFILE } from '../types/settings';
-import { describeSheetFailure, prepareCharacterShot, sheetFailureMessage } from './characterSheet';
+import { describeSheetFailure, prepareCharacterShot, snapshotCharacterReference, sheetFailureMessage } from './characterSheet';
 
 const character = { name: '小溪' };
 const sheet = { id: 'later', url: '/later.webp', createdAt: 2 };
@@ -123,4 +123,30 @@ it('distinguishes storage, download and model failures', () => {
   expect(sheetFailureMessage({ step: 'prepare', code: 'SHEET_DOWNLOAD', status: 403 }, true)).toContain('图片链接下载失败');
   expect(sheetFailureMessage({ step: 'generate', code: 'AI_IMAGE_UPSTREAM_BALANCE_INSUFFICIENT' }, true)).toContain('供应商账户余额不足');
   expect(sheetFailureMessage({ step: 'generate', status: 503 }, true)).toContain('HTTP 503');
+});
+
+it('retains the selected cloud reference for a queued stage even after the original is deleted', async () => {
+  const url = '/uploads/visual-identity/old.webp';
+  const original = { ...sheet, url };
+  const source = { sheets: [original] };
+  const { queue } = prepareCharacterShot(character, source, DEFAULT_IMAGE_AI_PROFILE, 'zh', { stage: '新阶段' });
+  const download = vi.fn(async () => new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'image/webp' } }));
+  vi.stubGlobal('fetch', download);
+  vi.stubGlobal('FileReader', class {
+    result = '';
+    onload!: () => void;
+    async readAsDataURL(blob: Blob) {
+      this.result = 'data:' + blob.type + ';base64,' + btoa(String.fromCharCode(...new Uint8Array(await blob.arrayBuffer())));
+      this.onload();
+    }
+  });
+  try {
+    await snapshotCharacterReference(queue.sheet!.previous!);
+    expect(original.url).toBe(url);
+    source.sheets.splice(0);
+    expect(queue.sheet?.previous).toEqual({ url: 'data:image/webp;base64,AQID', mimeType: 'image/webp' });
+    expect(download).toHaveBeenCalledWith(expect.stringContaining(url + '?content=1'), expect.anything());
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

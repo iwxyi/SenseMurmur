@@ -10,7 +10,7 @@ import { createCharacterBubbleStyleId, resolveCharacterBubbleStyle } from '../ut
 import { isImageAvatar } from '../utils/avatar';
 import { estimateDataUrlBytes, prepareAvatarUploadDataUrl, readDataUrl } from '../utils/avatarUpload';
 import { downloadBlob, imageBlob, ImageReadError } from '../utils/downloadImage';
-import { backendUrl } from './backendUrl';
+import { characterImageContentUrl } from './backendUrl';
 import { embedCharacterCard, isPng, readCharacterPng } from './characterCardPng';
 
 type Profile = Pick<AICharacter, 'name' | 'avatar' | 'background' | 'speakingStyle' | 'expertise' | 'personality' |
@@ -67,22 +67,10 @@ function checkImage(data: string) {
   return data;
 }
 
-function cardImageUrl(url: string) {
-  const src = url.startsWith('/') || url.startsWith('uploads/') ? backendUrl(url) : url;
-  const root = backendUrl('/uploads/');
-  const localRoot = globalThis.location && new URL(root, globalThis.location.href).href;
-  const prefix = src.startsWith(root) ? root : localRoot && src.startsWith(localRoot) ? localRoot : null;
-  if (!prefix || !/^(avatars|visual-identity)\//.test(src.slice(prefix.length))) return src;
-  const [path, query] = src.split('#')[0].split('?');
-  const params = new URLSearchParams(query);
-  params.set('content', '1');
-  return path + '?' + params;
-}
-
 async function portableImage(url: string, label: string) {
   try {
     if (url.startsWith('data:')) return checkImage(url);
-    const blob = await imageBlob(cardImageUrl(url), AbortSignal.timeout(60_000));
+    const blob = await imageBlob(characterImageContentUrl(url), AbortSignal.timeout(60_000));
     return checkImage(await readDataUrl(blob));
   } catch (error) {
     const reason = error instanceof ImageReadError ? error.message

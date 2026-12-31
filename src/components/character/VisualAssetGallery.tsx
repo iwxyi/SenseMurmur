@@ -37,7 +37,7 @@ async function pngBlob(url: string) {
 
 export default function VisualAssetGallery({ compact, characterName, assets, busy, onPrimary, onDescribe, onDelete, sheetActions }: {
   compact: boolean;
-  sheetActions?: { hasAppearance: boolean; generate: (id: string) => void };
+  sheetActions?: { hasAppearance: boolean; generate?: (id: string) => void };
   characterName: string;
   assets: Asset[];
   busy: boolean;
@@ -189,8 +189,8 @@ export default function VisualAssetGallery({ compact, characterName, assets, bus
             )}
           </Box>
         </MenuItem>
-        {!preview && sheetActions && <MenuItem disabled={busy || working} onClick={() => {
-          if (selected) sheetActions.generate(selected.id);
+        {!preview && sheetActions && <MenuItem disabled={busy || working || !sheetActions.generate} onClick={() => {
+          if (selected) sheetActions.generate?.(selected.id);
           setMenu(null);
         }}>{zh ? '基于此卡生成新阶段' : 'Generate stage from this sheet'}</MenuItem>}
         {!preview && <MenuItem disabled={busy || working} onClick={() => {

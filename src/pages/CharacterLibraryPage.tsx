@@ -31,7 +31,7 @@ import { usePaneLayout } from '../components/layout/PaneLayoutContext';
 import { getCharacterAvatar, getVisualRequirements, canDeleteCharacterGroup, getCharacterGroupList, getCharactersInGroup, normalizeCharacterGroup, normalizeCharacterName, getDuplicateCharacterBannerText, getDuplicateCharacterCount, getDuplicateCharacters } from '../types/character';
 import { enqueueAvatarGenerationForCharacter } from '../services/avatarGeneration';
 import { avatarGenerationQueue } from '../services/avatarGenerationQueue';
-import { prepareCharacterShot } from '../services/characterSheet';
+import { prepareCharacterShot, snapshotCharacterReference } from '../services/characterSheet';
 import { buildFallbackCharacterVisualGenerationPlan, generateCharacterBasicProfileDraft, generateCharacterProfileDraft, generateCharacterVisualGenerationPlan, generateCharacterVisualIdentityDraft, generateCharacterVoiceProfileDraft } from '../services/characterGenerator';
 import { buildCharacterProfileCompletionPatch, isCharacterProfileCompletionMissing } from '../services/characterProfileCompletion';
 import { characterVoiceTraits } from '../services/characterVoiceStyle';
@@ -709,6 +709,7 @@ export default function CharacterLibraryPage() {
             const imageProfile = getPreferredAIProfile(aiProfiles, 'image');
             if (!isAIProfileUsable(imageProfile)) throw new Error('请先配置图片 AI 模型');
             const { directorInput, queue } = prepareCharacterShot({ name: current.name, background: current.background, speakingStyle: current.speakingStyle, expertise: current.expertise, group: current.group, personality: current.personality, coreProfile: current.coreProfile, visualIdentity }, visualIdentity, imageProfile, language);
+            if (queue.referenceImage) await snapshotCharacterReference(queue.referenceImage);
             let visualPlan = buildFallbackCharacterVisualGenerationPlan(directorInput, language);
             if (!fallbackReason && isAIProfileUsable(textProfile)) {
               try {
@@ -727,7 +728,7 @@ export default function CharacterLibraryPage() {
             }
             const taskId = avatarGenerationQueue.enqueue(imageProfile, visualPlan.prompt, {
               ...queue, targetKey: `character-visual:${current.id}`, galleryCharacterId: current.id, errorReporting: 'caller',
-              primaryPortrait: { label: visualPlan.caption },
+              primaryPortrait: { label: visualPlan.caption, previousId: current.visualIdentity?.primaryReferenceImageId },
               description: `${current.name.trim() || '未命名角色'} · 形象图${visualPlan.fallbackUsed ? '（基础模板）' : ''}`,
               portrait: visualPlan.portrait, negativePrompt: visualPlan.negativePrompt, seed: visualIdentity.seed,
             });

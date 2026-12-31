@@ -7,10 +7,11 @@ import VisualAssetGallery from './VisualAssetGallery';
 
 export type SheetGeneration = { baseId?: string; stage: string; generatePortrait: boolean };
 
-export default function CharacterSheets({ compact, identity, busy, onChange, onGenerate, onUpload, onRename, onDelete }: {
+export default function CharacterSheets({ compact, identity, busy, generatingImage, onChange, onGenerate, onUpload, onRename, onDelete }: {
   compact: boolean;
   identity: CharacterVisualIdentity;
   busy: boolean;
+  generatingImage: boolean;
   onChange: (patch: Partial<CharacterVisualIdentity>) => void;
   onRename: (id: string, label: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
@@ -23,7 +24,7 @@ export default function CharacterSheets({ compact, identity, busy, onChange, onG
   const openGeneration = (baseId?: string) => setGeneration({ baseId, generatePortrait: false, stage: baseId ? '' : zh ? '初始设定' : 'Original' });
   const [working, setWorking] = useState(false);
   const [error, setError] = useState(false);
-  const disabled = busy || working;
+  const disabled = busy || working || generatingImage;
   const activate = (id: string) => onChange({ activeSheetId: id, appearanceState: '' });
   async function run(action: () => Promise<void>) {
     setWorking(true);
@@ -37,9 +38,9 @@ export default function CharacterSheets({ compact, identity, busy, onChange, onG
   if (compact && !current) return null;
   return <Stack spacing={1} sx={{ minWidth: 0, mt: 1.25 }}>
     {!compact && <Typography variant="subtitle2">{zh ? '角色设定卡' : 'Character sheets'}</Typography>}
-    {current && <VisualAssetGallery compact={compact} characterName="" busy={disabled}
+    {current && <VisualAssetGallery compact={compact} characterName="" busy={busy || working}
       assets={(identity.sheets || []).map(item => ({ ...item, assetId: item.id, isPrimary: item.id === current.id }))}
-      sheetActions={{ hasAppearance: !!identity.appearanceState?.trim(), generate: openGeneration }}
+      sheetActions={{ hasAppearance: !!identity.appearanceState?.trim(), generate: generatingImage ? undefined : openGeneration }}
       onPrimary={async id => activate(id)} onDescribe={onRename} onDelete={onDelete} />}
     <Dialog open={!!generation} onClose={() => setGeneration(undefined)} fullWidth maxWidth="xs">
       <DialogTitle>{generation?.baseId ? (zh ? '生成新阶段' : 'Generate next stage') : (zh ? '生成设定卡' : 'Generate sheet')}</DialogTitle>

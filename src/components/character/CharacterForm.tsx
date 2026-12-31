@@ -61,7 +61,7 @@ import { shouldSkipCloudSync } from '../../stores/storeSyncHelpers';
 import CharacterSheets, { type SheetGeneration } from './CharacterSheets';
 import DraftReferenceImages from './DraftReferenceImages';
 import { draftReferenceLimit, type CharacterDraftReference } from '../../services/characterDraftReferences';
-import { prepareCharacterShot, sheetFailureMessage } from '../../services/characterSheet';
+import { snapshotCharacterReference, prepareCharacterShot, sheetFailureMessage } from '../../services/characterSheet';
 import { activeCharacterSheet, type CharacterSheet } from '../../types/character';
 import VisualAssetActions, { type VisualDialogMode } from './VisualAssetActions';
 import { type InitialImagePlan, buildFallbackCharacterVisualGenerationPlan, generateCharacterFromDescription, generateCharacterProfileDraft, generateCharacterVisualGenerationPlan, generateCharacterVisualIdentityDraft, generateCharacterVoiceProfileDraft } from '../../services/characterGenerator';
@@ -502,6 +502,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const visualAssetInputRef = useRef<HTMLInputElement | null>(null);
   const visualAssetsRef = useRef(visualAssets);
   const loadedInitialSignatureRef = useRef<string | null>(initial ? `${initial.id || 'draft'}:${initial.updatedAt || 0}:${initial.characterDetailLoaded ? 'detail' : 'summary'}` : null);
+  const readingReference = useRef<{ url: string; done: Promise<void> } | null>(null);
   const processedVisualImageTaskIdsRef = useRef(new Set<string>());
   const avatarTaskTargetKey = initial?.id ? `character:${initial.id}` : `character-form:draft:${modelLabelPrefix}`;
   const visualImageTargetKey = initial?.id ? `character-visual:${initial.id}` : `character-form:visual-draft:${modelLabelPrefix}`;
@@ -595,7 +596,9 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const [uploadingPortrait, setUploadingPortrait] = useState(false);
   const uploadController = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => uploadController.current?.abort(), [initial?.id]);
-  const imageBusy = uploadingPortrait || visualImageTaskStatus === 'queued' || visualImageTaskStatus === 'running';
+  const generatingImage = visualImageTaskStatus === 'queued' || visualImageTaskStatus === 'running';
+  const imageBusy = uploadingPortrait || generatingImage;
+  const galleryBusy = uploadingPortrait || isSaving || generating;
   const handlePrimaryAvatarChange = (checked: boolean) => {
     if (checked && !primaryVisual?.url && !imageBusy) {
       setVisualDialog('avatar');
@@ -726,7 +729,11 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     return avatarGenerationQueue.subscribeTarget(visualImageTargetKey, (state) => {
       setVisualImageTaskStatus(state.status);
       setGeneratingSheet(!!state.generatingSheet);
-      if (!initial?.id && state.generatedSheet) addSheet(state.generatedSheet);
+      // Portrait progress repeats the sheet result, even if the user has since deleted it.
+      if (!initial?.id && state.generatedSheet && !processedVisualImageTaskIdsRef.current.has(state.generatedSheet.id)) {
+        processedVisualImageTaskIdsRef.current.add(state.generatedSheet.id);
+        addSheet(state.generatedSheet);
+      }
       setVisualImageTaskError(state.sheetFailure
         ? sheetFailureMessage(state.sheetFailure, i18n.language.startsWith('zh'))
         : state.error ? (i18n.language.startsWith('zh') ? '形象图生成失败，请检查图片模型后重试。' : 'Portrait generation failed. Check the image model and retry.') : null);
@@ -1089,41 +1096,50 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     reader.readAsDataURL(file);
   };
 
-  const commitSheets = (sheets: CharacterSheet[]) => {
-    if (initial?.id) useCharacterStore.getState().applyCharacterSheets(initial.id, sheets);
-    setVisualDraft(prev => ({
-      ...prev, sheets,
-      ...(sheet && !sheets.some(item => item.id === sheet.id) ? { activeSheetId: sheets[0]?.id, appearanceState: '' } : {}),
-    }));
+  // Read after each API request: generation can append assets while the menu action is pending.
+  const latestCharacter = () => initial?.id
+    ? useCharacterStore.getState().characters.find(item => item.id === initial.id) : undefined;
+  const latestPortraits = () => {
+    const character = latestCharacter();
+    return character?.visualIdentity?.referenceImages ?? character?.visualReferenceImages ?? visualAssetsRef.current;
+  };
+  const commitSheets = (update: (items: CharacterSheet[]) => CharacterSheet[]) => {
+    const saved = initial?.id ? update(latestCharacter()?.visualIdentity?.sheets || []) : undefined;
+    if (initial?.id && saved) useCharacterStore.getState().applyCharacterSheets(initial.id, saved);
+    setVisualDraft(prev => {
+      const sheets = saved ?? update(prev.sheets || []);
+      const current = saved ? sheet : activeCharacterSheet(prev);
+      return {
+        ...prev, sheets,
+        ...(current && !sheets.some(item => item.id === current.id) ? { activeSheetId: sheets[0]?.id, appearanceState: '' } : {}),
+      };
+    });
   };
 
   const handleDescribeVisualAsset = async (assetId: string, label: string, visionDescription?: string) => {
     if (initial?.id && !shouldSkipCloudSync() && !assetId.startsWith('local-')) {
       await api.updateCharacterVisualAsset(initial.id, assetId, { label, visionDescription });
     }
-    commitVisualAssets(visualAssetsRef.current.map(asset => asset.id === assetId ? { ...asset, label: label || undefined, visionDescription: visionDescription || undefined } : asset));
+    commitVisualAssets(latestPortraits().map(asset => asset.id === assetId ? { ...asset, label: label || undefined, visionDescription: visionDescription || undefined } : asset));
   };
 
   const handleSetPrimaryVisualAsset = async (assetId: string) => {
     if (initial?.id && !shouldSkipCloudSync() && !assetId.startsWith('local-')) {
       await api.updateCharacterVisualAsset(initial.id, assetId, { isPrimary: true });
     }
-    const next = dedupeVisualAssets(visualAssets.map((asset) => ({ ...asset, isPrimary: asset.id === assetId })));
-    commitVisualAssets(next, assetId);
+    commitVisualAssets(latestPortraits(), assetId);
+  };
+
+  const deleteRemoteAsset = async (id: string, url?: string) => {
+    if (!initial?.id || shouldSkipCloudSync() || id.startsWith('local-')) return;
+    const reading = readingReference.current;
+    if (reading && reading.url === url) await reading.done;
+    await api.deleteCharacterVisualAsset(initial.id, id);
   };
 
   const handleDeleteVisualAsset = async (assetId: string) => {
-    if (initial?.id && !shouldSkipCloudSync() && !assetId.startsWith('local-')) {
-      await api.deleteCharacterVisualAsset(initial.id, assetId);
-      const next = visualAssets.filter((asset) => asset.id !== assetId);
-      const nextPrimary = next.find((asset) => asset.isPrimary)?.id || next[0]?.id || null;
-      commitVisualAssets(next, nextPrimary || undefined);
-      return;
-    }
-    const next = dedupeVisualAssets(visualAssets.filter((asset) => asset.id !== assetId));
-    const nextPrimary = next.find((asset) => asset.isPrimary)?.id || next[0]?.id || null;
-    const normalized = next.map((asset, index) => ({ ...asset, isPrimary: nextPrimary ? asset.id === nextPrimary : index === 0 }));
-    commitVisualAssets(normalized, nextPrimary || undefined);
+    await deleteRemoteAsset(assetId, latestPortraits().find(item => item.id === assetId)?.url);
+    commitVisualAssets(latestPortraits().filter(asset => asset.id !== assetId));
   };
 
   const handleGenerateVisualImage = async (
@@ -1173,6 +1189,23 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     if (!imageProfile.imageCapabilities?.referenceImage && (sheet || queue.sheet)) {
       setVisualImagePlanWarning(isZh ? '当前模型未启用参考图，将使用文字描述生成。' : 'References disabled. Using text only.');
     }
+    const referenceImage = queue.referenceImage ?? (variation && primaryVisual ? { url: primaryVisual.url, mimeType: primaryVisual.mimeType } : undefined);
+    const sourceImage = queue.sheet ? queue.sheet.previous : referenceImage;
+    if (sourceImage && !sourceImage.url.startsWith('data:')) {
+      const done = snapshotCharacterReference(sourceImage);
+      readingReference.current = { url: sourceImage.url, done };
+      try {
+        await done;
+      } catch (error) {
+        console.warn('[visual-reference]', error instanceof Error ? error.name : 'Read failed');
+        setVisualImageTaskStatus('failed');
+        setVisualImageTaskError(isZh ? '读取参考图失败，请检查图片是否可用。' : 'Unable to read the reference image.');
+        return;
+      } finally {
+        readingReference.current = null;
+      }
+      if (signal?.aborted) return;
+    }
     let visualPlan = buildFallbackCharacterVisualGenerationPlan(directorInput, language);
     if (!draft && !queue.sheet?.only && isAIProfileUsable(textProfile)) {
       try {
@@ -1194,7 +1227,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         description: stage || draft?.imagePlan?.caption || visualPlan.caption,
         portrait: visualPlan.portrait,
         ...queue,
-        referenceImage: queue.referenceImage ?? (variation && primaryVisual ? { url: primaryVisual.url, mimeType: primaryVisual.mimeType } : undefined),
+        referenceImage,
         seed: variation ? undefined : nextVisualIdentity.seed,
       });
     } catch (error) {
@@ -1807,7 +1840,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
               />
             </Box>
           </Collapse>
-          <CharacterSheets compact={!visualIdentityExpanded} identity={visualIdentity} busy={imageBusy || isSaving || generating}
+          <CharacterSheets compact={!visualIdentityExpanded} identity={visualIdentity} busy={galleryBusy} generatingImage={generatingImage}
             onChange={patch => setVisualDraft(prev => ({ ...prev, ...patch }))}
             onGenerate={request => {
               setVisualIdentityExpanded(true);
@@ -1817,13 +1850,11 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
               if (initial?.id && !shouldSkipCloudSync() && !id.startsWith('local-')) {
                 await api.updateCharacterVisualAsset(initial.id, id, { label });
               }
-              commitSheets((visualIdentity.sheets || []).map(item => item.id === id ? { ...item, label } : item));
+              commitSheets(items => items.map(item => item.id === id ? { ...item, label } : item));
             }}
             onDelete={async id => {
-              if (initial?.id && !shouldSkipCloudSync() && !id.startsWith('local-')) {
-                await api.deleteCharacterVisualAsset(initial.id, id);
-              }
-              commitSheets((visualIdentity.sheets || []).filter(item => item.id !== id));
+              await deleteRemoteAsset(id, visualIdentity.sheets?.find(item => item.id === id)?.url);
+              commitSheets(items => items.filter(item => item.id !== id));
             }}
             onUpload={async (file, label) => {
               const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -1888,7 +1919,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
           </Collapse>
           {visualAssets.length ? (
             <Box sx={{ mt: 1.25 }}>
-              <VisualAssetGallery compact={!visualIdentityExpanded} characterName={name} assets={visualAssets} busy={imageBusy}
+              <VisualAssetGallery compact={!visualIdentityExpanded} characterName={name} assets={visualAssets} busy={galleryBusy}
                 onPrimary={handleSetPrimaryVisualAsset} onDescribe={handleDescribeVisualAsset} onDelete={handleDeleteVisualAsset} />
             </Box>
           ) : null}

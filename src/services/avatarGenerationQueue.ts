@@ -35,7 +35,7 @@ interface AvatarGenerationTask extends AvatarGenerationTaskState {
   errorReporting?: 'queue' | 'caller';
   portrait?: boolean;
   galleryCharacterId?: string;
-  primaryPortrait?: { label?: string };
+  primaryPortrait?: { label?: string; previousId?: string | null };
   referenceImage?: ImageReferenceInput;
   sheet?: SheetRequest;
   appearanceState?: string;
@@ -196,19 +196,21 @@ class AvatarGenerationQueueService {
       return;
     }
     const assets = () => current()?.visualIdentity?.referenceImages || current()?.visualReferenceImages || [];
-    const isPrimary = !!task.primaryPortrait || (!task.isVariation && !assets().length);
+    const shouldPromote = () => task.primaryPortrait
+      ? !assets().length || (current()?.visualIdentity?.primaryReferenceImageId ?? null) === (task.primaryPortrait.previousId ?? null)
+      : !task.isVariation && !assets().length;
     const label = task.primaryPortrait?.label || task.description;
     const localId = 'local-visual-' + task.id;
     let asset: CharacterVisualReferenceImage = {
       id: localId, assetId: localId, url, mimeType: 'image/png', source: 'generated',
-      label, generationPrompt: task.prompt, isPrimary, createdAt: Date.now(),
+      label, generationPrompt: task.prompt, isPrimary: shouldPromote(), createdAt: Date.now(),
     };
     if (!shouldSkipCloudSync()) {
       const dataUrl = await prepareGeneratedPortraitUpload(url);
       signal.throwIfAborted();
       if (!current()) return;
       const saved = await api.createCharacterVisualAsset(id, {
-        dataUrl, generationPrompt: task.prompt, label: label || '形象图', source: 'generated', isPrimary,
+        dataUrl, generationPrompt: task.prompt, label: label || '形象图', source: 'generated', isPrimary: shouldPromote(),
       });
       asset = { ...saved, assetId: saved.assetId || saved.id, label: saved.label || undefined, generationPrompt: saved.generationPrompt || task.prompt };
     }
@@ -310,6 +312,7 @@ class AvatarGenerationQueueService {
       this.queue = this.queue.filter((id) => id !== taskId);
       task.status = 'cancelled';
       task.sheet = undefined;
+      task.referenceImage = undefined;
       this.emit(task);
       return;
     }
@@ -492,6 +495,7 @@ class AvatarGenerationQueueService {
       this.emit(task);
     } finally {
       task.sheet = undefined;
+      task.referenceImage = undefined;
       task.controller = null;
       if (this.runningTaskId === task.id) this.runningTaskId = null;
       void this.processNext();
