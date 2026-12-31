@@ -39,6 +39,7 @@ import { createCharacterBubbleStyleId } from '../utils/bubbleStyle';
 import { getPreferredAIProfile, isAIProfileUsable } from '../types/settings';
 import { buildApiErrorUserMessage } from '../services/apiErrorMessage';
 import { ensureCharacterDirectChat } from '../services/directChatCreation';
+import { requestVoiceCall } from '../services/avatarCallDial';
 import { avatarCallProfile } from '../services/avatarCall';
 import { api, type BillingMembershipResponse, type VipEntitlementInfo } from '../services/api';
 import { notifyDiagnosticToast } from '../services/diagnostics';
@@ -733,7 +734,7 @@ export default function CharacterLibraryPage() {
     }
     try {
       const chatId = await ensureCharacterDirectChat(character.id);
-      navigate(`/chats/${chatId}?fromTab=1&call=1`);
+      navigate(`/chats/${chatId}?fromTab=1&call=1`, { state: requestVoiceCall(chatId) });
     } catch (error) {
       setSnackbar({ open: true, message: error instanceof Error ? error.message : '无法打开通话', severity: 'error' });
     }

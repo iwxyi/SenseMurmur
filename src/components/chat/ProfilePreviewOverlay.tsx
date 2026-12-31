@@ -16,6 +16,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../../stores/useAuthStore';
 import { useSettingsStore } from '../../stores/useSettingsStore';
+import { requestVoiceCall } from '../../services/avatarCallDial';
 import { avatarCallProfile } from '../../services/avatarCall';
 import { buildApiErrorUserMessage } from '../../services/apiErrorMessage';
 
@@ -234,7 +235,8 @@ function CharacterActions({ character, currentCall, close }: {
       const chatId = await ensureCharacterDirectChat(character.id);
       if (!active.current) return;
       close();
-      navigate(`/chats/${chatId}?fromTab=1${action === 'call' ? '&call=1' : ''}`);
+      navigate(`/chats/${chatId}?fromTab=1${action === 'call' ? '&call=1' : ''}`,
+        action === 'call' ? { state: requestVoiceCall(chatId) } : undefined);
     } catch (error) {
       if (active.current) {
         setPending(undefined);

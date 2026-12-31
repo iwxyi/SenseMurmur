@@ -33,6 +33,7 @@ import {
   CircleHelpIcon as HelpOutlineIcon,
 } from '../icons';
 import type { PrepareCallVoice } from '../services/avatarCallSpeechPrefix';
+import { requestVoiceCall } from '../services/avatarCallDial';
 import { avatarCallProfile, readAvatarCallPerformance, type AvatarCallReplyDelivery } from '../services/avatarCall';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -1669,9 +1670,10 @@ export default function ChatDetailPage() {
   const setCallView = (open: boolean) => {
     const params = new URLSearchParams(location.search);
     if (open) {
+      if (!chat) return;
       if (!isDesktop) setRightPanelOpen(false);
       params.set('call', '1');
-      navigate({ pathname: location.pathname, search: params.toString(), hash: location.hash }, { state: { ...location.state, openedCallFromChat: true } });
+      navigate({ pathname: location.pathname, search: params.toString(), hash: location.hash }, { state: { ...location.state, ...requestVoiceCall(chat.id), openedCallFromChat: true } });
       return;
     }
     if (location.state?.openedCallFromChat === true) {
@@ -5564,7 +5566,7 @@ export default function ChatDetailPage() {
           </Dialog>
         ) : (
           <Suspense fallback={<Dialog open fullScreen><LoadingState title="正在打开通话" /></Dialog>}>
-            <AvatarCallPage chat={chat} character={callCharacter} profiles={aiProfiles} language={i18n.language} messages={currentChatMessages}
+            <AvatarCallPage dialRequest={location.state?.dialRequest} chat={chat} character={callCharacter} profiles={aiProfiles} language={i18n.language} messages={currentChatMessages}
               onClose={() => setCallView(false)}
               onContinueChat={() => {
                 focusComposerAfterCall.current = true;

@@ -1,3 +1,4 @@
+import { consumeVoiceCallRequest, hasVoiceCallRequest } from '../../services/avatarCallDial';
 import { CallCandidate, expectedCallText, type CallInference } from '../../services/avatarCallInference';
 import { isGenerationCancelledError } from '../../services/generationCancellation';
 import { useAvatarCallCaption } from '../../hooks/useAvatarCallCaption';
@@ -194,6 +195,7 @@ function callTransportAvailable(client: IAgoraRTCClient | null | undefined) {
 }
 
 interface Props {
+  dialRequest?: string;
   chat: GroupChat;
   character: AICharacter;
   profiles: AIModelProfile[];
@@ -333,7 +335,7 @@ export default function AvatarCallPage(props: Props) {
     onRecord={onRecord} onClose={onClose} onContinueChat={onContinueChat} />;
 }
 
-const CallSession = memo(function CallSession({ chat, character, profiles, messages, language, onSend, onCharacterSpeech, onRecord, onClose, onContinueChat }: Props) {
+const CallSession = memo(function CallSession({ dialRequest, chat, character, profiles, messages, language, onSend, onCharacterSpeech, onRecord, onClose, onContinueChat }: Props) {
   const chatId = chat.id;
   const [phase, setPhase] = useState<Phase>('preview');
   const [error, setError] = useState('');
@@ -2564,14 +2566,27 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
     return () => { window.clearInterval(clock); window.clearInterval(heartbeat); };
   }, [phase, videoMode, stopVideo, showOpeningAction]);
 
-  const startVoice = () => {
+  const startVoice = useEventCallback(() => {
     if (phaseRef.current !== 'preview' || !tts || !navigator.onLine) return;
     if (!window.AudioContext) { setError('当前浏览器不支持语音播放，请使用新版浏览器'); return; }
-    const context = new AudioContext();
+    let context: AudioContext;
+    try {
+      context = new AudioContext();
+    } catch (failure) {
+      logDeveloperDiagnostic('avatar-call:voice-output-unavailable', { errorType: failure instanceof Error ? failure.name : 'unknown' });
+      setError('无法启动语音播放，请检查浏览器音频设置后重试。');
+      return;
+    }
     const gain = context.createGain();
     gain.connect(context.destination);
     voiceOutput.current = { context, gain };
-    void context.resume().catch(() => { if (mounted.current) setSoundBlocked(true); });
+    // A lazy route can outlive the original click. Some browsers leave resume pending.
+    if (context.state === 'suspended') setSoundBlocked(true);
+    void context.resume().then(() => {
+      if (voiceOutput.current?.context === context) setSoundBlocked(false);
+    }, () => {
+      if (voiceOutput.current?.context === context) setSoundBlocked(true);
+    });
     if (stt) speech.prepareAudioFromGesture();
     const record: CallRecord = { id: `voice-${uuidv4()}`, startedAt: Date.now(), mode: 'voice' };
     priorSpeech.current = null;
@@ -2589,7 +2604,20 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       logDeveloperDiagnostic('avatar-call:preload-failed', { errorType: error instanceof Error ? error.name : 'unknown' });
     });
     changePhase('connected');
-  };
+  });
+
+  const [dialing, setDialing] = useState(() => hasVoiceCallRequest(chatId, dialRequest));
+  useEffect(() => {
+    if (!dialing) return;
+    // Let Strict Mode finish its mount/cleanup cycle before allocating audio resources.
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setDialing(false);
+      if (consumeVoiceCallRequest(chatId, dialRequest)) startVoice();
+    });
+    return () => { cancelled = true; };
+  }, [chatId, dialRequest, dialing, startVoice]);
 
   const startVideo = async () => {
     if (!provider || !model) { setError('请先设置视频通话模型'); return; }
@@ -3085,6 +3113,8 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
   };
   const meterActive = busy ? showVideo && replyStage === 'playing' : micOn && isRecording;
   const meterLabel = busy ? '角色声音' : '麦克风输入';
+
+  if (dialing) return null;
 
   return (
     <Dialog open fullScreen onClose={inCall ? undefined : close} aria-labelledby="avatar-call-name"

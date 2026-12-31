@@ -13,6 +13,7 @@ import {
 } from '../../icons';
 import SvgIcon from '@mui/material/SvgIcon';
 import { ensureCharacterDirectChat } from '../../services/directChatCreation';
+import { requestVoiceCall } from '../../services/avatarCallDial';
 import { avatarCallProfile } from '../../services/avatarCall';
 import { useAuthStore } from '../../stores/useAuthStore';
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -1223,7 +1224,8 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     setContactAction(action);
     try {
       const chatId = await ensureCharacterDirectChat(initial.id);
-      navigate(`/chats/${chatId}?fromTab=1${action === 'call' ? '&call=1' : ''}`);
+      navigate(`/chats/${chatId}?fromTab=1${action === 'call' ? '&call=1' : ''}`,
+        action === 'call' ? { state: requestVoiceCall(chatId) } : undefined);
     } catch (error) {
       console.warn('[character-contact]', error instanceof Error ? error.name : 'Open failed');
       setContactNotice(isZh ? '无法打开单聊，请重试。' : 'Could not open the chat. Please retry.');
