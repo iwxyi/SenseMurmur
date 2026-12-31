@@ -52,6 +52,8 @@ describe('avatar call reactions', () => {
       presence: { mode: 'listening', emphasized: true }, recentActions: ['稍稍抬眼'] });
     expect(plan).toMatchObject({ action: '肩膀稍稍向镜头靠近', durationMs: 9000, reconsiderSeconds: 31 });
     expect(plan.utterance || plan.asset || plan.scene).toBeUndefined();
+    expect(model.mock.lastCall![0].systemPrompt).toContain('换个起因或主导部位');
+    expect(model.mock.lastCall![0].systemPrompt).toContain('下次倾听或思考的观察间隔');
     expect(JSON.parse(model.mock.lastCall![0].messages[0].content)).toMatchObject({
       recentActions: ['稍稍抬眼'], presence: { mode: 'listening', emphasized: true },
     });
@@ -900,6 +902,8 @@ describe('avatar call reactions', () => {
     const request = vi.mocked(generateJsonWithAdapter).mock.lastCall?.[0];
     expect(request?.systemPrompt).toContain('角色此刻愿意分享的部分');
     expect(request?.systemPrompt).toContain('短暂、自然收住的可见变化');
+    expect(request?.systemPrompt).toContain('起声：轻笑');
+    expect(request?.systemPrompt).toContain('提示不写入台词');
     expect(JSON.parse(request!.messages[0].content)).toMatchObject({
       trigger: 'opening', camera: '脸部特写', callerCamera: false, recentDialogue: [], character: { speakingStyle: '熟人面前说话轻' },
     });

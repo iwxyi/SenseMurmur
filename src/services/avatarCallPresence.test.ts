@@ -5,7 +5,7 @@ it('paces autonomous requests and lets the model extend the quiet interval', () 
   const cue = createAvatarPresence();
   expect(cue.due(0, 'waiting')).toBe(false);
   expect(cue.due(4500, 'waiting')).toBe(true);
-  cue.defer(5000, 27);
+  cue.defer('waiting', 5000, 27);
   expect(cue.due(31000, 'waiting')).toBe(false);
   expect(cue.due(32000, 'waiting')).toBe(true);
   expect(cue.due(52000, undefined)).toBe(false);
@@ -57,4 +57,33 @@ it('bridges only confirmed conversational cues while waiting for audible Vidu ou
   }
   expect(carryPresenceUntilSpeech('waiting', true, true, false)).toBe(false);
   expect(carryPresenceUntilSpeech(undefined, true, true, false)).toBe(false);
+});
+
+it('lets a new caller speak during a long idle cooldown without scheduling back-to-back gestures', () => {
+  const cue = createAvatarPresence();
+  cue.due(0, 'waiting');
+  expect(cue.due(4500, 'waiting')).toBe(true);
+  cue.defer('waiting', 5000, 60);
+  cue.due(6100, 'listening');
+  expect(cue.due(6600, 'listening')).toBe(false);
+  expect(cue.due(8000, 'listening')).toBe(true);
+  cue.defer('listening', 8200, 12);
+  cue.due(8500, 'thinking');
+  expect(cue.due(18000, 'thinking')).toBe(false);
+  expect(cue.due(20200, 'thinking')).toBe(true);
+  cue.due(21000, 'waiting');
+  expect(cue.due(30000, 'waiting')).toBe(false);
+  expect(cue.due(65000, 'waiting')).toBe(true);
+});
+
+it('uses confirmed speech on the next tick without bypassing cooldowns or leaking into another turn', () => {
+  const cue = createAvatarPresence();
+  cue.confirmSpeech(1000);
+  expect(cue.due(1100, 'listening')).toBe(true);
+  cue.confirmSpeech(1300);
+  expect(cue.due(1400, 'listening')).toBe(false);
+  cue.due(1500, undefined);
+  cue.confirmSpeech(10000);
+  expect(cue.due(11000, 'listening')).toBe(false);
+  expect(cue.due(11300, 'listening')).toBe(true);
 });

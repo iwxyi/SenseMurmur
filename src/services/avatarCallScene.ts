@@ -1,7 +1,7 @@
 import { generateImageWithAdapter, generateJsonWithAdapter } from './aiGenerationAdapter';
 import { api } from './api';
 import { generateJsonResponse, type PublicAiRequestError } from './aiClient';
-import { avatarCallBackgroundKey, avatarCallCamera, avatarCallExpressionPrompt, avatarCallSpeakingBoundaryPrompt, avatarCallVisualEffectPrompt, avatarCallVoiceDeliveryPrompt, isSharedAvatarCallMessage, readAvatarCallPerformance, type AvatarCallPerformance, type AvatarCallReplyDraft, type AvatarCallReplyReviewer } from './avatarCall';
+import { avatarCallBackgroundKey, avatarCallCamera, avatarCallExpressionPrompt, avatarCallSpeakingBoundaryPrompt, avatarCallVisualEffectPrompt, avatarCallSpontaneousVoicePrompt, isSharedAvatarCallMessage, readAvatarCallPerformance, type AvatarCallPerformance, type AvatarCallReplyDraft, type AvatarCallReplyReviewer } from './avatarCall';
 import type { buildAvatarCallSituation } from './avatarCallSituation';
 import { assertMultimediaGenerationPermission } from './multimediaPermission';
 import { sanitizeUserFacingText } from './displayTextSanitizer';
@@ -751,17 +751,20 @@ export async function planAvatarScene(options: {
       '这是视频通话中一个无声瞬间。根据性格、表达习惯、当前活动和最近对话，自主决定此刻是否有自然的可见反应。只返回 JSON，不发言、不更衣、不引入新物品。',
       'presence.mode 是 waiting（自然空档）、listening（对方正在说话）或 thinking（正在组织回应）。emphasized 仅代表相对音量上升，转写片段可能不完整，不能据此推断情绪或改变事实。',
       'action 写一个适合 camera 的自然动作，自主选择继续手头活动、收住短动作或把注意力转向对方。手或全身动作需要取景支持，取景未知时限头部和表情。参考图只是瞬间，recentActions 只是近期指令，不能证明已执行。避免换词重演。无动作可留空。',
+      'action 直接写给视频生成器，开头写最明显的一个动作，用一句短话写清运动方向、带动的部位和落稳的姿态。从此刻能开始的动作写起，不假设原先姿势或画面外的物品。画外部位不参与，动作只发生一次，保持镜头稳定。先排除 recentActions 中反复出现的姿势，换个起因或主导部位，左右互换也算重复。不要每次都歪头前倾，也不要用一串“微微、稍稍、略微”削弱动作。自然安静时可以不动。',
       options.presence?.mode === 'waiting' ? '单独判断是否在持续移动。若 waiting 且 ongoingActivity 或角色近期明确确认仍在移动，按前进方向给出下一段连贯的环境视角 scene 和 referenceKind="background"，保持原有地点、光线与机位。已有停留迹象、没有移动证据或只是计划时省略场景。动作无需依赖新背景。'
-        : '这次是听对方说话到开口前的短空档。选择一个两三秒内自然收住、能衔接说话的可见动作。写清从原姿势向哪个方向移动再放松。半身或全身时让肩颈、上身或重心参与，近景用头部朝向和眼神配合。动作幅度要在手机小窗看得清，避免只描述静止注视、保持不动或只有嘴唇变化。只表现倾听和注意力，不抢先表态、不动嘴说话，不依赖某个词或未经确认的转写。保持取景和场景。',
+        : '用两三秒完成，手机小窗里也看得清。倾听时表现角色怎样从当前活动中分出注意力，思考时表现开口前的短暂停顿。半身让肩线、身体朝向或坐姿有可见变化，全身可用重心变化，近景用头部朝向配合视线。保持原取景和场景，不抢先表态、不动嘴说话，不依赖某个词或未经确认的转写。',
       avatarCallVisualSharingPrompt,
-      '格式 {"action":null,"actionSeconds":null,"nextCheckSeconds":null,"scene":null,"referenceKind":null}。按动作自然时长给 actionSeconds（2～20），nextCheckSeconds 是下次观察间隔（8～60）。',
+      options.presence?.mode === 'waiting'
+        ? '格式 {"action":null,"actionSeconds":null,"nextCheckSeconds":null,"scene":null,"referenceKind":null}。按动作自然时长给 actionSeconds（2～20），nextCheckSeconds 是下次空闲观察间隔（8～60）。'
+        : '格式 {"action":null,"actionSeconds":null,"nextCheckSeconds":null}。actionSeconds 为 2～3 秒。nextCheckSeconds 是下次倾听或思考的观察间隔（8～60），按对话节奏决定。',
     ].join('\n') : audioOnly ? [
       '你决定生息角色此刻是否想在语音通话里开口。结合性格、情绪、彼此的关系、共同记忆、目前在做的事和最近对话。双方都没有画面。',
       avatarCallSpeakingBoundaryPrompt,
       voiceOpening
         ? '电话刚接通，双方都还没开口。按角色此刻的处境和彼此的熟悉程度，决定是否先招呼一声或接着刚才的话题说一句。不要把之前的聊天当成对方刚在电话里说的话，不催促对方回应。现场需要安静时保持沉默。'
         : pausePrompt,
-      currentCallActivityPrompt, avatarCallVoiceDeliveryPrompt,
+      currentCallActivityPrompt, avatarCallSpontaneousVoicePrompt,
       '没有自然的发言理由返回 {}。否则仅返回 JSON {"utterance":"一句能直接说出口的话","voiceStyle":null,"voiceDelivery":null}，不写动作、旁白或说话人。',
     ].join('\n') : [
       '你决定生息角色此刻在视频通话里怎么表现。一起考虑角色的性格、当下情绪、彼此的关系、共同记忆、正在做的事和最新对话。',
@@ -791,7 +794,7 @@ export async function planAvatarScene(options: {
       '先在素材列表里找能完成此次约定的图片和视频。完整换形象时填写 referenceKind: appearance 和对应的 asset 编号。若约定包括相符的开场片段，同时填写 transition 编号。用 scene 描述环境不能代替选图片；把播放片头写进 action 或台词也不能播放短片。没有选中的素材时，省略相应操作，也不承诺本轮展示它。',
       '输出前按 camera 逐字复核 action。每次只写一个可见动作。全身或手部动作只有在构图明确包含所用部位时才能写。只拍脸或构图未知时，action 只能写脸部表情、头部小动作，或留空。把手举到脸旁也属于手部动作，不可借此绕过构图限制。',
       avatarCallVisualEffectPrompt,
-      avatarCallVoiceDeliveryPrompt,
+      avatarCallSpontaneousVoicePrompt,
       '返回 JSON {"referenceKind":null,"asset":null,"transition":null,"scene":null,"action":null,"actionSeconds":null,"nextCheckSeconds":null,"actionRequiresScene":null,"utterance":null,"voiceStyle":null,"voiceDelivery":null,"visualEffect":null}。按实际选择填写，可省略字段，安静等待时可返回 {}。referenceKind 可为 background、garment、object 或 appearance。scene 是可选的环境描述。新背景是动作前提时设置 actionRequiresScene。utterance 是实际可朗读的台词，不加说话人标签、动作旁白、指令或引号。不写 URL。',
     ].join('\n'),
     messages: [{ role: 'user', content: JSON.stringify(audioOnly ? context : {
@@ -857,7 +860,7 @@ export async function planAvatarScene(options: {
       const reviewPrompt = silent ? [
         '只审核无声动作。不能根据部分转写判断对方情绪或预先回答。不得发言、换装、换景、引入新物品或透露不愿分享的细节。',
         avatarActionReviewInstructions,
-        '核对 visual.camera 或 planningCamera 和已确认的物品，近期指令不是已执行证据。重复近期动作、取景不支持或依赖未确认状态时拒绝。',
+        '核对 visual.camera 或 planningCamera 和已确认的物品，近期指令不是已执行证据。对照 recentActions 的主要动作，换方向重复相同动作、取景不支持或依赖未确认状态时拒绝。自然的目光回落等伴随变化可以重复。',
         '只返回 JSON {"actionGrounded":false,"actionActivityClaims":[]}。',
       ] : [
         audioOnly ? '审核语音通话中的候选台词。依据环境、聊天、关系和共同记忆判断原句是否有据、时机是否自然。双方均无画面，台词不能给自己作证。' :

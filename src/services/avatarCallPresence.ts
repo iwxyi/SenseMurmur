@@ -11,19 +11,31 @@ export function carryPresenceUntilSpeech(mode: PresenceMode | undefined, submitt
 export function createAvatarPresence() {
   let previous: PresenceMode | undefined;
   let since = 0;
-  let availableAt = 0;
+  // An idle scene may last a minute. A caller starting to speak is a separate
+  // reason to react. Listening and thinking still belong to the same exchange.
+  const availableAt = { idle: 0, conversation: 0 };
+  const channel = (mode: PresenceMode) => mode === 'waiting' ? 'idle' : 'conversation';
+  let nextRequest = 0;
+  let speechConfirmedAt = -Infinity;
   return {
+    confirmSpeech(now: number) {
+      speechConfirmedAt = now;
+    },
     due(now: number, mode?: PresenceMode, accent = false) {
       if (!mode || mode !== previous) {
         previous = mode;
         since = now;
       }
-      if (!mode || now < availableAt || now - since < (mode === 'waiting' ? 4500 : accent ? 180 : 300)) return false;
-      availableAt = now + 15_000;
+      if (!mode || now < nextRequest || now < availableAt[channel(mode)]) return false;
+      // The microphone has already distinguished speech from a transient sound.
+      const confirmed = mode === 'listening' && now - speechConfirmedAt < 450;
+      if (!confirmed && now - since < (mode === 'waiting' ? 4500 : accent ? 180 : 300)) return false;
+      nextRequest = now + 3500;
+      availableAt[channel(mode)] = now + (mode === 'waiting' ? 15_000 : 8000);
       return true;
     },
-    defer(now: number, seconds: number) {
-      availableAt = now + Math.max(8, Math.min(60, seconds)) * 1000;
+    defer(mode: PresenceMode, now: number, seconds: number) {
+      availableAt[channel(mode)] = now + Math.max(8, Math.min(60, seconds)) * 1000;
     },
   };
 }

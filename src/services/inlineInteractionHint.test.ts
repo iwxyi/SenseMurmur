@@ -56,6 +56,10 @@ describe('envelope rejection diagnostics', () => {
     expect(callContract).toContain('"avatarPerformance":{"voiceStyle":null,"voiceDelivery":null,"action":null');
     expect(callContract).toContain('"actionTiming":null');
     expect(callContract).toContain('"actionTiming":"listening"');
+    expect(callContract).toContain('按取景选择可见部位');
+    expect(callContract).not.toContain('只写一次符合心情的短暂眼神');
+    expect(voiceContract).toContain('不念动作说明');
+    expect(callContract).toContain('起声标记只允许');
     expect(voiceContract).not.toContain('actionTiming');
     expect(ordinaryContract).not.toContain('actionTiming');
     expect(callContract).toContain('角色此刻愿意分享的部分');

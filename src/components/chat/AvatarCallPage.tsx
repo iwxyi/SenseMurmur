@@ -2091,7 +2091,8 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       const branch = readBranchName();
       const background = readPresentedBackground();
       const sameTurn = () => epoch === interactionEpoch.current ||
-        (mode === 'listening' && preparingReply.current && epoch + 1 === interactionEpoch.current);
+        (mode === 'listening' && epoch + 1 === interactionEpoch.current && (preparingReply.current ||
+          Boolean(playbackRequest.current && !playbackRequest.current.audibleTrack)));
       const current = () => !signal.aborted && session.current === active && sameTurn() &&
         readBranchName() === branch && references === appliedReferences.current && background === readPresentedBackground();
       try {
@@ -2117,7 +2118,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
           return sameDialogue && situation.activityKey === latest.activityKey && situation.reactionKey === latest.reactionKey;
         };
         if (!valid()) return;
-        presenceCue.defer(Date.now(), plan.reconsiderSeconds ?? 18);
+        presenceCue.defer(mode, Date.now(), plan.reconsiderSeconds ?? (mode === 'waiting' ? 18 : 8));
         if (plan.action && !activityHistory.recent().includes(plan.action)) {
           const review = await plan.reviewPerformance?.(request, { camera, background: background?.description,
             appearance: references.appearance?.description, garment: references.garment?.description,
@@ -2185,6 +2186,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       });
     },
     onUtteranceStart: () => {
+      presenceCue.confirmSpeech(Date.now());
       cancelCandidate();
       takeUserTurn();
       clearCaption();
@@ -2192,7 +2194,7 @@ const CallSession = memo(function CallSession({ chat, character, profiles, messa
       spokenTurn.current = record ? {
         record, branch: readBranchName(), ready: beginSpokenTurn(replySettled.current, interruptReply),
       } : null;
-      if (session.current && !activeAction.current?.listening) cancelCurrentAction(session.current, true);
+      if (session.current && (!activeAction.current?.listening || activeAction.current.presence === 'waiting')) cancelCurrentAction(session.current, true);
     },
     onLevel: (level) => {
       if (level >= .012) {

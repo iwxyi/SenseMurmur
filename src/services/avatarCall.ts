@@ -36,9 +36,12 @@ export type AvatarCallVoiceDelivery = {
 
 export const avatarCallSpeakingBoundaryPrompt = '结合当前关系、共同经历和此刻的感受，判断角色愿意对来电者说到哪一步。人设和内心活动用来理解角色的反应，只有角色此刻愿意分享的部分才进入台词。已有文字说明角色愿意和谁分享某件事时，以该事项的具体相处经历和最近已经建立的变化为准。笼统的信任倾向和来电者表示愿意听，都不足以单独推翻角色对这件事的顾虑。角色仍可接住关心，说到自己愿意说的程度。';
 
-export const avatarCallVoiceDeliveryPrompt = '根据关系、情绪、性格和处境，一起决定台词与实际的说话方式。需要调整语速或音量时，用 voiceDelivery 传给播放器：pace 为 slow、normal 或 fast，loudness 为 soft、normal 或 firm，可以只选一项。角色这句会压低声音时，填写 loudness: soft，不能只在台词里说自己会小声。保持平常语速与音量时省略。voiceStyle 可补充声调和语气，台词只写实际说出口的话。';
+export const avatarCallVoiceDeliveryPrompt = '根据关系、情绪、性格和处境，一起决定台词与实际的说话方式。需要调整语速或音量时，用 voiceDelivery 传给播放器：pace 为 slow、normal 或 fast，loudness 为 soft、normal 或 firm，可以只选一项。角色这句会压低声音时，填写 loudness: soft，不能只在台词里说自己会小声。保持平常语速与音量时省略。voiceStyle 写本句的语气和节奏。起声标记只允许轻笑、笑声、叹气，轻柔等音色描述直接写在语气里。对方要求笑、叹气或停顿时，把演绎放进 voiceStyle，台词直接说要说的话，不复述表演要求，不念动作说明。';
 
-export const avatarCallExpressionPrompt = '先想这一刻哪里触动了角色，再决定是否用 action。熟悉的细节、意外或欲言又止，都可以让神态先有反应，无需等对方要求。结合角色惯常神态、心情和亲疏，写一个短暂、自然收住的可见变化。说话时留出口型。近景用眉眼和视线传情；半身或全身时，让肩颈、上身或重心随语气自然变化，例如想听清时稍微前倾，松口气时放松肩膀。保持原取景和原有坐姿或站姿，不为做动作改变镜头。避免持续歪头、定格摆拍和换词重复上个动作。结合个人表达习惯变化动作，安静的人可以只收敛视线，活泼的人可随语气舒展肩颈。参考图中喝水或整理头发等短动作应自然收住，避免持续重复。';
+export const avatarCallSpontaneousVoicePrompt = avatarCallVoiceDeliveryPrompt +
+  '语气随情境变化，留出自然的轻重和停连。确有需要时，在 voiceStyle 末尾附加“；起声：轻笑”或“；起声：笑声”或“；起声：叹气”，也可以用“；在「原句中唯一的短语」前：停顿”标明句中变化。少量使用，提示不写入台词。';
+
+export const avatarCallExpressionPrompt = '先想这一刻哪里触动了角色，再决定是否用 action。熟悉的细节、意外或欲言又止，都可以让神态先有反应，无需等对方要求。结合角色惯常神态、心情和亲疏，写一个短暂、自然收住的可见变化。说话时留出口型。近景用眉眼和视线传情；半身或全身时，让肩颈、上身或重心随语气自然变化。用一个有方向的动作带动相邻部位，顺势落稳。保持原取景和原有坐姿或站姿，不为做动作改变镜头。避免持续歪头、定格摆拍和换词重复上个动作。结合个人表达习惯变化动作，安静的人可以只收敛视线，活泼的人可随语气舒展肩颈。参考图中喝水或整理头发等短动作应自然收住，避免持续重复。';
 
 export function avatarCallVoiceGain(delivery?: AvatarCallVoiceDelivery) {
   return delivery?.loudness === 'soft' ? 0.72 : delivery?.loudness === 'firm' ? 1.12 : 1;
