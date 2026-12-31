@@ -1600,6 +1600,27 @@ async function generateOpenAICompatibleImage(config: APIConfig, options: ImageGe
   }
 }
 
+function aceCharacterImageFailure(reason: string) {
+  const status = reason.match(/(?:上游返回 HTTP |ACE 请求失败 \()([45]\d\d)/)?.[1];
+  const code = reason.match(/错误码 ([a-zA-Z0-9_.-]+)/)?.[1]?.toLowerCase();
+  const param = reason.match(/参数 ([a-zA-Z0-9_.-]+)/)?.[1];
+  // Never show raw task responses, which may include prompts or signed URLs.
+  const message = code === 'used_up' || status === '402' || reason.includes('上游可用余额不足') ? '图片供应商账户余额不足。'
+    : code === 'content_policy_violation' ? '图片服务未通过内容审核，请调整描述。'
+    : status === '429' ? '图片服务请求过于频繁，请稍后重试。'
+    : status === '504' ? '图片供应商处理任务时超时，请先核对生成记录，避免重复扣费。'
+    : reason.includes('仅 nano-banana-3 支持图层和背景参数') ? '当前图片模型不支持图层或背景参数。'
+    : param === 'aspect_ratio' ? '图片服务拒绝了所选画幅比例。'
+    : param === 'resolution' ? '图片服务拒绝了所选分辨率。'
+    : param === 'prompt' ? '图片服务拒绝了提示词，请调整描述。'
+    : param === 'image_urls' || param === 'image_url' ? '图片服务拒绝了参考图。'
+    : reason.includes('任务已取消') ? '上游图片任务已取消。'
+    : reason.includes('没有返回媒体地址') ? '上游任务已完成，但未返回图片地址。'
+    : code === 'bad_request' || status === '400' || status === '422' ? '图片服务拒绝了请求，未说明具体原因。'
+    : '上游图片任务失败，未提供更具体的原因。';
+  return new ApiError(message, { status: status ? Number(status) : undefined });
+}
+
 // A gateway timeout does not tell us whether the provider accepted a paid request.
 // Only query the original key after an ambiguous submission, never submit again.
 async function generateAceCharacterImage(config: APIConfig, options: ImageGenerationOptions, references: string[]): Promise<GeneratedImage[]> {
@@ -1627,8 +1648,7 @@ async function generateAceCharacterImage(config: APIConfig, options: ImageGenera
   } catch (error) {
     signal.throwIfAborted();
     if (error instanceof ApiError && error.code === 'ACE_UPSTREAM_REJECTED') {
-      if (error.message.includes('上游可用余额不足')) throw new ApiError('图片供应商账户余额不足。', { status: 403 });
-      throw error;
+      throw aceCharacterImageFailure(error.message);
     }
     if (!(error instanceof TypeError || error instanceof SyntaxError || (error instanceof ApiError &&
       (error.status === 408 || (error.status ?? 0) >= 500)))) throw error;
@@ -1650,18 +1670,7 @@ async function generateAceCharacterImage(config: APIConfig, options: ImageGenera
   signal.throwIfAborted();
   if (task.status === 'failed') {
     const detail = task.result && typeof task.result === 'object' && 'error' in task.result ? task.result.error : undefined;
-    const reason = typeof detail === 'string' ? detail : '';
-    const status = reason.match(/上游返回 HTTP ([45]\d\d)/)?.[1];
-    const code = reason.match(/错误码 ([a-zA-Z0-9_.-]+)/)?.[1]?.toLowerCase();
-    const message = code === 'used_up' || status === '402' ? '图片供应商账户余额不足。'
-      : status === '429' ? '图片服务请求过于频繁，请稍后重试。'
-      : status === '504' ? '图片供应商处理任务时超时，请先核对生成记录，避免重复扣费。'
-      : code === 'bad_request' || status === '400' || status === '422' ? '图片服务拒绝了生成参数，请检查尺寸和参考图。'
-      : code === 'content_policy_violation' ? '图片服务未通过内容审核，请调整描述。'
-      : reason.includes('任务已取消') ? '上游图片任务已取消。'
-      : reason.includes('没有返回媒体地址') ? '上游任务已完成，但未返回图片地址。'
-      : '上游图片任务失败，未提供更具体的原因。';
-    throw new ApiError(message, { status: status ? Number(status) : undefined });
+    throw aceCharacterImageFailure(typeof detail === 'string' ? detail : '');
   }
   try {
     const blob = await api.downloadAiMediaTaskContent(task.task_id, 'image');

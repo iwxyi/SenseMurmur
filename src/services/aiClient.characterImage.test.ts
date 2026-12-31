@@ -85,6 +85,19 @@ describe('ACE character image tasks', () => {
     if (!Array.isArray(failure)) expect(sheetFailureMessage(failure, true)).toBe('设定卡生成失败，图片供应商账户余额不足。 (HTTP 403)');
   });
 
+  it.each([
+    ['错误码 bad_request，仅 nano-banana-3 支持图层和背景参数', '当前图片模型不支持图层或背景参数。'],
+    ['上游返回 HTTP 400，错误码 content_policy_violation', '图片服务未通过内容审核，请调整描述。 (HTTP 400)'],
+    ['错误码 bad_request，参数 aspect_ratio', '图片服务拒绝了所选画幅比例。'],
+    ['错误码 bad_request，private', '图片服务拒绝了请求，未说明具体原因。'],
+  ])('shows only confirmed reasons for rejected sheets (%s)', async (error, expected) => {
+    const submit = vi.spyOn(api, 'generateAiMedia').mockResolvedValue(task('failed', { error }));
+    const result = await generateImage(config, options).catch((failure: unknown) =>
+      sheetFailureMessage(describeSheetFailure('generate', failure), true));
+    expect(result).toBe('设定卡生成失败，' + expected);
+    expect(submit).toHaveBeenCalledOnce();
+  });
+
   it('stops polling on cancellation and never downloads a late result', async () => {
     const controller = new AbortController();
     vi.spyOn(api, 'generateAiMedia').mockResolvedValue(task('running'));
