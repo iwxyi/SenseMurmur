@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { beginSpokenTurn, createCallVoiceDetector, hasCallSpeechBand } from './avatarCallInterruption';
+import { beginSpokenTurn, createCallVoiceDetector, createCallSpeechBandDetector } from './avatarCallInterruption';
 
 it('stops immediately and waits for both the old turn and remote stop before sending', async () => {
   let settle!: () => void;
@@ -112,10 +112,11 @@ it('handles a rejected stop even if the utterance never produces a final transcr
 it.each([44100, 48000])('rejects rumble and hiss without muting soft speech at %i Hz', rate => {
   const bins = new Float32Array(1024);
   const detect = createCallVoiceDetector();
+  const detectBand = createCallSpeechBandDetector(rate);
   const frame = (level: number, peaks: [number, number][]) => {
     bins.fill(-Infinity);
     for (const [hz, db] of peaks) bins[Math.round(hz * 2048 / rate)] = db;
-    return detect(level, 43, false, '', hasCallSpeechBand(bins, rate));
+    return detect(level, 43, false, '', detectBand(bins, 43));
   };
   expect(frame(0, [])).toBe('waiting');
   for (let i = 0; i < 20; i++) {
@@ -136,4 +137,51 @@ it('does not accumulate separated clicks into an utterance', () => {
     expect(detect(.06, 43, false)).toBe('waiting');
     expect(detect(0, 150, false)).toBe('waiting');
   }
+});
+
+it('ignores an ongoing loud fan before and after a transcribed sentence', () => {
+  const bins = new Float32Array(1024);
+  const detectBand = createCallSpeechBandDetector(48000);
+  const level = vi.fn();
+  const detect = createCallVoiceDetector(level);
+  const frame = (i: number, speaking: boolean, text = '') => {
+    bins.fill(-Infinity);
+    bins[9] = -35 + (i % 3) * .6;
+    bins[23] = -39;
+    if (speaking) bins[45 + (i % 3) * 35] = -36;
+    return detect(speaking ? .023 : .018, 43, false, text, detectBand(bins, 43));
+  };
+  for (let i = 0; i < 30; i++) expect(frame(i, false)).toBe('waiting');
+  expect(level).not.toHaveBeenCalled();
+  expect(frame(0, true)).toBe('waiting');
+  expect(frame(1, true)).toBe('waiting');
+  expect(frame(2, true)).toBe('start');
+  level.mockClear();
+  for (let i = 0; i < 9; i++) expect(frame(i, false, '听到了')).toBe('speaking');
+  expect(frame(9, false, '听到了')).toBe('end');
+  expect(level).not.toHaveBeenCalled();
+});
+
+it('adapts to a fan starting mid-turn without waiting for the recording limit', () => {
+  const detectBand = createCallSpeechBandDetector(48000);
+  const detect = createCallVoiceDetector();
+  const bins = new Float32Array(1024).fill(-Infinity);
+  expect(detect(0, 43, false, '', detectBand(null, 43))).toBe('waiting');
+  bins[40] = -55;
+  for (let i = 0; i < 3; i++) expect(detect(.005, 43, false, '', detectBand(bins, 43))).toBe(i === 2 ? 'start' : 'waiting');
+  bins[40] = -Infinity;
+  bins[12] = -32;
+  for (let i = 0; i < 30; i++) {
+    const state = detect(.024, 43, false, '你好。', detectBand(bins, 43));
+    if (state === 'end') return;
+    expect(state).toBe('speaking');
+  }
+  throw new Error('Steady fan held the microphone open');
+});
+
+it('does not let intermittent single-frame fan peaks reset a stable endpoint', () => {
+  const detect = createCallVoiceDetector();
+  expect(detect(.009, 130, false, '说完了', true)).toBe('start');
+  for (let i = 0; i < 9; i++) expect(detect(.018, 43, false, '说完了', i === 4 || i === 8)).toBe('speaking');
+  expect(detect(.018, 43, false, '说完了', false)).toBe('end');
 });

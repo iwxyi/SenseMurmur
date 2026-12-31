@@ -1,4 +1,4 @@
-import { createCallVoiceDetector, hasCallSpeechBand } from '../services/avatarCallInterruption';
+import { createCallVoiceDetector, createCallSpeechBandDetector } from '../services/avatarCallInterruption';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { transcribeAudioWithAdapter } from '../services/aiGenerationAdapter';
 import { ApiError, api } from '../services/api';
@@ -270,7 +270,9 @@ export function useSpeechInput({ profile, disabled, autoStop = false, prepareSee
         analyser.smoothingTimeConstant = 0;
       }
       const bins = analyser && new Float32Array(analyser.frequencyBinCount);
-      const detectVoice = createCallVoiceDetector(level => optionsRef.current.onVoiceLevel?.(level));
+      const detectBand = createCallSpeechBandDetector(context.sampleRate);
+      let voiceLevel = 0;
+      const detectVoice = createCallVoiceDetector(level => { voiceLevel = level; });
       let session = autoStop ? null : connectRealtime();
       realtimeRef.current = session;
       const chunks: Float32Array[] = [];
@@ -292,20 +294,22 @@ export function useSpeechInput({ profile, disabled, autoStop = false, prepareSee
         if (session) sendPcm(session, chunk);
         if (!autoStop && !optionsRef.current.onLevel) return;
         const rms = Math.sqrt(chunk.reduce((sum, sample) => sum + sample * sample, 0) / chunk.length);
-        optionsRef.current.onLevel?.(rms);
-        if (!autoStop) return;
+        if (!autoStop) {
+          optionsRef.current.onLevel?.(rms);
+          return;
+        }
         if (!signalDetected && rms >= 0.0025) {
           signalDetected = true;
           window.clearTimeout(signalTimer.current);
           setSignalMissing(false);
         }
         const durationMs = chunk.length / context.sampleRate * 1_000;
-        let speechBand = true;
-        if (analyser && bins && rms >= 0.0025) {
-          analyser.getFloatFrequencyData(bins);
-          speechBand = hasCallSpeechBand(bins, context.sampleRate);
-        }
-        const state = detectVoice(rms, durationMs, optionsRef.current.outputPlaying, session?.transcript, speechBand);
+        const spectrum = rms >= 0.0025 ? bins : null;
+        if (spectrum) analyser?.getFloatFrequencyData(spectrum);
+        voiceLevel = 0;
+        const state = detectVoice(rms, durationMs, optionsRef.current.outputPlaying, session?.transcript, detectBand(spectrum, durationMs));
+        optionsRef.current.onLevel?.(voiceLevel);
+        if (voiceLevel) optionsRef.current.onVoiceLevel?.(voiceLevel);
         if (state === 'waiting') {
           if (chunks.length > Math.ceil(550 / durationMs)) chunks.shift();
           return;
