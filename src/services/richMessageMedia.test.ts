@@ -793,7 +793,7 @@ describe('processRichMessageMedia', () => {
     const run = processRichMessageMedia({ message,
       aiProfiles: [imageProfile, { ...imageProfile, type: 'video', model: 'video-model' }], upsertMessage: () => undefined });
     await waitForExpectation(() => expect(api.updateMessageMetadata).toHaveBeenCalledTimes(1));
-    imageGate.resolve([{ dataUrl: 'data:image/png;base64,cloud-mixed', mimeType: 'image/png' }]);
+    imageGate.resolve([{ dataUrl: 'data:image/png;base64,AQID', mimeType: 'image/png' }]);
     await waitForExpectation(() => expect(api.updateMessageMetadata).toHaveBeenCalledTimes(1));
     firstWrite.resolve({});
     await waitForExpectation(() => {
@@ -863,6 +863,78 @@ describe('processRichMessageMedia', () => {
     expect(upserts[1]?.metadata?.attachments?.[0]?.status).toBe('failed');
     expect(upserts[1]?.metadata?.attachments?.[0]?.error).toBe('图片模型未配置');
     expect(upserts[1]?.metadata?.generation?.status).toBe('failed');
+  });
+
+  it.each(['generation', 'download', 'save'] as const)('explains image network failures during %s', async stage => {
+    const failure = new TypeError('Failed to fetch');
+    localStorage.setItem('pneumata-auth-mode', 'cloud');
+    localStorage.setItem('pneumata-cloud-sync-enabled', '1');
+    if (stage === 'generation') vi.mocked(generateImageWithAdapter).mockRejectedValueOnce(failure);
+    else vi.mocked(generateImageWithAdapter).mockResolvedValueOnce([{
+      dataUrl: stage === 'download' ? 'https://example.test/image.png' : 'data:image/png;base64,AAAA', mimeType: 'image/png',
+    }]);
+    if (stage === 'download') vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(failure);
+    if (stage === 'save') vi.mocked(api.createMediaAsset).mockRejectedValueOnce(failure);
+    const upserts: Message[] = [];
+    try {
+      await processRichMessageMedia({
+        message: buildQueuedImageMessage({ serverId: 'server-image' }), character,
+        aiProfiles: [imageProfile], upsertMessage: message => upserts.push(message),
+      });
+    } finally {
+      vi.restoreAllMocks();
+    }
+    const reason = upserts.at(-1)?.metadata?.attachments?.[0]?.error;
+    expect(reason).toContain({ generation: '请求生成图片', download: '图片已生成，但下载图片', save: '图片已生成，但保存到云端' }[stage]);
+    expect(reason).toContain('网络连接失败');
+    expect(reason).not.toContain('Failed to fetch');
+    expect(getRecentRichMediaGenerationErrors()[0]?.message).toBe(reason);
+  });
+
+  it('retries a timed-out cloud upload with the original bytes and no model or reference request', async () => {
+    localStorage.setItem('pneumata-auth-mode', 'cloud');
+    localStorage.setItem('pneumata-cloud-sync-enabled', '1');
+    const dataUrl = 'data:image/jpeg;base64,AQID';
+    vi.mocked(generateImageWithAdapter).mockResolvedValueOnce([{ dataUrl, mimeType: 'image/jpeg' }]);
+    vi.mocked(api.createMediaAsset)
+      .mockRejectedValueOnce(new ApiError('上传文件失败：ESOCKETTIMEDOUT；ESOCKETTIMEDOUT', { status: 500 }))
+      .mockResolvedValueOnce({ id: 'saved', url: '/uploads/media/saved.jpg', mimeType: 'image/jpeg', sizeBytes: 3 });
+    let latest = buildQueuedImageMessage({ serverId: 'server-upload' });
+    const upsertMessage = (message: Message) => { latest = message; };
+    await processRichMessageMedia({ message: latest, aiProfiles: [imageProfile], upsertMessage });
+    const failed = latest.metadata!.attachments![0];
+    expect(failed).toMatchObject({ status: 'failed', pendingImageUpload: true });
+    expect(failed.error).toContain('上传超时');
+    expect(failed.error).not.toContain('ESOCKETTIMEDOUT');
+    expect(JSON.stringify(latest.metadata)).not.toContain('base64');
+    vi.stubGlobal('FileReader', class {
+      result = '';
+      onload!: () => void;
+      async readAsDataURL(blob: Blob) {
+        this.result = 'data:' + blob.type + ';base64,' + btoa(String.fromCharCode(...new Uint8Array(await blob.arrayBuffer())));
+        this.onload();
+      }
+    });
+    try {
+      await retryRichMessageMedia({ message: latest, attachmentId: failed.id, aiProfiles: [], upsertMessage });
+      await waitForExpectation(() => expect(latest.metadata?.attachments?.[0]?.status).toBe('ready'));
+      expect(latest.metadata!.attachments![0].pendingImageUpload).toBeUndefined();
+      expect(vi.mocked(api.createMediaAsset).mock.calls.map(([input]) => input.dataUrl)).toEqual([dataUrl, dataUrl]);
+      expect(generateImageWithAdapter).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(vi.mocked(api.updateMessageMetadata).mock.calls)).not.toContain('base64');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('never bills a replacement if the pending original is missing on this device', async () => {
+    const message = buildQueuedImageMessage({ serverId: 'server-missing' });
+    Object.assign(message.metadata!.attachments![0], { pendingImageUpload: true, generationJobId: 'missing' });
+    const updates: Message[] = [];
+    await processRichMessageMedia({ message, aiProfiles: [imageProfile], upsertMessage: next => updates.push(next) });
+    expect(updates.at(-1)?.metadata?.attachments?.[0]?.error).toContain('此设备没有待上传的原图');
+    expect(generateImageWithAdapter).not.toHaveBeenCalled();
+    expect(api.createMediaAsset).not.toHaveBeenCalled();
   });
 
   it('turns aborted image generations into a user-facing timeout failure', async () => {
@@ -970,7 +1042,7 @@ describe('processRichMessageMedia', () => {
       title: '灰太狼证件照',
     });
     vi.mocked(generateImageWithAdapter).mockResolvedValue([{
-      dataUrl: 'data:image/png;base64,cloud',
+      dataUrl: 'data:image/png;base64,AQID',
       mimeType: 'image/png',
     }]);
     const { api } = await import('./api');

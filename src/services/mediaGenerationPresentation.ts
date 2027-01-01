@@ -1,5 +1,5 @@
 import type { Message, MessageAttachment, MessageAttachmentStatus } from '../types/message';
-import { getAttachmentErrorText } from './messageAttachmentDisplay';
+import { getAttachmentErrorText, getAttachmentStatusLabel } from './messageAttachmentDisplay';
 import { sanitizeUserFacingText, type DisplayTextMember } from './displayTextSanitizer';
 
 export interface ProjectedMediaGenerationItem {
@@ -80,6 +80,7 @@ function buildGuidanceChip(message: Message) {
 
 function buildStatusDetail(attachment: MessageAttachment, kindLabel: string) {
   if (attachment.status === 'failed') return `失败原因：${getAttachmentErrorText(attachment)}`;
+  if (attachment.pendingImageUpload) return '图片已生成，正在将原图上传到云端。';
   if (attachment.status === 'queued' && attachment.mediaTaskId) return `${kindLabel}任务已提交，正在检查生成结果。`;
   if (attachment.status === 'placeholder' || attachment.status === 'queued') return `${kindLabel}已加入生成队列，等待开始。`;
   if (attachment.status === 'generating') return `正在生成${kindLabel}，完成后会自动更新。`;
@@ -102,7 +103,7 @@ function buildQueueProgress(message: Message, attachment: MessageAttachment) {
 
 function buildAttachmentItem(message: Message, attachment: MessageAttachment, members: DisplayTextMember[]): ProjectedMediaGenerationItem {
   const kindLabel = formatKind(attachment.kind);
-  const statusLabel = formatStatus(attachment.status);
+  const statusLabel = attachment.pendingImageUpload ? getAttachmentStatusLabel(attachment) : formatStatus(attachment.status);
   const altText = clean(attachment.altText, members);
   const content = clean(message.content, members);
   const summary = clip(altText || content || `${kindLabel}附件`);

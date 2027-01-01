@@ -1,3 +1,4 @@
+import { pendingImageUpload } from './referenceImageCache';
 import type { Message } from '../types/message';
 import { useChatStore } from '../stores/useChatStore';
 import { useMessageStore } from '../stores/useMessageStore';
@@ -84,13 +85,29 @@ export async function recoverBackgroundVideoTasks() {
       if (!fresh.length) continue;
       fresh.forEach((key) => scheduledTasks.set(key, now));
       dispatched += fresh.length;
-      void processRichMessageMedia({
-        message,
-        attachmentIds: message.metadata?.attachments?.filter((attachment) => isRecoverableMediaAttachment(attachment)
-          && fresh.includes(`${message.id}:${attachment.id}:${attachment.mediaTaskId || attachment.generationJobId}`)).map((attachment) => attachment.id),
-        aiProfiles: useSettingsStore.getState().aiProfiles,
-        upsertMessage: (next) => useMessageStore.getState().upsertMessage(next),
-      }).catch((error) => {
+      const candidates = message.metadata?.attachments?.filter(attachment => isRecoverableMediaAttachment(attachment)
+        && fresh.includes(`${message.id}:${attachment.id}:${attachment.mediaTaskId || attachment.generationJobId}`)) || [];
+      const resume = async () => {
+        const ids: string[] = [];
+        for (const item of candidates) {
+          if (item.pendingImageUpload) {
+            if (!requiresServerId || !item.generationJobId || (typeof navigator !== 'undefined' && navigator.onLine === false)) continue;
+            // Other devices see the pending marker but do not own the bytes.
+            if (!await pendingImageUpload(message.chatId, item.id, item.generationJobId)) continue;
+            const current = useMessageStore.getState();
+            if (workspaceSignal.aborted || !isCloudSyncEnabled() || current.messages !== state.messages
+              || current.messageWindowsByChatId !== state.messageWindowsByChatId) return;
+          }
+          ids.push(item.id);
+        }
+        if (!ids.length) return;
+        await processRichMessageMedia({
+          message, attachmentIds: ids,
+          aiProfiles: useSettingsStore.getState().aiProfiles,
+          upsertMessage: (next) => useMessageStore.getState().upsertMessage(next),
+        });
+      };
+      void resume().catch((error) => {
         console.error('[media-task:recovery-processing-failed]', error);
       });
     }
@@ -108,8 +125,11 @@ export async function recoverBackgroundVideoTasks() {
     queueMicrotask(() => { pending = false; scan(); });
   });
   const timer = setInterval(scan, RECOVERY_RECHECK_MS);
+  const reconnect = () => { scheduledTasks.clear(); scan(); };
+  if (typeof window !== 'undefined') window.addEventListener('online', reconnect);
   const cleanup = () => {
     clearInterval(timer);
+    if (typeof window !== 'undefined') window.removeEventListener('online', reconnect);
     unsubscribe();
     workspaceSignal.removeEventListener('abort', cleanup);
     if (recoveryWatcher?.signal === workspaceSignal) recoveryWatcher = null;

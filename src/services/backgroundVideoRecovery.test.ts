@@ -1,3 +1,4 @@
+import { pendingImageUpload } from './referenceImageCache';
 import { describe, expect, it, vi } from 'vitest';
 import type { Message } from '../types/message';
 import { findPendingVideoMessages, recoverBackgroundVideoTasks } from './backgroundVideoRecovery';
@@ -209,6 +210,28 @@ describe('background video recovery', () => {
     useMessageStore.setState({ messages: [{ ...pending, serverId: 'server-late-sync' }] });
     await Promise.resolve();
     expect(processRichMessageMedia).toHaveBeenCalledTimes(1);
+  });
+
+  it('only resumes uploads for pending images stored on this device', async () => {
+    vi.mocked(processRichMessageMedia).mockClear();
+    vi.mocked(isCloudSyncEnabled).mockReturnValue(true);
+    vi.mocked(readAuthSnapshot).mockReturnValue({ mode: 'cloud' } as ReturnType<typeof readAuthSnapshot>);
+    vi.spyOn(useChatStore.persist, 'hasHydrated').mockReturnValue(true);
+    vi.spyOn(useMessageStore.persist, 'hasHydrated').mockReturnValue(true);
+    vi.spyOn(useSettingsStore.persist, 'hasHydrated').mockReturnValue(true);
+    useChatStore.setState({ chats: [{ id: 'chat', deletedAt: null } as ReturnType<typeof useChatStore.getState>['chats'][number]] });
+    const saved = imageMessage('pending-original');
+    saved.metadata!.attachments = ['local-photo', 'other-photo'].map(id => ({
+      id, kind: 'image', status: 'failed', altText: '原图', createdAt: 1, updatedAt: 2,
+      pendingImageUpload: true, generationJobId: 'upload-only',
+    }));
+    await pendingImageUpload('chat', 'local-photo', 'upload-only', 'data:image/jpeg;base64,AQID');
+    useMessageStore.setState({ messages: [saved], messageWindowsByChatId: {} });
+    await recoverBackgroundVideoTasks();
+    await vi.waitFor(() => expect(processRichMessageMedia).toHaveBeenCalledWith(expect.objectContaining({
+      attachmentIds: ['local-photo'], message: saved,
+    })));
+    await pendingImageUpload('chat', 'local-photo', 'upload-only', null);
   });
 
   it('schedules a persisted submitting request key for server reconciliation', async () => {

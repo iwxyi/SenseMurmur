@@ -18,6 +18,16 @@ function buildMessage(patch: Partial<Message>): Message {
 }
 
 describe('mediaGenerationPresentation', () => {
+  it('distinguishes upload failure from generation failure', () => {
+    const [item] = projectMediaGenerationItems([buildMessage({ metadata: { attachments: [{
+      id: 'image', kind: 'image', status: 'failed', pendingImageUpload: true, altText: '自拍', createdAt: 1, updatedAt: 2,
+      error: '图片已生成，但保存到云端失败：上传文件失败：ESOCKETTIMEDOUT；ESOCKETTIMEDOUT',
+    }] } })]);
+    expect(item.statusLabel).toBe('图片待上传');
+    expect(item.detailText).toContain('上传云端超时');
+    expect(item.detailText).not.toContain('ESOCKETTIMEDOUT');
+  });
+
   it('describes an accepted video check as result lookup', () => {
     const [item] = projectMediaGenerationItems([buildMessage({ metadata: { attachments: [{
       id: 'video', kind: 'video', status: 'queued', mediaTaskId: 'accepted-task', altText: '视频', createdAt: 1, updatedAt: 2,

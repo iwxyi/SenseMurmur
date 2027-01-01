@@ -1,9 +1,11 @@
+import { isFetchFailure } from './networkError';
 type AttachmentDisplayLike = {
   kind?: 'image' | 'audio' | 'video' | 'sticker' | string;
   audioPurpose?: 'chat_voice' | 'listening_exercise' | 'music_generation';
   status?: 'placeholder' | 'queued' | 'generating' | 'ready' | 'failed' | 'deleted' | string;
   url?: string;
   error?: string;
+  pendingImageUpload?: boolean;
 };
 
 function formatKind(attachment: AttachmentDisplayLike) {
@@ -24,11 +26,14 @@ function actorAction(attachment: AttachmentDisplayLike) {
 
 export function getAttachmentErrorText(attachment: { error?: string }) {
   const text = attachment.error?.trim();
+  if (text?.includes('ESOCKETTIMEDOUT') && text.includes('已生成')) return '图片已生成，但上传云端超时。请先核对结果，重新生成可能再次扣费。';
+  if (isFetchFailure(text)) return '网络请求失败，未收到有效响应，无法确认生成结果。请检查网络，核对结果后再重试。';
   return text || '生成任务失败，请检查模型配置或稍后重试。';
 }
 
 export function getAttachmentStatusLabel(attachment: AttachmentDisplayLike) {
   const kind = formatKind(attachment);
+  if (attachment.pendingImageUpload) return attachment.status === 'failed' ? '图片待上传' : '正在上传图片…';
   if (attachment.status === 'placeholder' || attachment.status === 'queued') return `${actorAction(attachment)}…`;
   if (attachment.status === 'generating') return `${actorAction(attachment)}…`;
   if (attachment.status === 'ready') return `${kind}已生成`;

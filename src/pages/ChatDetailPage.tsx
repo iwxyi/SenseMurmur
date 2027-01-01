@@ -4410,6 +4410,9 @@ export default function ChatDetailPage() {
       }
       return;
     }
+    if (attachment?.kind === 'image' && !attachment.pendingImageUpload && !attachment.mediaTaskId
+      && attachment.status === 'failed' && attachment.error?.startsWith('图片已生成，但')
+      && !window.confirm('这张图片已生成，但未保存可补传的原图。继续会重新生成并可能再次扣费，确定继续吗？')) return;
     const replace = attachment?.kind === 'image' && attachment.status === 'ready' && attachment.url;
     if (replace && !window.confirm('使用原提示词重新生成这张图片？成功后将替换原图，可能产生费用。')) return;
     const media = await import('../services/richMessageMedia').catch((error: unknown) => {
@@ -4423,10 +4426,14 @@ export default function ChatDetailPage() {
     if (replace) {
       setSnackbar({ open: true, message: '正在重新生成图片', severity: 'info' });
       try {
-        if (await regenerateChatImage(params)) {
+        let pendingUpload = false;
+        if (await regenerateChatImage({ ...params, upsertMessage: next => {
+          pendingUpload = !!next.metadata?.attachments?.find(item => item.id === attachmentId)?.pendingImageUpload;
+          upsertMessageStable(next);
+        } })) {
           setSnackbar({ open: true, message: '图片已更新', severity: 'success' });
         } else {
-          setSnackbar({ open: true, message: '未能重新生成，已保留原图', severity: 'error' });
+          setSnackbar({ open: true, message: pendingUpload ? '新图已生成，请在消息中重试上传' : '未能重新生成，已保留原图', severity: 'error' });
         }
       } catch {
         setSnackbar({ open: true, message: '图片生成失败，请检查模型和账户状态', severity: 'error' });
@@ -4434,7 +4441,7 @@ export default function ChatDetailPage() {
       return;
     }
     await retryRichMessageMedia(params);
-    setSnackbar({ open: true, message: '已重新加入生成队列', severity: 'info' });
+    setSnackbar({ open: true, message: attachment?.pendingImageUpload ? '正在重新上传原图' : '已重新加入生成队列', severity: 'info' });
   }, [aiProfiles, canAttachVideo, characters, chatInteractionDisabled, chatReadOnlyReason, currentChatMessages, showErrorToast, upsertMessageStable]);
 
 

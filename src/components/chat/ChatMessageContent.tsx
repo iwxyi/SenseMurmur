@@ -1,4 +1,7 @@
 import { Mp3Preview, speechPreview, subscribeSpeechPreview } from '../../services/chatSpeechPreview';
+import { useLocalChatImage, useStoredMedia } from '../../hooks/useLocalChatImage';
+import { pendingImageUpload } from '../../services/referenceImageCache';
+import { downloadBlob } from '../../utils/downloadImage';
 import LibraryMedia from './LibraryMedia';
 import { useLocalVideo } from '../../hooks/useLocalVideo';
 import { capturePreviewFrame, useVideoPreview } from '../../hooks/useVideoPreview';
@@ -7,7 +10,7 @@ import { chatMediaMaxHeight, getAttachmentKnownSize, getAttachmentMaxWidth, pars
 import { formatVideoUsage } from '../../services/videoUsage';
 import { downloadResourceFile, libraryOwner } from '../../services/resourceFiles';
 import { ReplySource } from './replyContext';
-import { useEffect, useState, useSyncExternalStore, type ReactNode, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type MouseEvent } from 'react';
 import { Box, Button, CircularProgress, Dialog, LinearProgress, Typography, keyframes } from '@mui/material';
 import { PlayIcon as PlayArrowIcon, VideoOffIcon } from '../../icons';
 import type { Message, MessageAttachment, NarrativeBlock } from '../../types/message';
@@ -26,6 +29,31 @@ const typingBounce = keyframes`
   0%, 60%, 100% { transform: translateY(0); opacity: 0.5; }
   30% { transform: translateY(-4px); opacity: 1; }
 `;
+
+function PendingImage({ chatId, attachment }: { chatId: string; attachment: MessageAttachment }) {
+  const [image, setImage] = useState<{ blob: Blob; url: string } | null>();
+  const { id, generationJobId, altText } = attachment;
+  useEffect(() => {
+    let active = true;
+    let url: string | undefined;
+    if (generationJobId) void pendingImageUpload(chatId, id, generationJobId).then(blob => {
+      if (!active) return;
+      if (!blob) return setImage(null);
+      url = URL.createObjectURL(blob);
+      setImage({ blob, url });
+    });
+    return () => {
+      active = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [chatId, id, generationJobId]);
+  if (!image) return image === null && attachment.status === 'failed'
+    ? <Typography variant="caption">此设备找不到原图，请在生成图片的设备上查看。</Typography> : null;
+  return <>
+    <Box component="img" src={image.url} alt={altText} sx={{ width: '100%', maxHeight: '40dvh', objectFit: 'contain' }} />
+    <Button size="small" onClick={() => downloadBlob(image.blob, '原图')}>保存原图到本机</Button>
+  </>;
+}
 
 function FileDownload({ attachment }: { attachment: MessageAttachment }) {
   const [status, setStatus] = useState<'idle' | 'loading' | 'failed'>('idle');
@@ -93,8 +121,10 @@ function MessageAudioAttachment({ attachment, showTranscript, characterId, child
   const full = typeof received === 'string' ? received : undefined;
   const local = !interrupted && streamUrl || full;
   const url = !local && attachment.status === 'ready' ? attachment.url : undefined;
-  const audioSource = local || (url?.startsWith('/') ? backendUrl(url) : url);
-  if (!audioSource) return children;
+  const audio = useStoredMedia(url?.startsWith('/') ? backendUrl(url) : url, 'audio', attachment.checksum);
+  const audioSource = local || audio.src;
+  if (audio.failed) return <Typography role="status">音频加载失败</Typography>;
+  if (!audioSource) return url ? <CircularProgress size={18} aria-label="正在加载音频" /> : children;
   return (
     <>
       <VoicePlaybackBar
@@ -201,7 +231,11 @@ function MessageImageAttachment({
   caption?: string;
 }) {
   const knownSize = getAttachmentKnownSize(attachment);
-  const imageSource = attachment.url?.startsWith('/') ? backendUrl(attachment.url) : attachment.url;
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const imageElement = useRef<HTMLImageElement>(null);
+  const local = useLocalChatImage(attachment.kind === 'image' ? attachment.url : undefined, attachment.checksum, loadAttempt, imageElement);
+  const resolved = attachment.kind === 'image' ? local.src : attachment.url;
+  const imageSource = resolved?.startsWith('/') ? backendUrl(resolved) : resolved;
   const [loadedImage, setLoadedImage] = useState<{
     source?: string;
     size: { width: number; height: number } | null;
@@ -212,8 +246,7 @@ function MessageImageAttachment({
     : { source: imageSource, size: knownSize, status: 'loading' as const };
   const isSticker = attachment.kind === 'sticker';
   const displaySize = activeImage.size || knownSize;
-  const imageStatus = activeImage.status;
-  const [loadAttempt, setLoadAttempt] = useState(0);
+  const imageStatus = local.failed ? 'failed' : activeImage.status;
   const hasDeclaredRatio = Boolean(displaySize || attachment.aspectRatio);
   const ratioValue = displaySize ? displaySize.width / displaySize.height : parseAttachmentRatio(attachment);
   const width = useChatMediaWidth(displaySize, ratioValue, attachment.kind);
@@ -245,6 +278,7 @@ function MessageImageAttachment({
       >
           <Box
             key={loadAttempt}
+            ref={imageElement}
             component="img"
             src={imageSource}
             data-prompt-attachment={attachment.id}
@@ -494,7 +528,7 @@ export function MessageContent({ message, onRetryMedia, onOpenImage, onOpenPromp
         );
       }
       return (
-        <Box key={attachment.id} sx={{ ...getMediaFrameStyle(attachment), display: 'grid', aspectRatio: attachment.status === 'failed' ? undefined : getMediaFrameStyle(attachment).aspectRatio }}>
+        <Box key={attachment.id} sx={{ ...getMediaFrameStyle(attachment), display: 'grid', aspectRatio: attachment.status === 'failed' || attachment.pendingImageUpload ? undefined : getMediaFrameStyle(attachment).aspectRatio }}>
           <Box sx={{ display: 'grid', placeItems: 'center', minWidth: 0, minHeight: 112, p: 1.5, boxSizing: 'border-box', textAlign: 'center' }}>
             <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 0.75, minWidth: 0, maxWidth: '85%' }}>
               <Typography variant="caption" color={attachment.status === 'failed' ? 'error' : 'text.secondary'}>
@@ -506,9 +540,10 @@ export function MessageContent({ message, onRetryMedia, onOpenImage, onOpenPromp
                   {getAttachmentStatusDetail(attachment)}
                 </Typography>
               ) : null}
-              {canRetryAttachment && onRetryMedia ? (
+              {attachment.pendingImageUpload ? <PendingImage key={attachment.generationJobId} chatId={message.chatId} attachment={attachment} /> : null}
+              {canRetryAttachment && onRetryMedia && (!attachment.pendingImageUpload || attachment.status === 'failed') ? (
                 <Button size="small" variant="outlined" color={attachment.status === 'failed' ? 'error' : 'primary'} sx={{ minWidth: 0 }} onClick={() => void onRetryMedia?.(message, attachment.id)}>
-                  重试
+                  {attachment.pendingImageUpload ? '重试上传' : '重试'}
                 </Button>
               ) : null}
               <Typography variant="caption" sx={{ color: 'text.secondary', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>

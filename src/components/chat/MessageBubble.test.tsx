@@ -107,6 +107,10 @@ describe('MessageBubble event rendering', () => {
     expect(getAttachmentErrorText({ error: '图片模型未配置' })).toBe('图片模型未配置');
   });
 
+  it.each(['Failed to fetch', 'Load failed', 'NetworkError when attempting to fetch resource.'])('explains stored browser errors: %s', error => {
+    expect(getAttachmentStatusDetail({ kind: 'image', status: 'failed', error })).toContain('无法确认生成结果');
+  });
+
   it('falls back to a useful failed media message when no concrete error exists', () => {
     expect(getAttachmentErrorText({ error: '   ' })).toBe('生成任务失败，请检查模型配置或稍后重试。');
   });

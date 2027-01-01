@@ -1,5 +1,8 @@
 import { Mp3Preview, setSpeechPreview } from './chatSpeechPreview';
+import { archiveWork, cacheSynthesizedAudio } from './mediaOriginal';
+import { originalBlob, pendingImageUpload } from './referenceImageCache';
 import { foregroundWork } from './resourcePolicy';
+import { isFetchFailure } from './networkError';
 import { isChatVideo, withoutVideoSource } from './chatVideoStorage';
 import { canRegenerateImage, quickImageProfile } from './visualChat';
 import { modelVoiceName } from './modelVoice';
@@ -30,7 +33,7 @@ import { getWorkspaceSignal } from './workspaceLifecycle';
 import { mergeMessages } from '../stores/messageStoreMerge';
 
 function isAsyncImageAttachment(attachment: MessageAttachment) {
-  return attachment.kind === 'image' && Boolean(attachment.executionQuoteId || attachment.mediaTaskId);
+  return attachment.kind === 'image' && !attachment.pendingImageUpload && Boolean(attachment.executionQuoteId || attachment.mediaTaskId);
 }
 
 function isAsyncMediaAttachment(attachment: MessageAttachment) {
@@ -61,9 +64,17 @@ async function blobToDataUrl(blob: Blob) {
   });
 }
 
+async function localWork(chatId: string, content: string | Blob, fallbackType = 'image/png') {
+  const blob = typeof content === 'string' ? originalBlob(content) : content;
+  const url = typeof content === 'string' ? content : await blobToDataUrl(content);
+  const checksum = blob ? await archiveWork(blob, chatId) : undefined;
+  return { id: undefined, url, mimeType: blob?.type || fallbackType, sizeBytes: blob?.size || url.length, checksum };
+}
+
 async function ensureDataUrl(value: string) {
   if (value.startsWith('data:')) return value;
   const response = await fetch(value);
+  if (!response.ok) throw new Error(`图片已生成，但下载失败（HTTP ${response.status}）。请先检查原图是否可访问。`);
   const blob = await response.blob();
   return blobToDataUrl(blob);
 }
@@ -110,7 +121,20 @@ function isGenerativeAttachment(attachment: MessageAttachment): attachment is Ge
   return attachment.kind === 'image' || attachment.kind === 'audio' || attachment.kind === 'video' || attachment.kind === 'sticker';
 }
 
-function toMediaGenerationErrorText(error: unknown, kind: GenerativeAttachmentKind) {
+function toMediaGenerationErrorText(error: unknown, kind: GenerativeAttachmentKind, stage = '请求媒体服务') {
+  if (isFetchFailure(error)) {
+    const reason = typeof navigator !== 'undefined' && navigator.onLine === false
+      ? '设备已离线' : '网络连接失败，未收到有效响应';
+    if (stage === '请求生成图片') return `${stage}时${reason}，无法确认是否已生成。请先核对结果，避免重复扣费。`;
+    return `${stage}时${reason}。请检查网络，核对结果后再重试。`;
+  }
+  if (stage === '图片已生成，但保存到云端' && error instanceof Error && /ESOCKETTIMEDOUT|ETIMEDOUT|上传文件超时/.test(error.message)) {
+    return '图片已生成，但保存到云端时上传超时。';
+  }
+  if (stage.startsWith('图片已生成，但')) {
+    if (isAbortError(error)) return `${stage}时请求中断，请先核对结果。`;
+    if (error instanceof ApiError) return `${stage}失败：${error.message}`;
+  }
   if (isAbortError(error)) {
     if (kind === 'audio') return '语音生成超时，请稍后重试。';
     if (kind === 'sticker') return '表情包搜索超时，请稍后重试。';
@@ -212,7 +236,8 @@ function richMediaQueueLane(attachment: GenerativeAttachment): RichMediaQueueLan
 }
 
 function isRecoverableGenerativeAttachment(item: MessageAttachment): item is GenerativeAttachment {
-  return isGenerativeAttachment(item) && (item.status === 'queued' || item.status === 'generating');
+  return isGenerativeAttachment(item) && (item.status === 'queued' || item.status === 'generating'
+    || (item.kind === 'image' && item.pendingImageUpload === true && !!item.generationJobId && item.status === 'failed'));
 }
 
 function buildRichMediaQueueSnapshot(): RichMediaQueueSnapshotEntry[] {
@@ -355,8 +380,8 @@ function retryAttachmentMetadata(metadata: MessageMetadata | undefined, attachme
     status: 'queued',
     error: undefined,
     mediaTaskId: reuseMediaTask && isAsyncMediaAttachment(target) ? target.mediaTaskId : undefined,
-    assetId: undefined,
-    url: undefined,
+    assetId: target.pendingImageUpload ? target.assetId : undefined,
+    url: target.pendingImageUpload ? target.url : undefined,
     thumbnailAssetId: undefined,
     width: undefined,
     height: undefined,
@@ -526,7 +551,7 @@ async function pollVideoTask(params: {
       let asset: { id?: string; url: string; mimeType: string; sizeBytes?: number; checksum?: string };
       try {
         asset = isLocalOnlyMediaMode()
-          ? await api.downloadAiMediaTaskContent(params.taskId).then(async (blob) => ({ id: undefined, url: await blobToDataUrl(blob), mimeType: blob.type || 'video/mp4', sizeBytes: blob.size, checksum: undefined }))
+          ? await api.downloadAiMediaTaskContent(params.taskId).then((blob) => localWork(latestMessage.chatId, blob, 'video/mp4'))
           : await api.createMediaAssetFromAiTask({
             chatId: latestMessage.chatId,
             messageId: latestMessage.serverId || latestMessage.id,
@@ -536,7 +561,7 @@ async function pollVideoTask(params: {
             promptText: params.attachment.promptText,
           }, { signal });
       } catch (error) {
-        throw new Error(`视频已生成，但文件获取或保存失败：${error instanceof Error ? error.message : '网络请求失败'}`);
+        throw new Error(`视频已生成，但文件获取或保存失败：${isFetchFailure(error) ? '网络连接失败，请检查网络后重试' : error instanceof Error ? error.message : '网络请求失败'}`);
       }
       updateRichMediaMessage({
         message: latestMessage,
@@ -568,12 +593,12 @@ async function pollImageOrMusicTask(params: { entry: RichMediaQueueEntry; messag
   let asset: { id?: string; url: string; mimeType: string; sizeBytes?: number; checksum?: string };
   try {
     asset = isLocalOnlyMediaMode()
-      ? await api.downloadAiMediaTaskContent(params.taskId, kind).then(async (blob) => ({ id: undefined, url: await blobToDataUrl(blob), mimeType: blob.type || (kind === 'image' ? 'image/png' : 'audio/mpeg'), sizeBytes: blob.size, checksum: undefined }))
+      ? await api.downloadAiMediaTaskContent(params.taskId, kind).then((blob) => localWork(latestMessage.chatId, blob, kind === 'image' ? 'image/png' : 'audio/mpeg'))
       : await api.createMediaAssetFromAiTask({ chatId: latestMessage.chatId, messageId: latestMessage.serverId || latestMessage.id,
         attachmentId: params.attachment.id, taskId: params.taskId, kind, description: params.attachment.caption || params.attachment.altText,
         promptText: params.attachment.promptText }, { signal });
   } catch (error) {
-    throw new Error(`${label}已生成，但文件获取或保存失败：${error instanceof Error ? error.message : '网络请求失败'}`);
+    throw new Error(`${label}已生成，但文件获取或保存失败：${isFetchFailure(error) ? '网络连接失败，请检查网络后重试' : error instanceof Error ? error.message : '网络请求失败'}`);
   }
   const durationMs = kind === 'audio' && isLocalOnlyMediaMode() && asset.url.startsWith('data:') ? await getAudioDurationMs(asset.url) : undefined;
   const saved = updateRichMediaMessage({ message: latestMessage, attachmentId: params.attachment.id,
@@ -638,10 +663,12 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
     try {
       await richMediaMetadataWritesByMessageId.get(workingMessage.serverId);
     } catch (error) {
-      throw Object.assign(new Error(`媒体生成前状态未能保存，生成请求未发送：${error instanceof Error ? error.message : '云端同步失败'}`, { cause: error }),
+      throw Object.assign(new Error(`媒体生成前状态未能保存，生成请求未发送：${isFetchFailure(error) ? '无法连接云端，请检查网络后重试。' : error instanceof Error ? error.message : '云端同步失败'}`, { cause: error }),
         { requestNotDispatched: true });
     }
   }
+  let stage = '请求媒体服务';
+  let uploadOnly = attachment.pendingImageUpload === true;
   try {
     if (isAsyncMediaAttachment(attachment) && !attachment.mediaTaskId) {
       flushBufferedPersistenceWrites();
@@ -658,48 +685,73 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
       return;
     }
     if (attachment.kind === 'image' && !isAsyncImageAttachment(attachment)) {
-      const quickProfile = attachment.quickImage ? quickImageProfile(entry.aiProfiles) : undefined;
-      const profile = quickProfile || findGenerationProfile(entry.aiProfiles, 'image', attachment.quickImage === undefined ? entry.character?.modelProfileIds?.image : undefined);
-      if (!profile || !attachment.promptText) throw new Error('图片模型未配置');
-      const referenceCharacters = (attachment.referenceCharacterIds || [])
-        .map((id) => entry.characters?.find((character) => character.id === id))
-        .filter(Boolean) as AICharacter[];
-      const visualCharacter = referenceCharacters[0] || entry.character || null;
-      const referenceImages = resolveAttachmentReferenceImages(attachment, [
-        ...(entry.messages || []),
-        currentMessage,
-      ]);
-      const images = await generateImageWithAdapter({
-        profile,
-        prompt: attachment.promptText,
-        count: 1,
-        intent: 'chat-image',
-        character: referenceCharacters.length ? null : entry.character,
-        characters: referenceCharacters,
-        referenceImages,
-        editingImage: Boolean(attachment.targetImageIds?.length),
-        aspectRatio: attachment.aspectRatio,
-        imageSize: attachment.quickImage ? '1K' : attachment.imageSize,
-        allowCharacterReferenceImages: true,
-        useCharacterReferenceImages: true,
-        negativePrompt: visualCharacter?.visualIdentity?.negativePrompt,
-        seed: visualCharacter?.visualIdentity?.seed,
-        signal,
-        aiUsage: {
-          type: 'image_generation',
-          workflow: workingMessage.metadata?.workflowUsage,
-          label: attachment.quickImage ? '快速出图' : '聊天图片生成',
-          scope: 'chat',
-          resourceId: workingMessage.chatId,
-        },
-      });
-      const first = images[0];
-      if (!first?.dataUrl) throw new Error('图片服务未返回可用的图片数据，请检查模型响应。');
-      const latestAttachment = getLatestRichMediaMessage(messageId, workingMessage).metadata?.attachments?.find((item) => item.id === attachment.id);
-      if (latestAttachment?.generationJobId !== generationJobId) return;
-      const dataUrl = await ensureDataUrl(first.dataUrl);
+      let dataUrl: string;
+      let mimeType = attachment.mimeType;
+      let imageModel = attachment.imageModel;
+      let quickImageUsedDefault = attachment.quickImageUsedDefault;
+      if (uploadOnly) {
+        const original = await pendingImageUpload(workingMessage.chatId, attachment.id, generationJobId);
+        if (!original) throw new Error('此设备没有待上传的原图，请在生成图片的设备上重试。未重新生成或扣费。');
+        dataUrl = await blobToDataUrl(original);
+        mimeType = original.type;
+      } else {
+        const quickProfile = attachment.quickImage ? quickImageProfile(entry.aiProfiles) : undefined;
+        const profile = quickProfile || findGenerationProfile(entry.aiProfiles, 'image', attachment.quickImage === undefined ? entry.character?.modelProfileIds?.image : undefined);
+        if (!profile || !attachment.promptText) throw new Error('图片模型未配置');
+        const referenceCharacters = (attachment.referenceCharacterIds || [])
+          .map((id) => entry.characters?.find((character) => character.id === id))
+          .filter(Boolean) as AICharacter[];
+        const visualCharacter = referenceCharacters[0] || entry.character || null;
+        const referenceImages = resolveAttachmentReferenceImages(attachment, [
+          ...(entry.messages || []),
+          currentMessage,
+        ]);
+        stage = '请求生成图片';
+        const images = await generateImageWithAdapter({
+          profile,
+          prompt: attachment.promptText,
+          count: 1,
+          intent: 'chat-image',
+          character: referenceCharacters.length ? null : entry.character,
+          characters: referenceCharacters,
+          referenceImages,
+          editingImage: Boolean(attachment.targetImageIds?.length),
+          aspectRatio: attachment.aspectRatio,
+          imageSize: attachment.quickImage ? '1K' : attachment.imageSize,
+          allowCharacterReferenceImages: true,
+          useCharacterReferenceImages: true,
+          negativePrompt: visualCharacter?.visualIdentity?.negativePrompt,
+          seed: visualCharacter?.visualIdentity?.seed,
+          signal,
+          aiUsage: {
+            type: 'image_generation',
+            workflow: workingMessage.metadata?.workflowUsage,
+            label: attachment.quickImage ? '快速出图' : '聊天图片生成',
+            scope: 'chat',
+            resourceId: workingMessage.chatId,
+          },
+        });
+        const first = images[0];
+        if (!first?.dataUrl) throw new Error('图片服务未返回可用的图片数据，请检查模型响应。');
+        const latestAttachment = getLatestRichMediaMessage(messageId, workingMessage).metadata?.attachments?.find((item) => item.id === attachment.id);
+        if (latestAttachment?.generationJobId !== generationJobId) return;
+        stage = '图片已生成，但下载图片';
+        dataUrl = await ensureDataUrl(first.dataUrl);
+        mimeType = first.mimeType;
+        imageModel = profile.model;
+        quickImageUsedDefault = attachment.quickImage && !quickProfile;
+        if (!isLocalOnlyMediaMode()) {
+          await pendingImageUpload(workingMessage.chatId, attachment.id, generationJobId, dataUrl);
+          uploadOnly = true;
+          workingMessage = updateRichMediaMessage({
+            message: workingMessage, attachmentId: attachment.id, upsertMessage: entry.upsertMessage,
+            patch: { pendingImageUpload: true, imageModel, quickImageUsedDefault, mimeType, generationJobId },
+          });
+        }
+      }
+      stage = '图片已生成，但保存到云端';
       const asset = isLocalOnlyMediaMode()
-        ? { id: undefined, url: dataUrl, mimeType: first.mimeType, sizeBytes: dataUrl.length, checksum: undefined }
+        ? await localWork(workingMessage.chatId, dataUrl, mimeType)
         : await api.createMediaAsset({
             chatId: workingMessage.chatId,
             messageId: workingMessage.serverId || workingMessage.id,
@@ -715,9 +767,9 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
         attachmentId: attachment.id,
         patch: {
           status: 'ready',
-          imageModel: profile.model,
+          imageModel, pendingImageUpload: undefined,
           width: undefined, height: undefined, thumbnailAssetId: undefined,
-          quickImageUsedDefault: attachment.quickImage && !quickProfile,
+          quickImageUsedDefault,
           assetId: asset.id,
           url: asset.url || dataUrl,
           mimeType: asset.mimeType,
@@ -727,6 +779,11 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
         },
         upsertMessage: entry.upsertMessage,
       });
+      if (uploadOnly) {
+        uploadOnly = false;
+        await pendingImageUpload(workingMessage.chatId, attachment.id, generationJobId, null);
+      }
+      stage = '图片已生成，但添加到作品库';
       workingMessage = await attachAssistantImageArtifact({
         message: workingMessage,
         attachmentId: attachment.id,
@@ -767,7 +824,7 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
         const latestMessage = getLatestRichMediaMessage(entry.messageId, workingMessage);
         const latest = latestMessage.metadata?.attachments?.find((item) => item.id === attachment.id);
         if (latest?.generationJobId !== generationJobId) return;
-        const errorText = toMediaGenerationErrorText(error, image ? 'image' : 'audio');
+        const errorText = toMediaGenerationErrorText(error, image ? 'image' : 'audio', `查询${label}任务进度`);
         richMediaGenerationErrors.set(entry.id, { id: entry.id, title: `聊天${label}生成`, message: errorText, createdAt: Date.now() });
         publishRichMediaQueueSnapshot();
         if (shouldKeepSubmittedMediaPending(error, entry.terminalTaskKnown)) {
@@ -845,7 +902,7 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
           const latestMessage = getLatestRichMediaMessage(entry.messageId, workingMessage);
           const latestAttachment = latestMessage.metadata?.attachments?.find((item) => item.id === attachment.id);
           if (latestAttachment?.generationJobId !== generationJobId) return;
-          const errorText = toMediaGenerationErrorText(error, 'video');
+          const errorText = toMediaGenerationErrorText(error, 'video', '查询视频任务进度');
           richMediaGenerationErrors.set(entry.id, { id: entry.id, title: '聊天视频生成', message: errorText, createdAt: Date.now() });
           publishRichMediaQueueSnapshot();
           if (shouldKeepSubmittedMediaPending(error, entry.terminalTaskKnown)) {
@@ -915,8 +972,11 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
       format: 'mp3',
       signal,
     })).blob);
-    const durationMs = await getAudioDurationMs(dataUrl);
-    const asset = speechResult?.asset || { id: undefined, url: dataUrl, mimeType: speechResult?.mimeType || 'audio/mpeg', sizeBytes: dataUrl.length, checksum: undefined };
+    const [durationMs] = await Promise.all([
+      getAudioDurationMs(dataUrl),
+      speechResult?.asset && cacheSynthesizedAudio(speechResult.asset.url, dataUrl, speechResult.asset.checksum),
+    ]);
+    const asset = speechResult?.asset || await localWork(workingMessage.chatId, dataUrl, speechResult?.mimeType || 'audio/mpeg');
     workingMessage = updateRichMediaMessage({
       message: workingMessage,
       attachmentId: attachment.id,
@@ -940,10 +1000,16 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
     if (latestAttachment?.generationJobId !== generationJobId) return;
     const uncertainSubmission = isAbortError(error) && !entry.taskId
       && isAsyncMediaAttachment(attachment);
+    const errorText = uncertainSubmission
+      ? '提交请求已中断，正在核对服务端是否已接收；确认前不会重新生成。'
+      : toMediaGenerationErrorText(error, attachment.kind, stage)
+        + (uploadOnly && stage === '图片已生成，但保存到云端' ? ' 重试只上传原图，不会再次调用生图模型。' : '');
     reportRecoverableError({
       location: 'rich-message-media.process',
       error,
-      userMessage: uncertainSubmission ? '媒体任务结果待核对。' : attachment.kind === 'sticker' ? '表情包搜索失败。' : attachment.kind === 'image' ? '图片生成失败。' : attachment.kind === 'video' ? '视频生成失败。' : '语音生成失败。',
+      userMessage: isFetchFailure(error) || uncertainSubmission || attachment.kind === 'image'
+        ? errorText
+        : attachment.kind === 'sticker' ? '表情包搜索失败。' : attachment.kind === 'video' ? '视频生成失败。' : '语音生成失败。',
       extra: {
         messageId: workingMessage.id,
         attachmentId: attachment.id,
@@ -951,9 +1017,6 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
         senderId: workingMessage.senderId,
       },
     });
-    const errorText = uncertainSubmission
-      ? '提交请求已中断，正在核对服务端是否已接收；确认前不会重新生成。'
-      : toMediaGenerationErrorText(error, attachment.kind);
     const admissionRejection = !entry.taskId ? workflowAdmissionRejection(error) : undefined;
     richMediaGenerationErrors.set(entry.id, {
       id: entry.id,
@@ -968,6 +1031,7 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
       patch: {
         status: uncertainSubmission ? 'generating' : 'failed',
         error: errorText,
+        ...(uploadOnly ? { pendingImageUpload: true } : {}),
         admissionRejection,
         generationJobId,
       },
@@ -1127,14 +1191,16 @@ export async function processRichMessageMedia(params: {
   richMediaMessageUsers.set(messageId, (richMediaMessageUsers.get(messageId) || 0) + 1);
   rememberRichMediaMessage(params.message);
   try {
-    const imageCount = attachments.filter((attachment) => attachment.kind === 'image').length;
+    const imageCount = attachments.filter((attachment) => attachment.kind === 'image' && !attachment.pendingImageUpload).length;
     if (imageCount > 0 && !params.attachmentIds?.length && useAuthStore.getState().authMode === 'cloud') {
       try {
         await api.authorizeImageGenerationBatch(imageCount);
       } catch (error) {
-        const message = error instanceof Error && error.message
-          ? error.message
-          : `本次请求包含 ${imageCount} 张图片，当前会员单次批量生成上限不足。请减少图片数量或升级会员后重试。`;
+        const message = isFetchFailure(error)
+          ? '检查生图权限时网络连接失败，未发起生图请求。请检查网络后重试。'
+          : error instanceof Error && error.message
+            ? error.message
+            : '无法确认生图权限，未发起生图请求。请稍后重试。';
         let failedMessage = params.message;
         for (const attachment of attachments) {
           if (attachment.kind !== 'image') continue;
@@ -1203,7 +1269,7 @@ export async function regenerateChatImage(params: Parameters<typeof retryRichMes
     } finally {
       const merged = getLatestRichMediaMessage(message.id, latest);
       const result = merged.metadata?.attachments?.find(item => item.id === attachmentId);
-      if (result?.generationJobId === generationJobId && result.status !== 'ready') {
+      if (result?.generationJobId === generationJobId && result.status !== 'ready' && !result.pendingImageUpload) {
         updateRichMediaMessage({ message: merged, attachmentId, patch: {
           ...original, status: 'ready', error: undefined, generationJobId: original.generationJobId,
         }, upsertMessage: params.upsertMessage });
@@ -1249,7 +1315,7 @@ export async function retryRichMessageMedia(params: {
       if (!(error instanceof ApiError) || error.status !== 404) reuseMediaTask = true;
     }
   }
-  const generationJobId = reuseMediaTask && target.generationJobId ? target.generationJobId : createGenerationJobId();
+  const generationJobId = (reuseMediaTask || target.pendingImageUpload) && target.generationJobId ? target.generationJobId : createGenerationJobId();
   const retryMetadata = retryAttachmentMetadata(params.message.metadata, params.attachmentId, generationJobId, reuseMediaTask);
   const retryMessage = { ...params.message, metadata: retryMetadata };
   params.upsertMessage(retryMessage);
