@@ -9,7 +9,7 @@ import { useCharacterStore } from '../stores/useCharacterStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import EmptyState from '../components/common/EmptyState';
 import ImageLightbox from '../components/common/ImageLightbox';
-import { compactPillChipSx } from '../styles/interaction';
+import { compactPillChipSx, mediaPressSx } from '../styles/interaction';
 import { sanitizeUserFacingText } from '../services/displayTextSanitizer';
 import { projectWorldMoments } from '../services/worldRuntimeProjection';
 import { useLayoutHeaderActions } from '../components/layout/AppLayoutContext';
@@ -93,6 +93,7 @@ function MomentMediaThumbnail(props: {
         borderRadius: 0.5,
         bgcolor: 'action.hover',
         cursor: 'zoom-in',
+        ...mediaPressSx,
         '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 3 },
       }}
     />

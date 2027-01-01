@@ -7,7 +7,7 @@ import type { AICharacter } from '../../types/character';
 import { useTranslation } from 'react-i18next';
 import { formatExpertiseList } from '../../utils/expertise';
 import { motion, transition } from '../../styles/motion';
-import { buildInteractiveSurfaceSx, buildSelectionRailSx } from '../../styles/interaction';
+import { selectionMarkSx, buildInteractiveSurfaceSx, buildSelectionRailSx } from '../../styles/interaction';
 import { buildCardAvatarHoverMotionSx } from '../../styles/avatarHoverMotion';
 
 interface CharacterCardProps {
@@ -139,7 +139,7 @@ export default function CharacterCard({ portrait, character, onEdit, onDelete, o
             tabIndex={0}
             onClick={(event) => { event.stopPropagation(); handleClick(); }}
             onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); handleClick(); } }}
-            sx={{ position: 'absolute', top: 6, left: 6, zIndex: 2, p: 0.35, borderRadius: 1, cursor: 'pointer', color: selected ? 'primary.main' : 'action.disabled', bgcolor: selected ? 'background.paper' : 'transparent', '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 1 } }}
+            sx={{ ...selectionMarkSx, position: 'absolute', top: 6, left: 6, zIndex: 2, p: 0.35, borderRadius: 1, cursor: 'pointer', color: selected ? 'primary.main' : 'action.disabled', bgcolor: selected ? 'background.paper' : 'transparent', '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 1 } }}
           >
             <CheckCircleIcon fontSize="small" />
           </Box>

@@ -85,6 +85,19 @@ export function buildBubblePreview(style: BubbleStyleDefinition, isUser = false)
   };
 }
 
+// 仅在渲染时适配经典气泡，角色保存的样式不随主题切换而变化。
+export function buildCharacterBubblePreview(style: BubbleStyleDefinition | null, mode: 'light' | 'dark', compact = false): BubbleStylePreview {
+  const preview = style && !compact ? buildBubblePreview(style) : {
+    borderRadius: '18px',
+    background: '#ffffff',
+    color: compact ? '#111827' : '#1f2937',
+    border: '1px solid rgba(15, 23, 42, 0.08)',
+    boxShadow: '0 8px 24px rgba(15, 23, 42, 0.08)',
+  };
+  if (mode === 'light' || (style && !compact && style.id !== DEFAULT_AI_BUBBLE_STYLE_ID)) return preview;
+  return { ...preview, background: '#24282F', color: '#E9EDF3', border: '1px solid rgba(255, 255, 255, 0.08)' };
+}
+
 export function resolveBubbleStyle(styleId: string | null | undefined, customStyles: BubbleStyleDefinition[] = []) {
   const allStyles = [...customStyles, ...BUILT_IN_BUBBLE_STYLES];
   return allStyles.find((item) => item.id === styleId) || BUILT_IN_BUBBLE_STYLES.find((item) => item.id === DEFAULT_AI_BUBBLE_STYLE_ID)!;

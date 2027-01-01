@@ -1,10 +1,11 @@
 import type { VideoOutbox } from '../../services/chatVideoOutbox';
-import { Box, Button, Checkbox, Collapse, FormControlLabel, FormLabel, IconButton, MenuItem, Radio, RadioGroup, Stack, TextField, Typography } from '@mui/material';
+import { Box, Button, Checkbox, Fade, FormControlLabel, FormLabel, IconButton, MenuItem, Radio, RadioGroup, Stack, TextField, Typography } from '@mui/material';
 import { XIcon as CloseIcon } from '../../icons';
 import { useTranslation } from 'react-i18next';
 import { composerGlass } from '../chat/composerGlass';
-import { useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
-import { motion, prefersReducedMotion, transition } from '../../styles/motion';
+import { memo, useState, type ReactNode, type Ref } from 'react';
+import { toolPanelEnterSx } from '../../styles/interaction';
+import { motion, prefersReducedMotion } from '../../styles/motion';
 import ChatInput, { type ChatInputHandle, type ChatSlashCommand } from '../chat/ChatInput';
 import type { ComposerSendOrigin } from '../chat/outgoingMessageMotion';
 import type { SessionInputSurfaceDefinition } from '../../types/chat';
@@ -50,6 +51,11 @@ interface SessionComposerHostProps {
   composerState?: ComposerState;
 }
 
+// Keep the last committed controls in place only while Fade unmounts the panel.
+const PanelContents = memo(function PanelContents({ children }: { children: ReactNode }) {
+  return <>{children}</>;
+}, (_previous, next) => next.children === null);
+
 export default function SessionComposerHost({ videoOutbox, immediateFormKey, onDismissSurface, slashCommands, inputHandleRef, mentionCharacters, chatId, isStoryRoom, draftActorId, surfaces, onSubmitText, onSubmitForm, onSubmitBoard, speakAsCharacterName, onCloseSpeakAs, sendingLabel, hideSpeakAsChip, onSendError, onOpenPanel, onDraftActivity, inputCapabilities, inputCapabilityWarning, autoFocus, topContent, injectedAttachments, onInjectedAttachmentsConsumed, isReplyPending, onStopReply, disabled = false, disabledReason, composerState }: SessionComposerHostProps) {
   const { t } = useTranslation();
   const [dismissed, setDismissed] = useState<Set<string>>(() => new Set());
@@ -59,12 +65,6 @@ export default function SessionComposerHost({ videoOutbox, immediateFormKey, onD
   const [multiState, setMultiState] = useState<Record<string, Record<string, string[]>>>({});
   const boardSurface = secondarySurfaces.find((surface) => surface.type === 'board');
   const expanded = secondarySurfaces.length > 0;
-  const lastOpenForm = useRef({ surfaces: secondarySurfaces, immediateFormKey });
-  useLayoutEffect(() => {
-    if (expanded) lastOpenForm.current = { surfaces: secondarySurfaces, immediateFormKey };
-  }, [expanded, secondarySurfaces, immediateFormKey]);
-  const visibleSurfaces = expanded ? secondarySurfaces : lastOpenForm.current.surfaces;
-  const visibleImmediateKey = expanded ? immediateFormKey : lastOpenForm.current.immediateFormKey;
   const setFieldValue = (surfaceKey: string, fieldKey: string, value: string) => {
     setFieldState((current) => ({
       ...current,
@@ -107,17 +107,13 @@ export default function SessionComposerHost({ videoOutbox, immediateFormKey, onD
 
   return (
     <Box sx={{ pt: 2.5 }}>
-      <Collapse in={expanded} timeout={prefersReducedMotion() ? 0 : motion.durations.slow}
-        easing={{ enter: motion.emphasized, exit: motion.softInOut }} unmountOnExit>
+      <Fade in={expanded} timeout={prefersReducedMotion() ? 0 : { enter: motion.durations.label, exit: motion.durations.instant }}
+        mountOnEnter unmountOnExit>
         <Stack inert={!expanded} spacing={1} sx={{
+          ...toolPanelEnterSx,
           maxHeight: '45dvh', overflowY: 'auto', px: { xs: 2.5, sm: 4, md: 5 }, pt: 1, pb: 0.5,
-          transform: expanded ? 'translateY(0)' : 'translateY(14px)',
-          opacity: expanded ? 1 : 0,
-          transition: transition(['transform', 'opacity'], motion.durations.slow, motion.emphasized),
-          '@starting-style': { transform: 'translateY(14px)', opacity: 0 },
-          '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
         }}>
-          {visibleSurfaces.map((surface) => surface.type === 'board' ? (
+          <PanelContents>{expanded ? secondarySurfaces.map((surface) => surface.type === 'board' ? (
             <Box key={surface.key} sx={panelSx}>
               {closePanel(surface)}
               {surface.label ? panelHeader(surface) : null}
@@ -175,16 +171,16 @@ export default function SessionComposerHost({ videoOutbox, immediateFormKey, onD
           ) : (
             <Box key={surface.key} sx={panelSx}>
               {closePanel(surface)}
-              {surface.label && (surface.key !== visibleImmediateKey || surface.description) ? panelHeader(surface) : null}
+              {surface.label && (surface.key !== immediateFormKey || surface.description) ? panelHeader(surface) : null}
               <Box sx={{
                 display: 'flex', flexWrap: 'wrap', alignItems: 'center',
-                columnGap: surface.key === visibleImmediateKey ? 2 : 1.25, rowGap: 1,
+                columnGap: surface.key === immediateFormKey ? 2 : 1.25, rowGap: 1,
                 minHeight: 0, overflowY: 'auto', p: 0.5,
-                pe: surface.label && (surface.key !== visibleImmediateKey || surface.description) ? 0.5 : 4,
+                pe: surface.label && (surface.key !== immediateFormKey || surface.description) ? 0.5 : 4,
               }}>
                 {surface.description ? <Typography variant="body2" color="text.secondary" sx={{ flexBasis: '100%', mb: 0.5, overflowWrap: 'anywhere' }}>{surface.description}</Typography> : null}
-                {surface.key === visibleImmediateKey && surface.label && !surface.description ? <Typography variant="subtitle2" sx={{ overflowWrap: 'anywhere' }}>{surface.label}</Typography> : null}
-                {(surface.fields || []).map((field) => surface.key === visibleImmediateKey && field.type === 'single_select' ? (
+                {surface.key === immediateFormKey && surface.label && !surface.description ? <Typography variant="subtitle2" sx={{ overflowWrap: 'anywhere' }}>{surface.label}</Typography> : null}
+                {(surface.fields || []).map((field) => surface.key === immediateFormKey && field.type === 'single_select' ? (
                   <Box component="ul" key={field.key} aria-label={field.label} sx={{ listStyle: 'none', p: 0, m: 0, maxWidth: '100%', display: 'flex', flexWrap: 'wrap', gap: 1.25 }}>
                     {field.options?.map((option) => (
                       <Box component="li" key={option.value} sx={{ minWidth: 0, maxWidth: '100%' }}>
@@ -255,7 +251,7 @@ export default function SessionComposerHost({ videoOutbox, immediateFormKey, onD
                       : null}
                   </TextField>
                 ))}
-                {surface.fields && surface.fields.length > 1 ? null : surface.key !== visibleImmediateKey ? <Button
+                {surface.fields && surface.fields.length > 1 ? null : surface.key !== immediateFormKey ? <Button
                   size="small"
                   variant="outlined"
                   sx={{ flexShrink: 0 }}
@@ -266,7 +262,7 @@ export default function SessionComposerHost({ videoOutbox, immediateFormKey, onD
                   {t('common.submit', { defaultValue: '提交' })}
                 </Button> : null}
               </Box>
-                {surface.key !== visibleImmediateKey && (surface.fields?.length ?? 0) > 1 ? <Button
+                {surface.key !== immediateFormKey && (surface.fields?.length ?? 0) > 1 ? <Button
                   size="small"
                   variant="outlined"
                   sx={{ alignSelf: 'flex-end', flexShrink: 0, mt: 0.75 }}
@@ -277,9 +273,9 @@ export default function SessionComposerHost({ videoOutbox, immediateFormKey, onD
                   {t('common.submit', { defaultValue: '提交' })}
                 </Button> : null}
             </Box>
-          ))}
+          )) : null}</PanelContents>
         </Stack>
-      </Collapse>
+      </Fade>
 
       <Box sx={{ position: 'relative', zIndex: 1, mt: -2.5, pointerEvents: 'none' }}>
       {!primarySurface || primarySurface.type !== 'text' ? (

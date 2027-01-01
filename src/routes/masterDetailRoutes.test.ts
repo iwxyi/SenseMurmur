@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { detailListPath, getMasterDetailSection } from './masterDetailRoutes';
+import { detailListPath, getMasterDetailSection, routeMotionKind } from './masterDetailRoutes';
 
 describe('master/detail route ownership', () => {
   it.each(['/chats', '/chats/room-a', '/chats/room-b/edit', '/chats/create', '/direct/create'])('keeps %s in the shared chat shell', (path) => {
@@ -23,5 +23,23 @@ describe('detail motion routes', () => {
 
   it.each(['/chats/create', '/chats/room-a/edit', '/characters/create', '/characters/batch-generate', '/chats', '/characters'])('skips %s', (path) => {
     expect(detailListPath(path)).toBeUndefined();
+  });
+});
+
+describe('route motion selection', () => {
+  it.each(['/files', '/letters', '/calendar', '/moments', '/market', '/settings', '/account', '/chats', '/characters'])('fades in %s only on a path change', (path) => {
+    expect(routeMotionKind('/', path, false)).toBe('page');
+    expect(routeMotionKind(path, path, false)).toBeNull();
+  });
+
+  it('preserves detail and return motion, including switching split panes', () => {
+    expect(routeMotionKind('/chats', '/chats/a', false)).toBe('open');
+    expect(routeMotionKind('/chats/a', '/chats/b', true)).toBe('open');
+    expect(routeMotionKind('/characters/a/edit', '/characters', false)).toBe('return');
+    expect(routeMotionKind('/chats/a', '/chats', true)).toBe('return');
+  });
+
+  it.each(['/intro', '/characters/create', '/chats/create', '/direct/create', '/chats/a/edit'])('does not double animate %s', (path) => {
+    expect(routeMotionKind('/', path, false)).toBeNull();
   });
 });

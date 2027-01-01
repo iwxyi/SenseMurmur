@@ -63,7 +63,8 @@ import { PAPER_SURFACE_VARIANTS, type PaperSurfaceVariant } from '../types/artif
 import type { AppSettingsWithMemory, ChatAppearanceSettings, CompanionshipRitualKind, SendAnimationStyle } from '../types/settings';
 import { migrateLegacyBrandStorageKeys } from '../constants/brand';
 import { DefaultUserAvatarIcon } from '../components/common/IdentityIcons';
-import { DEFAULT_AI_BUBBLE_STYLE_ID } from '../constants/bubbleStyles';
+import { useTheme } from '@mui/material/styles';
+import { DEFAULT_USER_BUBBLES } from '../constants/bubbleStyles';
 import { buildBubblePreview, resolveCharacterBubbleStyle } from '../utils/bubbleStyle';
 import { isImageAvatar } from '../utils/avatar';
 import { APP_THEME_PRESETS, POPULAR_THEME_PRESET_COUNT, resolveThemePreset, type AppThemePreset } from '../theme';
@@ -1544,13 +1545,14 @@ export default function SettingsPage() {
   const [backgroundConcurrency, setBackgroundConcurrency] = useState(() => String(getBackgroundExecutionPreferences().maxActiveConversations));
   const [backgroundEntitlementLimit, setBackgroundEntitlementLimit] = useState(getMaxBackgroundConversationsEntitled);
   const [backgroundEntitlementError, setBackgroundEntitlementError] = useState(false);
+  const defaultUserBubble = DEFAULT_USER_BUBBLES[useTheme().palette.mode];
   const userBubbleStyle = useMemo(
-    () => resolveCharacterBubbleStyle({
+    () => settings.userBubbleStyleId ? resolveCharacterBubbleStyle({
       bubbleStyle: settings.userBubbleStyle,
-      bubbleStyleId: settings.userBubbleStyleId || DEFAULT_AI_BUBBLE_STYLE_ID,
+      bubbleStyleId: settings.userBubbleStyleId,
       customStyles: settings.customBubbleStyles || [],
-    }),
-    [settings.customBubbleStyles, settings.userBubbleStyle, settings.userBubbleStyleId]
+    }) : defaultUserBubble,
+    [defaultUserBubble, settings.customBubbleStyles, settings.userBubbleStyle, settings.userBubbleStyleId]
   );
   const userBubblePreview = useMemo(() => buildBubblePreview(userBubbleStyle, true), [userBubbleStyle]);
   const normalizedSelfAvatar = user?.avatar?.trim() === '🍵' ? '' : user?.avatar?.trim() || '';
@@ -2931,15 +2933,17 @@ export default function SettingsPage() {
           <BubbleStylePickerDialog
             open={userBubblePickerOpen}
             title={i18n.language.startsWith('zh') ? '我的气泡' : 'My bubble'}
-            valueStyleId={settings.userBubbleStyleId || DEFAULT_AI_BUBBLE_STYLE_ID}
-            valueStyle={settings.userBubbleStyle}
+            defaultStyle={defaultUserBubble}
+            valueStyleId={settings.userBubbleStyleId || defaultUserBubble.id}
+            valueStyle={userBubbleStyle}
             customStyles={settings.customBubbleStyles || []}
             avatar={selfAvatarValue}
             isImageAvatar={selfAvatarIsImage}
             previewText={selfBubblePreviewText}
             onClose={() => setUserBubblePickerOpen(false)}
             onConfirm={(styleId, style) => {
-              settings.setUserBubbleStyle(styleId, { ...style, id: styleId });
+              if (styleId === defaultUserBubble.id) settings.setUserBubbleStyle(null);
+              else settings.setUserBubbleStyle(styleId, { ...style, id: styleId });
               setUserBubblePickerOpen(false);
             }}
             onCustomStylesChange={settings.setCustomBubbleStyles}

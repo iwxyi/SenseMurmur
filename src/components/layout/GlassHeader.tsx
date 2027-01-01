@@ -95,6 +95,7 @@ export default function GlassHeader({
         {leading}
         {typeof title === 'string' || typeof title === 'number' ? (
           <Typography
+            data-route-title
             variant="subtitle1"
               sx={{
                 minWidth: 0,

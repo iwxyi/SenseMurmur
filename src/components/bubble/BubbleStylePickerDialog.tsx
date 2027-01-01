@@ -19,13 +19,13 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import type { Theme } from '@mui/material/styles';
+import { useTheme, type Theme } from '@mui/material/styles';
 import { PlusIcon as AddIcon, SparklesIcon as AutoAwesomeIcon, PencilIcon as EditIcon } from '../../icons';
 import { useTranslation } from 'react-i18next';
 import { BUILT_IN_BUBBLE_STYLES, DEFAULT_AI_BUBBLE_STYLE_ID } from '../../constants/bubbleStyles';
 import type { BubbleShadowLevel, BubbleStyleDefinition, BubbleStyleFormValues } from '../../types/bubbleStyle';
 import { DEFAULT_BUBBLE_STYLE_FORM } from '../../types/bubbleStyle';
-import { buildBubblePreview, createCharacterBubbleStyleId, resolveCharacterBubbleStyle, toBubbleStyleFormValues } from '../../utils/bubbleStyle';
+import { buildBubblePreview, buildCharacterBubblePreview, createCharacterBubbleStyleId, resolveCharacterBubbleStyle, toBubbleStyleFormValues } from '../../utils/bubbleStyle';
 import FloatingSegmentedTabs from '../common/FloatingSegmentedTabs';
 
 function buildBubbleOptionCardSx(selected: boolean) {
@@ -96,6 +96,7 @@ function renderAvatarPreview(avatar: string, isImageAvatar: boolean, size: numbe
 interface BubbleStylePickerDialogProps {
   open: boolean;
   title: string;
+  defaultStyle?: BubbleStyleDefinition;
   valueStyleId?: string | null;
   valueStyle?: BubbleStyleDefinition | null;
   customStyles: BubbleStyleDefinition[];
@@ -116,6 +117,7 @@ interface BubbleStylePickerDialogProps {
 export default function BubbleStylePickerDialog({
   open,
   title,
+  defaultStyle,
   valueStyleId,
   valueStyle,
   customStyles,
@@ -151,11 +153,16 @@ export default function BubbleStylePickerDialog({
   const borderedStyles = BUILT_IN_BUBBLE_STYLES.filter((style) => style.borderWidth >= 2 || style.borderStyle !== 'solid');
   const gradientStyles = BUILT_IN_BUBBLE_STYLES.filter((style) => style.gradientFrom && style.gradientTo);
   const darkStyles = BUILT_IN_BUBBLE_STYLES.filter((style) => style.textColor.toLowerCase().includes('f') || style.backgroundColor.startsWith('#1') || style.backgroundColor.startsWith('#0') || style.backgroundColor.startsWith('rgba'));
-  const builtInTabs = [BUILT_IN_BUBBLE_STYLES, roundedStyles, borderedStyles, gradientStyles, darkStyles];
+  const presets = defaultStyle ? [defaultStyle, ...BUILT_IN_BUBBLE_STYLES] : BUILT_IN_BUBBLE_STYLES;
+  const builtInTabs = [presets, roundedStyles, borderedStyles, gradientStyles, darkStyles];
   const currentStyles = tab === 0 ? customStyles : (builtInTabs[tab - 1] || BUILT_IN_BUBBLE_STYLES);
   const allStyles = useMemo(() => [...customStyles, ...BUILT_IN_BUBBLE_STYLES], [customStyles]);
   const selectedStyle = resolveCharacterBubbleStyle({ bubbleStyle: draftStyle, bubbleStyleId: draftStyleId, customStyles });
-  const selectedPreview = buildBubblePreview(selectedStyle);
+  const themeMode = useTheme().palette.mode;
+  const previewStyle = (style: BubbleStyleDefinition) => defaultStyle
+    ? buildBubblePreview(style, true)
+    : buildCharacterBubblePreview(style, themeMode);
+  const selectedPreview = previewStyle(selectedStyle);
   const isEditingCustomStyle = customStyles.some((style) => style.id === editingStyleId);
 
   useEffect(() => {
@@ -179,7 +186,7 @@ export default function BubbleStylePickerDialog({
   const jumpToStyle = (styleId: string, autoScroll = false) => {
     autoScrollRef.current = autoScroll;
     setDraftStyleId(styleId);
-    setDraftStyle({ ...resolveCharacterBubbleStyle({ bubbleStyleId: styleId, customStyles }) });
+    setDraftStyle(defaultStyle?.id === styleId ? defaultStyle : resolveCharacterBubbleStyle({ bubbleStyleId: styleId, customStyles }));
   };
 
   const pickLeastUsedStyle = () => {
@@ -293,12 +300,12 @@ export default function BubbleStylePickerDialog({
                   {currentStyles.length > 0 ? (
                     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))', xl: 'repeat(3, minmax(0, 1fr))' }, gap: 1.25 }}>
                       {currentStyles.map((style) => {
-                        const preview = buildBubblePreview(resolveCharacterBubbleStyle({ bubbleStyleId: style.id, customStyles }));
+                        const preview = previewStyle(style);
                         return (
                           <Card key={style.id} ref={(node) => { cardRefs.current[style.id] = node; }} variant="outlined" sx={buildBubbleOptionCardSx(draftStyleId === style.id)} onClick={() => jumpToStyle(style.id)}>
                             <CardContent sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
                               <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1 }}>
-                                <Typography variant="subtitle2">{style.name}</Typography>
+                                <Typography variant="subtitle2">{style.id === defaultStyle?.id && i18n.language.startsWith('zh') ? '默认（跟随主题）' : style.name}</Typography>
                                 {tab === 0 ? <IconButton size="small" onClick={(e) => { e.stopPropagation(); openEditor(style); }}><EditIcon fontSize="small" /></IconButton> : null}
                               </Box>
                               <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>

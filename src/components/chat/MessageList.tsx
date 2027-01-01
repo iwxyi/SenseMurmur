@@ -1,3 +1,4 @@
+import { useTheme } from '@mui/material/styles';
 import CharacterAvatar from '../character/CharacterAvatar';
 import type { PictureActions } from '../common/ImagePointActions';
 import { ChevronDownIcon as KeyboardArrowDownIcon } from '../../icons';
@@ -30,7 +31,7 @@ import { logDeveloperDiagnostic } from '../../services/developerDiagnostics';
 import { buildStoryNodeProgress, type StoryNodeProgressChip } from '../../services/storyNodeProgress';
 import type { MessageBranchVersionInfo } from '../../services/messageBranching';
 import type { AssistantHtmlInteractionPayload, AssistantHtmlRuntimeError } from '../../features/assistantHtml/AssistantHtmlFrame';
-import { buildBubblePreview, resolveCharacterBubbleStyle } from '../../utils/bubbleStyle';
+import { buildCharacterBubblePreview, resolveCharacterBubbleStyle } from '../../utils/bubbleStyle';
 import { prefersReducedMotion } from '../../styles/motion';
 import {
   buildMessageListRenderItems, getAvatarCallBranchEvidence, getUnfinishedAvatarCallIds, isVerifiedAvatarCallMessage, mergeAvatarCallHistory,
@@ -412,11 +413,12 @@ const LightweightNarrativeBlock = memo(function LightweightNarrativeBlock({
   customBubbleStyles: ReturnType<typeof useSettingsStore.getState>['customBubbleStyles'];
   onCharacterAvatarClick?: (character: import('../../services/markdownCharacterMentions').MentionCharacter, anchorEl: HTMLElement) => void;
 }) {
+  const themeMode = useTheme().palette.mode;
   if (block.displayMode === 'bubble') {
     const resolvedStyle = character
       ? resolveCharacterBubbleStyle({ bubbleStyle: character.bubbleStyle, bubbleStyleId: character.bubbleStyleId, customStyles: customBubbleStyles })
       : null;
-    const bubblePreview = resolvedStyle ? buildBubblePreview(resolvedStyle, false) : null;
+    const bubblePreview = buildCharacterBubblePreview(resolvedStyle, themeMode);
     const senderName = character?.name || block.actorName || '角色';
     const wrapperStyle: CSSProperties = {
       display: 'flex',
@@ -460,11 +462,11 @@ const LightweightNarrativeBlock = memo(function LightweightNarrativeBlock({
     };
     const bubbleStyle: CSSProperties = {
       padding: '8px 12px',
-      borderRadius: bubblePreview?.borderRadius || '18px',
-      background: bubblePreview?.background || '#fff',
-      color: bubblePreview?.color || '#1f2937',
-      border: bubblePreview?.border || '1px solid rgba(15, 23, 42, 0.08)',
-      boxShadow: getHistoricalBubbleShadow(bubblePreview?.boxShadow),
+      borderRadius: bubblePreview.borderRadius,
+      background: bubblePreview.background,
+      color: bubblePreview.color,
+      border: bubblePreview.border,
+      boxShadow: getHistoricalBubbleShadow(bubblePreview.boxShadow),
       fontSize: 14,
       lineHeight: 1.85,
       whiteSpace: 'pre-wrap',
@@ -2378,7 +2380,7 @@ export default function MessageList({
         open={viewerOpen}
         images={viewerImages}
         index={activeViewerIndex}
-        sourceRect={videoOrigin && videoOrigin.key === viewerImages[activeViewerIndex]?.key ? videoOrigin.rect : undefined}
+        thumbnailOrigin={videoOrigin ?? undefined}
         onIndexChange={(index) => {
           if (diagramViewerItem) return;
           setViewerKey(chatImageTimeline[index]?.key || null);

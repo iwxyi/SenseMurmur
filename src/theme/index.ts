@@ -606,6 +606,17 @@ const resolveScheme = (mode: ResolvedMode, presetId?: string | null, primaryColo
   };
 };
 
+// Use independent scale so component-specific translation and rotation survive a press.
+const pressFeedback = (scale: number) => ({
+  '@media (prefers-reduced-motion: no-preference)': {
+    transition: transition(['scale', 'background-color', 'border-color', 'color'], motion.durations.fast, motion.softOut),
+    '&:active:not(.Mui-disabled)': {
+      scale: String(scale),
+      transitionDuration: '80ms',
+    },
+  },
+});
+
 const baseTheme: ThemeOptions = {
   typography: {
     fontFamily: [
@@ -670,10 +681,24 @@ const baseTheme: ThemeOptions = {
         },
       },
     },
+    MuiSwitch: {
+      styleOverrides: {
+        switchBase: {
+          transition: transition(['transform', 'color'], motion.durations.base, motion.gentleSpring),
+          '&:active:not(.Mui-disabled) .MuiSwitch-thumb': { transform: 'scale(1.12, 0.94)' },
+          '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
+        },
+        thumb: {
+          transition: transition(['transform'], motion.durations.base, motion.softOut),
+          '@media (prefers-reduced-motion: reduce)': { transition: 'none', transform: 'none !important' },
+        },
+      },
+    },
     MuiChip: {
       styleOverrides: {
         root: {
           borderRadius: 8,
+          '&.MuiChip-clickable': pressFeedback(0.965),
         },
       },
     },
@@ -710,6 +735,7 @@ const baseTheme: ThemeOptions = {
           textTransform: 'none',
           paddingInline: 16,
           minHeight: 36,
+          ...pressFeedback(0.97),
           border: '1px solid',
           borderColor: 'rgba(0,0,0,0.12)',
           backgroundColor: 'transparent',
@@ -777,6 +803,7 @@ const baseTheme: ThemeOptions = {
     MuiMenuItem: {
       styleOverrides: {
         root: {
+          ...pressFeedback(0.982),
           minHeight: 36,
           padding: '6px 10px',
           fontSize: '0.875rem',
@@ -833,9 +860,8 @@ const baseTheme: ThemeOptions = {
           backgroundImage: theme.palette.backgroundImage,
         },
         '@keyframes detailCardReturn': {
-          '0%': { opacity: 0 },
-          '18%, 42%': { opacity: 1 },
-          '100%': { opacity: 0 },
+          '0%': { opacity: 0.1, transform: 'scale(0.35)' },
+          '100%': { opacity: 0, transform: 'scale(1)' },
         },
         '[data-detail-path][data-returning]::after': {
           content: '""',
@@ -844,10 +870,9 @@ const baseTheme: ThemeOptions = {
           zIndex: 6,
           pointerEvents: 'none',
           borderRadius: 'inherit',
-          background: theme.palette.selection.main,
-          boxShadow: `inset 0 0 0 2px ${theme.palette.primary.main}`,
+          background: 'radial-gradient(ellipse closest-side, currentColor 40%, transparent 100%)',
           opacity: 0,
-          animation: 'detailCardReturn 680ms ease-out',
+          animation: `detailCardReturn ${motion.durations.slow}ms ease-out`,
           '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
         },
         '::selection': {
@@ -876,7 +901,7 @@ const baseTheme: ThemeOptions = {
     MuiListItemButton: {
       styleOverrides: {
         root: {
-          transition: transition(['background-color', 'color', 'transform'], motion.durations.base, motion.softOut),
+          ...pressFeedback(0.99),
         },
       },
     },
@@ -929,7 +954,16 @@ const baseTheme: ThemeOptions = {
     },
     MuiDialog: {
       styleOverrides: {
-        paper: ({ theme }) => ({
+        paper: ({ theme, ownerState }) => ({
+          ...(!ownerState.fullScreen && !ownerState.slots?.transition && {
+            '@media (prefers-reduced-motion: no-preference)': {
+              '@keyframes dialogEnter': { from: { translate: '0 10px', scale: '0.985' }, to: { translate: 'none', scale: 'none' } },
+              '@keyframes dialogLeave': { to: { translate: '0 5px', scale: '0.99' } },
+              animation: ownerState.open
+                ? `dialogEnter ${motion.durations.base}ms ${motion.softOut}`
+                : `dialogLeave ${motion.durations.fast}ms ease-in forwards`,
+            },
+          }),
           borderRadius: 10,
           border: '1px solid',
           borderColor: theme.palette.divider,

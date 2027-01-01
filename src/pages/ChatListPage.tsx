@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useLayoutHeaderActions } from '../components/layout/AppLayoutContext';
 import { Box, TextField, Button, InputAdornment, Stack, IconButton, Tooltip, Collapse, useMediaQuery, Menu, MenuItem, Divider, Dialog, DialogTitle, DialogContent, DialogActions, Checkbox, FormControlLabel, Radio, RadioGroup, Typography } from '@mui/material';
 import {
@@ -20,6 +20,7 @@ import { useCharacterPreview } from '../components/chat/useCharacterPreview';
 import ChatCard from '../components/chat/ChatCard';
 import EmptyState from '../components/common/EmptyState';
 import NoCharactersDialog from '../components/common/NoCharactersDialog';
+import ListMotion from '../components/common/ListMotion';
 import ListSkeletonGrid from '../components/common/ListSkeletonGrid';
 import ConfirmDialog from '../components/common/ConfirmDialog';
 import AppSnackbar from '../components/common/AppSnackbar';
@@ -33,7 +34,7 @@ import { usePaneLayout } from '../components/layout/PaneLayoutContext';
 import { useDetailCollapsedState, writeDetailCollapsedState } from '../components/layout/masterDetailState';
 import { readPersistentUiValue, writePersistentUiValue } from '../utils/persistentUiState';
 import { motion, transition } from '../styles/motion';
-import { buildListGridSx } from '../styles/interaction';
+import { buildListGridSx, selectionCountSx } from '../styles/interaction';
 import { buildAssistantChatDraft } from '../services/chatDraftBuilder';
 import { readCloudSyncBootstrapStatus } from '../services/cloudSyncBootstrapStatus';
 import { getCloudSyncSkipDiagnostics } from '../stores/storeSyncHelpers';
@@ -79,6 +80,19 @@ type ChatListLocationState = {
 function getActiveChatId(pathname: string) {
   return pathname.match(/^\/chats\/([^/]+)(?:\/edit)?$/)?.[1] || null;
 }
+
+const menuHeaderButtonSx = {
+  width: 40,
+  height: 40,
+  borderRadius: 1,
+  border: '1px solid',
+  borderColor: 'transparent',
+  bgcolor: 'transparent',
+  '&:hover': {
+    borderColor: (theme: { palette: { mode: string } }) => theme.palette.mode === 'light' ? 'rgba(15,23,42,0.08)' : 'rgba(226,232,240,0.10)',
+    bgcolor: (theme: { palette: { mode: string } }) => theme.palette.mode === 'light' ? 'rgba(15,23,42,0.035)' : 'rgba(226,232,240,0.06)',
+  },
+};
 
 export default function ChatListPage() {
   const { t } = useTranslation();
@@ -132,8 +146,6 @@ export default function ChatListPage() {
   const [deletedAssistantNotice, setDeletedAssistantNotice] = useState<{ id: string; name: string } | null>(null);
   const [assistantDeleteError, setAssistantDeleteError] = useState('');
   const [selectionMode, setSelectionMode] = useState(false);
-  const previousSelectionModeRef = useRef(selectionMode);
-  const [menuModeTransitionKey, setMenuModeTransitionKey] = useState(0);
   const [selectedChatIds, setSelectedChatIds] = useState<string[]>([]);
   const [batchMenuAnchor, setBatchMenuAnchor] = useState<HTMLElement | null>(null);
   const [styleMenuAnchor, setStyleMenuAnchor] = useState<HTMLElement | null>(null);
@@ -147,36 +159,6 @@ export default function ChatListPage() {
   const [backgroundRequirement, setBackgroundRequirement] = useState('');
   const aiProfiles = useSettingsStore((state) => state.aiProfiles);
   const avatarGeneration = useSettingsStore((state) => state.avatarGeneration);
-  const menuModeAnimationSx = {
-    '@keyframes chatListMenuModeSpin': {
-      from: { transform: 'rotate(0deg)' },
-      to: { transform: 'rotate(360deg)' },
-    },
-    '& .chat-list-menu-mode-icon': {
-      animation: menuModeTransitionKey > 0 ? 'chatListMenuModeSpin 380ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none',
-    },
-  };
-  const menuHeaderButtonSx = {
-    ...menuModeAnimationSx,
-    width: 40,
-    height: 40,
-    borderRadius: 1,
-    border: '1px solid',
-    borderColor: 'transparent',
-    bgcolor: 'transparent',
-    '&:hover': {
-      borderColor: (theme: { palette: { mode: string } }) => theme.palette.mode === 'light' ? 'rgba(15,23,42,0.08)' : 'rgba(226,232,240,0.10)',
-      bgcolor: (theme: { palette: { mode: string } }) => theme.palette.mode === 'light' ? 'rgba(15,23,42,0.035)' : 'rgba(226,232,240,0.06)',
-    },
-  };
-
-  useEffect(() => {
-    if (previousSelectionModeRef.current !== selectionMode) {
-      previousSelectionModeRef.current = selectionMode;
-      setMenuModeTransitionKey((value) => value + 1);
-    }
-  }, [selectionMode]);
-
   const updateChatListStyle = (patch: Partial<ChatListStylePreferences>) => {
     setChatListStyle((current) => {
       const next = { ...current, ...patch };
@@ -192,9 +174,9 @@ export default function ChatListPage() {
       <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
         {selectionMode ? (
           <>
-            <Typography variant="body2" color="text.secondary" sx={{ mr: 0.5, whiteSpace: 'nowrap', fontWeight: 650 }}>已选 {selectedChatIds.length}</Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ ...selectionCountSx, mr: 0.5, fontWeight: 650 }}>已选 {selectedChatIds.length}</Typography>
             <Tooltip title="退出多选"><IconButton aria-label="退出多选" onClick={() => { setSelectionMode(false); setSelectedChatIds([]); setBatchMenuAnchor(null); }} sx={{ width: 40, height: 40, borderRadius: 1 }}><CloseIcon fontSize="small" /></IconButton></Tooltip>
-            <Tooltip title="批量操作"><IconButton key={`batch-menu-${menuModeTransitionKey}`} aria-label="批量操作" onClick={(event) => setBatchMenuAnchor(event.currentTarget)} sx={menuHeaderButtonSx}><MoreVertIcon className="chat-list-menu-mode-icon" fontSize="small" /></IconButton></Tooltip>
+            <Tooltip title="批量操作"><IconButton aria-label="批量操作" onClick={(event) => setBatchMenuAnchor(event.currentTarget)} sx={menuHeaderButtonSx}><MoreVertIcon fontSize="small" /></IconButton></Tooltip>
           </>
         ) : null}
         {!selectionMode ? <Tooltip title={searchOpen ? '收起搜索' : t('chat.search')}>
@@ -240,7 +222,7 @@ export default function ChatListPage() {
         </Tooltip> : null}
         {!selectionMode ? (
           <Tooltip title="更多">
-            <IconButton key={`default-menu-${menuModeTransitionKey}`} aria-label="更多" onClick={(event) => setStyleMenuAnchor(event.currentTarget)} sx={menuHeaderButtonSx}><MoreVertIcon className="chat-list-menu-mode-icon" fontSize="small" /></IconButton>
+            <IconButton aria-label="更多" onClick={(event) => setStyleMenuAnchor(event.currentTarget)} sx={menuHeaderButtonSx}><MoreVertIcon fontSize="small" /></IconButton>
           </Tooltip>
         ) : null}
         {isThreeColumn ? (
@@ -288,7 +270,7 @@ export default function ChatListPage() {
       setHeaderActions(null);
       setHeaderBackAction(null);
     };
-  }, [detailCollapsed, isThreeColumn, searchOpen, selectionMode, menuModeTransitionKey, setHeaderActions, setHeaderBackAction, t, tab, chatListStyle]);
+  }, [detailCollapsed, isThreeColumn, searchOpen, selectionMode, selectedChatIds.length, setHeaderActions, setHeaderBackAction, t, tab, chatListStyle]);
 
   useEffect(() => {
     markChatsWarm();
@@ -526,68 +508,70 @@ export default function ChatListPage() {
       </Stack>
 
       <AnimatedTabContent value={tab} direction={tabTransitionDirection}>
-        {isLoading && chats.length === 0 ? (
-          <ListSkeletonGrid />
-        ) : sortedVisibleChats.length === 0 ? (
-          <EmptyState
-            variant="plain"
-            message={emptyMessage}
-            action={
-              tab === ASSISTANT_TAB ? (
-                <Button variant="outlined" onClick={() => void createAssistantChat()} disabled={creatingAssistant}>
-                  创建助手
-                </Button>
-              ) : showCreateFab ? (
-                <Stack direction="row" spacing={1}>
-                  <Button variant="outlined" onClick={() => openCreateWithCharacterGuard('/chats/create')}>
-                    {t('chat.create')}
+        <ListMotion loading={isLoading && chats.length === 0} count={sortedVisibleChats.length} scope={JSON.stringify([tab, chatListStyle.displayMode])}>
+          {isLoading && chats.length === 0 ? (
+            <ListSkeletonGrid />
+          ) : sortedVisibleChats.length === 0 ? (
+            <EmptyState
+              variant="plain"
+              message={emptyMessage}
+              action={
+                tab === ASSISTANT_TAB ? (
+                  <Button variant="outlined" onClick={() => void createAssistantChat()} disabled={creatingAssistant}>
+                    创建助手
                   </Button>
-                  <Button variant="outlined" onClick={() => openCreateWithCharacterGuard('/direct/create')}>
-                    创建单聊
-                  </Button>
-                </Stack>
-              ) : undefined
-            }
-          />
-        ) : (
-          <Box
-            sx={{
-              // Leave room for the card's hover lift inside the tab animation clip.
-              pt: chatListStyle.displayMode === 'card' ? 0.5 : 0,
-              ...(chatListStyle.displayMode === 'list'
-                ? { display: 'grid', gridTemplateColumns: '1fr', gap: 0, alignItems: 'stretch' }
-                : chatListStyle.autoColumns
-                  ? buildListGridSx()
-                  : { display: 'grid', gridTemplateColumns: '1fr', gap: 1.5, alignItems: 'stretch' }),
-            }}
-          >
-            {sortedVisibleChats.map((chat, index) => (
-              <ChatCard
-                key={chat.id}
-                chat={chat}
-                characters={charactersForChatCards}
-                selected={activeChatId === chat.id}
-                selectable={selectionMode}
-                multiSelected={selectedChatIds.includes(chat.id)}
-                displayMode={chatListStyle.displayMode}
-                showGroupBackground={chatListStyle.showGroupBackground ?? true}
-                showListDivider={chatListStyle.displayMode === 'list' && index < sortedVisibleChats.length - 1}
-                onToggleSelection={() => toggleChatSelection(chat.id)}
-                onMemberClick={(member, target) => openPreview(member.id, target)}
-                onAvatarClick={chat.type === 'group' || chat.type === 'assistant'
-                  ? () => navigate(`/chats/${chat.id}/edit`)
-                  : chat.memberIds[0]
-                    ? (memberId, target) => openPreview(memberId || chat.memberIds[0], target)
-                    : undefined}
-                onLongPress={() => {
-                  setSelectionMode(true);
-                  setSelectedChatIds((ids) => ids.includes(chat.id) ? ids : [...ids, chat.id]);
-                }}
-                onClick={() => selectionMode ? toggleChatSelection(chat.id) : navigate(`/chats/${chat.id}?fromTab=${tab}`)}
-              />
-            ))}
-          </Box>
-        )}
+                ) : showCreateFab ? (
+                  <Stack direction="row" spacing={1}>
+                    <Button variant="outlined" onClick={() => openCreateWithCharacterGuard('/chats/create')}>
+                      {t('chat.create')}
+                    </Button>
+                    <Button variant="outlined" onClick={() => openCreateWithCharacterGuard('/direct/create')}>
+                      创建单聊
+                    </Button>
+                  </Stack>
+                ) : undefined
+              }
+            />
+          ) : (
+            <Box
+              sx={{
+                // Leave room for the card's hover lift inside the tab animation clip.
+                pt: chatListStyle.displayMode === 'card' ? 0.5 : 0,
+                ...(chatListStyle.displayMode === 'list'
+                  ? { display: 'grid', gridTemplateColumns: '1fr', gap: 0, alignItems: 'stretch' }
+                  : chatListStyle.autoColumns
+                    ? buildListGridSx()
+                    : { display: 'grid', gridTemplateColumns: '1fr', gap: 1.5, alignItems: 'stretch' }),
+              }}
+            >
+              {sortedVisibleChats.map((chat, index) => (
+                <ChatCard
+                  key={chat.id}
+                  chat={chat}
+                  characters={charactersForChatCards}
+                  selected={activeChatId === chat.id}
+                  selectable={selectionMode}
+                  multiSelected={selectedChatIds.includes(chat.id)}
+                  displayMode={chatListStyle.displayMode}
+                  showGroupBackground={chatListStyle.showGroupBackground ?? true}
+                  showListDivider={chatListStyle.displayMode === 'list' && index < sortedVisibleChats.length - 1}
+                  onToggleSelection={() => toggleChatSelection(chat.id)}
+                  onMemberClick={(member, target) => openPreview(member.id, target)}
+                  onAvatarClick={chat.type === 'group' || chat.type === 'assistant'
+                    ? () => navigate(`/chats/${chat.id}/edit`)
+                    : chat.memberIds[0]
+                      ? (memberId, target) => openPreview(memberId || chat.memberIds[0], target)
+                      : undefined}
+                  onLongPress={() => {
+                    setSelectionMode(true);
+                    setSelectedChatIds((ids) => ids.includes(chat.id) ? ids : [...ids, chat.id]);
+                  }}
+                  onClick={() => selectionMode ? toggleChatSelection(chat.id) : navigate(`/chats/${chat.id}?fromTab=${tab}`)}
+                />
+              ))}
+            </Box>
+          )}
+        </ListMotion>
       </AnimatedTabContent>
       {previewOverlay}
 

@@ -2,6 +2,17 @@ import type { BubbleStyleDefinition } from '../types/bubbleStyle';
 
 export const DEFAULT_AI_BUBBLE_STYLE_ID = 'built-in-classic';
 
+// 默认的个人气泡跟随当前主题，不把某个模式的颜色保存为自定义样式。
+const userBubbleBase = {
+  id: 'user-theme-default', name: 'Default', borderWidth: 1, borderStyle: 'solid',
+  radius: 18, shadow: 'soft', isBuiltIn: true,
+} as const;
+
+export const DEFAULT_USER_BUBBLES = {
+  light: { ...userBubbleBase, backgroundColor: '#EEF3FD', textColor: '#000000', borderColor: 'rgba(15, 23, 42, 0.08)' },
+  dark: { ...userBubbleBase, backgroundColor: '#26354E', textColor: '#F1F5FF', borderColor: 'rgba(255, 255, 255, 0.08)' },
+} satisfies Record<'light' | 'dark', BubbleStyleDefinition>;
+
 export const BUILT_IN_BUBBLE_STYLES: BubbleStyleDefinition[] = [
   { id: 'built-in-classic', name: 'Classic White', backgroundColor: '#ffffff', textColor: '#111111', borderColor: '#e5e7eb', borderWidth: 1, borderStyle: 'solid', radius: 18, shadow: 'soft', isBuiltIn: true },
   { id: 'built-in-sky', name: 'Sky Blue', backgroundColor: '#eaf4ff', textColor: '#0f2942', borderColor: '#b8d7ff', borderWidth: 1, borderStyle: 'solid', radius: 18, shadow: 'soft', isBuiltIn: true },

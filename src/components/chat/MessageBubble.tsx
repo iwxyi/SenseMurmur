@@ -1,3 +1,4 @@
+import { useTheme } from '@mui/material/styles';
 import { committedSimulationMinute, simulationTimeLabel } from '../../services/simulationClock';
 import CharacterAvatar from '../character/CharacterAvatar';
 import { drawingMode, messageHtmlVersion } from '../../features/assistantHtml/svgDrawing';
@@ -36,7 +37,8 @@ import type { Message, MessageAttachment } from '../../types/message';
 import { resolveMessageNodeId, type MessageBranchVersionInfo } from '../../services/messageBranching';
 import { type AICharacter } from '../../types/character';
 import { useSettingsStore } from '../../stores/useSettingsStore';
-import { buildBubblePreview, resolveCharacterBubbleStyle } from '../../utils/bubbleStyle';
+import { DEFAULT_USER_BUBBLES } from '../../constants/bubbleStyles';
+import { buildBubblePreview, buildCharacterBubblePreview, resolveCharacterBubbleStyle } from '../../utils/bubbleStyle';
 import { isImageAvatar } from '../../utils/avatar';
 import { rememberFailedAvatarUrl, resolveSafeAvatarSrc } from '../../utils/avatarFallback';
 import { formatTimestamp } from '../../utils/format';
@@ -160,6 +162,7 @@ function buildWithdrawalDebugTitle(withdrawal: NonNullable<Message['metadata']>[
 }
 
 function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = false, character, characters = [], onDelete, onWithdraw, onAnalyze, onExpressionFeedback, onRetryMedia, onOpenImage, onAddImagesToReference, onOpenDiagram, onCharacterAvatarClick, onMentionCharacter, pending = false, currentUser, selfMemberId = null, simulationRoomId, privateConversation = false, branchVersionInfo, onCreateRevision, onRegenerate, onSwitchRevision, onOpenArtifact, onOpenHtmlFullscreen, onHtmlAutosave, onHtmlSubmit, onHtmlRepair, onRegenerateDrawing, onConfirmWorkspaceMutationPlan }: MessageBubbleProps) {
+  const themeMode = useTheme().palette.mode;
   const outgoingBubbleRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const bubble = outgoingBubbleRef.current;
@@ -573,9 +576,10 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
     isUser,
     isGuidanceBubble,
   });
-  const bubblePreview = useCompactBubble
-    ? { borderRadius: '18px', background: '#ffffff', color: '#111827', border: '1px solid rgba(15, 23, 42, 0.08)', boxShadow: '0 8px 24px rgba(15, 23, 42, 0.08)' }
-    : (resolvedStyle ? buildBubblePreview(resolvedStyle, isUser) : (resolvedUserStyle ? buildBubblePreview(resolvedUserStyle, true) : null));
+  const userStyle = resolvedStyle || resolvedUserStyle;
+  const bubblePreview = isUser
+    ? (userStyle ? buildBubblePreview(userStyle, true) : null)
+    : buildCharacterBubblePreview(resolvedStyle, themeMode, useCompactBubble);
   const roleAvatarHandlers = message.type === 'ai' && !pending ? {
     onClick: handleAvatarClick,
     onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
@@ -762,12 +766,11 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
               px: 1.4,
               py: 1,
               borderRadius: bubblePreview?.borderRadius || '18px',
-              bgcolor: isUser && !bubblePreview ? 'primary.main' : undefined,
-              background: bubblePreview?.background || (isUser ? undefined : '#ffffff'),
-              color: bubblePreview?.color || (isUser ? 'primary.contrastText' : (resolvedStyle?.textColor || '#1f2937')),
-              '--message-link-color': bubblePreview ? 'currentColor' : (isUser ? theme.palette.primary.contrastText : theme.palette.primary.main),
-              '--message-mention-color': isUser && !bubblePreview ? '#d2e1fa' : (theme.palette.mode === 'dark' && !useCompactBubble ? '#a8c4ed' : '#576b95'),
-              border: bubblePreview?.border || '1px solid rgba(15, 23, 42, 0.08)',
+              background: bubblePreview?.background || DEFAULT_USER_BUBBLES[themeMode].backgroundColor,
+              color: bubblePreview?.color || DEFAULT_USER_BUBBLES[themeMode].textColor,
+              '--message-link-color': !isUser && !resolvedStyle && !useCompactBubble ? theme.palette.primary.main : 'currentColor',
+              '--message-mention-color': themeMode === 'dark' ? '#a8c4ed' : '#576b95',
+              border: bubblePreview?.border || `1px solid ${DEFAULT_USER_BUBBLES[themeMode].borderColor}`,
               boxShadow: bubblePreview?.boxShadow || '0 8px 24px rgba(15, 23, 42, 0.08)',
               // Derive from the selected text so custom light and dark user
               // bubble styles retain a visible selection state.

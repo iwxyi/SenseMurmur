@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Box, Button, IconButton, Menu, MenuItem, Stack, Typography } from '@mui/material';
 import {
   CalendarDaysIcon as CalendarMonthIcon,
@@ -8,7 +8,7 @@ import {
   ChevronsUpDownIcon as UnfoldMoreIcon,
 } from '../../icons';
 import type { Theme } from '@mui/material/styles';
-import { motion, reducedMotionSx, transition } from '../../styles/motion';
+import { motion, prefersReducedMotion, reducedMotionSx, transition } from '../../styles/motion';
 
 export type CalendarViewMode = 'month' | 'week';
 
@@ -227,6 +227,20 @@ export default function BaseCalendar({
 
   const anchor = toMonthKey(selectedDate) === monthKey ? selectedDate : visibleMonth;
   const calendarDays = useMemo(() => mode === 'month' ? getCalendarDays(visibleMonth) : getWeekDays(anchor), [mode, visibleMonth, anchor]);
+  const grid = useRef<HTMLDivElement>(null);
+  const period = calendarDays[0].getTime();
+  const lastPeriod = useRef(period);
+  useLayoutEffect(() => {
+    const previous = lastPeriod.current;
+    lastPeriod.current = period;
+    if (previous === period || prefersReducedMotion() || !grid.current?.animate) return;
+    const animation = grid.current.animate([
+      { opacity: 0.45, transform: `translateX(${period > previous ? 14 : -14}px)` },
+      { opacity: 1, transform: 'translateX(0)' },
+    ], { duration: motion.durations.base, easing: motion.softOut });
+    return () => animation.cancel();
+  }, [period]);
+
   const showTodayAction = mode === 'month'
     ? toMonthKey(visibleMonth) !== toMonthKey(today)
     : !calendarDays.some((day) => isSameDate(day, today));
@@ -381,6 +395,7 @@ export default function BaseCalendar({
       </Box>
 
       <Box
+        ref={grid}
         sx={{
           display: 'grid',
           gridTemplateColumns: 'repeat(7, 1fr)',

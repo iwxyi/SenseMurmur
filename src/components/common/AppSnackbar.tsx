@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react';
 import Alert from '@mui/material/Alert';
 import type { AlertColor, AlertProps } from '@mui/material/Alert';
+import Fade from '@mui/material/Fade';
+import { motion } from '../../styles/motion';
 import Portal from '@mui/material/Portal';
 import Snackbar from '@mui/material/Snackbar';
 
@@ -45,6 +47,8 @@ export default function AppSnackbar({
     <Portal>
       <Snackbar
         open={open}
+        slots={{ transition: Fade }}
+        transitionDuration={{ enter: motion.durations.base, exit: motion.durations.fast }}
         autoHideDuration={autoHideDuration}
         onClose={handleSnackbarClose}
         anchorOrigin={{ vertical: offset === 'call' ? 'top' : 'bottom', horizontal: 'center' }}
@@ -62,6 +66,11 @@ export default function AppSnackbar({
           },
           '& .MuiAlert-root': {
             pointerEvents: 'auto',
+            '@media (prefers-reduced-motion: no-preference)': {
+              '@keyframes noticeEnter': { from: { translate: '0 var(--notice-offset)' }, to: { translate: 'none' } },
+              '--notice-offset': offset === 'call' ? '-8px' : '8px',
+              animation: open ? `noticeEnter ${motion.durations.base}ms ${motion.softOut}` : 'none',
+            },
             width: '100%',
             borderRadius: 2,
             boxShadow: (theme) => theme.palette.mode === 'light'

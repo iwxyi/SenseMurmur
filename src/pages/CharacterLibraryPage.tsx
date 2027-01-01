@@ -22,6 +22,7 @@ import CharacterShowcaseCard from '../components/character/CharacterShowcaseCard
 import CharacterGroupFilterBar from '../components/character/CharacterGroupFilterBar';
 import ConfirmDialog from '../components/common/ConfirmDialog';
 import EmptyState from '../components/common/EmptyState';
+import ListMotion from '../components/common/ListMotion';
 import ListSkeletonGrid from '../components/common/ListSkeletonGrid';
 import { buildFloatingTabContainerSx } from '../components/common/FloatingSegmentedTabs.styles';
 import AppSnackbar from '../components/common/AppSnackbar';
@@ -49,7 +50,7 @@ import { api, type BillingMembershipResponse, type VipEntitlementInfo } from '..
 import { notifyDiagnosticToast } from '../services/diagnostics';
 import type { AICharacter } from '../types/character';
 import { readPersistentUiValue, writePersistentUiValue } from '../utils/persistentUiState';
-import { buildListGridSx } from '../styles/interaction';
+import { buildListGridSx, selectionCountSx } from '../styles/interaction';
 import { clearCharacterData, type CharacterCompletionField } from '../services/batchDataClear';
 
 type CharacterSortField = 'name' | 'createdAt' | 'lastUsedAt';
@@ -200,7 +201,7 @@ function CharacterLibraryHeaderActions({
     <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
       {selectionMode ? (
         <>
-          <Typography variant="body2" color="text.secondary" sx={{ mr: 0.25 }}>{selectedCount} {isZh ? '已选择' : 'selected'}</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ ...selectionCountSx, mr: 0.25 }}>{selectedCount} {isZh ? '已选择' : 'selected'}</Typography>
           <Tooltip title={isZh ? '退出多选' : 'Exit selection'}><IconButton size="small" onClick={onExitSelection}><CloseIcon fontSize="small" /></IconButton></Tooltip>
         </>
       ) : null}
@@ -1064,64 +1065,66 @@ export default function CharacterLibraryPage() {
           {i18n.language.startsWith('zh') ? `角色数量已达当前会员上限（${custom.length}/${maxCharacters}），升级会员后可创建更多角色。` : `Character limit reached (${custom.length}/${maxCharacters}). Upgrade membership to create more characters.`}
         </Alert>
       ) : null}
-      {isLoading && characters.length === 0 ? (
-        <ListSkeletonGrid sx={{
-          gridTemplateColumns: view !== 'list' ? 'repeat(2, minmax(0, 1fr))' : { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' },
-          ...(view !== 'list' ? { '@container (min-width: 640px)': { gridTemplateColumns: 'repeat(auto-fill, minmax(196px, 1fr))' } } : {}),
-          gap: { xs: 1, sm: 1.5 },
-        }} />
-      ) : displayChars.length === 0 ? (
-        <EmptyState
-          variant="plain"
-          message={t('character.empty')}
-          action={
-            <Button variant="outlined" onClick={openCreateForm}>
-              {t('character.create')}
-            </Button>
-          }
-        />
-      ) : (
-        <Box
-          sx={{
-            ...(view === 'list' ? {
-              ...buildListGridSx(),
-            } : {
-              display: 'grid',
-              gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-              '@container (min-width: 640px)': {
-                gridTemplateColumns: 'repeat(auto-fill, minmax(196px, 1fr))',
-              },
-            }),
+      <ListMotion loading={isLoading && characters.length === 0} count={displayChars.length} scope={JSON.stringify([selectedGroup, view])} order={libraryViewKey}>
+        {isLoading && characters.length === 0 ? (
+          <ListSkeletonGrid sx={{
+            gridTemplateColumns: view !== 'list' ? 'repeat(2, minmax(0, 1fr))' : { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' },
+            ...(view !== 'list' ? { '@container (min-width: 640px)': { gridTemplateColumns: 'repeat(auto-fill, minmax(196px, 1fr))' } } : {}),
             gap: { xs: 1, sm: 1.5 },
-            alignItems: 'stretch',
-          }}
-        >
-          {visibleDisplayChars.map((char) => {
-            const cardProps = {
-              character: char,
-              selected: selectedIdSet.has(char.id) || activeCharacterId === char.id,
-              selectable: true,
-              selectionMode,
-              onLongPress: () => enterSelectionMode(char.id),
-              onEdit: () => navigate(`/characters/${char.id}/edit`),
-              onDelete: () => setDeleteId(char.id),
-              onStartCall: !selectionMode ? () => void handleStartCall(char) : undefined,
-              callDisabled: authMode !== 'cloud' || !isLoggedIn || !avatarCallProfile(char, aiProfiles, 'tts'),
-              onStartDirectChat: !selectionMode ? () => void handleStartDirectChat(char.id) : undefined,
-              onClick: () => {
-                if (selectionMode) {
-                  toggleSelection(char.id);
-                  return;
-                }
-                navigate(`/characters/${char.id}/edit`);
-              },
-            };
-            return view === 'card'
-              ? <CharacterShowcaseCard key={char.id} {...cardProps} />
-              : <CharacterCard portrait={view === 'portrait'} key={char.id} {...cardProps} />;
-          })}
-        </Box>
-      )}
+          }} />
+        ) : displayChars.length === 0 ? (
+          <EmptyState
+            variant="plain"
+            message={t('character.empty')}
+            action={
+              <Button variant="outlined" onClick={openCreateForm}>
+                {t('character.create')}
+              </Button>
+            }
+          />
+        ) : (
+          <Box
+            sx={{
+              ...(view === 'list' ? {
+                ...buildListGridSx(),
+              } : {
+                display: 'grid',
+                gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                '@container (min-width: 640px)': {
+                  gridTemplateColumns: 'repeat(auto-fill, minmax(196px, 1fr))',
+                },
+              }),
+              gap: { xs: 1, sm: 1.5 },
+              alignItems: 'stretch',
+            }}
+          >
+            {visibleDisplayChars.map((char) => {
+              const cardProps = {
+                character: char,
+                selected: selectedIdSet.has(char.id) || activeCharacterId === char.id,
+                selectable: true,
+                selectionMode,
+                onLongPress: () => enterSelectionMode(char.id),
+                onEdit: () => navigate(`/characters/${char.id}/edit`),
+                onDelete: () => setDeleteId(char.id),
+                onStartCall: !selectionMode ? () => void handleStartCall(char) : undefined,
+                callDisabled: authMode !== 'cloud' || !isLoggedIn || !avatarCallProfile(char, aiProfiles, 'tts'),
+                onStartDirectChat: !selectionMode ? () => void handleStartDirectChat(char.id) : undefined,
+                onClick: () => {
+                  if (selectionMode) {
+                    toggleSelection(char.id);
+                    return;
+                  }
+                  navigate(`/characters/${char.id}/edit`);
+                },
+              };
+              return view === 'card'
+                ? <CharacterShowcaseCard key={char.id} {...cardProps} />
+                : <CharacterCard portrait={view === 'portrait'} key={char.id} {...cardProps} />;
+            })}
+          </Box>
+        )}
+      </ListMotion>
       {hasMoreCharacters ? <Box ref={characterLoadMoreRef} sx={{ height: 1 }} aria-label={i18n.language.startsWith('zh') ? '正在加载更多角色' : 'Loading more characters'} /> : null}
 
       </Box>

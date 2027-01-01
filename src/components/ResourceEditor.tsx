@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { StarIcon, StarFilledIcon } from '../icons';
+import { motion, transition } from '../styles/motion';
 import { Button, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, MenuItem, Stack, Switch, TextField, Typography } from '@mui/material';
 import { useCharacterStore } from '../stores/useCharacterStore';
 import { useChatStore } from '../stores/useChatStore';
@@ -50,7 +52,19 @@ export function ResourceEditor({ file, close }: { file: LibraryFile; close: () =
       {specific && <TextField select size="small" label={scope === 'character' ? '角色' : '会话'} value={id} onChange={e => setId(e.target.value)}>
         {targets.map(t => <MenuItem key={t.id} value={t.id}>{t.name}</MenuItem>)}
       </TextField>}
-      <FormControlLabel label="收藏" control={<Switch checked={favorite} onChange={(_,v) => setFavorite(v)} />} />
+      <FormControlLabel control={<Switch disabled={busy} checked={favorite} onChange={(_,v) => setFavorite(v)} />}
+        label={<Stack component="span" direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+          <span>收藏</span>
+          <Stack component="span" aria-hidden sx={{
+            color: favorite ? 'warning.main' : 'text.secondary',
+            '@media (prefers-reduced-motion: no-preference)': {
+              scale: favorite ? '1' : '0.86',
+              transition: transition(['color', 'scale'], motion.durations.fast, motion.softOut),
+            },
+          }}>
+            {favorite ? <StarFilledIcon fontSize="small" /> : <StarIcon fontSize="small" />}
+          </Stack>
+        </Stack>} />
       <FormControlLabel label="重新分析时保留手动描述和标签" control={<Switch checked={locked} onChange={(_,v) => setLocked(v)} />} />
       {file.callUses && <Typography variant="caption">通话选用 {file.callUses.count} 次 · 最近 {new Date(file.callUses.last).toLocaleString()}</Typography>}
       {error && <Typography color="error">{error}</Typography>}

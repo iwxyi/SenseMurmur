@@ -11,7 +11,7 @@ import {
 import type { GroupChat } from '../../types/chat';
 import type { AICharacter } from '../../types/character';
 import { formatRelativeTime } from '../../utils/format';
-import { buildInteractiveSurfaceSx } from '../../styles/interaction';
+import { selectionMarkSx, buildInteractiveSurfaceSx } from '../../styles/interaction';
 import { buildChatSubtitle } from './chatCardSubtitle';
 import { getChatGameplayShortLabel } from '../../services/chatGameplayPresentation';
 import { sanitizeChatLatestMessage } from '../../services/chatLatestMessage';
@@ -358,7 +358,7 @@ function ChatCard({ chat, characters, onClick, onPrefetch, selected = false, sel
                 slotProps={{ input: { 'aria-label': `选择${chat.name}` } }}
                 icon={<Box sx={{ width: 22, height: 22, borderRadius: '50%', border: '1px solid', borderColor: 'divider', bgcolor: 'rgba(255,255,255,0.78)' }} />}
                 checkedIcon={<Box sx={{ width: 22, height: 22, borderRadius: '50%', display: 'grid', placeItems: 'center', bgcolor: 'primary.main', color: 'primary.contrastText' }}><CheckIcon sx={{ fontSize: 16 }} /></Box>}
-                sx={{ p: 0.4, borderRadius: '50%', '&:hover': { bgcolor: 'action.hover' } }}
+                sx={{ ...selectionMarkSx, p: 0.4, borderRadius: '50%', '&:hover': { bgcolor: 'action.hover' } }}
               />
             </Box>
           ) : null}

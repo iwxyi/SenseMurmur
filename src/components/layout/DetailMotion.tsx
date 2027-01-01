@@ -1,5 +1,5 @@
 import { Component, type ReactNode } from 'react';
-import { detailListPath } from '../../routes/masterDetailRoutes';
+import { routeMotionKind } from '../../routes/masterDetailRoutes';
 import { startDetailHero, visibleHeroes } from './detailHero';
 import { motion, prefersReducedMotion } from '../../styles/motion';
 
@@ -14,7 +14,7 @@ function cardFor(path: string) {
 }
 
 type Snapshot = {
-  opening: boolean;
+  kind: 'open' | 'return' | 'page';
   card?: DOMRect;
   heroes?: ReturnType<typeof visibleHeroes>;
   started: number;
@@ -24,6 +24,7 @@ type Snapshot = {
 // the child scroll regions have restored their positions in layout effects.
 export default class DetailMotion extends Component<Props, object, Snapshot | null> {
   private animation?: Animation;
+  private titleAnimation?: Animation;
   private pending?: MutationObserver;
   private stopHero?: () => void;
   private returning?: HTMLElement;
@@ -38,23 +39,25 @@ export default class DetailMotion extends Component<Props, object, Snapshot | nu
     this.stopHero = undefined;
     this.pending?.disconnect();
     this.pending = undefined;
+    this.titleAnimation?.cancel();
+    this.titleAnimation = undefined;
     this.animation?.cancel();
     this.animation = undefined;
   }
 
   getSnapshotBeforeUpdate(previous: Props): Snapshot | null {
     const { pathname, split, accountScope } = this.props;
-    if (previous.accountScope !== accountScope || previous.split !== split || previous.pathname === pathname) return null;
-    if (prefersReducedMotion() || !Element.prototype.animate) return null;
+    if (previous.accountScope !== accountScope || previous.split !== split) return null;
+    const kind = routeMotionKind(previous.pathname, pathname, split);
+    if (!kind || prefersReducedMotion() || !Element.prototype.animate) return null;
     const started = performance.now();
-    if (detailListPath(previous.pathname) === pathname) {
+    if (kind === 'page') return { kind, started };
+    if (kind === 'return') {
       const detail = visible(`[data-pneumata-scroll-region="${split ? 'pane-detail' : 'main'}"]`);
-      return { opening: false, started, heroes: visibleHeroes(detail) };
+      return { kind, started, heroes: visibleHeroes(detail) };
     }
-    const list = detailListPath(pathname);
-    if (!list || (list !== previous.pathname && !(split && list === detailListPath(previous.pathname)))) return null;
     const card = split ? undefined : cardFor(pathname);
-    return { opening: true, started, card: card?.getBoundingClientRect(), heroes: visibleHeroes(card) };
+    return { kind, started, card: card?.getBoundingClientRect(), heroes: visibleHeroes(card) };
   }
 
   componentDidUpdate(previous: Props, _state: object, snapshot: Snapshot | null) {
@@ -63,7 +66,7 @@ export default class DetailMotion extends Component<Props, object, Snapshot | nu
     }
     if (!snapshot) return;
     const { split } = this.props;
-    if (!snapshot.opening) {
+    if (snapshot.kind === 'return') {
       // Activity has restored scroll now. Let tab updates and content-visibility
       // settle before hit-testing the destination, still before the next paint.
       this.returnFrame = requestAnimationFrame(() => {
@@ -72,7 +75,8 @@ export default class DetailMotion extends Component<Props, object, Snapshot | nu
       });
       return;
     }
-    const target = visible(`[data-pneumata-scroll-region="${split ? 'pane-detail' : 'main'}"]`);
+    const paneOnly = split && snapshot.kind === 'open';
+    const target = visible(`[data-pneumata-scroll-region="${paneOnly ? 'pane-detail' : 'main'}"]`);
     if (!target) return;
     // A lazy route can commit its progress bar first. Start on the content
     // commit so slow imports don't consume the entrance animation.
@@ -88,7 +92,19 @@ export default class DetailMotion extends Component<Props, object, Snapshot | nu
         this.pending.observe(fallback.parentElement, { childList: true });
         return;
       }
-      this.openDetail(target, snapshot);
+      if (snapshot.kind === 'page') {
+        // Fixed actions and sticky tabs must keep their viewport coordinates.
+        this.animation = target.animate([{ opacity: 0.48 }, { opacity: 1 }], {
+          duration: motion.durations.label, easing: motion.standard,
+        });
+        const title = visible('main [data-route-title]');
+        this.titleAnimation = title?.animate([
+          { opacity: 0.35, transform: 'translateY(5px)' },
+          { opacity: 1, transform: 'translateY(0)' },
+        ], { duration: motion.durations.base, easing: motion.softOut });
+      } else {
+        this.openDetail(target, snapshot);
+      }
     };
     playWhenReady();
   }
@@ -114,8 +130,8 @@ export default class DetailMotion extends Component<Props, object, Snapshot | nu
     // Keep the landing point fixed during an image flight. Without an image,
     // settle only the selected card, leaving neighbouring rows stationary.
     if (!this.stopHero) {
-      this.animation = card.animate([{ scale: '1.045' }, { scale: '1' }], {
-        duration: motion.durations.navTrack, easing: motion.standard,
+      this.animation = card.animate([{ scale: '0.996' }, { scale: '1' }], {
+        duration: motion.durations.base, easing: motion.softOut,
       });
     }
   }

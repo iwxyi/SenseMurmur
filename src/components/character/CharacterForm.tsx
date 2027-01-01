@@ -51,7 +51,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
-import type { Theme } from '@mui/material/styles';
+import { useTheme, type Theme } from '@mui/material/styles';
 import type { AICharacter, PersonalityParams, CharacterBehaviorParams, CharacterMemoryConfig, CharacterInterventionConfig, CharacterSpeechProfile, CharacterVoiceConfig, CharacterCoreProfile, CharacterGenerationPreferences, CharacterGenerationOverride } from '../../types/character';
 import { getVisualRequirements, getCharacterAvatar, getPrimaryVisualReferenceImage, getCharacterGroupList, normalizeCharacterGroup, normalizeCharacterModelProfileIds, getDuplicateCharacterNameKeys, getDuplicateCharacterWarningText, hasDuplicateCharacterName, normalizeLive2DModelUrl } from '../../types/character';
 import type { BubbleStyleDefinition } from '../../types/bubbleStyle';
@@ -89,7 +89,7 @@ import { scopedStorageKey } from '../../constants/brand';
 import { getLocalDataUserId } from '../../services/authStorageScope';
 import { AVATAR_OPTIONS } from '../../constants/presets';
 import { DEFAULT_AI_BUBBLE_STYLE_ID } from '../../constants/bubbleStyles';
-import { buildBubblePreview, cloneBubbleStyle, createCharacterBubbleStyleId, resolveCharacterBubbleStyle } from '../../utils/bubbleStyle';
+import { buildCharacterBubblePreview, cloneBubbleStyle, createCharacterBubbleStyleId, resolveCharacterBubbleStyle } from '../../utils/bubbleStyle';
 import ArtifactCalendarReader from '../artifacts/ArtifactCalendarReader';
 import BubbleStylePickerDialog from '../bubble/BubbleStylePickerDialog';
 import ConfirmDialog from '../common/ConfirmDialog';
@@ -525,7 +525,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
   const modelTypeLabels = modelLabels(isZh);
   const customBubbleStyles = settings.customBubbleStyles || [];
   const selectedBubbleStyle = resolveCharacterBubbleStyle({ bubbleStyle, bubbleStyleId, customStyles: customBubbleStyles });
-  const selectedBubblePreview = buildBubblePreview(selectedBubbleStyle);
+  const selectedBubblePreview = buildCharacterBubblePreview(selectedBubbleStyle, useTheme().palette.mode);
   const bubblePreviewText = useMemo(() => (i18n.language.startsWith('zh') ? '这是角色气泡预览' : 'Bubble style preview'), [i18n.language]);
   const visualRequirements = getVisualRequirements(visualIdentity, isZh ? 'zh' : 'en');
   const visualDescriptionExample = i18n.language.startsWith('zh')

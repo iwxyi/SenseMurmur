@@ -125,3 +125,42 @@ export const microPillChipSx = {
     px: 0.85,
   },
 };
+
+// A short press on a preview should not move neighbouring tiles.
+export const mediaPressSx = {
+  '@media (prefers-reduced-motion: no-preference)': {
+    transition: transition(['scale', 'box-shadow'], motion.durations.base, motion.softOut),
+    '@media (hover: hover) and (pointer: fine)': {
+      '&:hover': { scale: '1.012' },
+    },
+    '&:active': { scale: '0.975', transitionDuration: '90ms' },
+  },
+} as const;
+
+// Only move the contents, leaving the anchor and the surrounding layout in place.
+export const toolPanelEnterSx = {
+  '@media (prefers-reduced-motion: no-preference)': {
+    '@keyframes composerToolEnter': {
+      from: { translate: '0 6px' },
+      to: { translate: '0 0' },
+    },
+    animation: `composerToolEnter ${motion.durations.label}ms ${motion.softOut}`,
+  },
+} as const;
+
+export const selectionCountSx = {
+  whiteSpace: 'nowrap',
+  fontVariantNumeric: 'tabular-nums',
+  '@media (prefers-reduced-motion: no-preference)': {
+    transition: transition(['opacity', 'translate'], motion.durations.fast, motion.softOut),
+    '@starting-style': { opacity: 0.5, translate: '4px 0' },
+  },
+} as const;
+
+export const selectionMarkSx = {
+  '@media (prefers-reduced-motion: no-preference)': {
+    transition: transition(['color', 'background-color', 'scale'], motion.durations.fast, motion.softOut),
+    scale: '0.9',
+    '&[aria-checked="true"], &.Mui-checked': { scale: '1' },
+  },
+} as const;

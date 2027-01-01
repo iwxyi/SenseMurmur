@@ -14,7 +14,7 @@ import OfficeDialog from './OfficeDialog';
 import { ReplyContext } from './replyContext';
 import BoardDialog from './BoardDialog';
 import { lazy, Suspense, useContext, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode, type Ref } from 'react';
-import { Button, Menu, MenuItem, Box, ButtonBase, IconButton, Chip, CircularProgress, Tooltip, Alert, Paper, Typography } from '@mui/material';
+import { Button, Fade, Menu, MenuItem, Box, ButtonBase, IconButton, Chip, CircularProgress, Tooltip, Alert, Paper, Typography } from '@mui/material';
 import {
   SendIcon,
   SquareIcon as StopRoundedIcon,
@@ -40,7 +40,8 @@ import { getChatSendAnimation, useSettingsStore } from '../../stores/useSettings
 import { readUploadedChatFiles } from '../../services/chatFileTransfer';
 import VoiceInputButton from '../common/VoiceInputButton';
 import { useSpeechInput } from '../../hooks/useSpeechInput';
-import { prefersReducedMotion } from '../../styles/motion';
+import { toolPanelEnterSx } from '../../styles/interaction';
+import { motion, prefersReducedMotion } from '../../styles/motion';
 import { captureComposerSendOrigin, type ComposerSendOrigin } from './outgoingMessageMotion';
 import { prepareJellyComposer, type JellyComposerLaunch } from './jellySendMotion';
 import { shouldUseRichMarkdown } from '../common/MarkdownText';
@@ -158,6 +159,11 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
   const replies = useContext(ReplyContext);
   const boardEnabled = replies?.canAttach && replies.enabled('board');
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const toolMenuProps = {
+    slots: { transition: Fade },
+    transitionDuration: prefersReducedMotion() ? 0 : { enter: motion.durations.fast, exit: motion.durations.instant },
+    slotProps: { list: { sx: toolPanelEnterSx } },
+  };
   const [imageMenu, setImageMenu] = useState<HTMLElement | null>(null);
   const [boardOpen, setBoardOpen] = useState(false);
   const canAttachFiles = capabilities.fileInput;
@@ -723,7 +729,7 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
     >
       {slashMatches.length > 0 && (
         <Paper role="listbox" aria-label="聊天命令和技能" elevation={0} sx={{
-          ...composerGlass, backgroundImage: 'none',
+          ...composerGlass, ...toolPanelEnterSx, backgroundImage: 'none',
           position: 'absolute', bottom: 'calc(100% - 4px)', left: '50%', transform: 'translateX(-50%)',
           width: 'min(440px, calc(100% - 24px))', maxHeight: 220, overflowY: 'auto', '&&': { zIndex: 4 }, py: 0.5,
         }}>
@@ -910,7 +916,7 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
                   setLibraryOpen(false);
                 }} />
             </Suspense>}
-            <Menu anchorEl={imageMenu} open={!!imageMenu} onClose={() => setImageMenu(null)}>
+            <Menu {...toolMenuProps} anchorEl={imageMenu} open={!!imageMenu} onClose={() => setImageMenu(null)}>
               <MenuItem onClick={() => { setImageMenu(null); fileInputRef.current?.click(); }}>{mediaLabel}</MenuItem>
               <MenuItem onClick={() => { setImageMenu(null); setLibraryOpen(true); }}>资源库</MenuItem>
               {boardEnabled && <MenuItem onClick={() => { setImageMenu(null); setBoardOpen(true); }}>白板与标注</MenuItem>}
@@ -980,13 +986,13 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
             event.target.value = '';
             void addAttachments(files, 'files');
           }} />}
-          {officeEnabled && canAttachFiles && <Menu anchorEl={fileMenu} open={!!fileMenu} onClose={() => setFileMenu(null)}>
+          {officeEnabled && canAttachFiles && <Menu {...toolMenuProps} anchorEl={fileMenu} open={!!fileMenu} onClose={() => setFileMenu(null)}>
             <MenuItem disabled={attachments.length >= maxAttachments} onClick={() => { setFileMenu(null); uploadRef.current?.click(); }}>添加附件</MenuItem>
             <MenuItem onClick={() => { setFileMenu(null); setOfficeOpen(true); }}>办公文件</MenuItem>
           </Menu>}
           {officeEnabled && officeOpen && <OfficeDialog key={draftKey} draft={text} close={() => setOfficeOpen(false)} />}
           <Tooltip title={fileActionLabel}>
-            <span><IconButton aria-label={fileActionLabel} onClick={event => {
+            <span><IconButton aria-label={fileActionLabel} aria-expanded={officeEnabled && canAttachFiles ? !!fileMenu : undefined} onClick={event => {
               if (!officeEnabled) uploadRef.current?.click();
               else if (canAttachFiles) setFileMenu(event.currentTarget);
               else setOfficeOpen(true);

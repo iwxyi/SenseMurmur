@@ -1,8 +1,9 @@
+import { useTheme } from '@mui/material/styles';
 import { Box, Avatar, Typography, keyframes } from '@mui/material';
 import { useNavigate } from 'react-router-dom';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 import type { BubbleStyleDefinition } from '../../types/bubbleStyle';
-import { buildBubblePreview, resolveCharacterBubbleStyle } from '../../utils/bubbleStyle';
+import { buildCharacterBubblePreview, resolveCharacterBubbleStyle } from '../../utils/bubbleStyle';
 import { reducedMotionSx } from '../../styles/motion';
 
 const bounce = keyframes`
@@ -22,7 +23,7 @@ interface TypingIndicatorProps {
 export default function TypingIndicator({ characterName, avatar, bubbleStyle, bubbleStyleId, content, status = 'thinking' }: TypingIndicatorProps) {
   const navigate = useNavigate();
   const customBubbleStyles = useSettingsStore((state) => state.customBubbleStyles);
-  const bubblePreview = buildBubblePreview(resolveCharacterBubbleStyle({ bubbleStyle, bubbleStyleId, customStyles: customBubbleStyles }));
+  const bubblePreview = buildCharacterBubblePreview(resolveCharacterBubbleStyle({ bubbleStyle, bubbleStyleId, customStyles: customBubbleStyles }), useTheme().palette.mode);
 
   return (
     <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1, px: 2, mb: 1.5 }}>

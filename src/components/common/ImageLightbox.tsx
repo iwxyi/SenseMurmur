@@ -15,6 +15,7 @@ import { ReplyContext } from '../chat/replyContext';
 import { useContext, useCallback, useEffect, useRef, useState } from 'react';
 import { Box, CircularProgress, Dialog, Fade, IconButton, Typography, Zoom } from '@mui/material';
 import { TransformComponent, TransformWrapper, type ReactZoomPanPinchRef } from 'react-zoom-pan-pinch';
+import { motion, prefersReducedMotion, transition } from '../../styles/motion';
 import { previewWheel } from './previewZoom';
 
 export interface LightboxImageItem {
@@ -41,7 +42,7 @@ interface ImageLightboxProps {
   maxReachStartAttempts?: number;
   onClose: () => void;
   onExited?: () => void;
-  sourceRect?: { x: number; y: number; width: number; height: number };
+  thumbnailOrigin?: { key: string; rect: { x: number; y: number; width: number; height: number } };
 }
 
 const SWIPE_THRESHOLD = 54;
@@ -85,7 +86,7 @@ function LightboxVideo({ src, poster, alt, sourceRatio }: { src: string; poster?
 }
 
 function animateFromThumbnail(node: HTMLElement, rect: { x: number; y: number; width: number; height: number }, opening: boolean) {
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (prefersReducedMotion()) return;
   const stage = node.querySelector<HTMLElement>('[data-media-stage]');
   if (!stage) return;
   stage.getAnimations().forEach((animation) => animation.cancel());
@@ -103,20 +104,22 @@ function animateFromThumbnail(node: HTMLElement, rect: { x: number; y: number; w
   });
 }
 
-export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imageAttachment, pictureActions, open, images, index, onIndexChange, resolveImageSrc, onReachStart, reachStartVersion, maxReachStartAttempts = 20, onClose, onExited, sourceRect }: ImageLightboxProps) {
+export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imageAttachment, pictureActions, open, images, index, onIndexChange, resolveImageSrc, onReachStart, reachStartVersion, maxReachStartAttempts = 20, onClose, onExited, thumbnailOrigin }: ImageLightboxProps) {
   const replies = useContext(ReplyContext);
   const [annotation, setAnnotation] = useState('');
   const imageRef = useRef<HTMLImageElement | null>(null);
-  const [dragOffset, setDragOffset] = useState(0);
   const [zoomScale, setZoomScale] = useState(1);
   const [resolvedActiveSrc, setResolvedActiveSrc] = useState<{ request: string; src: string } | null>(null);
-  const pointerStartRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
+  const pointerStartRef = useRef<{ x: number; y: number; pointerId: number; reduced: boolean } | null>(null);
+  const draggedRef = useRef(false);
   const activePointerIdsRef = useRef<Set<number>>(new Set());
   const transformRef = useRef<ReactZoomPanPinchRef | null>(null);
   const lastWheelSwitchAtRef = useRef(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const safeIndex = images.length ? Math.min(Math.max(index, 0), images.length - 1) : 0;
   const activeImage = images[safeIndex];
+  // 切图时保持 Dialog 的过渡组件不变，只有原图使用缩略图的位置和比例。
+  const sourceRect = thumbnailOrigin && thumbnailOrigin.key === activeImage?.key ? thumbnailOrigin.rect : undefined;
   const activeSrcRequest = activeImage?.fullSrc || activeImage?.src || '';
   const activeSrc = resolvedActiveSrc?.request === activeSrcRequest ? resolvedActiveSrc.src : activeSrcRequest;
   // Percentage-sized SVGs have no intrinsic pixel width in a shrink-to-fit grid.
@@ -128,24 +131,32 @@ export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imag
   const reachStartTokenRef = useRef<string | null>(null);
   const reachStartAttemptsRef = useRef(0);
 
+  const resetDrag = useCallback(() => {
+    pointerStartRef.current = null;
+    const image = imageRef.current;
+    if (!image) return;
+    image.style.removeProperty('transition');
+    image.style.removeProperty('translate');
+  }, []);
+
   const goPrev = useCallback(() => {
     if (!hasMultiple) return;
     if (!canUseGalleryNavigation) return;
     if (!canGoPrev) return;
-    setDragOffset(0);
+    resetDrag();
     setZoomScale(1);
     transformRef.current?.resetTransform(0);
     onIndexChange(safeIndex - 1);
-  }, [canGoPrev, canUseGalleryNavigation, hasMultiple, onIndexChange, safeIndex]);
+  }, [canGoPrev, canUseGalleryNavigation, hasMultiple, onIndexChange, resetDrag, safeIndex]);
 
   const goNext = useCallback(() => {
     if (!canUseGalleryNavigation) return;
     if (!canGoNext) return;
-    setDragOffset(0);
+    resetDrag();
     setZoomScale(1);
     transformRef.current?.resetTransform(0);
     onIndexChange(safeIndex + 1);
-  }, [canGoNext, canUseGalleryNavigation, onIndexChange, safeIndex]);
+  }, [canGoNext, canUseGalleryNavigation, onIndexChange, resetDrag, safeIndex]);
 
   const handleKeyDown = useCallback((event: KeyboardEvent | React.KeyboardEvent<HTMLElement>) => {
     if (annotation) return;
@@ -207,14 +218,15 @@ export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imag
 
   useEffect(() => {
     if (!open) {
-      pointerStartRef.current = null;
+      resetDrag();
       activePointerIdsRef.current.clear();
     }
-  }, [open]);
+  }, [open, resetDrag]);
 
   useEffect(() => {
+    resetDrag();
     transformRef.current?.resetTransform(0);
-  }, [activeSrcRequest]);
+  }, [activeSrcRequest, resetDrag]);
 
   useEffect(() => {
     if (!open || !activeSrcRequest || !resolveImageSrc) return undefined;
@@ -230,34 +242,44 @@ export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imag
     const target = event.target;
     if (target instanceof HTMLVideoElement && event.clientY >= target.getBoundingClientRect().bottom - 56) return;
     activePointerIdsRef.current.add(event.pointerId);
+    draggedRef.current = activePointerIdsRef.current.size > 1;
     if (!hasMultiple) return;
     if (!canUseGalleryNavigation) return;
     if (activePointerIdsRef.current.size > 1) {
-      pointerStartRef.current = null;
+      resetDrag();
       return;
     }
-    pointerStartRef.current = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
+    pointerStartRef.current = { x: event.clientX, y: event.clientY, pointerId: event.pointerId, reduced: prefersReducedMotion() };
     event.currentTarget.setPointerCapture(event.pointerId);
   };
 
   const handlePointerMove = (event: React.PointerEvent<HTMLElement>) => {
     const start = pointerStartRef.current;
     if (!start || start.pointerId !== event.pointerId) return;
-    const deltaX = event.clientX - start.x;
-    const deltaY = event.clientY - start.y;
-    if (Math.abs(deltaY) > Math.abs(deltaX) * 1.3) return;
-    setDragOffset(Math.max(-160, Math.min(160, deltaX)));
+    const dx = event.clientX - start.x;
+    const dy = event.clientY - start.y;
+    // 指针捕获会让拖动后的 click 落在背景上。
+    if (Math.max(Math.abs(dx), Math.abs(dy)) > 6) draggedRef.current = true;
+    const image = imageRef.current;
+    if (!image || start.reduced || !canUseGalleryNavigation) return;
+    const blocked = dx > 0 ? !canGoPrev : !canGoNext;
+    const limit = blocked ? 40 : 160;
+    const offset = Math.abs(dy) > Math.abs(dx) * 1.3 ? 0 : Math.sign(dx) * Math.min(limit, Math.abs(dx) * (blocked ? 0.2 : 1));
+    image.style.transition = 'none';
+    image.style.translate = `${offset}px 0`;
   };
 
   const finishPointerGesture = (event: React.PointerEvent<HTMLElement>) => {
     activePointerIdsRef.current.delete(event.pointerId);
     const start = pointerStartRef.current;
     if (!start || start.pointerId !== event.pointerId) return;
-    pointerStartRef.current = null;
-    const offset = dragOffset;
-    setDragOffset(0);
-    if (offset <= -SWIPE_THRESHOLD) goNext();
-    if (offset >= SWIPE_THRESHOLD) goPrev();
+    resetDrag();
+    if (event.type !== 'pointerup' || !canUseGalleryNavigation) return;
+    const dx = event.clientX - start.x;
+    const dy = event.clientY - start.y;
+    if (Math.abs(dy) > Math.abs(dx) * 1.3) return;
+    if (dx <= -SWIPE_THRESHOLD) goNext();
+    if (dx >= SWIPE_THRESHOLD) goPrev();
   };
 
   const handleWheel = (event: React.WheelEvent<HTMLElement>) => {
@@ -276,7 +298,7 @@ export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imag
       onClose={onClose}
       maxWidth={false}
       fullScreen
-      slots={{ transition: sourceRect ? Fade : Zoom }}
+      slots={{ transition: thumbnailOrigin ? Fade : Zoom }}
       slotProps={{
         transition: {
           timeout: { enter: sourceRect ? 240 : 180, exit: sourceRect ? 190 : 140 },
@@ -316,7 +338,7 @@ export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imag
         onWheel={handleWheel}
         onKeyDown={handleKeyDown}
         onClick={(event) => {
-          if (event.target === event.currentTarget) onClose();
+          if (!draggedRef.current && event.target === event.currentTarget) onClose();
         }}
         sx={{
           position: 'relative',
@@ -502,10 +524,8 @@ export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imag
                         userSelect: 'none',
                         borderRadius: activeSrc.startsWith('data:image/svg') ? 2 : 1.25,
                         boxShadow: (theme) => fitSvg ? 'none' : theme.palette.mode === 'light' ? '0 28px 80px rgba(15,23,42,0.18)' : '0 28px 80px rgba(0,0,0,0.34)',
-                        transform: `translateX(${dragOffset}px) scale(${dragOffset ? 0.985 : 1})`,
-                        transition: dragOffset ? 'none' : 'transform 180ms cubic-bezier(0.2, 0, 0, 1), opacity 180ms ease',
-                        // SVG 放大时需要按新倍率重绘，避免复用初始尺寸的合成图层。
-                        willChange: fitSvg ? 'auto' : 'transform',
+                        transition: transition(['translate'], motion.durations.label, motion.softOut),
+                        '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
                       }}
                     />
                   </Box>
