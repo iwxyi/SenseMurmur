@@ -101,6 +101,7 @@ export async function generateAndCommitAiMessage(params: {
       onAvatarPerformance: params.onAvatarPerformance,
       reviewAvatarSpeech: params.reviewAvatarSpeech,
       prepareCallVoice: params.prepareCallVoice,
+      callTimingKey: params.avatarCall?.speechTrace,
       voiceCall: Boolean(params.avatarCall),
       audioOnlyCall: params.audioOnlyCall,
       signal: params.signal,

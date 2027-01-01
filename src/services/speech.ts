@@ -1,3 +1,4 @@
+import { markTiming, serverTiming } from './callTiming';
 import { isCompleteJson, preferComplete, rejectsStreaming, rememberComplete } from './callStreaming';
 import { logDeveloperDiagnostic } from './developerDiagnostics';
 import { api } from './api';
@@ -144,7 +145,7 @@ export async function streamSpeechTranscription(request: SpeechTranscriptionRequ
   return { text };
 }
 
-export async function streamCallPcm(request: SpeechSynthesisRequest, signal: AbortSignal, receive: (bytes: Uint8Array) => void, inspect?: (text: unknown) => void) {
+export async function streamCallPcm(request: SpeechSynthesisRequest, signal: AbortSignal, receive: (bytes: Uint8Array) => void, inspect?: (text: unknown) => void, timingKey?: string) {
   const key = JSON.stringify(['pcm', request.providerCode, request.modelId, request.voice]);
   const complete = async () => {
     signal.throwIfAborted();
@@ -180,6 +181,11 @@ export async function streamCallPcm(request: SpeechSynthesisRequest, signal: Abo
     else if (!finished && event.type === 'pcm' && typeof event.data === 'string') {
       if (first) {
         first = false;
+        if (timingKey && !signal.aborted) {
+          markTiming(timingKey, 'pcm');
+          serverTiming(timingKey, 'serverMs', event.serverMs);
+          serverTiming(timingKey, 'upstreamMs', event.upstreamMs);
+        }
         logDeveloperDiagnostic('avatar-call:first-pcm', { elapsedMs: Math.round(performance.now() - startedAt) }, 'debug', 'avatar-call');
       }
       receive(Uint8Array.from(atob(event.data), char => char.charCodeAt(0)));

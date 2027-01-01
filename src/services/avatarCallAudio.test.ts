@@ -1,7 +1,9 @@
+import { useSettingsStore } from '../stores/useSettingsStore';
+import { callTimings, startTiming } from './callTiming';
 import { api } from './api';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { avatarCallVoiceGain, readAvatarCallPerformance } from './avatarCall';
-import { applyAvatarVoiceGain, avatarCallSpeechSpeed, encodeAvatarPcm, playAvatarCallAudio, prepareCallAudio, synthesizeAvatarAudio } from './avatarCallAudio';
+import { applyAvatarVoiceGain, avatarCallSpeechSpeed, encodeAvatarPcm, playAvatarCallAudio, prepareFinalCallStream, prepareCallAudio, synthesizeAvatarAudio } from './avatarCallAudio';
 import type { AICharacter } from '../types/character';
 import type { AIModelProfile } from '../types/settings';
 
@@ -93,7 +95,17 @@ describe('video call voice delivery', () => {
   });
 });
 
-it.each(['voice', 'video'] as const)('streams %s Seed PCM before final and reconstructs a single exact replay', async mode => {
+it('keeps non-streaming profiles on the existing complete-audio path', () => {
+  const profile = { provider: 'official', model: 'tts-minimax' } as AIModelProfile;
+  expect(prepareFinalCallStream('voice', profile, {} as AICharacter, '听见了。', 'zh', new AbortController().signal, {})).toBeUndefined();
+});
+
+it.each([['voice', true], ['video', true], ['voice', false], ['video', false]] as const)(
+  'streams %s Seed PCM before final and reconstructs a single exact replay (prefix %s)', async (mode, prefix) => {
+  const previous = useSettingsStore.getState().developerMode;
+  useSettingsStore.setState({ developerMode: true });
+  const speechTrace = mode + String(prefix);
+  startTiming(speechTrace, 'audio', mode);
   const transport = new TransformStream<Uint8Array>();
   const writer = transport.writable.getWriter();
   const request = vi.spyOn(api, 'fetchWithAuth').mockResolvedValue(new Response(transport.readable));
@@ -110,11 +122,16 @@ it.each(['voice', 'video'] as const)('streams %s Seed PCM before final and recon
   const send = (event: object) => writer.write(new TextEncoder().encode('data: ' + JSON.stringify(event) + '\n\n'));
   try {
     const profile = { provider: 'official', model: 'tts-volcengine:seed3' } as AIModelProfile;
-    const voice = prepareCallAudio(mode, profile, {} as AICharacter, '我在听。', 'zh', new AbortController().signal, {});
+    const prepare = prefix ? prepareCallAudio : prepareFinalCallStream;
+    const voice = prepare(mode, profile, {} as AICharacter, '我在听。', 'zh', new AbortController().signal, { speechTrace })!;
     const first = voice.first();
     // The initial 350 ms at 24 kHz should play without waiting for another packet.
-    await send({ type: 'pcm', data: btoa('\x00\x40'.repeat(8400)) });
+    await send({ type: 'pcm', serverMs: 230, upstreamMs: 210, data: btoa('\x00\x40'.repeat(8400)) });
     expect((await first).getChannelData(0)[0]).toBeCloseTo(.5);
+    expect(callTimings(undefined, speechTrace)[0]).toMatchObject({
+      syntheses: 1, serverMs: 230, upstreamMs: 210,
+      at: { tts: expect.any(Number), pcm: expect.any(Number), ready: expect.any(Number) },
+    });
     expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toMatchObject({ streamPcm: true, text: '我在听。' });
     const remaining = voice.remaining();
     if (mode === 'video') {
@@ -143,6 +160,7 @@ it.each(['voice', 'video'] as const)('streams %s Seed PCM before final and recon
     expect(voice.complete().getChannelData(0).slice(-2)).toEqual(new Float32Array([16384 / 32767, -1]));
     expect(request).toHaveBeenCalledOnce();
   } finally {
+    useSettingsStore.setState({ developerMode: previous });
     request.mockRestore();
   }
 });

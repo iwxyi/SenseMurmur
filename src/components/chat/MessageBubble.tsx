@@ -43,6 +43,7 @@ import { formatTimestamp } from '../../utils/format';
 import { MessageContent, NarrativeParagraphContent, PendingTypingDots } from './ChatMessageContent';
 import { VoicePlaybackBar } from './VoicePlaybackBar';
 import { expressionLabel } from '../../services/callExpression';
+import { CallTimingDialog } from './CallTimingDialog';
 import { readSpeechTrace } from '../../services/callSpeechDebug';
 import MessageParametersDialog from './MessageParametersDialog';
 import DebugChip from '../common/DebugChip';
@@ -200,8 +201,10 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
   const { fileActions, fileNotice } = useImageFileActions();
   const [downloadFailed, setDownloadFailed] = useState(false);
   const [promptDialogOpen, setPromptDialogOpen] = useState(false);
+  const [timingOpen, setTimingOpen] = useState(false);
   const [expressionOpen, setExpressionOpen] = useState(false);
   const inspectCall = developerMode && !pending && message.metadata?.avatarCall && !message.metadata.withdrawal?.withdrawn;
+  const timingTrace = inspectCall ? message.metadata?.avatarCall?.speechTrace : undefined;
   const expression = inspectCall ? expressionLabel(message) : '';
   const synthesis = inspectCall && message.type === 'ai' ? readSpeechTrace(message.metadata?.avatarCall?.speechTrace) : undefined;
   const [parametersDialogOpen, setParametersDialogOpen] = useState(false);
@@ -945,6 +948,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
         messageActions={[
           ...(message.content.trim() ? [{ label: '复制消息', run: () => void handleCopy() }] : []),
           ...(canExport ? [{ label: '导出文档', run: () => setExportOpen(true) }] : []),
+          ...(timingTrace ? [{ label: '查看通话耗时', run: () => setTimingOpen(true) }] : []),
           ...(expression || synthesis ? [{ label: '查看演绎标签', run: () => setExpressionOpen(true) }] : []),
           ...(developerMode && message.type === 'ai' && !pending ? [{ label: '查看参数', run: () => setParametersDialogOpen(true) }] : []),
           ...(canRegenerate ? [{ label: '重新回答', run: handleRegenerate }]
@@ -982,6 +986,10 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
         {canExport && <MenuItem onClick={() => { closeMenus(); setExportOpen(true); }}>
           <ListItemIcon sx={{ minWidth: 32 }}><DescriptionOutlinedIcon fontSize="small" /></ListItemIcon>
           导出文档
+        </MenuItem>}
+        {timingTrace && <MenuItem onClick={() => { closeMenus(); setTimingOpen(true); }}>
+          <ListItemIcon sx={{ minWidth: 32 }}><TuneIcon fontSize="small" /></ListItemIcon>
+          查看通话耗时
         </MenuItem>}
         {expression || synthesis ? <MenuItem onClick={() => { closeMenus(); setExpressionOpen(true); }}>
           <ListItemIcon sx={{ minWidth: 32 }}><TuneIcon fontSize="small" /></ListItemIcon>
@@ -1049,6 +1057,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
           </MenuItem>
         ) : null}
       </Menu>
+      {timingOpen && timingTrace && <CallTimingDialog trace={timingTrace} onClose={() => setTimingOpen(false)} />}
       {expressionOpen && (expression || synthesis) ? <Dialog open onClose={() => setExpressionOpen(false)} fullWidth maxWidth="sm">
         <DialogTitle>演绎标签</DialogTitle>
         <DialogContent sx={{ overflowWrap: 'anywhere', userSelect: 'text' }}>

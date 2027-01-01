@@ -11,6 +11,7 @@ import { directConversationInitiative } from './recallOpportunity';
 import { applyPresenceUpdateToTransition } from './characterPresence';
 import { buildInlineInteractionContract, parseInlineInteractionEnvelope } from './inlineInteractionHint';
 import type { DirectorIntent } from './directorIntent';
+import { callTimings, startTiming } from './callTiming';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { DEFAULT_CHAT_REPLY_PREFERENCES, DEFAULT_CHAT_REPLY_PREFERENCE_TEXT } from '../types/chatReplyPreferences';
 
@@ -4588,6 +4589,9 @@ describe('chatEngine streaming preview', () => {
   });
 
   it.each(['我想说说今天的事。', '还记得上次在哪儿吗？'])('prepares ordinary speech privately before the gesture arrives for %s', async caller => {
+    useSettingsStore.setState({ developerMode: true });
+    const callTimingKey = 'timed-' + caller.length;
+    startTiming(callTimingKey, 'fixture-call', 'video');
     const actor = buildCharacter('actor', '余夏');
     const draft = '我在听，你慢慢说。';
     const prepareCallVoice = vi.fn();
@@ -4606,7 +4610,11 @@ describe('chatEngine streaming preview', () => {
     });
     const reply = await generateSpeakerMessage({ chat: buildChat({ type: 'direct', memberIds: [actor.id] }),
       speaker: actor, characters: [actor], messages: [buildUserMessage(caller, 2)], apiConfig: buildProfiles(),
-      prepareCallVoice, onChunk, onAvatarPerformance, reviewAvatarSpeech });
+      callTimingKey, prepareCallVoice, onChunk, onAvatarPerformance, reviewAvatarSpeech });
+    expect(callTimings(undefined, callTimingKey)[0]).toMatchObject({
+      attempts: 1, at: { model: expect.any(Number), token: expect.any(Number), generated: expect.any(Number),
+        review: expect.any(Number), reviewed: expect.any(Number) },
+    });
     expect(prepareCallVoice).toHaveBeenCalledTimes(caller.startsWith('我想') ? 1 : 0);
     expect(onChunk).not.toHaveBeenCalled();
     expect(reviewAvatarSpeech.mock.calls[0][0].actionDelivery).toEqual({ tone: '轻声', timing: 'speaking' });

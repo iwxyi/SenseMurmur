@@ -1,3 +1,4 @@
+import { beginSynthesis, markTiming } from './callTiming';
 import { captureSpeechText } from './callSpeechDebug';
 import { modelVoiceName } from './modelVoice';
 import { characterVoiceStyle } from './characterVoiceStyle';
@@ -87,8 +88,9 @@ function decodeMonoPcm(source: ArrayBuffer, mimeType: string, context: OfflineAu
 
 export async function synthesizeAvatarAudio(
   profile: AIModelProfile, character: AICharacter, text: string, language: string, signal: AbortSignal,
-  expression: Pick<AvatarCallPerformance, 'voiceStyle' | 'voiceDelivery'> & { speechTrace?: string },
+  expression: Pick<AvatarCallPerformance, 'voiceStyle' | 'voiceDelivery'> & { speechTrace?: string; continuation?: boolean },
 ) {
+  if (!expression.continuation) beginSynthesis(expression.speechTrace);
   const { options, request } = callSpeechRequest(profile, character, text, language, expression);
   let source: ArrayBuffer;
   let mimeType: string | undefined;
@@ -105,7 +107,9 @@ export async function synthesizeAvatarAudio(
       URL.revokeObjectURL(audio.objectUrl);
     }
   }
-  return decodeCallAudio(source, profile, signal, expression, mimeType);
+  const buffer = await decodeCallAudio(source, profile, signal, expression, mimeType);
+  if (!signal.aborted) markTiming(expression.speechTrace, 'ready');
+  return buffer;
 }
 
 async function decodeCallAudio(source: ArrayBuffer, profile: AIModelProfile, signal: AbortSignal,
@@ -149,6 +153,12 @@ function callSpeechRequest(profile: AIModelProfile, character: AICharacter, text
   } };
 }
 
+// Missing the speculative prefix must not force a streaming voice to wait
+// for a complete clip. Keep non-streaming engines on their single-request path.
+export function prepareFinalCallStream(mode: 'voice' | 'video', ...args: Parameters<typeof synthesizeAvatarAudio>) {
+  return usesCallSeedVoice(args[0]) ? prepareCallAudio(mode, ...args) : undefined;
+}
+
 // Keep the whole line in one Seed request. Web Audio can queue small blocks
 // directly, while each video continuation costs a separate HTTP round trip.
 export function prepareCallAudio(mode: 'voice' | 'video', ...args: Parameters<typeof synthesizeAvatarAudio>) {
@@ -164,10 +174,12 @@ export function prepareCallAudio(mode: 'voice' | 'video', ...args: Parameters<ty
         signal.throwIfAborted();
         samples += buffer.length;
         if (samples > 60 * 24000) throw new Error('这轮语音超过 60 秒，请缩短回复后重试');
+        if (!parts.length) markTiming(expression.speechTrace, 'ready');
         parts.push(buffer);
         controller.enqueue(buffer);
       };
       if (seed) {
+        beginSynthesis(expression.speechTrace);
         const { request } = callSpeechRequest(profile, character, text, language, expression);
         const decoder = new OfflineAudioContext(1, 1, 24000);
         let pending: Uint8Array[] = [];
@@ -201,7 +213,7 @@ export function prepareCallAudio(mode: 'voice' | 'video', ...args: Parameters<ty
             pending.push(chunk);
             bytes += chunk.length;
             emitReady();
-          }, text => captureSpeechText(expression.speechTrace, text));
+          }, text => captureSpeechText(expression.speechTrace, text), expression.speechTrace);
           if (complete) {
             const source = await (await fetch(complete, { signal })).arrayBuffer();
             push(await decodeCallAudio(source, profile, signal, expression));
@@ -214,14 +226,14 @@ export function prepareCallAudio(mode: 'voice' | 'video', ...args: Parameters<ty
         const split = text.length > 28 && !/[；;]/.test(expression.voiceStyle ?? '')
           ? /^.{6,40}?[。！？!?](?=.{8})/u.exec(text)?.[0] : undefined;
         push(await synthesizeAvatarAudio(...argsFor(split || text)));
-        if (split) push(await synthesizeAvatarAudio(...argsFor(text.slice(split.length))));
+        if (split) push(await synthesizeAvatarAudio(...argsFor(text.slice(split.length), true)));
       }
       if (!parts.length) throw new Error('没有收到通话语音');
       controller.close();
     },
   });
-  function argsFor(line: string): typeof args {
-    return [profile, character, line, language, signal, expression];
+  function argsFor(line: string, continuation = false): typeof args {
+    return [profile, character, line, language, signal, continuation ? { ...expression, continuation } : expression];
   }
   const reader = stream.getReader();
   return {

@@ -1,3 +1,4 @@
+import { markTiming } from './callTiming';
 import { videoContext } from './videoContext';
 import { readCallSpeechPrefix, type PrepareCallVoice } from './avatarCallSpeechPrefix';
 import { allowsQuietPlans, selectedInspiration } from './personalActivity';
@@ -3175,6 +3176,7 @@ async function generateWithPrompt(params: {
   allowNoSend?: boolean;
   allowPrivateTime?: boolean;
   avatarCall?: boolean;
+  callTimingKey?: string;
   prepareCallVoice?: PrepareCallVoice;
 }) {
   const streamBridge = createStreamingDisplayBridge(params.speaker, params.showRoleActions, params.onChunk);
@@ -3212,6 +3214,7 @@ async function generateWithPrompt(params: {
         streamedProtocolError ||= containsUnsupportedToolProtocol(raw)
           || (visible !== null && containsUnsupportedToolProtocol(visible));
         if (firstRawMs === undefined) {
+          markTiming(params.callTimingKey, 'token');
           firstRawMs = Math.round(nowMs() - requestStartedAt);
           logDeveloperDiagnostic('chat-run:model-first-raw-chunk', {
             chatId: params.chat.id,
@@ -3252,6 +3255,7 @@ async function generateWithPrompt(params: {
   }, 'debug', 'chat-run');
   const meter = measureModel(params.diagnostics, '生成回复', jsonPrompt, requestMessages);
   if (params.reading && !params.reading.current()) throw new GenerationCancelledError();
+  markTiming(params.callTimingKey, 'model');
   const response = await observed(generateResponse(
     params.resolvedApi,
     jsonPrompt,
@@ -3471,6 +3475,7 @@ async function generateNonDuplicateResponse(params: {
   allowNoSend?: boolean;
   allowPrivateTime?: boolean;
   avatarCall?: boolean;
+  callTimingKey?: string;
   prepareCallVoice?: PrepareCallVoice;
 }): Promise<GenerationWithGuidanceTrace> {
   const isStoryReader = params.chat.sessionKind?.scenarioId === 'story-reader';
@@ -4288,6 +4293,7 @@ type GenerateSpeakerMessageParams = {
   onChunk?: (content: string) => void;
   onAvatarPerformance?: (value: unknown) => void;
   reviewAvatarSpeech?: AvatarCallReplyReviewer;
+  callTimingKey?: string;
   prepareCallVoice?: PrepareCallVoice;
   onLocalInterception?: (event: LocalInterceptionEvent) => void | Promise<void>;
   voiceCall?: boolean;
@@ -4855,6 +4861,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     mediaCapabilities,
     onChunk,
     avatarCall: call,
+    callTimingKey: params.callTimingKey,
     prepareCallVoice: params.prepareCallVoice && caller && !userGuidance && params.chat.type === 'direct'
       ? (line, tone) => { if (!needsCallEvidence()) params.prepareCallVoice?.(line, tone); } : undefined,
     onLocalInterception: params.onLocalInterception,
@@ -4872,11 +4879,13 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
   let recoveredVisual: Pick<ReturnType<typeof readAvatarCallPerformance>, 'scene' | 'referenceKind'> | undefined;
   let actionAllowed: boolean | undefined;
   let takeReviewedAction: (() => boolean) | undefined;
+  markTiming(params.callTimingKey, 'generated');
   if (generated.fullResponse && params.reviewAvatarSpeech) {
     const envelope = generated.parsedEnvelope;
     const intent = readAvatarCallPerformance(envelope?.avatarPerformance);
     const activityUpdate = envelope?.activityUpdate ?? undefined;
     const needsEvidence = needsCallEvidence() || activityUpdate || envelope?.presenceUpdate || intent.scene || intent.actionRequiresScene;
+    markTiming(params.callTimingKey, 'review');
     const reviewed = await params.reviewAvatarSpeech({
       draft: generated.fullResponse, api: resolvedApi, signal: params.signal,
       ...(intent.action && !params.audioOnlyCall ? { action: intent.action, actionScope: intent.actionScope,
@@ -4885,6 +4894,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
       reactionOnly: needsEvidence ? false : envelope?.reactionOnly,
     });
     if (params.signal?.aborted) throw new GenerationCancelledError();
+    markTiming(params.callTimingKey, 'reviewed');
     actionAllowed = reviewed?.actionAllowed;
     takeReviewedAction = reviewed?.takeReviewedAction;
     if (!params.audioOnlyCall && !intent.scene) recoveredVisual = reviewed?.visualIntent;

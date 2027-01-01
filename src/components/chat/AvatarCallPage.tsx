@@ -7,6 +7,7 @@ import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, use
 import type { IAgoraRTCClient, IAgoraRTCRemoteUser, IRemoteAudioTrack, IRemoteTrack, IRemoteVideoTrack } from 'agora-rtc-sdk-ng';
 import { Alert, Box, Button, ButtonBase, Checkbox, CircularProgress, Dialog, IconButton, Menu, MenuItem, Popover, Stack, TextField, Tooltip, Typography, useEventCallback } from '@mui/material';
 import {
+  ChartLineIcon,
   KeyboardIcon as KeyboardRounded,
   SendIcon as SendRounded,
   ArrowLeftIcon as ArrowBackIcon,
@@ -45,6 +46,12 @@ import { useMessageStore } from '../../stores/useMessageStore';
 import type { AIModelProfile } from '../../types/settings';
 
 type Session = Awaited<ReturnType<typeof api.startAvatarCall>>;
+import { useSettingsStore } from '../../stores/useSettingsStore';
+import { CallTimingDialog } from './CallTimingDialog';
+import AppSnackbar from '../common/AppSnackbar';
+import { CopyTextDialog } from '../common/CopyTextDialog';
+import { copyTextToClipboard } from '../../utils/clipboard';
+import { callDebugReport, recordCallLine, finishTiming, markTiming, serverTiming, startTiming, type SpeechEnd } from '../../services/callTiming';
 import { newSpeechTrace } from '../../services/callSpeechDebug';
 type CallExpression = import('../../services/callExpression').CallExpression;
 type CallRecord = NonNullable<NonNullable<Message['metadata']>['avatarCall']>;
@@ -385,6 +392,10 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
   const [textInputOpen, setTextInputOpen] = useState(false);
   const composingText = useRef(false);
   const keyboardToggle = useRef<HTMLButtonElement>(null);
+  const developerMode = useSettingsStore(state => state.developerMode);
+  const [timingOpen, setTimingOpen] = useState(false);
+  const voiceTiming = useRef<{ end: number; stop?: number }>({ end: 0 });
+  const [debugCopy, setDebugCopy] = useState<{ count: number; fallback?: string } | null>(null);
   const [videoMenu, setVideoMenu] = useState<HTMLElement | null>(null);
   const { caption, clearCaption, showCaption } = useAvatarCallCaption();
   const [allowSceneGeneration, setAllowSceneGeneration] = useState(false);
@@ -659,6 +670,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
   const saveCallEnd = useCallback(() => {
     const record = callRecord.current;
     callRecord.current = null;
+    setDebugCopy(null);
     if (record) void saveRecord.current({ ...record, endedAt: Date.now() }).catch((failure: unknown) => {
       logDeveloperDiagnostic('avatar-call:record-end-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
       if (mounted.current) setError('通话记录保存失败');
@@ -1194,10 +1206,10 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       observedReferences.object?.description ? `渲染服务最近确认的手持物参考：${observedReferences.object.description}` : '',
     ].filter(Boolean).join('\n');
   };
-  const requestReply = async (prompt: string, signal: AbortSignal, record: CallRecord, branch: string, scene?: string, heard?: CallExpression) => {
+  const requestReply = async (prompt: string, signal: AbortSignal, record: CallRecord, branch: string, speechTrace?: string, scene?: string, heard?: CallExpression) => {
     const startedAt = performance.now();
     let prepared: { key: string; abort: AbortController; takeAudio: () => Promise<PreparedVoice> } | undefined;
-    const speechTrace = newSpeechTrace();
+    recordCallLine(speechTrace, 'userLine', prompt);
     const result = await onSend(prompt, signal, speechTrace ? { ...record, speechTrace } : record, scene, previousTone(branch), (line, expression) => {
       const text = speechTextFromMessage(line).slice(0, 1600);
       if (!tts || !text || signal.aborted || readBranchName() !== branch) return;
@@ -1223,7 +1235,9 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       prepared?.abort.abort();
       throw error;
     });
+    markTiming(speechTrace, 'committed');
     const text = speechTextFromMessage(result.text).slice(0, 1600);
+    recordCallLine(speechTrace, 'roleLine', text);
     if (prepared && prepared.key !== callVoiceKey(text, result)) {
       prepared.abort.abort();
       prepared = undefined;
@@ -1233,7 +1247,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
   const speak = async (prompt: string, existingReply?: ReplayableAudio, planned?: {
     reaction: AvatarCallReaction; buffer: AudioBuffer; backgroundKey?: string; stillRelevant?: ReactionValidity; actionStillRelevant?: ReactionValidity; actionId?: string;
     opening?: boolean;
-  }, voiceEnd?: number) => {
+  }, voiceEnd?: SpeechEnd) => {
     const active = session.current;
     const startedAt = connectedAt.current;
     if (!active || startedAt == null || phaseRef.current !== 'connected' || controller.current ||
@@ -1268,6 +1282,8 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     const pendingAction = activeAction.current;
     const preparedAction = pendingAction?.id === planned?.actionId && pendingAction?.sessionId === active.id ? pendingAction : null;
     const isUserReply = !planned && !existingReply;
+    const timingKey = isUserReply ? newSpeechTrace() : planned?.reaction.speechTrace;
+    if (isUserReply) startTiming(timingKey, callRecord.current?.id ?? active.id, 'video', voiceEnd);
     let previousActionId = preparedAction || isUserReply ? undefined : cancelCurrentAction(active, Boolean(planned));
     if (planned) clearCaption();
     let response = existingReply?.text ?? (planned ? prompt : '');
@@ -1319,7 +1335,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         // Keep the confirmed scene as context before restoration temporarily hides it from readers.
         // A reviewed attention shift may finish while the response is being prepared.
         if (!activeAction.current?.presence) previousActionId = cancelCurrentAction(active, true, !activeAction.current?.listening && !deferredPose.current?.settled);
-        const result = await requestReply(prompt.trim(), abort.signal, callRecord.current ?? { id: active.id, startedAt }, branchName, context, voiceEnd ? cues.current : undefined);
+        const result = await requestReply(prompt.trim(), abort.signal, callRecord.current ?? { id: active.id, startedAt }, branchName, timingKey, context, voiceEnd ? cues.current : undefined);
         takeAudio = result.takeAudio;
         abort.signal.throwIfAborted();
         visualStillCurrent = result.sceneStillCurrent;
@@ -1388,7 +1404,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       const staleVoice = discardStaleVoice();
       if (persisted && (!existingReply || staleVoice)) saveReplayAudio({ ...recording });
       const textReadyMs = performance.now() - replyStartedAt;
-      const { synthesizeAvatarAudio, encodeAvatarPcm } = await audioModule ?? await import('../../services/avatarCallAudio');
+      const { synthesizeAvatarAudio, encodeAvatarPcm, prepareFinalCallStream } = await audioModule ?? await import('../../services/avatarCallAudio');
       const synthesize = () => {
         setReplyStage('synthesizing');
         abort.signal.throwIfAborted();
@@ -1397,8 +1413,9 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       if (playbackSuppressed.current && audio.current && audioEnabled.current) {
         interruptedAudio = monitorInterruptedAudioTail(() => audio.current?.getVolumeLevel() ?? 0);
       }
-      if (takeAudio && !staleVoice) setReplyStage('synthesizing');
-      let stream = !planned && !staleVoice && !existingReply ? await takeAudio?.() : undefined;
+      const finalStream = () => prepareFinalCallStream('video', tts, character, response, language, abort.signal, recording);
+      if (isUserReply) setReplyStage('synthesizing');
+      let stream = isUserReply ? (staleVoice ? undefined : await takeAudio?.()) ?? finalStream() : undefined;
       const bufferSource = planned?.buffer ?? (staleVoice ? undefined : existingReply?.buffer ?? stream?.first()) ?? synthesize();
       const actionStillCurrent = () => readBranchName() === branchName && callVideoAvailable() &&
         delivery?.stillCurrent() !== false && visualStillCurrent?.() !== false && replyVisualStillCurrent?.() !== false &&
@@ -1472,11 +1489,11 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       if (!await waitForCurrentSpeech()) return;
       if (discardStaleVoice()) {
         saveReplayAudio({ ...recording, delivery: replayDelivery });
-        stream = undefined;
-        buffer = await synthesize();
+        stream = isUserReply ? finalStream() : undefined;
+        buffer = await (stream?.first() ?? synthesize());
         pcmReadyMs = performance.now() - replyStartedAt;
         abort.signal.throwIfAborted();
-        saveReplayAudio({ ...recording, buffer, delivery: replayDelivery });
+        if (!stream) saveReplayAudio({ ...recording, buffer, delivery: replayDelivery });
         if (!await waitForCurrentSpeech()) return;
       }
       if (interruptedAudio) {
@@ -1585,13 +1602,14 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
           if (currentPlayback?.controller === abort) currentPlayback.audibleTrack = track ?? undefined;
           if (track) audioAtSpeechStart = readAudioConcealment(track);
           firstAudibleAt = now;
+          markTiming(timingKey, 'play');
           // A carried cue retains its own reset timer across the first audible frame.
           window.clearInterval(replyAudioProbe.current);
           replyAudioProbe.current = window.setInterval(probeAudio, AVATAR_PLAYING_PROBE_MS);
           setReplyStage('playing');
           showCaption(response, duration);
           showReplyEffect();
-          logDeveloperDiagnostic('avatar-call:reply-audio', { textReadyMs: Math.round(textReadyMs), pcmReadyMs: Math.round(pcmReadyMs), submittedMs: Math.round(submittedMs), audibleMs: Math.round(now - replyStartedAt), fromVoiceEndMs: voiceEnd && Date.now() - voiceEnd });
+          logDeveloperDiagnostic('avatar-call:reply-audio', { textReadyMs: Math.round(textReadyMs), pcmReadyMs: Math.round(pcmReadyMs), submittedMs: Math.round(submittedMs), returnAudioMs: Math.round(now - replyStartedAt - submittedMs), audibleMs: Math.round(now - replyStartedAt), fromVoiceEndMs: voiceEnd && Math.round(performance.now() - voiceEnd.end) });
           void tracePlayout('first-audio');
         }
         lastAudibleAt = now;
@@ -1636,9 +1654,12 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         void readAudioConcealment(submittedAudioTrack).then((stats) => { audioBeforeReply = stats; });
       }
       const submittedMs = performance.now() - replyStartedAt;
+      markTiming(timingKey, 'submit');
       const transport = await api.sendAvatarCallReply(
-        active.id, response, pcm, abort.signal, action, collectPlayout || undefined, turnId, previousActionId,
+        active.id, response, pcm, abort.signal, action, collectPlayout || Boolean(timingKey) || undefined, turnId, previousActionId,
       );
+      markTiming(timingKey, 'ack');
+      serverTiming(timingKey, 'sendMs', transport.timing?.sendDurationMs);
       if (stream) {
         for await (const part of stream.remaining()) {
           if (session.current !== active || readBranchName() !== branchName) throw new Error('通话已切换，已停止语音');
@@ -1770,6 +1791,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         }
       }
       if (playout === 'finished') {
+        finishTiming(timingKey, firstAudibleAt === undefined ? '未播放' : '已完成');
         priorSpeech.current = { branchName, voiceStyle: recording.voiceStyle, voiceDelivery: recording.voiceDelivery };
         saveReplayAudio(null);
       }
@@ -1780,6 +1802,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       }
       if (planned) lastUserReply.current = undefined;
     } catch (failure) {
+      finishTiming(timingKey, abort.signal.aborted ? '已中断' : '失败');
       const closedDuringUserReply = isUserReply && abort.signal.aborted && session.current !== active;
       if (persisted && playbackRequest.current?.controller !== abort && delivery &&
         (closedDuringUserReply || (planned && (abort.signal.aborted || !delivery.stillCurrent())))) {
@@ -1800,6 +1823,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         else setError(message);
       }
     } finally {
+      finishTiming(timingKey, abort.signal.aborted ? '已中断' : '未播放');
       interruptedAudio?.stop();
       if (earlyAction && !replyAccepted && session.current === active && activeAction.current?.id === turnId) cancelCurrentAction(active);
       takeReviewedAction?.();
@@ -1812,10 +1836,12 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       void showPendingBackground();
     }
   };
-  const speakVoice = async (prompt: string, replay?: ReplayableAudio, voiceEnd?: number) => {
+  const speakVoice = async (prompt: string, replay?: ReplayableAudio, voiceEnd?: SpeechEnd) => {
     const record = callRecord.current;
     const output = voiceOutput.current;
     if (!record || !output || !tts || controller.current || !prompt.trim()) return;
+    const timingKey = replay ? replay.speechTrace : newSpeechTrace();
+    if (!replay) startTiming(timingKey, record.id, 'voice', voiceEnd);
     voiceReply.current = true;
     const abort = new AbortController();
     controller.current = abort;
@@ -1835,12 +1861,12 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         saveReplayAudio(null);
         setReplyStage('thinking');
       }
-      const result = replay ?? await requestReply(prompt, abort.signal, { ...record, mode: 'voice' }, branchName, undefined, voiceEnd ? cues.current : undefined);
+      const result = replay ?? await requestReply(prompt, abort.signal, { ...record, mode: 'voice' }, branchName, timingKey, undefined, voiceEnd ? cues.current : undefined);
       delivery = result.delivery;
       abort.signal.throwIfAborted();
       const text = speechTextFromMessage(result.text).slice(0, 1600);
       if (!text) throw new Error('角色没有生成可朗读的回复');
-      const { synthesizeAvatarAudio, playAvatarCallAudio } = await import('../../services/avatarCallAudio');
+      const { synthesizeAvatarAudio, playAvatarCallAudio, prepareFinalCallStream } = await import('../../services/avatarCallAudio');
       let saved: ReplayableAudio = {
         sessionId: record.id, branchName, text, delivery,
         speechTrace: result.speechTrace, voiceStyle: result.voiceStyle, voiceDelivery: result.voiceDelivery,
@@ -1857,7 +1883,8 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
           takeAudio = undefined;
         }
         saveReplayAudio(saved);
-        stream = await takeAudio?.();
+        stream = await takeAudio?.() ?? (!buffer && !replay
+          ? prepareFinalCallStream('voice', tts, character, text, language, abort.signal, saved) : undefined);
         buffer ??= await (stream?.first() ?? synthesizeAvatarAudio(tts, character, text, language, abort.signal, saved));
         abort.signal.throwIfAborted();
         if (readBranchName() !== branchName || delivery?.stillCurrent() === false) {
@@ -1889,7 +1916,8 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         next += part.duration;
       };
       schedule(buffer);
-      if (voiceEnd) logDeveloperDiagnostic('avatar-call:voice-scheduled', { fromVoiceEndMs: Date.now() - voiceEnd });
+      markTiming(timingKey, 'play');
+      if (voiceEnd) logDeveloperDiagnostic('avatar-call:voice-scheduled', { fromVoiceEndMs: Math.round(performance.now() - voiceEnd.end) });
       showCaption(text, stream ? Math.max(buffer.duration * 1000, text.length * 200) : buffer.duration * 1000);
       if (stream) {
         for await (const part of stream.remaining()) {
@@ -1899,12 +1927,14 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         showCaption(text, stream.complete().duration * 1000, false, started);
       }
       await Promise.all(playing);
+      finishTiming(timingKey, '已完成');
       if (audioEnabled.current) {
         priorSpeech.current = { branchName, voiceStyle: saved.voiceStyle, voiceDelivery: saved.voiceDelivery };
         if (!replay) lastUserReply.current = { at: Date.now(), branch: branchName };
       }
       saveReplayAudio(null);
     } catch (failure) {
+      finishTiming(timingKey, abort.signal.aborted ? '已中断' : '失败');
       if (abort.signal.aborted && !playbackStarted && callRecord.current !== record && !replay && delivery) {
         void delivery.withdrawUnplayedReply().catch((error: unknown) => {
           logDeveloperDiagnostic('avatar-call:unplayed-reply-withdraw-failed', { errorType: error instanceof Error ? error.name : 'unknown' });
@@ -1914,6 +1944,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         setError(failure instanceof Error ? failure.message : '语音回复失败');
       }
     } finally {
+      finishTiming(timingKey, abort.signal.aborted ? '已中断' : '未播放');
       voiceReply.current = false;
       controller.current = null;
       replySettled.current = null;
@@ -1922,7 +1953,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     }
   };
   // The room can become ready mid-turn. Finish each reply on the output it started on.
-  const sendReply = (text: string, replay?: ReplayableAudio, voiceEnd?: number) => {
+  const sendReply = (text: string, replay?: ReplayableAudio, voiceEnd?: SpeechEnd) => {
     const local = replay ? replay.sessionId === callRecord.current?.id
       : phaseRef.current === 'connecting' || connectedAt.current == null;
     return local ? speakVoice(text, replay, voiceEnd) : speak(text, replay, undefined, voiceEnd);
@@ -2041,6 +2072,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     try {
       const transitionCompleted = Boolean(scene?.transitionAssetId && references.appearance?.key === scene.key &&
         references.appearance?.transitionAssetId === scene.transitionAssetId);
+      const reviewStart = performance.now();
       const review = await reaction.reviewPerformance?.(signal, active ? {
         background: readPresentedBackground()?.description,
         appearance: references.appearance?.description,
@@ -2060,6 +2092,9 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       const { synthesizeAvatarAudio } = await import('../../services/avatarCallAudio');
       if (!valid()) return;
       reaction = { ...reaction, speechTrace: newSpeechTrace() };
+      startTiming(reaction.speechTrace, record.id, active ? 'video' : 'voice', reviewStart);
+      recordCallLine(reaction.speechTrace, 'roleLine', response);
+      markTiming(reaction.speechTrace, 'reviewed');
       const bufferSource = synthesizeAvatarAudio(tts, character, response, language, signal, reaction);
       if (!active) {
         // Keep listening during preparation. Only commit a line we can play now.
@@ -2077,7 +2112,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         setLiveTranscript('');
         if (opening) openingGreetingAvailable.current = false;
         await speakVoice(response, {
-          sessionId: record.id, branchName, text: response, buffer,
+          sessionId: record.id, branchName, text: response, buffer, speechTrace: reaction.speechTrace,
           voiceStyle: reaction.voiceStyle, voiceDelivery: reaction.voiceDelivery,
           delivery: { ...delivery, stillCurrent: () => stillRelevant(key) },
         });
@@ -2127,9 +2162,11 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         });
       }
     } catch (failure) {
+      finishTiming(reaction.speechTrace, signal.aborted ? '已中断' : '失败');
       if (!signal.aborted) logDeveloperDiagnostic('avatar-call:character-speech-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
       return valid() ? { action: actionId ? undefined : approvedAction, actionStillRelevant: reviewedActionStillRelevant } : undefined;
     } finally {
+      finishTiming(reaction.speechTrace, signal.aborted ? '已中断' : '未播放');
       if (active && !handedOff && actionId && session.current === active && activeAction.current?.id === actionId) cancelCurrentAction(active);
       if (pendingReaction.current === preparation) pendingReaction.current = null;
     }
@@ -2290,7 +2327,10 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       const turn = spokenTurn.current;
       if (turn && turn.record === callRecord.current && turn.branch === readBranchName()) void turn.confirm(text);
     },
-    onVoiceSamples: (samples, rate, end) => sound.current?.push(samples, rate, end),
+    onVoiceSamples: (samples, rate, end) => {
+      if (end) voiceTiming.current.stop = performance.now();
+      sound.current?.push(samples, rate, end);
+    },
     onVoiceEmotion: emotion => { cues.current = { ...cues.current, emotion }; },
     onUtteranceStart: () => {
       sound.current?.reset();
@@ -2337,6 +2377,8 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     },
     onLevel: (level) => recordAudioLevel('mic', level),
     onVoiceLevel: (level) => {
+      voiceTiming.current.end = performance.now();
+      voiceTiming.current.stop = undefined;
       lastVoiceSignal.current = Date.now();
       if (!playbackRequest.current) voiceDynamics(level, lastVoiceSignal.current);
     },
@@ -2346,8 +2388,8 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       if (!turn || turn.record !== callRecord.current || turn.branch !== readBranchName()) return;
       const confirmed = turn.confirm(text);
       if (!confirmed) return;
-      const voiceEnd = lastVoiceSignal.current;
-      logDeveloperDiagnostic('avatar-call:transcript-final', { fromVoiceEndMs: Date.now() - voiceEnd }, 'debug', 'avatar-call');
+      const voiceEnd = { ...voiceTiming.current, final: performance.now() };
+      logDeveloperDiagnostic('avatar-call:transcript-final', { fromVoiceEndMs: Math.round(voiceEnd.final - voiceEnd.end) }, 'debug', 'avatar-call');
       showCaption(text, 1400, true);
       setWaitingForStop(true);
       void confirmed.then((stopped) => {
@@ -3097,6 +3139,21 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
 
   if (dialing) return null;
 
+  const canSetBackground = inCall && videoMode && Boolean(avatarCallProfile(character, profiles, 'image'));
+  const copyCallDebug = async () => {
+    setVideoMenu(null);
+    const record = callRecord.current;
+    const report = callDebugReport(record?.id);
+    if (!report) {
+      setDebugCopy({ count: 0 });
+      return;
+    }
+    const copied = await copyTextToClipboard(report.text);
+    if (mounted.current && record === callRecord.current) {
+      setDebugCopy({ count: report.count, fallback: copied ? undefined : report.text });
+    }
+  };
+
   return (
     <Dialog open fullScreen onClose={inCall ? undefined : close} aria-labelledby="avatar-call-name"
       slotProps={{ paper: { sx: { bgcolor: callColors.background, color: callColors.text, backgroundImage: 'none',
@@ -3124,16 +3181,27 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
             </Stack>
           ) : null}
           {inCall ? <CallTimer startedAt={callStartedAt} /> : null}
-          {inCall && videoMode && avatarCallProfile(character, profiles, 'image') ? (
+          {developerMode && inCall && <>
+            <Tooltip title="通话耗时"><IconButton aria-label="通话耗时" onClick={() => setTimingOpen(true)}
+              sx={{ ...iconButtonSx, width: 40, height: 40 }}><ChartLineIcon /></IconButton></Tooltip>
+            {timingOpen && <CallTimingDialog call={callRecord.current?.id} onClose={() => setTimingOpen(false)} />}
+          </>}
+          {inCall && (developerMode || canSetBackground) ? (
             <>
-              <IconButton aria-label="视频设置" aria-haspopup="menu" aria-expanded={Boolean(videoMenu)} onClick={(event) => setVideoMenu(event.currentTarget)}
+              <IconButton aria-label={videoMode ? '视频设置' : '通话设置'} aria-haspopup="menu" aria-expanded={Boolean(videoMenu)} onClick={(event) => setVideoMenu(event.currentTarget)}
                 sx={{ ...iconButtonSx, width: 44, height: 44 }}><MoreVertRounded /></IconButton>
               <Menu anchorEl={videoMenu} open={Boolean(videoMenu)} onClose={() => setVideoMenu(null)}>
-                <MenuItem role="menuitemcheckbox" aria-checked={allowSceneGeneration} onClick={() => {
+                {canSetBackground && <MenuItem role="menuitemcheckbox" aria-checked={allowSceneGeneration} onClick={() => {
                   setAllowSceneGeneration(!allowSceneGeneration);
                   setVideoMenu(null);
-                }}><Checkbox size="small" checked={allowSceneGeneration} tabIndex={-1} disableRipple slotProps={{ input: { 'aria-hidden': true } }} />生成新背景（使用图片额度）</MenuItem>
+                }}><Checkbox size="small" checked={allowSceneGeneration} tabIndex={-1} disableRipple slotProps={{ input: { 'aria-hidden': true } }} />生成新背景（使用图片额度）</MenuItem>}
+                {developerMode && <MenuItem onClick={copyCallDebug}>复制调试信息（含双方台词）</MenuItem>}
               </Menu>
+              {developerMode && debugCopy && (debugCopy.fallback
+                ? <CopyTextDialog open label="通话调试信息（含双方台词）" value={debugCopy.fallback} onClose={() => setDebugCopy(null)} />
+                : <AppSnackbar open offset="call" severity={debugCopy.count ? 'success' : 'info'}
+                    message={debugCopy.count ? `已复制 ${debugCopy.count} 轮通话调试信息` : '暂无通话数据，请在第一轮对话后重试'}
+                    onClose={() => setDebugCopy(null)} />)}
             </>
           ) : null}
         </Stack>
