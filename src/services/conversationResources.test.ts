@@ -35,12 +35,12 @@ it('looks up analyzed pages with their source and forgets a restricted document 
   expect(await read()).toBe('');
 });
 
-it('orders authorized matches by conversation tier and keeps only bounded evidence', () => {
+it('orders authorized matches by conversation tier and keeps only bounded evidence', async () => {
   const files: LibraryFile[] = ['library','other','history','now'].map(key => ({
     key, name:key, sizeBytes:1, updatedAt:1,pending:false, source:'upload',
     semanticSummary:'星河大桥通车时间', documentIndex:documentPlan({},false,1,false),
   }));
-  expect(documentEvidence(files,'chat','role','星河大桥',new Set(['now']),new Set(['history'])).map(m=>m.title))
+  expect((await documentEvidence(files,'chat','role','星河大桥',new Set(['now']),new Set(['history']))).map(m=>m.title))
     .toEqual(['now','history','library']);
 });
 
@@ -107,10 +107,40 @@ it('only indexes permitted summaries on opt-in and rechecks access after semanti
   } finally { setChatMemoryRuntimeConfig(null); }
 });
 
-it('finds short spoken terms even after longer phrases exhaust the initial token window', () => {
+it('finds short spoken terms even after longer phrases exhaust the initial token window', async () => {
   const file: LibraryFile = {key:'travel',name:'出行指南',sizeBytes:1,updatedAt:1,pending:false,source:'upload',
     semanticSummary:'差旅费报销需在返程后十五天内提交。出差报账、回来后',documentIndex:documentPlan({},true,1,false)};
   const read = (q:string) => documentEvidence([file],'chat','role',q,new Set(),new Set());
-  expect(read('这次出差回来多久之内要交票据？')[0]?.summary).toContain('十五天');
-  expect(read('今天几点回来？')).toEqual([]);
+  expect((await read('这次出差回来多久之内要交票据？'))[0]?.summary).toContain('十五天');
+  expect(await read('今天几点回来？')).toEqual([]);
+});
+
+it('reuses document metadata across queries and invalidates edits and deletion without UI notifications', async () => {
+  const files = await import('./resourceFiles');
+  const file = await saveLibraryFile('local','行程.pdf',new Blob(['route']),false);
+  await patchLibraryFile('local',file.key,{documentIndex:documentPlan({},true,1,false), semanticSummary:'集合地点为东门'});
+  const list = vi.spyOn(files,'listLocalFiles');
+  const read = (actor:string) => conversationDocuments('chat',actor,'集合地点在哪里',[]);
+  expect(await read('one')).toContain('东门');
+  expect(await read('one')).toContain('东门');
+  expect(list).toHaveBeenCalledOnce();
+  await patchLibraryFile('local',file.key,{semanticSummary:'集合地点为西门',edits:{editedAt:1,access:{scope:'character',id:'two'}}});
+  expect(await read('two')).toContain('西门');
+  expect(await read('one')).toBe('');
+  await files.forgetLocalFile('local',file.key);
+  expect(await read('two')).toBe('');
+});
+
+it('yields within a long single document and respects an abort during the scan', async () => {
+  const controller = new AbortController();
+  const index = documentPlan({},true,200,false);
+  index.parts = Array.from({length:200},(_,i)=>({number:i+1,visual:false,tokens:3,category:'计划',summary:'远足方案',tags:[]}));
+  const file: LibraryFile = {key:'large',name:'行程',sizeBytes:1,updatedAt:1,pending:false,source:'upload',documentIndex:index};
+  let now=0;
+  vi.spyOn(performance,'now').mockImplementation(()=>now+=3);
+  const pause = vi.fn(async () => controller.abort());
+  vi.stubGlobal('scheduler',{yield:pause});
+  await expect(documentEvidence([file],'chat','role','远足方案',new Set(),new Set(),controller.signal))
+    .rejects.toMatchObject({name:'AbortError'});
+  expect(pause).toHaveBeenCalledOnce();
 });

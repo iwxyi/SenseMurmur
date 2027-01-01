@@ -49,7 +49,14 @@ export type LibraryFile = FileOrigin & {
   key: string; name: string; sizeBytes: number; updatedAt: number; pending: boolean; uploaded?: boolean; mimeType?: string; workspace?: { directoryId: string; path: string } };
 const maxFileSize = 10 * 1024 * 1024;
 
-async function fileStore<T>(owner: string, operation: (meta: IDBObjectStore, data: IDBObjectStore) => IDBRequest<T>) {
+// Array keys cannot collide with string blob keys. A committed write and its
+// revision are visible together, including in other tabs using this library.
+const revisionKey = ['metadata-revision'];
+export function libraryRevision(owner: string): Promise<string | undefined> {
+  return fileStore(owner, (_, data) => data.get(revisionKey));
+}
+
+async function fileStore<T>(owner: string, operation: (meta: IDBObjectStore, data: IDBObjectStore) => IDBRequest<T>, write = false) {
   return new Promise<T>((resolve, reject) => {
     const open = indexedDB.open('resource-files:' + owner, 1);
     open.onupgradeneeded = () => {
@@ -59,9 +66,10 @@ async function fileStore<T>(owner: string, operation: (meta: IDBObjectStore, dat
     open.onerror = () => reject(open.error);
     open.onsuccess = () => {
       const db = open.result;
-      const tx = db.transaction(['files', 'data'], 'readwrite');
+      const tx = db.transaction(['files', 'data'], write ? 'readwrite' : 'readonly');
       tx.onabort = () => reject(tx.error || new Error('保存文件失败'));
       try {
+        if (write) tx.objectStore('data').put(bytesToHex(crypto.getRandomValues(new Uint8Array(16))), revisionKey);
         const request = operation(tx.objectStore('files'), tx.objectStore('data'));
         tx.oncomplete = () => resolve(request.result);
       } catch (error) {
@@ -87,13 +95,13 @@ export async function rememberCloudFile(owner: string, file: LibraryFile) {
       if (!read.result) meta.put({ ...file, remoteOnly: true, uploaded: true, pending: false },file.key);
     };
     return read;
-  });
+  }, true);
 }
 export function forgetLocalFile(owner: string, key: string) {
   return fileStore(owner, (meta, data) => {
     data.delete(key);
     return meta.delete(key);
-  });
+  }, true);
 }
 export async function patchLibraryFile(owner: string, key: string, patch: Partial<LibraryFile> | ((current: LibraryFile) => Partial<LibraryFile>), original?: LibraryFile) {
   // Read and update in one transaction. A late model or sync response cannot recreate a deleted entry.
@@ -106,7 +114,7 @@ export async function patchLibraryFile(owner: string, key: string, patch: Partia
       }, key);
     };
     return read;
-  });
+  }, true);
 }
 export const taskEvent = 'resource-task-control';
 export async function controlResource(owner: string, key: string, command: 'now' | 'chat' | 'pause' | 'resume' | 'cancel' | 'refresh' | 'backfill') {
@@ -165,7 +173,7 @@ export async function saveLibraryFile(owner: string, name: string, blob: Blob, p
   await fileStore(owner, (meta, data) => {
     data.put(blob, key);
     return meta.put(item, key);
-  });
+  }, true);
   notifyLibrary();
   return item;
 }
@@ -191,7 +199,7 @@ export async function uploadLibraryFile(owner: string, file: File) {
   const item: LibraryFile = { ...existing, remoteOnly: false, key, name: path, mimeType: file.type, sizeBytes: file.size, updatedAt: Date.now(),
     source: 'upload', pending: pending && file.size <= maxFileSize, workspace: { directoryId: directory.id, path } };
   if (!item.semanticSummary && analysisKind(item) && analysisSettings(owner).basic) item.analysis = 'queued';
-  await fileStore(owner, meta => meta.put(item, key));
+  await fileStore(owner, meta => meta.put(item, key), true);
   notifyLibrary();
   return item;
 }
