@@ -1,11 +1,12 @@
 import type { AnalysisStamp, ResourceEdits, ResourceTask } from './resourcePolicy';
 import { isTextResource } from './resourceFormats';
 import { analysisSettings, type DocumentIndex, type Insight } from './resourceInsights';
-import { sha256 } from '@noble/hashes/sha2.js';
-import { bytesToHex } from '@noble/hashes/utils.js';
+import { fileKey, fileStore, removeLibraryRecord, storeLibraryBlob } from './resourceStorage';
+export { fileKey, libraryRevision } from './resourceStorage';
 import { readAuthSnapshot } from './authSnapshot';
 import { isCloudSyncEnabled } from './cloudSyncPreference';
 import { resourceType } from './resourceCatalog';
+import { catalogue, createIndex, changeResource, type FileVersion } from './resourceVersions';
 import { api } from './api';
 
 export const analysisEvent = 'resource-analysis-changed';
@@ -32,6 +33,12 @@ export function setSyncOptions(owner: string, value: ReturnType<typeof syncOptio
 }
 export type FileOrigin = { source?: 'upload' | 'chat' | 'export'; chatId?: string };
 export type LibraryFile = FileOrigin & {
+  resourceId?: string;
+  versionId?: string;
+  versions?: FileVersion[];
+  indexRevision?: number;
+  indexPending?: boolean;
+  generated?: boolean;
   stamp?: AnalysisStamp;
   edits?: ResourceEdits;
   task?: ResourceTask;
@@ -49,43 +56,14 @@ export type LibraryFile = FileOrigin & {
   key: string; name: string; sizeBytes: number; updatedAt: number; pending: boolean; uploaded?: boolean; mimeType?: string; workspace?: { directoryId: string; path: string } };
 const maxFileSize = 10 * 1024 * 1024;
 
-// Array keys cannot collide with string blob keys. A committed write and its
-// revision are visible together, including in other tabs using this library.
-const revisionKey = ['metadata-revision'];
-export function libraryRevision(owner: string): Promise<string | undefined> {
-  return fileStore(owner, (_, data) => data.get(revisionKey));
-}
-
-async function fileStore<T>(owner: string, operation: (meta: IDBObjectStore, data: IDBObjectStore) => IDBRequest<T>, write = false) {
-  return new Promise<T>((resolve, reject) => {
-    const open = indexedDB.open('resource-files:' + owner, 1);
-    open.onupgradeneeded = () => {
-      open.result.createObjectStore('files');
-      open.result.createObjectStore('data');
-    };
-    open.onerror = () => reject(open.error);
-    open.onsuccess = () => {
-      const db = open.result;
-      const tx = db.transaction(['files', 'data'], write ? 'readwrite' : 'readonly');
-      tx.onabort = () => reject(tx.error || new Error('保存文件失败'));
-      try {
-        if (write) tx.objectStore('data').put(bytesToHex(crypto.getRandomValues(new Uint8Array(16))), revisionKey);
-        const request = operation(tx.objectStore('files'), tx.objectStore('data'));
-        tx.oncomplete = () => resolve(request.result);
-      } catch (error) {
-        tx.abort();
-        reject(error);
-      } finally {
-        db.close();
-      }
-    };
-  });
-}
-
 export function listLocalFiles(owner: string): Promise<LibraryFile[]> {
+  return catalogue(owner);
+}
+export function listContentFiles(owner: string): Promise<LibraryFile[]> {
   return fileStore(owner, meta => meta.getAll());
 }
 export function libraryRecord(owner: string, key: string): Promise<LibraryFile | undefined> {
+  if (key.startsWith('res_')) return catalogue(owner).then(files => files.find(file => file.resourceId === key));
   return fileStore(owner, meta => meta.get(key));
 }
 export async function rememberCloudFile(owner: string, file: LibraryFile) {
@@ -98,10 +76,7 @@ export async function rememberCloudFile(owner: string, file: LibraryFile) {
   }, true);
 }
 export function forgetLocalFile(owner: string, key: string) {
-  return fileStore(owner, (meta, data) => {
-    data.delete(key);
-    return meta.delete(key);
-  }, true);
+  return removeLibraryRecord(owner, key);
 }
 export async function patchLibraryFile(owner: string, key: string, patch: Partial<LibraryFile> | ((current: LibraryFile) => Partial<LibraryFile>), original?: LibraryFile) {
   // Read and update in one transaction. A late model or sync response cannot recreate a deleted entry.
@@ -152,9 +127,51 @@ export async function queueAnalysis(owner: string, file: LibraryFile) {
   await patchLibraryFile(owner, file.key, { analysis: 'queued', task: { priority: 'now' } }, file);
   notifyLibrary();
 }
-export async function fileKey(file: Blob) {
-  return bytesToHex(sha256(new Uint8Array(await file.arrayBuffer())));
+// Local-only works must remain discoverable after the message window is trimmed.
+// Standalone originals follow the file sync preference. Chat uploads have their own queue.
+export async function saveGeneratedWork(owner: string, chatId: string | undefined, blob: Blob) {
+  const key = await fileKey(blob);
+  if (!blob.size || owner !== libraryOwner()) throw new Error('无法在当前账号保存作品');
+  const pending = owner === resourceOwner() && isCloudSyncEnabled() && syncOptions(owner).files && blob.size <= maxFileSize;
+  const label = blob.type.startsWith('image/') ? '图片' : blob.type.startsWith('video/') ? '视频' : '音频';
+  const extension = blob.type.split('/')[1]?.split(';')[0] || 'bin';
+  await fileStore(owner, (files, data) => {
+    const read: IDBRequest<LibraryFile | undefined> = files.get(key);
+    read.onsuccess = () => {
+      if (read.result && !read.result.remoteOnly) return;
+      storeLibraryBlob(data, key, blob);
+      const item: LibraryFile = read.result ? { ...read.result, remoteOnly: false } : {
+        key, chatId, source: 'chat', generated: true, pending, updatedAt: Date.now(),
+        sizeBytes: blob.size, mimeType: blob.type, name: label + '-' + key.slice(0, 12) + '.' + extension,
+      };
+      if (!read.result) createIndex(data, item);
+      files.put(item, key);
+    };
+    return read;
+  }, true);
+  notifyLibrary();
+  return key;
 }
+
+async function existingResource(owner: string, raw: LibraryFile, name: string, pending: boolean, separate: boolean) {
+  const files = await catalogue(owner);
+  const same = files.find(f => f.key === raw.key && f.name === name);
+  const current = same || files.find(f => f.key === raw.key);
+  if (current && (same || !separate)) {
+    if (pending && !current.indexRevision && !current.indexPending) await changeResource(owner, current, { sync: true });
+    return current;
+  }
+  // Re-importing a historical checksum must not move an existing head backwards.
+  const item = { ...raw, name, pending, workspace: undefined };
+  let result: LibraryFile = item;
+  await fileStore(owner, (_, data) => {
+    result = createIndex(data, item);
+    return data.get(['resource', result.resourceId!]);
+  }, true);
+  notifyLibrary();
+  return result;
+}
+
 export async function saveLibraryFile(owner: string, name: string, blob: Blob, pending: boolean, origin: FileOrigin = { source: 'upload' }) {
   if (!blob.size || blob.size > maxFileSize) throw new Error('文件需大于 0 字节且不超过 10 MB');
   const key = await fileKey(blob);
@@ -163,25 +180,26 @@ export async function saveLibraryFile(owner: string, name: string, blob: Blob, p
   if (existing && !existing.remoteOnly) {
     if (pending && !existing.uploaded) await patchLibraryFile(owner, key, { pending: true });
     if (origin.source === 'upload' && existing.source !== 'upload') {
-      await patchLibraryFile(owner, key, { source: 'upload', chatId: undefined });
+      await patchLibraryFile(owner, key, { source: 'upload', generated: undefined, chatId: undefined });
     }
     notifyLibrary();
-    return existing;
+    return existingResource(owner, existing, name, pending, origin.source === 'upload');
   }
   const item: LibraryFile = { ...existing, remoteOnly: false, key, name, mimeType: blob.type, sizeBytes: blob.size, updatedAt: Date.now(), source: origin.source, chatId: origin.chatId, pending };
   if (!item.semanticSummary && analysisKind(item) && (origin.source === 'upload' || (origin.source === 'chat' && analysisKind(item) === 'document')) && analysisSettings(owner).basic) item.analysis = 'queued';
+  let result: LibraryFile = item;
   await fileStore(owner, (meta, data) => {
-    data.put(blob, key);
+    if (!existing) result = createIndex(data, item);
+    storeLibraryBlob(data, key, blob);
     return meta.put(item, key);
   }, true);
   notifyLibrary();
-  return item;
+  return existing ? existingResource(owner, item, item.name, item.pending, true) : result;
 }
 export function queueGeneratedFile(name: string, blob: Blob) {
-  const owner = resourceOwner();
-  if (owner && syncOptions(owner).files) {
-    void saveLibraryFile(owner, name, blob, true, { source: 'export' }).catch(() => window.dispatchEvent(new Event(resourceError)));
-  }
+  const owner = libraryOwner();
+  const pending = owner === resourceOwner() && syncOptions(owner).files;
+  void saveLibraryFile(owner, name, blob, pending, { source: 'export' }).catch(() => window.dispatchEvent(new Event(resourceError)));
 }
 
 export async function uploadLibraryFile(owner: string, file: File) {
@@ -193,15 +211,20 @@ export async function uploadLibraryFile(owner: string, file: File) {
   const key = await fileKey(file);
   if (owner !== libraryOwner()) throw new Error('账号已切换');
   const existing: LibraryFile | undefined = await fileStore(owner, meta => meta.get(key));
-  if (existing && !existing.remoteOnly) return existing;
+  if (existing && !existing.remoteOnly) return existingResource(owner, existing, file.name, pending, true);
   const { writeBinaryFileToLocalWorkspace } = await import('./localWorkspaceService');
   const { path } = await writeBinaryFileToLocalWorkspace({ directory, path: file.name, content: file });
   const item: LibraryFile = { ...existing, remoteOnly: false, key, name: path, mimeType: file.type, sizeBytes: file.size, updatedAt: Date.now(),
     source: 'upload', pending: pending && file.size <= maxFileSize, workspace: { directoryId: directory.id, path } };
   if (!item.semanticSummary && analysisKind(item) && analysisSettings(owner).basic) item.analysis = 'queued';
-  await fileStore(owner, meta => meta.put(item, key), true);
+  let result: LibraryFile = item;
+  await fileStore(owner, (meta, data) => {
+    if (!existing) result = createIndex(data, item);
+    storeLibraryBlob(data, key, file);
+    return meta.put(item, key);
+  }, true);
   notifyLibrary();
-  return item;
+  return existing ? existingResource(owner, item, item.name, item.pending, true) : result;
 }
 
 export async function removeWorkspaceCopy(file: LibraryFile) {
@@ -214,15 +237,16 @@ export async function removeWorkspaceCopy(file: LibraryFile) {
 
 export async function localFileData(owner: string, key: string) {
   const item: LibraryFile | undefined = await fileStore(owner, meta => meta.get(key));
+  const snapshot: Blob | undefined = await fileStore(owner, (_, data) => data.get(key));
+  if (snapshot) return snapshot;
   if (item?.workspace) {
     const { workspaceLibraryEntry } = await import('./localWorkspaceService');
     const { file } = await workspaceLibraryEntry(item.workspace.directoryId, item.workspace.path);
     if (await fileKey(file) !== key) throw new Error('工作区文件已修改');
+    await fileStore(owner, (_, data) => data.put(file, key), 'original');
     return file;
   }
-  const blob: Blob | undefined = await fileStore(owner, (_, data) => data.get(key));
-  if (!blob) throw new Error('找不到本地文件');
-  return blob;
+  throw new Error('找不到本地文件');
 }
 export function encodeFile(blob: Blob) {
   return new Promise<string>((resolve, reject) => {
@@ -232,14 +256,56 @@ export function encodeFile(blob: Blob) {
     reader.readAsDataURL(blob);
   });
 }
-export async function resourceBlob(owner: string, key: string, mimeType?: string) {
+export async function updateLibraryResource(owner: string, file: LibraryFile, change: {
+  blob?: Blob; copy?: boolean; name?: string; workspace?: boolean; sync?: boolean;
+}) {
+  if (owner !== libraryOwner()) throw new Error('账号已切换');
+  if (change.blob && change.blob.size > maxFileSize && !change.workspace) throw new Error('文件不能超过 10 MB');
+  const sync = owner === resourceOwner() && (change.sync || syncOptions(owner).files);
+  return changeResource(owner, file, { ...change, sync });
+}
+
+export async function importWorkspaceVersion(owner: string, file: LibraryFile) {
+  if (!file.workspace || owner !== libraryOwner()) throw new Error('工作区不可用');
+  const { workspaceLibraryEntry } = await import('./localWorkspaceService');
+  const entry = await workspaceLibraryEntry(file.workspace.directoryId, file.workspace.path);
+  return updateLibraryResource(owner, file, { blob: entry.file, workspace: true });
+}
+
+export async function resourceBlob(owner: string, key: string, mimeType?: string, versionId?: string): Promise<Blob> {
+  if (key.startsWith('res_')) {
+    const file = await libraryRecord(owner, key);
+    const checksum = versionId ? file?.versions?.find(v => v.versionId === versionId)?.checksum : file?.key;
+    if (!checksum) throw new Error('找不到指定的文件版本');
+    return resourceBlob(owner, checksum, mimeType);
+  }
   const local = await fileStore(owner, meta => meta.get(key));
-  let blob = local && !local.remoteOnly ? await localFileData(owner, key) : undefined;
+  let blob: Blob | undefined = local && !local.remoteOnly ? undefined : await fileStore(owner, (_, data) => data.get(key));
+  if (blob && local?.remoteOnly) await patchLibraryFile(owner, key, { remoteOnly: false }, local);
+  if (local && !local.remoteOnly) {
+    try { blob = await localFileData(owner, key); }
+    catch (error) {
+      if (!local.uploaded || !isCloudSyncEnabled() || resourceOwner() !== owner) throw error;
+    }
+  }
   if (!blob) {
     if (!isCloudSyncEnabled() || resourceOwner() !== owner) throw new Error('请开启云同步');
     const { value } = await api.request<{ value: string }>('GET', resourcePath(owner, '/file/' + key), undefined, { signal: AbortSignal.timeout(60000) });
-    blob = new Blob([Uint8Array.from(atob(value), c => c.charCodeAt(0))], { type: mimeType });
+    blob = new Blob([Uint8Array.from(atob(value), c => c.charCodeAt(0))], { type: mimeType || local?.mimeType });
     if (await fileKey(blob) !== key) throw new Error('文件校验失败');
+    if (libraryOwner() !== owner) throw new Error('账号已切换');
+    if (local) {
+      const original = blob;
+      await fileStore(owner, (meta, data) => {
+        const read: IDBRequest<LibraryFile | undefined> = meta.get(key);
+        read.onsuccess = () => {
+          if (!read.result || read.result.updatedAt !== local.updatedAt) return;
+          storeLibraryBlob(data, key, original);
+          meta.put({ ...read.result, remoteOnly: false }, key);
+        };
+        return read;
+      }, true);
+    }
   }
   if (libraryOwner() !== owner) throw new Error('账号已切换');
   return blob;

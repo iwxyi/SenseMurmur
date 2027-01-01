@@ -39,6 +39,8 @@ export interface MessageAttachment {
   width?: number;
   height?: number;
   generationJobId?: string;
+  /** Original is stored on the generating device. Retry only the upload. */
+  pendingImageUpload?: boolean;
   /** Local workflow approval reference. The signed quote and request remain in the workflow store. */
   executionQuoteId?: string;
   /** Server-side persisted async media task. Used to resume polling after reload. */
@@ -57,6 +59,8 @@ export interface MessageAttachment {
   speechTrace?: string;
   /** Content-addressed library blob. Never duplicate the bytes in message metadata. */
   resourceKey?: string;
+  resourceId?: string;
+  versionId?: string;
   libraryId?: string;
   semanticSummary?: string;
   /** Plain text observation for model context only. Never render as a caption. */

@@ -1,7 +1,7 @@
 import { v4 as uuid } from 'uuid';
 import { api } from './api';
 import { canSync, syncResources, type Entry } from './resourceSync';
-import { libraryRecord, listLocalFiles, patchLibraryFile, rememberCloudFile, resourcePath, type LibraryFile } from './resourceFiles';
+import { libraryRecord, listContentFiles, patchLibraryFile, rememberCloudFile, resourcePath, type LibraryFile } from './resourceFiles';
 
 type Snapshot = Pick<LibraryFile,'insight'|'semanticSummary'|'documentIndex'|'edits'|'stamp'>;
 type Change = { key: string; revision: number; data: Snapshot };
@@ -39,10 +39,12 @@ async function publish(owner: string, file: LibraryFile, lease?: string) {
 }
 
 export async function syncAnalysis(owner: string, entries: Entry[]) {
-  const files = new Map((await listLocalFiles(owner)).map(f => [f.key,f]));
+  const files = new Map((await listContentFiles(owner)).map(f => [f.key,f]));
   const rows = entries.filter(row => row.kind === 'file' && !row.deletedAt);
   for (const row of rows) {
-    if (!files.has(row.key) && !row.analysisRevision && row.semanticSummary) await rememberCloudFile(owner,{ ...row,pending:false });
+    // Keep the catalogue offline even when no analysis has run. The first
+    // successful preview can then promote this row to a local original.
+    if (!files.has(row.key)) await rememberCloudFile(owner, { ...row, pending: false });
   }
   const changes = rows.filter(row => (row.analysisRevision ?? 0) > (files.get(row.key)?.sharedRevision ?? 0));
   for (let offset = 0; offset < changes.length; offset += 12) {
@@ -54,12 +56,11 @@ export async function syncAnalysis(owner: string, entries: Entry[]) {
     for (const change of result.items) {
       const row = batch.find(r => r.key === change.key);
       if (!row) continue;
-      if (!files.has(row.key)) await rememberCloudFile(owner,{ ...row,pending:false });
       await patchLibraryFile(owner,row.key,current => (current.sharedRevision ?? 0) >= change.revision ? {} : mergeAnalysis(current,change));
     }
   }
   const keys = new Set(rows.map(r => r.key));
-  for (const file of await listLocalFiles(owner)) {
+  for (const file of await listContentFiles(owner)) {
     if (keys.has(file.key) && file.sharedAt && file.sharedAt !== file.syncedAt) await publish(owner,file);
   }
 }

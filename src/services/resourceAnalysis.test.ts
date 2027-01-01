@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { IDBFactory } from 'fake-indexeddb';
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { DEFAULT_AI_PROFILE, type AIModelProfile } from '../types/settings';
 import { analyzeNext, pauseAnalysis, watchResourceAnalysis } from './resourceAnalysis';
 import { forgetLocalFile, listLocalFiles, patchLibraryFile, saveLibraryFile, type LibraryFile } from './resourceFiles';
@@ -26,6 +26,7 @@ beforeEach(() => {
   vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false }));
   vi.stubGlobal('navigator', { onLine: true });
   vi.stubGlobal('indexedDB', new IDBFactory());
+  vi.stubGlobal('IDBKeyRange', IDBKeyRange);
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 

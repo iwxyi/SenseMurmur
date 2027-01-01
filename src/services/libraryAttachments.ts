@@ -20,7 +20,7 @@ export function resourceSources(item: FileItem, messages: Message[], remote: Res
     const id = message.chatId + '/' + messageId;
     if (message.isDeleted || message.metadata?.withdrawal?.withdrawn) { sources.delete(id); continue; }
     if (message.metadata?.attachments?.some(a => a.status !== 'deleted' &&
-      (a.assetId === key || a.resourceKey === key || a.libraryId === key || a.checksum === key ||
+      ((item.libraryFile?.resourceId && a.resourceId === item.libraryFile.resourceId) || a.assetId === key || a.resourceKey === key || a.libraryId === key || a.checksum === key ||
       key === `local-${message.id}-${a.id}`))) {
       sources.set(id, { chatId: message.chatId, messageId, time: message.timestamp, name: sources.get(id)?.name });
     }
@@ -62,6 +62,7 @@ export function libraryAttachment(item: FileItem, id: string): MessageAttachment
     .filter(Boolean).join('\n').slice(0, 3000) || undefined;
   return {
     id, kind, status: 'ready', createdAt: now, updatedAt: now, altText: item.name, fileName: item.name,
+    resourceId: item.libraryFile?.resourceId || item.resourceId, versionId: item.libraryFile?.versionId || item.versionId,
     libraryId: sourceKey(item), resourceKey, checksum: resourceKey || item.checksum,
     assetId: !resourceKey && item.syncStatus !== 'local-only' && !item.characterId && !item.id.startsWith('artifact/') ? item.id : undefined,
     mimeType: item.mimeType, sizeBytes: item.sizeBytes, url: resourceKey ? undefined : item.url || undefined,

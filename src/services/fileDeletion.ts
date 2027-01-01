@@ -15,16 +15,19 @@ function placeholder(a: MessageAttachment): MessageAttachment {
 
 async function deleteLibraryEntry(item: DeletableFile) {
   const file = item.libraryFile!;
-  const { libraryOwner, resourceOwner, removeWorkspaceCopy, forgetLocalFile, resourceEvent } = await import('./resourceFiles');
+  const { libraryOwner, resourceOwner, removeWorkspaceCopy, resourceEvent } = await import('./resourceFiles');
   const owner = libraryOwner();
+  let removed: string[];
   if (resourceOwner()) {
     const { removeResource } = await import('./resourceSync');
-    await removeResource(owner, file);
+    removed = await removeResource(owner, file);
   } else {
     await removeWorkspaceCopy(file);
-    await forgetLocalFile(owner, file.key);
+    const { removeIndex } = await import('./resourceVersions');
+    removed = await removeIndex(owner, file);
   }
   window.dispatchEvent(new Event(resourceEvent));
+  return removed;
 }
 
 async function deleteArtifact(item: DeletableFile) {
@@ -50,8 +53,7 @@ export async function deleteFileItems(items: DeletableFile[]) {
   const localIds = new Set<string>();
   for (const item of items) {
     if (item.libraryFile) {
-      await deleteLibraryEntry(item);
-      keys.add(item.libraryFile.key);
+      for (const key of await deleteLibraryEntry(item)) keys.add(key);
     } else if (item.artifactId) {
       await deleteArtifact(item);
     } else if (item.id.startsWith('local-') && item.messageId) {
@@ -95,6 +97,19 @@ export async function deleteFileItems(items: DeletableFile[]) {
     messageState.upsertMessage({ ...current, metadata: { ...current.metadata, attachments } }, { replaceAttachments: true });
   }
   const removed = new Set([...ids, ...localIds]);
+  if (typeof indexedDB !== 'undefined') {
+    const { forgetReferenceImage } = await import('./referenceImageCache');
+    const { forgetMediaOriginal } = await import('./mediaOriginal');
+    for (const item of items) {
+      if (!removed.has(item.id) || !item.url) continue;
+      if (item.url.startsWith('local-video:')) {
+        const { deleteLocalVideo } = await import('./chatVideoDb');
+        await deleteLocalVideo(item.url);
+      } else if (item.mimeType?.startsWith('video/')) await forgetMediaOriginal(item.url, 'video');
+      else if (item.mimeType?.startsWith('audio/')) await forgetMediaOriginal(item.url, 'audio');
+      else if (item.mimeType?.startsWith('image/') || item.category === 'image') await forgetReferenceImage(item.url);
+    }
+  }
   const urls = new Set(items.filter(item => removed.has(item.id) && item.url && item.chatId && ['avatar','background'].includes(item.category || '')).map(item => item.url));
   const state = useCharacterStore.getState();
   for (const character of state.characters) {

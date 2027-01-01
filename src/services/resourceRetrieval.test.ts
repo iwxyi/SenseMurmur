@@ -54,8 +54,9 @@ it('stops retrying a failed provider across tiers of the same call search', asyn
 });
 
 it('reuses authorized image vectors across lookups, embedding only changed text', async () => {
-  const { IDBFactory } = await import('fake-indexeddb');
+  const { IDBFactory, IDBKeyRange } = await import('fake-indexeddb');
   vi.stubGlobal('indexedDB',new IDBFactory());
+  vi.stubGlobal('IDBKeyRange', IDBKeyRange);
   vi.stubGlobal('window',new EventTarget());
   vi.stubGlobal('navigator',{onLine:true});
   vi.stubGlobal('localStorage',{getItem:()=>null});

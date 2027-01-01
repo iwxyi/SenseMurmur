@@ -8,12 +8,14 @@ import { listAssistantSkills, parseAssistantSkill, saveAssistantSkills, skillLib
 import { normalizeSkillConfigField, validateSkillConfigValue } from './assistantSkillConfig';
 import { extensionStorageKey, parsePlugin, readExtensions } from './chatExtensions';
 import { workflowJsonDigest } from './workflowToolRequest';
-import { patchLibraryFile, removeWorkspaceCopy, encodeFile, forgetLocalFile, listLocalFiles, localFileData, markUploaded, resourceError, resourceEvent,
+import { indexes, mergeIndex, removeIndex, type ResourceIndex } from './resourceVersions';
+import { listContentFiles, patchLibraryFile, removeWorkspaceCopy, encodeFile, forgetLocalFile, listLocalFiles, localFileData, markUploaded, resourceError, resourceEvent,
   resourceOwner, resourcePath, setSyncOptions, syncOptions, type LibraryFile } from './resourceFiles';
 
 type Kind = 'preferences' | 'skill' | 'plugin';
 export type Entry = Pick<LibraryFile, 'source' | 'chatId' | 'semanticSummary' | 'mimeType'> & { analysisRevision?: number; kind: Kind | 'file'; key: string; name: string; sizeBytes: number; revision: number; updatedAt: number; deletedAt: number | null };
 type Summary = {
+  catalogue?: ResourceIndex[];
   used: number; limit: number; totals: Record<string, number>; items: Entry[];
   artifacts: { mediaIds?: string[]; thumbnailIds?: string[]; id: string; title: string; kind: string; chatId: string; sizeBytes: number; updatedAt: number }[];
 };
@@ -196,10 +198,22 @@ async function sync(owner: string, choice?: { conflict: Conflict; keep: 'local' 
     }
     const files = await listLocalFiles(owner);
     update({ files, conflict, error });
-    for (const file of files) {
+    const contents = typeof indexedDB === 'undefined' ? files : await listContentFiles(owner);
+    const localOnly = new Set(files.filter(f => f.indexPending === false && !f.indexRevision)
+      .flatMap(f => f.versions?.map(v => v.checksum) ?? []));
+    const protectedKeys = new Set(files.filter(f => f.indexPending).flatMap(f => f.versions?.map(v => v.checksum) ?? []));
+    for (const file of contents) {
       check(owner);
       const id = 'file/' + file.key;
       const row = remote.get(id);
+      if (row?.deletedAt && !file.pending && localOnly.has(file.key) && !protectedKeys.has(file.key)) {
+        if (file.uploaded) await patchLibraryFile(owner, file.key, { uploaded: false }, file);
+        continue;
+      }
+      if (row?.deletedAt && !file.pending && protectedKeys.has(file.key)) {
+        if (!file.remoteOnly) await patchLibraryFile(owner, file.key, { uploaded: false, pending: true }, file);
+        continue;
+      }
       if (row?.deletedAt && !file.pending && file.uploaded) {
         await forgetLocalFile(owner, file.key);
       } else if (row?.semanticSummary && !row.deletedAt && !file.semanticSummary) {
@@ -211,7 +225,7 @@ async function sync(owner: string, choice?: { conflict: Conflict; keep: 'local' 
             await request(owner, '/' + id, { summaryOnly: true, semanticSummary: file.semanticSummary, revision: row.revision });
           } else {
             const value = await encodeFile(await localFileData(owner, file.key));
-            await request(owner, '/' + id, { name: file.name, source: file.source, chatId: file.chatId,
+            await request(owner, '/' + id, { name: file.name.split(/[\\/]/).pop(), source: file.source, chatId: file.chatId,
               mimeType: file.mimeType?.split(';')[0], semanticSummary: file.semanticSummary, revision: row?.revision ?? 0, value });
           }
           changed = true;
@@ -224,6 +238,23 @@ async function sync(owner: string, choice?: { conflict: Conflict; keep: 'local' 
     if (latest.items.some(row => row.kind === 'file' && !row.deletedAt)) {
       const { syncAnalysis } = await import('./resourceSharing');
       await syncAnalysis(owner, latest.items);
+    }
+    if (latest.catalogue) {
+      const known = new Map((await indexes(owner)).map(index => [index.resourceId, index]));
+      for (const index of latest.catalogue) {
+        check(owner);
+        if ((known.get(index.resourceId)?.revision ?? 0) < index.revision) await mergeIndex(owner, index);
+      }
+      const available = new Set(latest.items.filter(row => row.kind === 'file' && !row.deletedAt).map(row => row.key));
+      for (const index of await indexes(owner)) {
+        if (!index.dirty || index.deleted || !index.versions.every(v => available.has(v.checksum))) continue;
+        const { resourceId, name, versions, revision } = index;
+        try {
+          const ack = await request<{ revision: number }>(owner, '/file_index/' + resourceId, { name, versions, revision });
+          check(owner);
+          await mergeIndex(owner, { ...index, revision: ack.revision }, index);
+        } catch (cause) { check(owner); error = errorText(cause); }
+      }
     }
     update({ files: await listLocalFiles(owner), conflict, error });
   } catch (cause) {
@@ -238,10 +269,20 @@ export async function removeResource(owner: string, file: LibraryFile) {
   const state = useResourceSync.getState();
   if (state.owner !== owner || state.busy) throw new Error('正在同步');
   const row = state.summary?.items.find(item => item.kind === 'file' && item.key === file.key);
-  if (row && !row.deletedAt) await request(owner, '/file/' + file.key, { remove: true, revision: row.revision });
+  const current = file.resourceId && (await listLocalFiles(owner)).find(f => f.resourceId === file.resourceId);
+  if (file.resourceId && (!current || current.versionId !== file.versionId || current.name !== file.name)) {
+    throw new Error('文件已更新，请刷新后重试');
+  }
+  if (current) file = current;
+  if (file.resourceId && file.indexRevision) {
+    await request(owner, '/file_index/' + file.resourceId, { remove: true, revision: file.indexRevision });
+  } else if (file.indexPending && row && !row.deletedAt) {
+    throw new Error('请先完成文件版本同步再删除');
+  } else if (file.indexPending === undefined && row && !row.deletedAt) await request(owner, '/file/' + file.key, { remove: true, revision: row.revision });
   await removeWorkspaceCopy(file);
-  await forgetLocalFile(owner, file.key);
+  const removed = await removeIndex(owner, file);
   await syncResources(owner);
+  return removed;
 }
 
 export function watchResources(owner: string) {

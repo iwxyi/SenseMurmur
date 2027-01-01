@@ -1,8 +1,9 @@
+import { initialVersionId, legacyResourceId, stableResourceId } from './resourceIdentity';
 import { isTextResource, mediaMime } from './resourceFormats';
 import type { Message } from '../types/message';
 import type { LibraryFile } from './resourceFiles';
 
-export type FileItem = { videoInsight?: LibraryFile['insight']; resourceKey?: string; semanticSummary?: string; videoDescription?: string; libraryId?: string; libraryFile?: LibraryFile; artifactId?: string; textContent?: string; id: string; name: string; url: string; mimeType: string; sizeBytes: number; kind: string; category: string; createdAt: number; deletedAt: number | null; chatId?: string; messageId?: string; attachmentId?: string; checksum?: string; characterId?: string; characterName?: string; sourceType?: string; description?: string; promptText?: string; syncStatus?: string };
+export type FileItem = { resourceId?: string; versionId?: string; videoInsight?: LibraryFile['insight']; resourceKey?: string; semanticSummary?: string; videoDescription?: string; libraryId?: string; libraryFile?: LibraryFile; artifactId?: string; textContent?: string; id: string; name: string; url: string; mimeType: string; sizeBytes: number; kind: string; category: string; createdAt: number; deletedAt: number | null; chatId?: string; messageId?: string; attachmentId?: string; checksum?: string; characterId?: string; characterName?: string; sourceType?: string; description?: string; promptText?: string; syncStatus?: string };
 
 export const resourceTypes = {
   all: '全部', image: '图片', video: '视频', audio: '音频', document: '文档', interactive: '交互', extension: '扩展', other: '其他',
@@ -51,7 +52,10 @@ export function messageFiles(messages: Message[]): FileItem[] {
     return (message.metadata?.attachments ?? []).flatMap(a => {
       if (a.status !== 'ready' || (!a.url && !a.checksum && !a.resourceKey && a.textContent == null)) return [];
       const label = { audio: '音乐/语音', video: '视频', sticker: '表情', image: '图片', file: '文件' }[a.kind];
+      const resourceId = a.resourceId || (a.resourceKey ? legacyResourceId(a.resourceKey)
+        : stableResourceId(JSON.stringify(['attachment', message.chatId, message.clientKey || message.id, a.id])));
       return [{
+        resourceId, versionId: a.versionId || initialVersionId(a.resourceKey || resourceId + '/' + (a.checksum || a.generationJobId || a.assetId || a.createdAt)),
         resourceKey: a.resourceKey, libraryId: a.libraryId, semanticSummary: a.semanticSummary, videoDescription: a.videoDescription, videoInsight: a.videoInsight,
         id: a.assetId || `local-${message.id}-${a.id}`, attachmentId: a.id, checksum: a.checksum,
         name: a.fileName || (message.type === 'user' && a.altText) || label, url: a.url || '',

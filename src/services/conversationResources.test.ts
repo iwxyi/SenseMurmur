@@ -1,7 +1,7 @@
 import { setChatMemoryRuntimeConfig } from './chatMemoryRuntimeConfig';
 import { historyRanker, HISTORY_MODEL } from './historyVectorIndex';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { IDBFactory } from 'fake-indexeddb';
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { prewarmDocumentCache, warmConversationDocuments, conversationDocuments, documentEvidence } from './conversationResources';
 import { adjacentFrames, messageImages, resolveCallImage, standaloneCallImages, withReferenceHistory } from './avatarCallSearch';
 import { conversationSceneSuggestions } from './avatarCallScene';
@@ -12,6 +12,7 @@ import type { Message } from '../types/message';
 vi.mock('./resourceSync', () => ({ useResourceSync: { getState: () => ({ owner: 'local' }) } }));
 beforeEach(() => {
   vi.stubGlobal('indexedDB', new IDBFactory());
+  vi.stubGlobal('IDBKeyRange', IDBKeyRange);
   vi.stubGlobal('localStorage', { getItem: () => null });
   vi.stubGlobal('window', new EventTarget());
 });

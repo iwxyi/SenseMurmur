@@ -1,3 +1,4 @@
+import { readOriginal, saveOriginal, removeOriginal, fileStore, resourceOwnerId } from './resourceStorage';
 import { storageKey } from '../constants/brand';
 import { getLocalDataUserId } from './authStorageScope';
 
@@ -19,6 +20,30 @@ function open() {
 }
 
 export async function videoRecord<T>(store: Store, key: string, value?: T | null, owner = getLocalDataUserId()) {
+  if (store !== 'videos') return legacyRecord<T>(store, key, value, owner);
+  const link = 'videos/' + key;
+  if (value === null) {
+    await legacyRecord(store, key, null, owner);
+    await removeOriginal(owner, link);
+    return;
+  }
+  if (value instanceof Blob) {
+    await saveOriginal(owner, link, value);
+    return;
+  }
+  const current = await readOriginal(owner, link);
+  if (current) return current as T;
+  const old = await legacyRecord<Blob>(store, key, undefined, owner);
+  if (old) {
+    try {
+      await saveOriginal(owner, link, old);
+      await legacyRecord(store, key, null, owner);
+    } catch (error) { console.warn('[video-migration]', error instanceof Error ? error.name : 'StorageError'); }
+  }
+  return old as T | undefined;
+}
+
+async function legacyRecord<T>(store: Store, key: string, value: T | null | undefined, owner: string) {
   const db = await open();
   return new Promise<T | undefined>((resolve, reject) => {
     const tx = db.transaction(store, value === undefined ? 'readonly' : 'readwrite');
@@ -45,6 +70,10 @@ export async function clearChatVideos(chat: string, owner = getLocalDataUserId()
   if (typeof indexedDB === 'undefined') return;
   const db = await open();
   const prefix = JSON.stringify([chat]).slice(0, -1) + ',';
+  const start = 'videos/' + localVideoPrefix + prefix;
+  const links = await fileStore(resourceOwnerId(owner), (_, data) =>
+    data.getAllKeys(IDBKeyRange.bound(['link', start], ['link', start + '\uffff'])));
+  for (const link of links) if (Array.isArray(link)) await removeOriginal(owner, String(link[1]));
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(['queues', 'videos', 'posters'], 'readwrite');
     for (const name of ['queues', 'videos', 'posters']) {
