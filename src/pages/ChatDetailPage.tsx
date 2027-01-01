@@ -2051,13 +2051,17 @@ export default function ChatDetailPage() {
     navigate(`/characters/${characterId}/edit?returnTo=${encodeURIComponent(location.pathname + location.search)}`);
   };
 
-  const openChatPreview = useCallback((anchorEl: HTMLElement) => {
+  const handleChatTitleClick = (anchorEl: HTMLElement) => {
     if (chatInteractionDisabled) {
       setSnackbar({ open: true, message: chatReadOnlyReason || '当前会话不可继续', severity: 'info' });
       return;
     }
+    if (chat?.type === 'direct' && chat.memberIds.length === 1) {
+      openCharacterEditor(chat.memberIds[0]);
+      return;
+    }
     setProfilePreview({ kind: 'chat', anchorRect: anchorEl.getBoundingClientRect(), anchorElement: anchorEl });
-  }, [chatInteractionDisabled, chatReadOnlyReason]);
+  };
   const {
     actionSchema,
     actionPanelTitle,
@@ -4962,7 +4966,7 @@ export default function ChatDetailPage() {
             <Box
               component="button"
               type="button"
-              onClick={(event) => openChatPreview(event.currentTarget)}
+              onClick={(event) => handleChatTitleClick(event.currentTarget)}
               sx={{
                 minWidth: 0,
                 maxWidth: '100%',
@@ -5920,8 +5924,6 @@ export default function ChatDetailPage() {
             chatStatusLabel={isRunning && !isPaused ? '运行中' : isWaitingForInput ? '已停止 · 等待用户输入' : chat.isActive ? '已暂停' : '未运行'}
             actionLabel={chatDetailLabels[chat.type]}
             actionTiming="immediate"
-            onCharacterDetails={profilePreview.kind === 'chat' && chat.type === 'direct' && chat.memberIds.length === 1
-              ? () => openCharacterEditor(chat.memberIds[0]) : undefined}
             currentCall={profilePreview.kind === 'character' && callCharacter?.id === profilePreview.characterId
               ? { open: () => setCallView(true), disabledReason: callDisabledReason } : undefined}
             onAction={() => {

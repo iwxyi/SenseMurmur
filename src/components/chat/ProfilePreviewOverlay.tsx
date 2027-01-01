@@ -34,7 +34,6 @@ interface ProfilePreviewOverlayProps {
   actionLabel?: string;
   actionTiming?: 'afterClose' | 'immediate';
   onAction?: () => void;
-  onCharacterDetails?: () => void;
   currentCall?: { open: () => void; disabledReason: string };
   onClose: () => void;
 }
@@ -455,7 +454,6 @@ function PreviewPanel({
   actionLabel,
   actionTiming = 'afterClose',
   onAction,
-  onCharacterDetails,
   currentCall,
   onClose,
 }: ProfilePreviewOverlayProps) {
@@ -775,14 +773,9 @@ function PreviewPanel({
           {canRenderCharacter ? <CharacterPreview key={character.id} character={character} onEdit={onAction ? () => handleAction(onAction) : undefined} /> : null}
           {canRenderChat ? <ChatPreview chat={chat} members={members} statusLabel={chatStatusLabel} /> : null}
           {canRenderChat && actionLabel && onAction ? (
-            <Stack direction="row" spacing={1} sx={{ mt: 1.6 }}>
-              {onCharacterDetails ? (
-                <Button fullWidth variant="outlined" onClick={() => handleAction(onCharacterDetails)}>角色详情</Button>
-              ) : null}
-              <Button fullWidth variant="contained" onClick={() => handleAction(onAction)}>
-                {actionLabel}
-              </Button>
-            </Stack>
+            <Button fullWidth variant="contained" sx={{ mt: 1.6 }} onClick={() => handleAction(onAction)}>
+              {actionLabel}
+            </Button>
           ) : null}
         </Box>
         {canRenderCharacter && onAction && <CharacterActions key={character.id} character={character} currentCall={currentCall} close={finishClose} />}
