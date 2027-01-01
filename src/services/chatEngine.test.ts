@@ -2463,7 +2463,8 @@ describe('chatEngine streaming preview', () => {
       messages: [
         { content: '第一条', mediaDecision: null },
         { content: '第二条图片', mediaDecision: { images: [{ shouldGenerate: true, prompt: '一朵小花', altText: '小花' }] } },
-        { content: '第三条语音', mediaDecision: { audio: { shouldGenerate: true, text: '语音内容' } } },
+        { content: '第三条语音', mediaDecision: { audio: { shouldGenerate: true, text: '语音内容',
+          style: '带着笑；在「内容」前：停顿', voiceDelivery: { pace: 'slow', loudness: 'soft' } } } },
       ],
       interactionHints: null,
       socialEventHints: null,
@@ -2485,7 +2486,10 @@ describe('chatEngine streaming preview', () => {
     expect(message.metadata?.runtimeDecision?.turnPlan?.actualBubbleCount).toBe(3);
     expect(message.metadata?.runtimeDecision?.turnPlan?.maxBubbleCount).toBe(1);
     expect(message.messageParts?.[1]?.metadata?.attachments?.[0]).toMatchObject({ kind: 'image', status: 'queued' });
-    expect(message.messageParts?.[2]?.metadata?.attachments?.[0]).toMatchObject({ kind: 'audio', status: 'queued' });
+    expect(message.messageParts?.[2]?.metadata?.attachments?.[0]).toMatchObject({
+      kind: 'audio', status: 'queued', promptText: '语音内容',
+      ttsStyle: '带着笑；在「内容」前：停顿', ttsDelivery: { pace: 'slow', loudness: 'soft' },
+    });
   });
 
   it('uses the call audio path for a spoken turn without queuing another voice message', async () => {

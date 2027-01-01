@@ -18,7 +18,8 @@ import { safeExcerpt } from './memoryHistory';
 import { currentGroupCalendar, dormantSoloActivity } from './worldEventPrompt';
 import { projectWorldCalendar } from './worldRuntimeProjection';
 import { buildPendingSocialIntentContext } from './socialIntentArtifact';
-import { avatarCallExpressionPrompt, avatarCallSpeakingBoundaryPrompt, avatarCallVisualEffectPrompt, avatarCallVoiceDeliveryPrompt } from './avatarCall';
+import { chatVoicePrompt, messagePerformance } from './speechPerformance';
+import { describeCallDelivery, isSharedAvatarCallMessage, avatarCallExpressionPrompt, avatarCallSpeakingBoundaryPrompt, avatarCallVisualEffectPrompt, avatarCallVoiceDeliveryPrompt } from './avatarCall';
 
 export interface InlineStoryChoice {
   label: string;
@@ -565,7 +566,7 @@ export function buildInlineInteractionSections(params: InteractionContractParams
 
   const mediaExampleFields = [
     mediaCapabilities.image ? `"images": [{"shouldGenerate": false, "reason": "只有当这条消息确实需要视觉补充时才为 true", "prompt": null, "altText": null, "aspectRatio": null, "imageSize": null, "targetImageIds": [], "referenceImageIds": [], "styleImageIds": []}]` : '',
-    mediaCapabilities.audio ? `"audio": {"shouldGenerate": false, "reason": "只有当这条消息特别适合语音播放时才为 true", "text": null, "voiceProfileId": null, "style": null}` : '',
+    mediaCapabilities.audio ? `"audio": {"shouldGenerate": false, "reason": "只有当这条消息特别适合语音播放时才为 true", "text": null, "voiceProfileId": null, "style": null, "voiceDelivery": null}` : '',
     mediaCapabilities.sticker ? `"sticker": {"shouldSend": false, "keyword": null, "altText": null}` : '',
   ].filter(Boolean);
   const sparseGroup = isOrdinaryConversation && params.chat.type === 'group' && !params.avatarCall;
@@ -573,7 +574,7 @@ export function buildInlineInteractionSections(params: InteractionContractParams
     ? sparseGroup
       ? ',"mediaDecision":{' + [
         mediaCapabilities.image && '"images":[{"shouldGenerate":false,"prompt":null,"altText":null}]',
-        mediaCapabilities.audio && '"audio":{"shouldGenerate":false,"text":null,"style":null}',
+        mediaCapabilities.audio && '"audio":{"shouldGenerate":false,"text":null,"style":null,"voiceDelivery":null}',
         mediaCapabilities.sticker && '"sticker":{"shouldSend":false,"keyword":null}',
       ].filter(Boolean).join(',') + '}'
       : `,\n  "mediaDecision": {${mediaExampleFields.map((field) => `\n    ${field}`).join(',')}\n  }`
@@ -598,14 +599,11 @@ export function buildInlineInteractionSections(params: InteractionContractParams
     ? `\n\nRules for mediaDecision:\n1. Media is optional. Follow this room's delivery policy before deciding; never pretend media was sent when no task is queued.\n${mediaCapabilities.image ? `2. Use images for requested or genuinely useful visual content. Infer the user's actual image goal from the latest message plus recent conversation. images is an array of 1-9 distinct image tasks; use one entry per image, never repeat the same prompt. Each image prompt must be final model-ready text and altText must be concise and specific.\n3. imageReferenceRegistry below lists recent chat images. Use IDs only when the request clearly identifies a reference; never output URLs, base64, or markdown image links.\nImage reference registry:\n${JSON.stringify(imageReferenceRegistry)}\n` : ''}${mediaCapabilities.audio ? '4. Use audio when the user asks for a voice reply or when the delivery policy permits it and speaking is a natural expression of the character\'s current emotion and relationship context. audio.text is the exact spoken content and must not add facts beyond the visible reply. When audio is selected, keep visible text concise and semantically aligned with the spoken content; do not send a long essay followed by a short unrelated audio clip.\n' : ''}5. Text, audio, and images may be combined in one turn. Each messages[] item has content and its own optional mediaDecision. A voice item must be a standalone bubble; text and images may be combined or sent separately when there are distinct communicative acts.`
     : '');
   const recentDelivery = (mediaCapabilities.audio || params.avatarCall) ? params.recentMessages.slice(-8)
-    .filter(message => message.senderId === params.speaker.id && !message.isDeleted && message.chatId === params.chat.id)
-    .flatMap(message => message.metadata?.attachments || [])
-    .filter(item => item.status === 'ready' && item.ttsStyle)
-    .map(item => item.ttsStyle?.replace(/在(?:第[1-9]次)?「[^」]*」前/g, '句中').replace(/[^一-龥，。；、： ]/g, '').slice(0, 80)).slice(-2) : [];
-  const speechDirection = mediaCapabilities.audio || params.avatarCall
-    ? '\nWhen speaking, put a short Chinese tone and pace cue in ' + (params.avatarCall ? 'avatarPerformance.voiceStyle' : 'mediaDecision.audio.style')
-      + '. Follow the latest dialogue and let prior delivery evolve. Describe changes of pace within the line in words. Leave speed and pitch unset unless explicitly requested. For a natural opening sound only, optionally append ；起声：轻笑 or ；起声：笑声 or ；起声：叹气. Let delivery evolve within longer lines. For up to four distinct mid-line changes append e.g. ；在「等一下」前：停顿 using a unique phrase or 在第2次「真的」前 for a repeated phrase. Choose one of 停顿、轻笑、笑声、叹气、放慢、加快. Use sparingly. Keep all cues out of spoken and visible words.'
-      + (recentDelivery.length ? ' Previous delivery, reference only: ' + recentDelivery.join(' → ') : '') : '';
+    .filter(message => message.type === 'ai' && message.senderId === params.speaker.id && message.chatId === params.chat.id
+      && isSharedAvatarCallMessage(message))
+    .map(message => describeCallDelivery(messagePerformance(message))).filter(Boolean).slice(-2) : [];
+  const speechDirection = mediaCapabilities.audio && !params.avatarCall
+    ? '\n' + chatVoicePrompt + (recentDelivery.length ? ' 此前说话方式，仅供衔接：' + recentDelivery.join(' → ') : '') : '';
   const expressiveAudioOverride = mediaCapabilities.audio
     ? '\n\nAudio policy clarification: decide from the user\'s actual intent and the character\'s situation, not from a local keyword rule. If the latest user request explicitly asks to hear the reply, speak, sing, or send a voice message, audio is required when TTS is available. Character identity, habitual voice-message preference, affection, urgency, teasing, singing, crying, anger, or an emotionally important scene may also justify proactive audio. Consecutive audio turns are allowed when natural for the scene; do not suppress them merely because the previous turn also used audio. Keep each spoken text aligned with its visible message.\n'
     : '';
@@ -840,7 +838,7 @@ ${params.avatarCall === 'voice' ? avatarCallVoiceDeliveryPrompt : params.avatarC
       '## Output Contract',
       '实时通话，只返回一个 JSON 对象。先写一段能直接说出口的台词，按人物的说话习惯自然停顿，不写旁白、动作或解释。依次写 messages、reactionOnly、avatarPerformance。先写 voiceStyle 和 voiceDelivery，两项没变化也写 null，再写动作等其余字段。其余空值省略，不生成聊天附件。',
       `{"messages":[{"content":"台词"}],"reactionOnly":false,"avatarPerformance":${performance},"delivery":"send"}`,
-      callRules, speechDirection,
+      callRules, recentDelivery.length ? '此前说话方式，仅供衔接：' + recentDelivery.join(' → ') : '',
       '刻意复述才填 intentionalRepeat:true。根据实际变化按需填写 presenceUpdate、incomingImpact、conflictFocus、socialEventHints、conversationUpdate。不得把猜测写成记忆或替人答应。',
       ownActivityContext.length ? activityRule : '确实建立个人安排才填 activityUpdate，含 title、kind、status 和台词原文 evidenceText。',
       compactConflict ? '' : conflictRule, continuityContext ? continuityRule : '', pendingRule, recentSocialEvents, toolRule,

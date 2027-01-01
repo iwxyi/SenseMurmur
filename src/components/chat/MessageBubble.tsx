@@ -11,7 +11,8 @@ import { backendUrl } from '../../services/backendUrl';
 import { consumeLongPressRelease } from '../../utils/consumeLongPress';
 import ImagePromptDialog from '../common/ImagePromptDialog';
 import { modelVoiceName } from '../../services/modelVoice';
-import { characterVoiceStyle } from '../../services/characterVoiceStyle';
+import { speechRequest } from '../../services/speechPerformance';
+import { getWorkspaceSignal } from '../../services/workspaceLifecycle';
 import OfficeDialog from './OfficeDialog';
 import { ReplyContext } from './replyContext';
 import { sanitizeUserFacingText } from '../../services/displayTextSanitizer';
@@ -46,7 +47,7 @@ import { MessageContent, NarrativeParagraphContent, PendingTypingDots } from './
 import { VoicePlaybackBar } from './VoicePlaybackBar';
 import { expressionLabel } from '../../services/callExpression';
 import { CallTimingDialog } from './CallTimingDialog';
-import { readSpeechTrace } from '../../services/callSpeechDebug';
+import { captureSpeechText, newSpeechTrace, readSpeechTrace } from '../../services/callSpeechDebug';
 import MessageParametersDialog from './MessageParametersDialog';
 import DebugChip from '../common/DebugChip';
 import AppSnackbar from '../common/AppSnackbar';
@@ -61,7 +62,7 @@ import ChatTimelineFrame from './ChatTimelineFrame';
 import { api } from '../../services/api';
 import { speechTextFromMessage, usesManagedSpeechProfile } from '../../services/speech';
 import { synthesizeSpeechWithAdapter } from '../../services/aiGenerationAdapter';
-import { cacheSpeechPlayback, clearCachedSpeechPlayback, getCachedSpeechPlayback, hydrateCachedSpeechPlayback } from '../../services/speechPlaybackCache';
+import { cachedReading, cacheSpeechPlayback, clearCachedSpeechPlayback, getCachedSpeechPlayback, hydrateCachedSpeechPlayback } from '../../services/speechPlaybackCache';
 
 interface MessageBubbleProps {
   message: Message;
@@ -208,8 +209,6 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
   const [expressionOpen, setExpressionOpen] = useState(false);
   const inspectCall = developerMode && !pending && message.metadata?.avatarCall && !message.metadata.withdrawal?.withdrawn;
   const timingTrace = inspectCall ? message.metadata?.avatarCall?.speechTrace : undefined;
-  const expression = inspectCall ? expressionLabel(message) : '';
-  const synthesis = inspectCall && message.type === 'ai' ? readSpeechTrace(message.metadata?.avatarCall?.speechTrace) : undefined;
   const [parametersDialogOpen, setParametersDialogOpen] = useState(false);
   const [menuPosition, setMenuPosition] = useState<MenuPosition | null>(null);
   const [avatarMenuPosition, setAvatarMenuPosition] = useState<MenuPosition | null>(null);
@@ -219,6 +218,12 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
   const [copyFallback, setCopyFallback] = useState<{ label: string; value: string } | null>(null);
   const voiceCacheKey = `message:${message.serverId || message.id}`;
   const [voiceUrl, setVoiceUrl] = useState<string | null>(() => getCachedSpeechPlayback(voiceCacheKey));
+  const reading = voiceUrl ? cachedReading(voiceCacheKey) : undefined;
+  const inspectVoice = developerMode && !pending && !message.isDeleted && !message.metadata?.withdrawal?.withdrawn;
+  const audio = message.metadata?.attachments?.find(item => item.kind === 'audio' && item.status === 'ready' && item.transcriptVisibility !== 'hidden');
+  const expression = inspectVoice ? expressionLabel(message) || [reading?.voiceStyle, reading?.voiceDelivery?.pace, reading?.voiceDelivery?.loudness].filter(Boolean).join('，') : '';
+  const synthesis = inspectVoice && message.type === 'ai'
+    ? readSpeechTrace(reading?.speechTrace) || readSpeechTrace(audio?.speechTrace) || readSpeechTrace(timingTrace) : undefined;
   const [voiceGenerationStage, setVoiceGenerationStage] = useState<'synthesizing' | 'preparing' | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const workspacePlan = message.metadata?.workspaceMutationPlan;
@@ -249,7 +254,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
     || useSettingsStore.getState().aiProfiles.find((profile) => profile.type === 'audio' && (profile.audioCapability === 'tts' || profile.audioCapability === 'both'));
   const canPlayVoice = Boolean(message.type === 'ai' && !pending && message.content.trim() && ttsModel && modelVoiceName(character?.voiceConfig, ttsModel));
   const toggleVoice = async () => {
-    if (!canPlayVoice) return;
+    if (!canPlayVoice || !ttsModel || voiceGenerationStage) return;
     if (!voiceUrl) {
       autoPlayVoiceRef.current = true;
       setVoiceGenerationStage('synthesizing');
@@ -257,27 +262,29 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
         setVoiceError(null);
         const speechText = speechTextFromMessage(message.content);
         if (!speechText) throw new Error('消息中没有可朗读的文字');
-        if (ttsModel && usesManagedSpeechProfile(ttsModel)) {
-          const result = await api.synthesizeSpeech({
-            providerCode: ttsModel.provider.startsWith('managed:') ? ttsModel.provider.slice('managed:'.length) : undefined,
-            modelId: ttsModel.model,
-            text: speechText,
-            voice: modelVoiceName(character?.voiceConfig, ttsModel),
-            ...characterVoiceStyle(character?.voiceConfig),
-            emotion: character?.voiceConfig?.emotion,
-            speed: !ttsModel.model.endsWith(':seed3') && character?.voiceConfig?.rate ? Number.parseFloat(character.voiceConfig.rate) || undefined : undefined,
-            pitch: !ttsModel.model.endsWith(':seed3') && character?.voiceConfig?.pitch ? Number.parseFloat(character.voiceConfig.pitch) || undefined : undefined,
-          });
+        const signal = getWorkspaceSignal();
+        const { readAloudPerformance } = await import('../../services/readAloudPerformance');
+        const delivery = await readAloudPerformance(message, speechText, character ?? undefined, aiProfiles, signal);
+        signal.throwIfAborted();
+        const managed = usesManagedSpeechProfile(ttsModel);
+        const speechTrace = managed ? newSpeechTrace() : undefined;
+        const direction = { ...delivery, speechTrace };
+        const { request, options } = speechRequest(ttsModel, character, speechText, undefined, delivery, {
+          pitch: !ttsModel.model.endsWith(':seed3') && character?.voiceConfig?.pitch ? Number.parseFloat(character.voiceConfig.pitch) || undefined : undefined,
+        });
+        if (managed) {
+          const result = await api.synthesizeSpeech(speechTrace ? { ...request, inspectSpeech: true } : request, { signal });
+          captureSpeechText(speechTrace, result.synthesisText);
           setVoiceGenerationStage('preparing');
           const audioResponse = await fetch(result.audioDataUrl);
           if (!audioResponse.ok) throw new Error('语音缓存创建失败');
           const audioBlob = await audioResponse.blob();
-          const url = cacheSpeechPlayback(voiceCacheKey, URL.createObjectURL(audioBlob), audioBlob.size, audioBlob);
+          const url = cacheSpeechPlayback(voiceCacheKey, URL.createObjectURL(audioBlob), audioBlob.size, audioBlob, direction);
           setVoiceUrl(url);
-        } else if (ttsModel) {
-          const result = await synthesizeSpeechWithAdapter({ profile: ttsModel, input: speechText, voice: modelVoiceName(character?.voiceConfig, ttsModel), ...characterVoiceStyle(character?.voiceConfig), format: 'mp3', intent: 'chat-audio' });
+        } else {
+          const result = await synthesizeSpeechWithAdapter({ profile: ttsModel, input: speechText, ...options, signal, format: 'mp3', intent: 'chat-audio' });
           setVoiceGenerationStage('preparing');
-          const url = cacheSpeechPlayback(voiceCacheKey, result.objectUrl, result.blob.size, result.blob);
+          const url = cacheSpeechPlayback(voiceCacheKey, result.objectUrl, result.blob.size, result.blob, direction);
           setVoiceUrl(url);
         }
       } catch (error) {
@@ -295,7 +302,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
     setVoiceUrl(null);
     setVoicePlaybackToggle(null);
   };
-  const voiceBar = voiceUrl ? <VoicePlaybackBar src={voiceUrl} characterId={message.type === 'ai' ? message.senderId : undefined} estimatedDurationMs={1500} autoPlay={autoPlayVoiceRef.current} onAutoPlayStarted={() => { autoPlayVoiceRef.current = false; }} onToggleReady={handleVoicePlaybackToggleReady} onPlaybackError={handleVoicePlaybackError} /> : null;
+  const voiceBar = voiceUrl ? <VoicePlaybackBar loudness={reading?.voiceDelivery?.loudness} src={voiceUrl} characterId={message.type === 'ai' ? message.senderId : undefined} estimatedDurationMs={1500} autoPlay={autoPlayVoiceRef.current} onAutoPlayStarted={() => { autoPlayVoiceRef.current = false; }} onToggleReady={handleVoicePlaybackToggleReady} onPlaybackError={handleVoicePlaybackError} /> : null;
   const voiceGeneratingIndicator = voiceGenerationStage ? (
     <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', width: 'fit-content', px: 1, py: 0.55, borderRadius: 2, bgcolor: 'action.hover' }}>
       <CircularProgress size={14} />

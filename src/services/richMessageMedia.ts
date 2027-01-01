@@ -2,7 +2,8 @@ import { foregroundWork } from './resourcePolicy';
 import { isChatVideo, withoutVideoSource } from './chatVideoStorage';
 import { canRegenerateImage, quickImageProfile } from './visualChat';
 import { modelVoiceName } from './modelVoice';
-import { characterVoiceStyle } from './characterVoiceStyle';
+import { speechRequest } from './speechPerformance';
+import { captureSpeechText, newSpeechTrace } from './callSpeechDebug';
 import type { AICharacter } from '../types/character';
 import type { Message, MessageAttachment, MessageAttachmentKind, MessageMetadata } from '../types/message';
 import { isAIProfileUsable, type AIModelProfile } from '../types/settings';
@@ -48,39 +49,6 @@ function findGenerationProfile(profiles: AIModelProfile[], type: 'image' | 'audi
     || (type === 'audio' ? profiles.find((item) => item.type === 'tts' && isAIProfileUsable(item)) : null)
     || profiles.find((item) => item.type === type && isAIProfileUsable(item));
   return isAIProfileUsable(profile) ? profile : null;
-}
-
-/**
- * Derive a per-message delivery mood for formal AI audio attachments.
- * The character's voice id never changes; this is only a transient expression
- * overlay. Manual playback intentionally does not call this helper.
- */
-function deriveActiveVoiceEmotion(character: AICharacter | null | undefined, text: string, messages: Message[] = [], currentMessageId?: string) {
-  const state = character?.emotionalState;
-  const latestOtherMessage = [...messages].reverse().find((message) => (
-    message.id !== currentMessageId && !message.isDeleted && (message.type === 'user' || message.type === 'ai') && message.senderId !== character?.id
-  ));
-  const relation = latestOtherMessage && character
-    ? character.relationships.find((item) => item.characterId === latestOtherMessage.senderId)
-    : undefined;
-  const scores: Array<{ score: number; label: string }> = [
-    { score: state?.irritation || 0, label: '紧绷、略带不耐烦' },
-    { score: state?.excitement || 0, label: '兴奋、明亮、有活力' },
-    { score: (state?.affection || 0) + Math.max(0, relation?.warmth || 0) * 0.35, label: '温柔、亲近、带关怀' },
-    { score: state?.embarrassment || 0, label: '害羞、轻微犹豫' },
-    { score: (state?.insecurity || 0) + Math.max(0, relation?.threat || 0) * 0.3, label: '谨慎、略带不安' },
-  ].sort((a, b) => b.score - a.score);
-  const strongest = scores[0];
-  const relationCue = relation
-    ? relation.warmth >= 45 && relation.trust >= 35
-      ? '对对方更放松、更愿意亲近'
-      : relation.threat >= 35 || relation.trust <= -25
-        ? '对对方保持克制和防备'
-        : ''
-    : '';
-  if ((!strongest || strongest.score < 35) && !relationCue) return undefined;
-  const punctuation = /[!?！？]/.test(text) ? '语气随标点自然加强，不要夸张表演。' : '保持自然口语停连。';
-  return [strongest && strongest.score >= 35 ? strongest.label : '', relationCue, punctuation].filter(Boolean).join('；');
 }
 
 async function blobToDataUrl(blob: Blob) {
@@ -904,39 +872,31 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
       || (profile.provider === 'microsoft' ? profile.model : undefined);
     const speechText = attachment.promptText || workingMessage.content;
     const localOnly = isLocalOnlyMediaMode();
-    const voiceStyle = characterVoiceStyle(entry.character?.voiceConfig, attachment.ttsStyle);
-    const voiceEmotion = deriveActiveVoiceEmotion(entry.character, speechText, entry.messages || [], workingMessage.id);
+    const { options, request } = speechRequest(profile, entry.character, speechText, attachment.ttsLanguage,
+      { voiceStyle: attachment.ttsStyle, voiceDelivery: attachment.ttsDelivery },
+      { voice, speed: attachment.ttsSpeed, pitch: attachment.ttsPitch });
     const usesManagedSpeech = usesManagedSpeechProfile(profile);
+    const speechTrace = !localOnly && usesManagedSpeech ? newSpeechTrace() : undefined;
     assertWorkflowBudgetChannel(workingMessage.metadata?.workflowUsage, !localOnly && usesManagedSpeech);
     const speechResult = !localOnly && usesManagedSpeech
       ? await synthesizeSpeech({
-          providerCode: profile.provider.startsWith('managed:') ? profile.provider.slice('managed:'.length) : undefined,
-          modelId: profile.model,
-          text: speechText,
-          voice,
-          language: attachment.ttsLanguage,
-          speed: attachment.ttsSpeed,
-          pitch: attachment.ttsPitch,
-          ...voiceStyle,
-          emotion: voiceEmotion,
+          ...request,
+          ...(speechTrace ? { inspectSpeech: true } : {}),
           chatId: workingMessage.chatId,
           messageId: workingMessage.serverId || workingMessage.id,
           attachmentId: attachment.id,
           workflowUsage: workingMessage.metadata?.workflowUsage,
         }, { signal })
       : null;
+    captureSpeechText(speechTrace, speechResult?.synthesisText);
     const latestAttachment = getLatestRichMediaMessage(messageId, workingMessage).metadata?.attachments?.find((item) => item.id === attachment.id);
     if (latestAttachment?.generationJobId !== generationJobId) return;
     const dataUrl = speechResult?.audioDataUrl || await blobToDataUrl((await synthesizeSpeechWithAdapter({
       profile,
       intent: 'chat-audio',
       input: speechText,
-      voice,
+      ...options,
       format: 'mp3',
-      language: attachment.ttsLanguage,
-      speed: attachment.ttsSpeed,
-      pitch: attachment.ttsPitch,
-      ...voiceStyle,
       signal,
     })).blob);
     const durationMs = await getAudioDurationMs(dataUrl);
@@ -950,6 +910,8 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
         url: asset.url || dataUrl,
         mimeType: asset.mimeType,
         sizeBytes: asset.sizeBytes,
+        checksum: asset.checksum,
+        speechTrace,
         durationMs,
         generationJobId,
       },

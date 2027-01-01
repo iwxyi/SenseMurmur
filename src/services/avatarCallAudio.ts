@@ -1,25 +1,13 @@
 import { beginSynthesis, markTiming } from './callTiming';
 import { captureSpeechText } from './callSpeechDebug';
-import { modelVoiceName } from './modelVoice';
-import { characterVoiceStyle } from './characterVoiceStyle';
+import { speechRequest } from './speechPerformance';
 import type { AICharacter } from '../types/character';
 import type { AIModelProfile } from '../types/settings';
 import { synthesizeSpeechWithAdapter } from './aiGenerationAdapter';
 import { usesCallSeedVoice, streamCallPcm, synthesizeSpeech, usesManagedSpeechProfile } from './speech';
 import { avatarCallVoiceGain, type AvatarCallPerformance } from './avatarCall';
 
-export function avatarCallSpeechSpeed(rate?: string, pace?: NonNullable<AvatarCallPerformance['voiceDelivery']>['pace']) {
-  const value = rate?.trim() || '';
-  const signedPercent = /^[+-]\d+(?:\.\d+)?%$/.test(value);
-  const percent = /^\d+(?:\.\d+)?%$/.test(value);
-  const ratio = /^\d+(?:\.\d+)?$/.test(value);
-  const input = Number.parseFloat(value);
-  const base = signedPercent ? 1 + input / 100 : percent ? input / 100 : ratio ? input : undefined;
-  const configuredSpeed = base !== undefined && Number.isFinite(base) && base > 0 ? base : undefined;
-  if (!configuredSpeed && (!pace || pace === 'normal')) return undefined;
-  const multiplier = pace === 'slow' ? 0.85 : pace === 'fast' ? 1.15 : 1;
-  return Math.max(0.65, Math.min(1.45, (configuredSpeed ?? 1) * multiplier));
-}
+export { avatarCallSpeechSpeed } from './speechPerformance';
 
 // Apply the character's delivery once to the decoded clip, including on replay.
 export function applyAvatarVoiceGain(mono: Float32Array, gain: number) {
@@ -91,7 +79,7 @@ export async function synthesizeAvatarAudio(
   expression: Pick<AvatarCallPerformance, 'voiceStyle' | 'voiceDelivery'> & { speechTrace?: string; continuation?: boolean },
 ) {
   if (!expression.continuation) beginSynthesis(expression.speechTrace);
-  const { options, request } = callSpeechRequest(profile, character, text, language, expression);
+  const { options, request } = speechRequest(profile, character, text, language, expression);
   let source: ArrayBuffer;
   let mimeType: string | undefined;
   if (usesManagedSpeechProfile(profile)) {
@@ -135,24 +123,6 @@ async function decodeCallAudio(source: ArrayBuffer, profile: AIModelProfile, sig
   return buffer;
 }
 
-function callSpeechRequest(profile: AIModelProfile, character: AICharacter, text: string, language: string,
-  expression: Pick<AvatarCallPerformance, 'voiceStyle' | 'voiceDelivery'>) {
-  const voice = character.voiceConfig;
-  const { style, voiceTraits } = characterVoiceStyle(voice);
-  const options = {
-    language,
-    voice: modelVoiceName(voice, profile) || undefined,
-    voiceTraits,
-    style: [style, expression.voiceStyle].filter(Boolean).join('；') || undefined,
-    speed: avatarCallSpeechSpeed(profile.model.endsWith(':seed3') ? undefined : voice?.rate, expression.voiceDelivery?.pace),
-  };
-  return { options, request: {
-    ...options, text, modelId: profile.model,
-    providerCode: profile.provider.startsWith('managed:') ? profile.provider.slice('managed:'.length) : undefined,
-    emotion: voice?.emotion || undefined,
-  } };
-}
-
 // Missing the speculative prefix must not force a streaming voice to wait
 // for a complete clip. Keep non-streaming engines on their single-request path.
 export function prepareFinalCallStream(mode: 'voice' | 'video', ...args: Parameters<typeof synthesizeAvatarAudio>) {
@@ -180,7 +150,7 @@ export function prepareCallAudio(mode: 'voice' | 'video', ...args: Parameters<ty
       };
       if (seed) {
         beginSynthesis(expression.speechTrace);
-        const { request } = callSpeechRequest(profile, character, text, language, expression);
+        const { request } = speechRequest(profile, character, text, language, expression);
         const decoder = new OfflineAudioContext(1, 1, 24000);
         let pending: Uint8Array[] = [];
         let bytes = 0;

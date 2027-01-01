@@ -81,6 +81,7 @@ function MessageAudioAttachment({ attachment, showTranscript, characterId }: { a
   return (
     <VoicePlaybackBar
       src={audioSource}
+      loudness={attachment.ttsDelivery?.loudness}
       characterId={characterId}
       initialDurationMs={attachment.durationMs}
       estimatedDurationMs={estimateAudioDurationMs(attachment)}

@@ -1,3 +1,4 @@
+import { avatarCallVoiceGain, type AvatarCallVoiceDelivery } from '../../services/avatarCall';
 import { useContext, useEffect, useRef, useState } from 'react';
 import { Box, IconButton, Typography } from '@mui/material';
 import { PlayIcon as PlayArrowIcon, PauseIcon } from '../../icons';
@@ -34,6 +35,7 @@ function formatRemainingVoiceTime(milliseconds: number) {
 
 export function VoicePlaybackBar({
   src,
+  loudness,
   initialDurationMs,
   estimatedDurationMs,
   transcript,
@@ -44,6 +46,7 @@ export function VoicePlaybackBar({
   characterId,
 }: {
   src: string;
+  loudness?: AvatarCallVoiceDelivery['loudness'];
   initialDurationMs?: number;
   estimatedDurationMs?: number;
   transcript?: string;
@@ -58,6 +61,11 @@ export function VoicePlaybackBar({
   const waveformStyle = useSettingsStore((state) => state.chatAppearance.voiceWaveformStyle || 'wave');
   const playback = useVoicePlayback({ src, initialDurationMs, estimatedDurationMs, onError: onPlaybackError });
   const { audioRef, audioProps, playing, progress, remainingDurationMs, playbackError, seek, toggle } = playback;
+  useEffect(() => {
+    // Media elements cap volume at 1. Reserve headroom for emphatic delivery.
+    if (audioRef.current) audioRef.current.volume = characterId && loudness
+      ? avatarCallVoiceGain({ loudness }) / avatarCallVoiceGain({ loudness: 'firm' }) : 1;
+  }, [audioRef, characterId, loudness, src]);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const autoPlayedSourceRef = useRef<string | null>(null);
   const [waveform, setWaveform] = useState<number[]>([]);

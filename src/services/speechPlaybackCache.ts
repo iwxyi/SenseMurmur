@@ -1,7 +1,15 @@
+import type { SpeechPerformance } from './speechPerformance';
+
+type Reading = SpeechPerformance & { speechTrace?: string };
+export function cachedReading(key: string) {
+  return entries.get(key)?.reading;
+}
+
 const PLAYBACK_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const PLAYBACK_CACHE_MAX_BYTES = 160 * 1024 * 1024;
 
 type CachedSpeech = {
+  reading?: Reading;
   url: string;
   expiresAt: number;
   byteSize: number;
@@ -15,7 +23,7 @@ const DB_NAME = 'pneumata-speech-playback-cache';
 const DB_VERSION = 1;
 const STORE_NAME = 'speech';
 
-type PersistedSpeech = { key: string; blob: Blob; expiresAt: number; byteSize: number; lastAccessedAt: number };
+type PersistedSpeech = { reading?: Reading; key: string; blob: Blob; expiresAt: number; byteSize: number; lastAccessedAt: number };
 
 function openCacheDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
@@ -27,12 +35,12 @@ function openCacheDb(): Promise<IDBDatabase | null> {
   });
 }
 
-async function persistSpeech(key: string, blob: Blob, expiresAt: number, byteSize: number, lastAccessedAt: number) {
+async function persistSpeech(key: string, blob: Blob, expiresAt: number, byteSize: number, lastAccessedAt: number, reading?: Reading) {
   try {
     const db = await openCacheDb();
     if (!db) return;
     const transaction = db.transaction(STORE_NAME, 'readwrite');
-    transaction.objectStore(STORE_NAME).put({ key, blob, expiresAt, byteSize, lastAccessedAt } satisfies PersistedSpeech);
+    transaction.objectStore(STORE_NAME).put({ key, blob, reading, expiresAt, byteSize, lastAccessedAt } satisfies PersistedSpeech);
     transaction.oncomplete = () => db.close();
     transaction.onerror = () => db.close();
   } catch {
@@ -90,13 +98,13 @@ function trimToCapacity(exceptKey?: string) {
   }
 }
 
-export function cacheSpeechPlayback(key: string, url: string, byteSize = 0, blob?: Blob) {
+export function cacheSpeechPlayback(key: string, url: string, byteSize = 0, blob?: Blob, reading?: Reading) {
   pendingDeletes.delete(key);
   const previous = entries.get(key);
   if (previous && previous.url !== url) revoke(previous.url);
   const now = Date.now();
-  entries.set(key, { url, expiresAt: now + PLAYBACK_CACHE_TTL_MS, byteSize: Math.max(0, byteSize), lastAccessedAt: now });
-  if (blob) void persistSpeech(key, blob, now + PLAYBACK_CACHE_TTL_MS, Math.max(0, byteSize), now);
+  entries.set(key, { url, reading, expiresAt: now + PLAYBACK_CACHE_TTL_MS, byteSize: Math.max(0, byteSize), lastAccessedAt: now });
+  if (blob) void persistSpeech(key, blob, now + PLAYBACK_CACHE_TTL_MS, Math.max(0, byteSize), now, reading);
   trimToCapacity(key);
   scheduleCleanup();
   return url;
@@ -177,8 +185,8 @@ export async function hydrateCachedSpeechPlayback(key: string) {
     }
     const url = URL.createObjectURL(persisted.blob);
     const now = Date.now();
-    entries.set(key, { url, expiresAt: persisted.expiresAt, byteSize: persisted.byteSize, lastAccessedAt: now });
-    void persistSpeech(key, persisted.blob, persisted.expiresAt, persisted.byteSize, now);
+    entries.set(key, { url, reading: persisted.reading, expiresAt: persisted.expiresAt, byteSize: persisted.byteSize, lastAccessedAt: now });
+    void persistSpeech(key, persisted.blob, persisted.expiresAt, persisted.byteSize, now, persisted.reading);
     scheduleCleanup();
     return url;
   } catch {

@@ -1,3 +1,4 @@
+import { speechPerformance } from './speechPerformance';
 import { replyModules } from './replyModules';
 import { markTiming, resourceTiming } from './callTiming';
 import { videoContext } from './videoContext';
@@ -2460,6 +2461,7 @@ function normalizeMediaDecision(
     normalized.image = images[0];
   }
   if (capabilities.audio && canInitiate('audio') && decision?.audio?.shouldGenerate) {
+    const delivery = speechPerformance({ voiceStyle: decision.audio.style, voiceDelivery: decision.audio.voiceDelivery });
     normalized.audio = {
       shouldGenerate: true,
       reason: decision.audio.reason || '',
@@ -2473,7 +2475,8 @@ function normalizeMediaDecision(
       language: decision.audio.language || undefined,
       speed: typeof decision.audio.speed === 'number' && Number.isFinite(decision.audio.speed) ? decision.audio.speed : undefined,
       pitch: typeof decision.audio.pitch === 'number' && Number.isFinite(decision.audio.pitch) ? decision.audio.pitch : undefined,
-      style: decision.audio.style || undefined,
+      style: delivery.voiceStyle,
+      voiceDelivery: delivery.voiceDelivery,
     };
   }
   if (capabilities.video && (richDelivery?.video?.proactivity !== 'off' || explicitRequests.video) && decision?.video?.shouldGenerate) {
@@ -2621,6 +2624,7 @@ function buildMessageMetadata(params: {
       ttsSpeed: decision.audio.speed,
       ttsPitch: decision.audio.pitch,
       ttsStyle: decision.audio.style,
+      ttsDelivery: decision.audio.voiceDelivery,
       createdAt: now,
       updatedAt: now,
     });

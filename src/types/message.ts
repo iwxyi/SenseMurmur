@@ -53,6 +53,8 @@ export interface MessageAttachment {
   ttsSpeed?: number;
   ttsPitch?: number;
   ttsStyle?: string;
+  ttsDelivery?: NonNullable<MessageMetadata['callExpression']>['voiceDelivery'];
+  speechTrace?: string;
   /** Content-addressed library blob. Never duplicate the bytes in message metadata. */
   resourceKey?: string;
   libraryId?: string;
@@ -134,6 +136,7 @@ export interface MediaGenerationDecision {
     speed?: number;
     pitch?: number;
     style?: string;
+    voiceDelivery?: MessageAttachment['ttsDelivery'];
   } | null;
   sticker?: {
     shouldSend: boolean;

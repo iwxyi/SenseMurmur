@@ -1,5 +1,6 @@
 import type { Message, MessageMetadata } from '../types/message';
 import { isSharedAvatarCallMessage, readAvatarCallPerformance } from './avatarCall';
+import { messagePerformance } from './speechPerformance';
 import { sanitizeUserFacingText } from './displayTextSanitizer';
 
 export type CallExpression = NonNullable<MessageMetadata['callExpression']>;
@@ -20,8 +21,8 @@ export function expressionLabel(message: Message, current = false) {
     Number.isFinite(cues?.volumeSpan) && '音量跨度约' + cues?.volumeSpan + 'dB',
   ].filter(Boolean).join('，');
   const tags = performanceTags(cues);
-  const fallback = message.metadata?.attachments?.find(item => item.status === 'ready' && item.ttsStyle);
-  return [clean(tags?.voiceStyle || fallback?.ttsStyle), tags?.voiceDelivery?.pace, tags?.voiceDelivery?.loudness,
+  const { voiceStyle, voiceDelivery } = messagePerformance(message);
+  return [clean(voiceStyle), voiceDelivery?.pace, voiceDelivery?.loudness,
     tags?.action && (tags.actionTiming === 'listening' ? '倾听动作意图 ' : '动作意图 ') + clean(tags.action)].filter(Boolean).join('，');
 }
 
