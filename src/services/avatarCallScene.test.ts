@@ -134,6 +134,8 @@ describe('avatar call reactions', () => {
     expect(plan.action).toBe(action);
     const request = model.mock.calls[0][0];
     expect(request.systemPrompt).toContain(facialPerformancePrompt);
+    expect(request.systemPrompt).toContain('无需为说话预留口型');
+    expect(request.systemPrompt).not.toContain('说话时留出口型');
     const context = JSON.parse(request.messages[0].content);
     expect(context.visualStyle).toContain('水彩画');
     expect(context.visualStyle).not.toContain('example.org');
@@ -170,6 +172,7 @@ describe('avatar call reactions', () => {
     expect(plan.utterance || plan.asset || plan.scene).toBeUndefined();
     expect(model.mock.lastCall![0].systemPrompt).toContain('换个起因或主导部位');
     expect(model.mock.lastCall![0].systemPrompt).toContain('下次倾听或思考的观察间隔');
+    expect(model.mock.lastCall![0].systemPrompt).not.toContain('总共两三秒');
     expect(JSON.parse(model.mock.lastCall![0].messages[0].content)).toMatchObject({
       recentActions: ['稍稍抬眼'], presence: { mode: 'listening', emphasized: true },
     });
@@ -306,6 +309,20 @@ describe('avatar call reactions', () => {
     }
   });
 
+  it.each([true, false])('lets the model preserve shared quiet without suppressing later conversation (audioOnly %s)', async (audioOnly) => {
+    const options = { ...pauseOptions('我想安静待会儿。', '嗯。'), audioOnly, quietSeconds: 25.9 };
+    const model = vi.mocked(generateJsonWithAdapter);
+    model.mockResolvedValueOnce('{"quietTogether":true,"utterance":"那我不说话了。"}');
+    const plan = await planAvatarScene(options);
+    expect(plan.utterance).toBeUndefined();
+    expect(plan.reviewPerformance).toBeUndefined();
+    expect(JSON.parse(model.mock.lastCall![0].messages[0].content).quietSeconds).toBe(25);
+    expect(model.mock.lastCall![0].systemPrompt).toContain('quietTogether');
+    model.mockResolvedValueOnce('{"quietTogether":false,"utterance":"那我们从哪儿开始？"}');
+    const next = await planAvatarScene({ ...pauseOptions('我想继续聊聊。', '好啊。'), audioOnly });
+    expect(next.utterance).toBe('那我们从哪儿开始？');
+  });
+
   it('uses the existing global and per-character companionship preferences before spending a pause request', async () => {
     const options = pauseOptions('我刚到河边。', '今天天色真好。');
     const character = options.situation.generationInputs.speaker;
@@ -415,7 +432,8 @@ describe('avatar call reactions', () => {
     generate.mockResolvedValueOnce(JSON.stringify({ verdict: 'revise', history: false, line: '我在收工具，进来看看吧。',
       activityClaims: [{ text: '在收工具', status: 'ongoing', source: 'ongoing', quote: '收工具' }] }));
     await expect(reviewAvatarCallReply(options)).resolves.toEqual({ line: '我在收工具，进来看看吧。', currentActivityStillSupported: expect.any(Function) });
-    expect(generate.mock.lastCall![1]).toContain('"verdict":"keep","line":null');
+    expect(generate.mock.lastCall![1]).toContain('"verdict":"keep","line":null,"history":false,"activityClaims":[]');
+    expect(generate.mock.lastCall![1]).toContain('"verdict":"revise","line":"完整新台词"');
     expect(JSON.parse(generate.mock.lastCall![2][0].content)).toMatchObject({
       scene: { currentPresence: { activity: '收工具', location: '工坊' } },
       draft: options.draft,
@@ -801,16 +819,19 @@ describe('avatar call reactions', () => {
       line('new', 'ai', '我正在核对编号。', 300),
     ] });
     const generate = vi.mocked(generateJsonResponse);
+    const firstReview = generate.mock.calls.length;
     const staleClaim = { text: '在厨房擦灶台', status: 'ongoing', source: 'dialogue', quote: '我在厨房擦灶台' };
     const options = { api: DEFAULT_API_CONFIG, situation, draft: '我还在厨房擦灶台。' };
     generate.mockResolvedValueOnce(JSON.stringify({ verdict: 'keep', history: false, activityClaims: [staleClaim] }));
     await expect(reviewAvatarCallReply(options)).rejects.toThrow('未能完成事实校验');
-    expect(JSON.parse(generate.mock.lastCall![2][0].content).activityEvidence).toEqual({
-      ongoing: ['清点展签', '在展厅清点展签'],
-      completed: [],
-      currentDialogue: ['我正在核对编号。'],
-      dialogue: ['我在厨房擦灶台。', '你还在厨房擦灶台吗？', '我正在核对编号。'],
-    });
+    const request = JSON.parse(generate.mock.calls[firstReview][2][0].content);
+    expect(request.activityEvidence).toEqual({ ongoing: ['清点展签', '在展厅清点展签'], completed: [] });
+    expect(request.recentDialogue).toEqual([
+      { who: '角色', text: '我在厨房擦灶台。', timestamp: 110 },
+      { who: '来电者', text: '你还在厨房擦灶台吗？', timestamp: 250 },
+      { who: '角色', text: '我正在核对编号。', timestamp: 300, currentDialogue: true },
+    ]);
+    expect(generate.mock.calls[firstReview][1]).toContain('currentDialogue:true');
     generate.mockResolvedValueOnce(JSON.stringify({ verdict: 'revise', history: false, line: '我晚点再在厨房擦灶台。',
       activityClaims: [staleClaim],
     })).mockResolvedValueOnce(JSON.stringify({ verdict: 'revise', history: false, line: '我现在在核对编号。',
@@ -1057,7 +1078,7 @@ describe('avatar call reactions', () => {
     });
     const request = vi.mocked(generateJsonWithAdapter).mock.lastCall?.[0];
     expect(request?.systemPrompt).toContain('角色此刻愿意分享的部分');
-    expect(request?.systemPrompt).toContain('短暂、自然收住的可见变化');
+    expect(request?.systemPrompt).toContain('最关键的可见变化放在开头');
     expect(request?.systemPrompt).toContain('起声：轻笑');
     expect(request?.systemPrompt).toContain('提示不写入台词');
     expect(JSON.parse(request!.messages[0].content)).toMatchObject({

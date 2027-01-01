@@ -204,7 +204,13 @@ export function buildAvatarCallSituation(params: {
     expressionHabits: describeHabits(character.coreProfile?.expressionHabits),
     learnedTendencies: formatLocalizedDriftSummary(character.personalityDrift || {}, 'zh', 2, 6) || undefined,
   };
-  const callExpression = { ...expressionProfile, currentAffect: currentAffect.length ? currentAffect : undefined };
+  // Inner-life values move during the reply itself. They inform delivery without
+  // invalidating a reviewed gesture or changing the physical activity key.
+  const soul = scopedCharacter.soulState;
+  const engagement = soul && Number.isFinite(soul.energy) && Number.isFinite(soul.attention)
+    ? { energy: Math.round(soul.energy), attention: Math.round(soul.attention) } : undefined;
+  const callExpression = { ...expressionProfile, currentAffect: currentAffect.length ? currentAffect : undefined,
+    relationship: callerRelationshipStance.join('') || undefined, engagement };
   const reactionKeyForEmotionalState = (emotionalState: AICharacter['emotionalState']) => JSON.stringify([
     describeCallAffect(emotionalState), callerRelationshipStance, callerRelationshipNote, character.personality, expressionProfile, roleBackground, memoryEvidence,
   ]);

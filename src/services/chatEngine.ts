@@ -4878,6 +4878,15 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
   }, 'debug', 'chat-run');
   const caller = call && params.reviewAvatarSpeech ? recallTurn ?? historyTurn(params.chat, activeMessages) : undefined;
   const needsCallEvidence = () => !caller || callHistory?.used || isExplicitRepeatOrAnswerRequest(caller.content) || explicitHistoryRequest(caller);
+  // The stream and the complete-envelope path share a single speculative slot.
+  // A changed line or tone is prepared only after the normal review.
+  let preparedCallVoice = false;
+  const prepareReaction: PrepareCallVoice | undefined = params.prepareCallVoice && caller && !userGuidance && params.chat.type === 'direct'
+    ? (line, tone) => {
+      if (preparedCallVoice || params.signal?.aborted || needsCallEvidence()) return;
+      preparedCallVoice = true;
+      params.prepareCallVoice?.(line, tone);
+    } : undefined;
   const directSpeech = !call && !params.opening && params.chat.type === 'direct' && mediaCapabilities.audio;
   const warmChatVoice = directSpeech && useAuthStore.getState().authMode === 'cloud' && isCloudSyncEnabled()
     && usesCallSeedVoice(resolveProfileForCharacter(params.speaker, mediaProfiles, 'audio'))
@@ -4893,6 +4902,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     pairVoice: !params.opening && (call || responseSurface.kind === 'chat') ? privateVoice : undefined,
     casualReaction,
     discussion: params.opening?.discussionEvidence ? { instruction: params.opening.instruction, evidence: params.opening.discussionEvidence } : undefined,
+    vectorDeadline,
     allowAssociation: !params.opening?.discussionEvidence && !invited && !care && !roomCare && memoryTrace.injectedIds.length < memoryConfig.maxCuesPerTurn,
     chat: params.chat,
     resolvedApi,
@@ -4902,7 +4912,6 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     characters: effectiveMembers,
     intent,
     activeMessages,
-    vectorDeadline,
     showRoleActions,
     surface: responseSurface,
     turnPlan: finalTurnPlan,
@@ -4912,8 +4921,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     onChunk,
     avatarCall: call,
     callTimingKey: params.callTimingKey,
-    prepareCallVoice: params.prepareCallVoice && caller && !userGuidance && params.chat.type === 'direct'
-      ? (line, tone) => { if (!needsCallEvidence()) params.prepareCallVoice?.(line, tone); } : undefined,
+    prepareCallVoice: prepareReaction,
     onLocalInterception: params.onLocalInterception,
     signal: params.signal,
     allowNoSend, allowPrivateTime,
@@ -4935,6 +4943,13 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     const intent = readAvatarCallPerformance(envelope?.avatarPerformance);
     const activityUpdate = envelope?.activityUpdate ?? undefined;
     const needsEvidence = needsCallEvidence() || activityUpdate || envelope?.presenceUpdate || intent.scene || intent.actionRequiresScene;
+    // A non-streaming provider or reordered fields can miss the SSE prefix.
+    // With a complete reaction, synthesis can overlap the gesture check.
+    if (prepareReaction && !preparedCallVoice && !needsEvidence && envelope?.reactionOnly === true &&
+      envelope.messages?.length === 1 && envelope.messages[0].content === generated.fullResponse &&
+      !containsUnsupportedToolProtocol(generated.fullResponse)) {
+      prepareReaction(generated.fullResponse, intent);
+    }
     markTiming(params.callTimingKey, 'review');
     const reviewed = await params.reviewAvatarSpeech({
       draft: generated.fullResponse, api: resolvedApi, signal: params.signal,
@@ -4953,7 +4968,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
       const revisedVisualIntent = intent.scene
         ? { scene: intent.scene, referenceKind: intent.referenceKind } : recoveredVisual;
       const reviewedAction = takeReviewedAction || actionAllowed === true ? {
-        action: intent.action, actionTiming: intent.actionTiming, actionRequiresScene: intent.actionRequiresScene,
+        action: intent.action, actionTiming: intent.actionTiming, actionSeconds: intent.actionSeconds, actionRequiresScene: intent.actionRequiresScene,
       } : undefined;
       const rawResponse = JSON.stringify({
         messages: [{ content: revised }],
@@ -4970,7 +4985,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
   const originalPerformance = generated.parsedEnvelope?.avatarPerformance;
   const performance = recoveredVisual ? { ...readAvatarCallPerformance(originalPerformance), ...recoveredVisual } : originalPerformance;
   params.onAvatarPerformance?.(performance && (actionAllowed === false || takeReviewedAction)
-    ? { ...readAvatarCallPerformance(performance), ...(actionAllowed === false ? { action: undefined, actionTiming: undefined } : { takeReviewedAction }) }
+    ? { ...readAvatarCallPerformance(performance), ...(actionAllowed === false ? { action: undefined, actionTiming: undefined, actionSeconds: undefined } : { takeReviewedAction }) }
     : performance);
   const generatedDialogueResponse = generated.fullResponse || '';
   const generatedStoryResponse = generated.fullNarrativeResponse || generatedDialogueResponse || '';

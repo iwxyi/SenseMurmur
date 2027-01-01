@@ -170,7 +170,23 @@ describe('call situation grounding', () => {
     const updated = assemble(58);
     expect(old.openingContext().continuity).toContain('信任 25');
     expect(updated.openingContext().continuity).toContain('信任 58');
+    expect(updated.openingContext().character.relationship).toContain('信任 58');
     expect(updated.reactionKey).not.toBe(old.reactionKey);
+  });
+
+  it('shares only expressive engagement scores without cancelling a cue on every state update', () => {
+    const chat = createTestChat({ id: 'call', type: 'direct', memberIds: ['actor'] });
+    const assemble = (energy: number) => {
+      const character = createTestCharacter({ soulState: {
+        mood: { pleasure: 4, arousal: 0, dominance: 0 }, energy, attention: 82.4, loneliness: 0,
+        repression: 0, shame: 0, envy: 0, trustInRoom: 0, ignoredStreak: 0, lastImpulseReason: '内部推断',
+      } });
+      return buildAvatarCallSituation({ character, chat, messages: [message], characters: [character], knownConversations: [], now });
+    };
+    const current = assemble(0);
+    expect(current.openingContext().character.engagement).toEqual({ energy: 0, attention: 82 });
+    expect(JSON.stringify(current.expressionProfile)).not.toContain('内部推断');
+    expect(assemble(40).reactionKey).toEqual(current.reactionKey);
   });
 
   it('shares the character’s learned behavior and expression habits across opening and reply context', () => {

@@ -37,7 +37,7 @@ import { avatarActingContext, speakingActivityPrompt, avatarCallBackgroundKey, a
 import type { avatarCallReactionScene, AvatarCallReaction, AvatarSceneAsset } from '../../services/avatarCallScene';
 import { captureAvatarScene, coverAvatarPoseRestoration, observeAvatarScenePlayback } from '../../services/avatarCallScenePlayback';
 import { beginSpokenTurn } from '../../services/avatarCallInterruption';
-import { carryIntoListening, type ListeningActivity, scheduleGestureEnd, type QuietSequence, gestureResetDelay, canContinuePresence, type PresenceMode, createActivityHistory, createAvatarPresence, createVoiceDynamics, followsListeningTurn } from '../../services/avatarCallPresence';
+import { pauseIsDue, createCallTurnMemory, speakingActivityContext, carryIntoListening, type ListeningActivity, scheduleGestureEnd, type QuietSequence, gestureResetDelay, canContinuePresence, type PresenceMode, createActivityHistory, createAvatarPresence, createVoiceDynamics, followsListeningTurn } from '../../services/avatarCallPresence';
 import { AVATAR_FIRST_AUDIO_PROBE_MS, AVATAR_PLAYING_PROBE_MS, AVATAR_CALL_OUTPUT_STOP_GRACE_MS, AVATAR_CALL_PLAYBACK_GRACE_MS, avatarCallAudioNeedsReplay, avatarCallListeningCueDue, avatarCallPlayoutMetrics, avatarCallReplyPlayout, monitorInterruptedAudioTail, type AvatarCallPlayoutSample } from '../../services/avatarCallPlayout';
 import { AVATAR_CALL_REPLY_VIDEO_WAIT_MS, observeAvatarCallVideoLag, observeAvatarCallVideoProgress } from '../../services/avatarCallVideoHealth';
 import type { Message } from '../../types/message';
@@ -468,11 +468,8 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     const scene = appliedBackground.current;
     if (scene?.presented && !changingBackground.current && !poseRestoration.current) return scene;
   }, []);
-  const priorSpeech = useRef<Pick<ReplayableAudio, 'branchName' | 'voiceStyle' | 'voiceDelivery'> | null>(null);
-  const previousTone = useCallback((branchName: string) => {
-    const prior = priorSpeech.current;
-    if (prior?.branchName === branchName) return describeCallDelivery(prior);
-  }, []);
+  const [turnMemory] = useState(createCallTurnMemory);
+  const previousTone = turnMemory.read;
   const shownGarments = useRef<string[]>([]);
   const [activityHistory] = useState(createActivityHistory);
   const [voiceDynamics] = useState(createVoiceDynamics);
@@ -510,7 +507,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
   };
   const activeAction = useRef<{
     id: string; sessionId: string; text: string; activityKey: string | null; branchName: string;
-    stillRelevant?: () => boolean; submitted?: boolean; finished?: boolean; listening?: boolean; presence?: PresenceMode; remaining?: string[]; carried?: ListeningActivity; nextBeatAt?: number; intervalsMs?: number[];
+    stillRelevant?: () => boolean; submitted?: boolean; finished?: boolean; holdUntil?: number; listening?: boolean; presence?: PresenceMode; remaining?: string[]; carried?: ListeningActivity; nextBeatAt?: number; intervalsMs?: number[];
   } | null>(null);
   const deferredPose = useRef<{ id: string; sessionId: string; branchName: string; sceneKey?: string; settled?: boolean } | null>(null);
   const actionResetTimer = useRef<number | undefined>(undefined);
@@ -533,6 +530,8 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
   const ambientPlanning = useRef<symbol | null>(null);
   const lastUserReply = useRef<{ at: number; branch: string; checked?: boolean; retried?: boolean }>(undefined);
   const lastVoiceSignal = useRef(0);
+  const lastPlaybackEnd = useRef(0);
+  const waitingPlan = useRef<AbortSignal | undefined>(undefined);
   const interactionEpoch = useRef(0);
   const saveRecord = useRef(onRecord);
   saveRecord.current = onRecord;
@@ -1198,22 +1197,20 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
   type PreparedVoice = ReturnType<typeof import('../../services/avatarCallAudio').prepareCallAudio>;
   const replySceneContext = (branchName: string) => {
     const recent = activityHistory.recent(branchName);
+    const activity = speakingActivityContext(activeAction.current, branchName);
+    if (activity && recent.at(-1) === activeAction.current?.text) recent.pop();
     const observedReferences = appliedReferences.current;
     const observedBackground = readPresentedBackground();
     const camera = cameraFor(observedReferences.appearance);
     return [
       observedBackground?.description ? `播放画面已确认的背景：${observedBackground.description}`
         : '当前背景尚未从播放画面确认，取景候选和渲染服务回执不能证明画面里有什么。',
-      '即使建议更换背景，回复时的动作仍应适合当前画面，避免操作尚未出现在画面中的物件。',
       avatarActingContext(latestCharacter() ?? character),
       observedReferences.appearance && camera ? `渲染服务最近确认的角色造型，作为当前取景资料：${camera}`
         : `角色取景资料：${camera || '未知'}`,
-      '输出前按取景逐字复核动作，同一意图下可让多个入镜部位先后启动、同时配合，再自然收住。只拍脸或取景未知时，限用脸部表情、头部小动作，或留空。把手抬到脸旁也属于手部动作。',
-      activeAction.current?.submitted && activeAction.current.presence === 'listening' ? speakingActivityPrompt : '',
+      activity, activity ? speakingActivityPrompt : '',
       recent.length ? `近期动作提示（执行结果未确认，顺着可能的落点自然衔接，不必先回正，避免重复）：${recent.join('、')}` : '',
       shownGarments.current.length ? `本次通话已提交并收到确认的试衣参考，按先后排列：${shownGarments.current.join('、')}。结合来电者评价决定是否再换一套，除非要求回看，否则避免重复。` : '',
-      '请自己决定这一轮最能传达角色态度的可见动作，放入 avatarPerformance.action，不需要来电者点名动作。回应问候、分享见闻或表达意外时也能主动用身体语言交流。动作应符合取景，可自然收尾。',
-      '自主判断是否要展示画面。视频可用素材虚拟换景、试穿和展示手持物，不要求现实中拥有。愿意当场展示时，在 avatarPerformance 中填写 referenceKind 和 scene，不能只口头答应。scene 写明检索特征、历史指代或可自由挑选，系统依次查当前对话、历史、资源库。指代不清可自然追问，未确认不说已换好。如果正在移动，可按实际进展描写周边视角的变化。试穿时每轮只展示一套，以 garment 表达换装意图并给出 scene，留出对方评价的时间。',
       observedReferences.garment?.description ? `渲染服务最近确认的服装参考：${observedReferences.garment.description}` : '',
       observedReferences.object?.description ? `渲染服务最近确认的手持物参考：${observedReferences.object.description}` : '',
     ].filter(Boolean).join('\n');
@@ -1615,6 +1612,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
           if (track) audioAtSpeechStart = readAudioConcealment(track);
           firstAudibleAt = now;
           markTiming(timingKey, 'play');
+          if (audioEnabled.current) turnMemory.start(abort.signal, branchName, describeCallDelivery(recording));
           // A carried cue retains its own reset timer across the first audible frame.
           window.clearInterval(replyAudioProbe.current);
           replyAudioProbe.current = window.setInterval(probeAudio, AVATAR_PLAYING_PROBE_MS);
@@ -1714,7 +1712,8 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         const signal = sceneController.current?.signal;
         const selectedAction = selectAction();
         if (!selectedAction || !signal) return;
-        void sendQuietAction(active, selectedAction, signal, 'listening', actionStillCurrent).catch((failure: unknown) => {
+        void sendQuietAction(active, selectedAction, signal, 'listening', actionStillCurrent, undefined,
+          expression.actionSeconds === undefined ? undefined : Math.round(expression.actionSeconds * 1000), 'listening').catch((failure: unknown) => {
           if (!signal.aborted) logDeveloperDiagnostic('avatar-call:listening-action-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
         });
       };
@@ -1731,7 +1730,9 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       }
       abort.signal.throwIfAborted();
       void tracePlayout('reply-ended');
-      if (playout === 'finished' && activeAction.current?.id === turnId) activeAction.current.finished = true;
+      if (playout === 'finished' && activeAction.current?.id === turnId) {
+        activeAction.current.finished = true;
+      }
       if (playout === 'finished') clearCaption();
       const audibleTrack = playback.audibleTrack;
       if (playout === 'finished' && audioEnabled.current && audibleTrack && audibleTrack === audio.current && audioAtSpeechStart) {
@@ -1769,7 +1770,9 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
           window.clearTimeout(actionResetTimer.current);
           // Short lines can finish before the remote gesture becomes visible.
           const settleDelay = finishedAction && recentAction.current
-            ? gestureResetDelay(idlePoseResetDelayMs, performance.now() - recentAction.current.at) : idlePoseResetDelayMs;
+            ? gestureResetDelay(idlePoseResetDelayMs, performance.now() - recentAction.current.at, expression.actionSeconds) : idlePoseResetDelayMs;
+          // The next listener inherits the same settling window, even without a model duration.
+          if (activeAction.current?.id === turnId) activeAction.current.holdUntil = performance.now() + settleDelay;
           actionResetTimer.current = window.setTimeout(() => {
             if (session.current !== active || (activeAction.current && activeAction.current.id !== turnId)) return;
             const userTakingTurn = textSubmission.current || hasTextDraft.current ||
@@ -1804,7 +1807,8 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       }
       if (playout === 'finished') {
         finishTiming(timingKey, firstAudibleAt === undefined ? '未播放' : '已完成');
-        priorSpeech.current = { branchName, voiceStyle: recording.voiceStyle, voiceDelivery: recording.voiceDelivery };
+        lastPlaybackEnd.current = Date.now();
+        turnMemory.finish(abort.signal);
         saveReplayAudio(null);
       }
       if (isUserReply && playout === 'finished') {
@@ -1929,6 +1933,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       };
       schedule(buffer);
       markTiming(timingKey, 'play');
+      if (audioEnabled.current) turnMemory.start(abort.signal, branchName, describeCallDelivery(saved));
       if (voiceEnd) logDeveloperDiagnostic('avatar-call:voice-scheduled', { fromVoiceEndMs: Math.round(performance.now() - voiceEnd.end) });
       showCaption(text, stream ? Math.max(buffer.duration * 1000, text.length * 200) : buffer.duration * 1000);
       if (stream) {
@@ -1940,8 +1945,9 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       }
       await Promise.all(playing);
       finishTiming(timingKey, '已完成');
+      lastPlaybackEnd.current = Date.now();
       if (audioEnabled.current) {
-        priorSpeech.current = { branchName, voiceStyle: saved.voiceStyle, voiceDelivery: saved.voiceDelivery };
+        turnMemory.finish(abort.signal);
         if (!replay) lastUserReply.current = { at: Date.now(), branch: branchName };
       }
       saveReplayAudio(null);
@@ -1975,6 +1981,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     const reply = controller.current;
     const active = session.current;
     if (!reply || pendingInterrupt.current) return false;
+    if (!recoveryNotice && audioEnabled.current) turnMemory.finish(reply.signal, true);
     clearCaption();
     if (!active || voiceReply.current) {
       reply.abort();
@@ -2016,7 +2023,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       return true;
     }
     return confirmReplyStopped(active);
-  }, [cancelCurrentAction, clearCaption, confirmReplyStopped, saveReplayAudio]);
+  }, [turnMemory, cancelCurrentAction, clearCaption, confirmReplyStopped, saveReplayAudio]);
 
   const updatePlaybackConnectivity = useCallback((available: boolean) => {
     const active = session.current;
@@ -2231,6 +2238,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       const emphasized = mode === 'listening' && voiceDynamics(0, now);
       if (!presenceCue.due(now, mode, emphasized, awaitingSound) || !mode) return;
       planning = true;
+      if (mode === 'waiting') waitingPlan.current = signal;
       const epoch = interactionEpoch.current;
       const references = appliedReferences.current;
       const branch = readBranchName();
@@ -2252,6 +2260,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         const request = AbortSignal.any([signal, AbortSignal.timeout(12000)]);
         const plan = await planAvatarScene({ profile, situation, signal: request, trigger: 'presence', assets, camera, previousTone: previousTone(branch),
           previousScene: background?.description, recentActions: activityHistory.recent(branch), shownGarments: shownGarments.current,
+          quietSeconds: (now - Math.max(callRecord.current?.startedAt ?? now, lastPlaybackEnd.current, lastVoiceSignal.current)) / 1000,
           presence: { mode, emphasized, activity: carried?.carried,
             secondsSinceAction: recentAction.current?.branchName === branch
               ? Math.round((performance.now() - recentAction.current.at) / 1000) : undefined, ...(mode === 'listening' ? {
@@ -2296,7 +2305,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
           if (review?.action && valid()) {
             const sequence = plan.sequence;
             await sendQuietAction(active, sequence?.beats[0] ?? plan.action, request, 'presence', relevant, undefined,
-              mode === 'waiting' ? plan.durationMs : undefined, mode, sequence || carried ? {
+              plan.durationMs, mode, sequence || carried ? {
                 previousId: carried?.id, remaining: sequence?.beats.slice(1) ?? [], intervalsMs: sequence?.intervalsMs ?? [], scope: signal,
                 valid: canAdvance,
               } : undefined);
@@ -2312,7 +2321,10 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       } catch (failure) {
         if (!signal.aborted) logDeveloperDiagnostic('avatar-call:presence-failed',
           { errorType: failure instanceof Error ? failure.name : 'unknown' }, 'debug', 'avatar-call');
-      } finally { planning = false; }
+      } finally {
+        if (waitingPlan.current === signal) waitingPlan.current = undefined;
+        planning = false;
+      }
     };
     const timer = window.setInterval(() => { void tick(); }, 200);
     return () => { scope.abort(); window.clearInterval(timer); };
@@ -2324,6 +2336,29 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     voiceOpeningBranch.current = null;
     lastUserReply.current = undefined;
     pendingReaction.current?.abort();
+  };
+  // Spoken and typed turns both pause the old sequence before advancing the dialogue.
+  const inheritListeningPose = () => {
+    const cue = activeAction.current;
+    const active = session.current;
+    const carried = active && active.id === cue?.sessionId && !controller.current && !playbackRequest.current
+      ? carryIntoListening(cue) : undefined;
+    const turn = ++listeningTurn.current;
+    if (active && cue && carried) {
+      // Keep the current render, but the idle plan must not run ahead of the caller.
+      window.clearTimeout(actionResetTimer.current);
+      cue.presence = 'listening';
+      cue.carried = carried;
+      const references = appliedReferences.current;
+      const background = appliedBackground.current;
+      cue.stillRelevant = () => session.current === active && turn === listeningTurn.current &&
+        readBranchName() === cue.branchName && references === appliedReferences.current && background === appliedBackground.current;
+      actionResetTimer.current = window.setTimeout(() => {
+        if (session.current === active && activeAction.current === cue) cancelCurrentAction(active, true);
+      }, Math.max(gestureResetDelay(0), (cue.holdUntil ?? 0) - performance.now(), (cue.nextBeatAt ?? 0) - performance.now() + 1000));
+    }
+    if (!carried && active && (!cue?.listening || cue.presence === 'waiting')) cancelCurrentAction(active, true);
+    return carried;
   };
   const spokenTurn = useRef<{ record: CallRecord; branch: string; confirm: ReturnType<typeof beginSpokenTurn> } | null>(null);
   const [waitingForStop, setWaitingForStop] = useState(false);
@@ -2364,28 +2399,10 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         }),
       } : null;
       if (previous) return;
-      const cue = activeAction.current;
-      const active = session.current;
-      const carried = active && active.id === cue?.sessionId && !controller.current && !playbackRequest.current
-        ? carryIntoListening(cue) : undefined;
-      const turn = ++listeningTurn.current;
-      if (active && cue && carried) {
-        // Keep the current render, but the idle plan must not run ahead of the caller.
-        window.clearTimeout(actionResetTimer.current);
-        cue.presence = 'listening';
-        cue.carried = carried;
-        const references = appliedReferences.current;
-        const background = appliedBackground.current;
-        cue.stillRelevant = () => session.current === active && turn === listeningTurn.current &&
-          readBranchName() === cue.branchName && references === appliedReferences.current && background === appliedBackground.current;
-        actionResetTimer.current = window.setTimeout(() => {
-          if (session.current === active && activeAction.current === cue) cancelCurrentAction(active, true);
-        }, Math.max(gestureResetDelay(0), (cue.nextBeatAt ?? 0) - performance.now() + 1000));
-      }
+      const carried = inheritListeningPose();
       presenceCue.confirmSpeech(Date.now(), Boolean(carried));
       takeUserTurn();
       clearCaption();
-      if (!carried && session.current && (!activeAction.current?.listening || activeAction.current.presence === 'waiting')) cancelCurrentAction(session.current, true);
     },
     onLevel: (level) => recordAudioLevel('mic', level),
     onVoiceLevel: (level) => {
@@ -2490,9 +2507,11 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         const worldChanged = active && key !== previous;
         const pauseMs = 14_000 - 100 * situation.expressionProfile.behavior.proactivity;
         const last = situation.sceneMessages.at(-1);
+        const quietSince = Math.max(reply?.at ?? record.startedAt, lastPlaybackEnd.current, lastVoiceSignal.current);
         const pauseDue = !worldChanged && reply && canPause() && last?.type === 'ai' &&
           last.metadata?.avatarCall?.id === record.id &&
-          Date.now() - Math.max(reply.at, lastVoiceSignal.current) >= pauseMs;
+          pauseIsDue(Date.now(), quietSince, pauseMs, Boolean(active && (activeAction.current ||
+            (waitingPlan.current && !waitingPlan.current.aborted) || changingBackground.current || poseRestoration.current)));
         if (!opening && !worldChanged && !pauseDue) return;
         const profile = avatarCallProfile(situation.generationInputs.speaker, profiles, 'text');
         if ((active && previous === null) || !profile) {
@@ -2525,6 +2544,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         const plan = await planAvatarScene({ situation, profile, assets, trigger, audioOnly: !active, previousTone: previousTone(branch),
           signal: reactionController ? AbortSignal.any([signal, reactionController.signal]) : signal,
           recentActions: activityHistory.recent(branch), shownGarments: shownGarments.current,
+          quietSeconds: (Date.now() - quietSince) / 1000,
           previousAction: recentAction.current?.branchName === branch ? recentAction.current.text : undefined,
           previousScene: readPresentedBackground()?.description,
           camera: active ? cameraFor(appliedReferences.current.appearance) : undefined,
@@ -2633,7 +2653,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     });
     if (stt) speech.prepareAudioFromGesture();
     const record: CallRecord = { id: `voice-${uuidv4()}`, startedAt: Date.now(), mode: 'voice' };
-    priorSpeech.current = null;
+    turnMemory.clear();
     callRecord.current = record;
     voiceOpeningBranch.current = readBranchName();
     sceneController.current = new AbortController();
@@ -3150,6 +3170,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       if (!mounted.current || callRecord.current !== record || readBranchName() !== branch ||
         (active && (session.current !== active || !callVideoAvailable()))) return;
       setInput((value) => value === draft ? '' : value);
+      if (active) inheritListeningPose();
       void sendReply(draft);
     } finally {
       textSubmission.current = false;

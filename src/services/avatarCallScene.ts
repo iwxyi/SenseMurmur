@@ -1,7 +1,7 @@
 import { generateImageWithAdapter, generateJsonWithAdapter } from './aiGenerationAdapter';
 import { api } from './api';
 import { generateJsonResponse, type PublicAiRequestError } from './aiClient';
-import { avatarActingContext, actionScopePrompt, listeningActivityPrompt, quietActivity, quietActivityPrompt, avatarCallBackgroundKey, avatarCallCamera, avatarCallExpressionPrompt, avatarCallSpeakingBoundaryPrompt, avatarCallVisualEffectPrompt, avatarCallSpontaneousVoicePrompt, describeCallDelivery, isSharedAvatarCallMessage, readAvatarCallPerformance, type AvatarCallPerformance, type AvatarCallReplyDraft, type AvatarCallReplyReviewer } from './avatarCall';
+import { callDispositionPrompt, avatarActingContext, actionScopePrompt, listeningActivityPrompt, quietActivity, quietActivityPrompt, avatarCallBackgroundKey, avatarCallCamera, avatarCallExpressionPrompt, avatarCallSpeakingBoundaryPrompt, avatarCallVisualEffectPrompt, avatarCallSpontaneousVoicePrompt, describeCallDelivery, isSharedAvatarCallMessage, readAvatarCallPerformance, type AvatarCallPerformance, type AvatarCallReplyDraft, type AvatarCallReplyReviewer } from './avatarCall';
 import { resourceTiming } from './callTiming';
 import { withReferenceHistory, shortlist, adjacentFrames, type SceneFrame, imageDescription, libraryImages, messageImages, rankedImages, authorizedImages, callFiles, callEmbeddingSession, standaloneCallImages, resolveCallImage } from './avatarCallSearch';
 import { buildAvatarCallSituation } from './avatarCallSituation';
@@ -358,7 +358,7 @@ export async function reviewAvatarCallReply(options: AvatarCallReplyDraft & {
     locationHint: proposedActivity.locationHint, availability: proposedActivity.availability,
   } : undefined;
   const instructions = [
-    '你在核对一轮视频通话的候选台词。用户已经发言，这一轮应自然回复。核对当前地点、活动进展、当事人实际看到的内容等事实，并核对是否违背角色对这位来电者已有的具体分享意愿。保留角色原有的语气、态度和自然的生活表达。',
+    '你在核对一轮通话的候选台词。用户已经发言，这一轮应自然回复。核对当前地点、活动进展、当事人实际看到的内容等事实，并核对是否违背角色对这位来电者已有的具体分享意愿。保留角色原有的语气、态度和自然的生活表达。',
     '以最新的有效活动、明确的角色在场记录、双方已经说出的事实和可知的共同记忆为证据。候选台词不能证明自己，来电者问到某个假设也不代表假设成立。',
     currentCallActivityPrompt,
     '来电者问刚才说过什么时，从 recentDialogue 找对应的角色原话，按当时的语境转述。「我说过」需要确有该条发言，日程、背景或共同记忆里另有一件事不能证明之前说过它。',
@@ -367,7 +367,7 @@ export async function reviewAvatarCallReply(options: AvatarCallReplyDraft & {
     callSpeechExpressionPrompt,
     '若最新记录确认角色已到某地并已开始活动，「正准备去那里」仍与当前事实矛盾。已经失效的旧意图不能当作新的计划。',
     '修正时优先删掉无依据的从句，或把进度改回记录确认的状态。删掉无依据的物品、摆放位置和数量，连模糊说法也不能保留。用「几件」替换无据的「两件」、把未证实的物品移到桌上，都仍然是新事实。保留原来的话题和邀请，无需为补齐一句话添加新场景细节。',
-    '核对 renderContext 及现实证据。地点和活动不能证明具体姿势，例如在厨房等电话不能证明正站着。起始画面可证明当时可见物与姿势，其他取景资料只说明画面范围，未确认执行的动作不能证明姿势变化。记得给对方留着物件不代表已知道它存放在哪里。缺少这些细节的依据，保留能确认的地点、行动和约定，省略未经确认的姿势与摆放。',
+    '核对现有取景资料及现实证据。地点和活动不能证明具体姿势，例如在厨房等电话不能证明正站着。起始画面可证明当时可见物与姿势，其他取景资料只说明画面范围，未确认执行的动作不能证明姿势变化。记得给对方留着物件不代表已知道它存放在哪里。缺少这些细节的依据，保留能确认的地点、行动和约定，省略未经确认的姿势与摆放。',
     activityClaimEvidencePrompt,
     'history 表示来电者在问以前说过或做过的事，或者最终台词转述了过去的原话、经过或完成情况。无论保留还是改写，都要据来电者的问题和最终台词填写。早些时候正在做某事和后来已经完成是两个不同的事实。',
   ];
@@ -416,6 +416,14 @@ export async function reviewAvatarCallReply(options: AvatarCallReplyDraft & {
   if (options.reactionOnly && options.action) return reviewActionForLine(options.action, options.draft);
   const evidence = { ...options.situation.openingContext(), scene, activityEvidence, renderContext: options.renderContext,
     memoryEvidence: options.situation.memoryEvidence };
+  // Keep the full quote sets locally for exact verification and repair. The
+  // first review already has the same dialogue with speaker and time attached.
+  const reviewEvidence = {
+    ...evidence,
+    recentDialogue: recentDialogue.map(entry => entry.who === '角色' && entry.timestamp >= scene.currentActivityEvidenceAt
+      ? { ...entry, currentDialogue: true } : entry),
+    activityEvidence: { ongoing: activityEvidence.ongoing, completed: activityEvidence.completed },
+  };
   let rejectedAction = false;
   const retainActivityEvidence = (line: string, claims: unknown[]) => {
     const ongoing = claims.filter((claim) => claim && typeof claim === 'object' && 'status' in claim && claim.status === 'ongoing');
@@ -453,13 +461,14 @@ export async function reviewAvatarCallReply(options: AvatarCallReplyDraft & {
   let needsHistoryReview = false;
   for (let attempt = 0; attempt < 2; attempt++) {
     const actionCandidate = attempt === 0 ? options.action : undefined;
-    const reviewExample = { verdict: 'keep', line: null, history: false, recallRequested: false, activityClaims: [],
+    const reviewExample = { verdict: 'keep', line: null, history: false, activityClaims: [],
       ...(options.activityUpdate ? { activityUpdateAllowed: false } : {}),
       ...(actionCandidate ? { actionGrounded: false, actionActivityClaims: [] } : {}),
     };
     const prompt = [
       ...instructions,
-      '只有来电者在追问角色以前说过什么时，才将 recallRequested 和 history 都设为 true。一般往事或台词提及过去时，照常判断 history，recallRequested 填 false。',
+      'dialogue 引文见 recentDialogue 的 text。只有标记 currentDialogue:true 的角色原话可证明当下进展。',
+      '只有来电者在追问角色以前说过什么时，才将 recallRequested 和 history 都设为 true。一般往事或台词提及过去时，history 为 true、recallRequested 为 false。history 为 false 时省略 recallRequested。',
       '仅返回 JSON。verdict 为 keep 或 revise，改写时用 line 提供完整可朗读台词。按情况填写 history，仅列出最终台词的 activityClaims。不要输出分析、动作指令、旁白或引号包着的台词。',
       ...(options.renderContext ? [
         'callerLine 是本轮原话，不能被旧消息替代。虚拟背景不代表实际所在地，视频试穿和道具展示也无需实际拥有实物。保留符合角色意愿的虚拟展示约定，不能因为没看见实物就编造缺货或改成拒绝。无论 keep 还是 revise 都要检查最终台词是否同意立即展示新的背景、服装或手持物。若同意，必须在 JSON 中添加 visualIntent 对象，referenceKind 为 background、garment 或 object，scene 只描述要找的单项素材及指代线索。不要混入其他要保持不动的画面内容。拒绝、仅讨论、待确认或没有展示意图时省略。',
@@ -471,7 +480,7 @@ export async function reviewAvatarCallReply(options: AvatarCallReplyDraft & {
         avatarActionReviewInstructions, deliveryReview,
         '按最终台词和 renderContext 核对动作。keep 用 draft，revise 只用改好的 line。动作与最终台词及取景相符时 actionGrounded 填 true，依赖已删去的细节时填 false。拒绝动作不影响正确的台词。',
       ] : []),
-      `原样保留示例 ${JSON.stringify(reviewExample)}。需要修改时，verdict 填 revise，必须在同一份 JSON 的 line 中写出改好的完整台词，activityClaims 只引用改后的台词。`,
+      `原样保留示例 ${JSON.stringify(reviewExample)}。改写示例 {"verdict":"revise","line":"完整新台词","history":false,"activityClaims":[]}，line 必填，activityClaims 只引用改后的台词。`,
       ...(attempt === 0 ? [] : [
         '上次回答的台词与证据未通过核对。此轮只审核台词。若提供 rejected，保留其中有证据的内容，删掉 unsupportedParts 所列片段，也不要换一种说法重复它们。若来电者追问过去，找问题所指时间或话题在 recentDialogue 中最直接的角色原话，保留当时的进度，得不到后续进展就省略。',
         '只有可按原样朗读的原稿才返回 keep。选择 keep 时只为 draft 中逐字出现的进展主张填 activityClaims，处境里的其他活动不必列出来。选 revise 时须给出一条不同且完整的台词，并只为修改后的台词填写引文。',
@@ -479,7 +488,7 @@ export async function reviewAvatarCallReply(options: AvatarCallReplyDraft & {
       ...(missingRevision ? ['上次返回了 revise 但缺少新的台词。先确定 draft 能否原样朗读。确需修改台词时，返回含完整新台词 line 的 revise。'] : []),
     ].join('\n');
     const request = [{ role: 'user' as const, content: JSON.stringify({
-      ...evidence, draft: options.draft, rejected, activityUpdateCandidate,
+      ...reviewEvidence, draft: options.draft, rejected, activityUpdateCandidate,
       ...(options.renderContext && options.callerTurn ? { callerLine: options.callerTurn.content.slice(0, 600) } : {}),
       ...(actionCandidate ? { actionCandidate, actionDelivery: options.actionDelivery } : {}),
     }) }];
@@ -840,8 +849,11 @@ export async function reviewAvatarCallReference(options: {
     'applyTransition' in result && result.applyTransition === true) };
 }
 
+const quietPrompt = 'quietSeconds 是本次交流安静了多久。结合最后谁把话留给了谁、彼此的相处方式和此刻在做的事，判断是在等回答、消化情绪、想独处还是自在相伴。时间长短本身不说明意图，不必靠搭话或反复做动作填满空白。';
 const pausePrompt = [
   directConversationInitiative,
+  quietPrompt,
+  '先读最近的来回，判断双方是否已默契地留出安静时间，或对方的休息、专注意愿是否仍在持续。若是，返回 {"quietTogether":true}，不再出声确认、解释或预告自己的安排。对方主动重新开启交流时按新意图判断。',
   '你已经回应过，等对方说完。自然停顿时，有想聊的日常小事或没说完的念头就说一句，没话也可以安静相伴。换个说法再赞美、复述、解释或索要回应都可以省掉。场合需要安静、正在等对方回答、对方想独处或已经道别时省略 utterance，轻声说也会打扰。',
 ].join('');
 
@@ -856,6 +868,7 @@ export async function planAvatarScene(options: {
   recentActions?: string[];
   shownGarments?: string[];
   audioOnly?: boolean;
+  quietSeconds?: number;
   previousAction?: string;
   previousTone?: string;
   previousScene?: string;
@@ -878,25 +891,29 @@ export async function planAvatarScene(options: {
     (!caller || canContinueDirectExchange(speaker.id, caller, messages, bond))));
   if (audioOnly && !maySpeak()) return {};
   const opening = situation.openingContext();
-  const context = { ...opening, scene: situation.scene, trigger: options.trigger, callerCamera: false, previousTone: options.previousTone };
+  const quietSeconds = (pause || options.presence?.mode === 'waiting') && typeof options.quietSeconds === 'number' && Number.isFinite(options.quietSeconds)
+    ? Math.max(0, Math.floor(options.quietSeconds)) : undefined;
+  const context = { ...opening, quietSeconds, scene: situation.scene, trigger: options.trigger, callerCamera: false, previousTone: options.previousTone };
   const request: Parameters<typeof generateJsonWithAdapter>[0] = {
     profile: options.profile,
     systemPrompt: silent ? [
-      actionScopePrompt, 'presence 中 sound 和 emotion 都可能误判或来自环境。pitchSpan 是音高跨度（半音），volumeSpan 是音量跨度（分贝）。结合角色性格、关系和当下交流，决定听到声音时注意力、呼吸和神态怎样变化。可以不动，不凭声音认定对方的意图。',
+      callDispositionPrompt, actionScopePrompt,
+      ...(options.presence?.mode === 'waiting' ? [quietPrompt] : []),
+      'presence 中 sound 和 emotion 都可能误判或来自环境。pitchSpan 是音高跨度（半音），volumeSpan 是音量跨度（分贝）。结合角色性格、关系和当下交流，决定听到声音时注意力、呼吸和神态怎样变化。可以不动，不凭声音认定对方的意图。',
       'presence.secondsSinceAction 是距上次发动作指令的秒数。结合近期动作的密度、情绪余韵和对话节奏判断是否值得再动。若没有新的刺激或未完成的意图，安静相处、专心听或刚做完一段活动时优先返回 {"action":null,"nextCheckSeconds":等待秒数}。即使画面有物品也无需重新拿起，给对方留白。无需为填补沉默而表演。重要的注意力变化可只用一次目光或短暂停顿体现。',
-      '这是视频通话中一个无声瞬间。根据性格、表达习惯、当前活动和最近对话，自主决定此刻是否有自然的可见反应。只返回 JSON，不发言、不更衣、不引入新物品。',
-      '承接角色自己的说话习惯和上一句的余韵。previousTone 是角色上一句的演绎，不代表来电者心情，也不证明动作已发生。对方接话后给他留出空间，新话题可以改变节奏。',
-      'presence.mode 是 waiting（自然空档）、listening（对方正在说话）或 thinking（正在组织回应）。emphasized 仅代表相对音量上升，转写片段可能不完整，不能据此推断情绪或改变事实。',
+      '这是视频通话中一个无声瞬间。无需为说话预留口型，可让未说出口的反应在此刻显露、停留或消退，不写开口或发声指令。根据性格、表达习惯、当前活动和最近对话，自主决定此刻是否有自然的可见反应。只返回 JSON，不发言、不更衣、不引入新物品。',
+      '承接角色自己的说话习惯和上一句的余韵。previousTone 记录角色上一句的演绎与接话情况，不代表来电者心情，也不证明动作已发生。对方接话后给他留出空间，新话题可以改变节奏。',
+      'presence.mode 是 waiting（自然空档）、listening（对方正在说话）或 thinking（正在组织回应）。分辨对方是说到一半、在等你表态，还是愿意一起安静待着。没听完整时可以只是注意力发生变化，别抢先演出结论；已有反应可顺势延续到开口，避免每轮都重新摆出倾听姿势。emphasized 仅代表相对音量上升，转写片段可能不完整，不能据此推断情绪或改变事实。',
       'action 写一个适合 camera 的自然动作，自主选择继续手头活动、收住短动作或把注意力转向对方。手或全身动作需要取景支持，取景未知时限头部和表情。参考图只是瞬间，recentActions 只是近期指令，不能证明已执行。顺着上次动作可能的落点继续，不必先回正，避免换词重演。无动作可留空。',
       ...(continuing ? [listeningActivityPrompt, quietActivityPrompt] : options.presence?.mode === 'waiting' ? [quietActivityPrompt] : []),
-      'action 直接写给视频生成器，写清运动方向、同步带动的部位和落稳的姿态。从此刻能开始的动作写起，不假设原先姿势或画面外的物品。画外部位不参与，动作只发生一次，保持镜头稳定。先排除 recentActions 中反复出现的姿势，换个起因或主导部位，左右互换也算重复。不要每次都歪头前倾，也不要用一串“微微、稍稍、略微”削弱动作。自然安静时可以不动。',
+      'action 直接写给视频生成器，写清运动方向、同步带动的部位和落稳的姿态。从此刻能开始的动作写起，不假设原先姿势或画面外的物品。画外部位不参与，动作只发生一次，保持镜头稳定。近期姿态可延续，避免重复起势。想开始新动作时换个起因或主导部位，左右互换也算重复。不要每次都歪头前倾，也不要用一串“微微、稍稍、略微”削弱动作。自然安静时可以不动。',
       continuing ? '只做无声动作，保留原取景，不换景。' : options.presence?.mode === 'waiting' ? '单独判断是否在持续移动。若 waiting 且 ongoingActivity 或角色近期明确确认仍在移动，按前进方向给出下一段连贯的环境视角 scene 和 referenceKind="background"，保持原有地点、光线与机位。已有停留迹象、没有移动证据或只是计划时省略场景。动作无需依赖新背景。'
-        : '先在心里比较动作前后的两帧。若决定动，按角色习惯决定变化幅度，神情本身足够时不必移动身体，随后自然落稳，总共两三秒。只写可拍到的变化，写清从哪里移向哪里，避免“微微、轻轻、一点、仍然保持”。倾听时表现角色如何分出注意力，思考时留出开口前的短暂停顿。半身可让上身转向或前倾，手臂入镜时可用肘腕带动姿态；全身可让重心在两侧转移，髋、肩和视线顺势跟随。近景用头部朝向配合视线。按情境选择，变化要看得见，避免连续几次只动头。保持原取景和场景，不抢先表态、不动嘴说话，不依赖某个词或未经确认的转写。',
+        : '先在心里比较动作前后的两帧。若决定动，按角色习惯决定变化幅度，神情本身足够时不必移动身体，动作和停留的长短由当下情境决定。只写可拍到的变化，写清从哪里移向哪里，避免“微微、轻轻、一点、仍然保持”。倾听时表现角色如何分出注意力，思考时留出开口前的短暂停顿。半身可让上身转向或前倾，手臂入镜时可用肘腕带动姿态；全身可让重心在两侧转移，髋、肩和视线顺势跟随。近景用头部朝向配合视线。按情境选择，变化要看得见，避免连续几次只动头。保持原取景和场景，不抢先表态、不动嘴说话，不依赖某个词或未经确认的转写。',
       avatarCallVisualSharingPrompt,
       continuing ? '格式 {"resumeActivity":false,"holdSeconds":null,"beatSeconds":null,"action":null,"actionScope":null,"continuity":null,"actionSeconds":null,"nextCheckSeconds":null}。'
         : options.presence?.mode === 'waiting'
         ? '格式 {"action":null,"actionScope":null,"actionSeconds":null,"nextCheckSeconds":null,"beatSeconds":null,"continuity":null,"scene":null,"referenceKind":null}。按动作自然时长给 actionSeconds（2～20），nextCheckSeconds 是下次空闲观察间隔（8～60）。'
-        : '格式 {"action":null,"actionScope":null,"actionSeconds":null,"nextCheckSeconds":null}。actionSeconds 为 2～3 秒。nextCheckSeconds 是下次倾听或思考的观察间隔（8～60），按对话节奏决定。',
+        : '格式 {"action":null,"actionScope":null,"actionSeconds":null,"nextCheckSeconds":null}。actionSeconds 含自然停留（2～20 秒）。nextCheckSeconds 是下次倾听或思考的观察间隔（8～60），按对话节奏决定。',
     ].join('\n') : audioOnly ? [
       '你决定生息角色此刻是否想在语音通话里开口。结合性格、情绪、彼此的关系、共同记忆、目前在做的事和最近对话。双方都没有画面。',
       avatarCallSpeakingBoundaryPrompt,
@@ -904,7 +921,7 @@ export async function planAvatarScene(options: {
         ? '电话刚接通，双方都还没开口。按角色此刻的处境和彼此的熟悉程度，决定是否先招呼一声或接着刚才的话题说一句。不要把之前的聊天当成对方刚在电话里说的话，不催促对方回应。现场需要安静时保持沉默。'
         : pausePrompt,
       currentCallActivityPrompt, avatarCallSpontaneousVoicePrompt,
-      '没有自然的发言理由返回 {}。否则仅返回 JSON {"utterance":"一句能直接说出口的话","voiceStyle":null,"voiceDelivery":null}，不写动作、旁白或说话人。',
+      '没有自然的发言理由返回 {}，若上文已说明静默格式则优先遵循。否则仅返回 JSON {"utterance":"一句能直接说出口的话","voiceStyle":null,"voiceDelivery":null}，不写动作、旁白或说话人。',
     ].join('\n') : [
       '你决定生息角色此刻在视频通话里怎么表现。一起考虑角色的性格、当下情绪、彼此的关系、共同记忆、正在做的事和最新对话。',
       '角色的表达习惯和近期形成的倾向可以影响怎样接起电话和怎样接话。这些是熟悉的表达方式，是否开口、是否做动作仍由这一刻的处境决定。',
@@ -938,7 +955,7 @@ export async function planAvatarScene(options: {
       '返回 JSON {"referenceKind":null,"asset":null,"transition":null,"scene":null,"action":null,"actionSeconds":null,"nextCheckSeconds":null,"actionRequiresScene":null,"utterance":null,"voiceStyle":null,"voiceDelivery":null,"visualEffect":null}。按实际选择填写，可省略字段，安静等待时可返回 {}。referenceKind 可为 background、garment、object 或 appearance。scene 是可选的环境描述。新背景是动作前提时设置 actionRequiresScene。utterance 是实际可朗读的台词，不加说话人标签、动作旁白、指令或引号。不写 URL。',
     ].join('\n'),
     messages: [{ role: 'user', content: JSON.stringify(audioOnly ? context : {
-      ...(silent ? { trigger: options.trigger, character: opening.character, callerRelationshipNote: opening.callerRelationshipNote,
+      ...(silent ? { trigger: options.trigger, quietSeconds, character: opening.character, callerRelationshipNote: opening.callerRelationshipNote,
         recentDialogue: opening.recentDialogue.slice(-4), callerCamera: false, previousTone: options.previousTone } : context),
       visualStyle: avatarActingContext(speaker, false) || undefined,
       ongoingActivity: collectActivityEvidence(situation).ongoing,
@@ -973,7 +990,7 @@ export async function planAvatarScene(options: {
     }));
   }
   const candidate = typeof result.utterance === 'string' ? result.utterance.trim() : '';
-  const utterance = maySpeak() && candidate && candidate.length <= 120 &&
+  const utterance = !(pause && result.quietTogether === true) && maySpeak() && candidate && candidate.length <= 120 &&
     !((pause || voiceOpening) && (hasMultipleOpeningQuestions(candidate) || candidate === last?.content.trim())) ? candidate : undefined;
   // Only reuse locally held, already reviewed steps. Never take a replacement
   // list from a model's resume response.
@@ -1002,8 +1019,8 @@ export async function planAvatarScene(options: {
     ...(continuing && result.action == null && typeof result.holdSeconds === 'number' && Number.isFinite(result.holdSeconds)
       ? { holdMs: Math.round(Math.max(2, Math.min(20, result.holdSeconds)) * 1000) } : {}),
     ...(performance.action && sequence ? { sequence } : {}),
-    ...(performance.action && !sequence && typeof result.actionSeconds === 'number' && Number.isFinite(result.actionSeconds)
-      ? { durationMs: Math.round(Math.max(2, Math.min(20, result.actionSeconds)) * 1000) } : {}),
+    ...(performance.action && !sequence && candidatePerformance.actionSeconds !== undefined
+      ? { durationMs: Math.round(candidatePerformance.actionSeconds * 1000) } : {}),
     ...(silent && typeof result.nextCheckSeconds === 'number' && Number.isFinite(result.nextCheckSeconds)
       ? { reconsiderSeconds: Math.min(60, Math.max(8, result.nextCheckSeconds)) } : {}),
     utterance,
@@ -1036,7 +1053,7 @@ export async function planAvatarScene(options: {
           '播放或切换画面只有 visual 中的已执行结果可以作证。若候选台词称画面已经换好、让对方看新形象或承诺此刻马上播放短片，但相应画面操作尚未执行，则 grounded 为 false。短片已经播完时，回顾片段可以成立，宣称现在才要播放则不成立。讨论过去或以后想看的画面不受此限。',
           'callerCamera 为 false 时，只有本角色单向出镜。若台词声称看到了来电者、对方的画面、外貌、气色、背景或动作，grounded 为 false。即使来电者询问能否看到，也不能把提问视为对方已出镜的证据。',
         ]),
-        pause ? '停顿时只接受与当下自然关联的新内容。若现场要求安静，即使压低声音也不适合主动发言。场合不宜发声、重复、催答、打断对方、违背安静或告别意愿时 timely 为 false。' :
+        pause ? '停顿时只接受与当下自然关联的新内容。若已经答应安静陪伴，再次出声保证不打扰、汇报自己的安排也会打扰，timely 为 false。若现场要求安静，即使压低声音也不适合主动发言。场合不宜发声、重复、催答、打断对方、违背安静或告别意愿时 timely 为 false。' :
           '判断发言时机。接通时可以简短确认或续接已有话题。活动变化时，先找出此次新发生且确实影响来电者的变化：是对方应知道的新进展、需要调整共同安排，还是自然延续正在谈的事。如果记录明确说对方已经知道、安排没变，或只是角色在做自己的事，timely 为 false，即使台词附带一句原本相关的约定。',
         '如果 callerRelationshipNote 说明角色此时对这位来电者有具体的分享顾虑，而最近交流没有建立可以分享的变化，包含这些内容的主动发言判为 timely=false，展示这些细节的动作判为 actionGrounded=false。无具体顾虑时沿用普通的判断。',
         audioOnly ? '仅返回 JSON {"activityClaims":[],"grounded":false,"timely":false}，事实和发言时机分别判断。' :

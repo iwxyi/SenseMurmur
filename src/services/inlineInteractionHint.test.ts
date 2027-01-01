@@ -53,20 +53,29 @@ describe('envelope rejection diagnostics', () => {
     const callContract = buildInlineInteractionContract({ ...options, avatarCall: true });
     expect(callContract).toContain('reactionOnly:true');
     expect(callContract).toContain('不看对方的意图或另填的表情动作');
-    expect(callContract).toContain('"avatarPerformance":{"voiceStyle":null,"voiceDelivery":null,"action":null');
-    expect(callContract).toContain('"actionTiming":null');
+    expect(callContract).toContain('"avatarPerformance":{"voiceStyle":null,"voiceDelivery":null,"action":null,"actionScope":null}');
+    expect(callContract).toContain('选填 action');
+    expect(callContract).toContain('；起声：轻笑');
+    expect(callContract).toContain('garment');
+    expect(callContract).not.toContain('When speaking, put a short Chinese tone');
+    expect(callContract).not.toContain('"actionTiming":null');
     expect(callContract).toContain('"actionTiming":"listening"');
     expect(callContract).toContain('按取景选择可见部位');
+    expect(callContract).toContain('actionSeconds 可填');
+    expect(callContract).not.toContain('保持取景和原有坐站姿态');
+    expect(voiceContract).not.toContain('actionSeconds');
     expect(callContract).not.toContain('只写一次符合心情的短暂眼神');
     expect(voiceContract).toContain('不念动作说明');
     expect(callContract).toContain('起声标记只允许');
     expect(voiceContract).not.toContain('actionTiming');
     expect(ordinaryContract).not.toContain('actionTiming');
     expect(callContract).toContain('角色此刻愿意分享的部分');
-    expect(callContract).toContain('短暂、自然收住的可见变化');
+    expect(callContract).toContain('最关键的可见变化放在开头');
     expect(callContract).toContain('掩饰或混合感受');
     expect(callContract).toContain('说话时留出口型');
-    expect(callContract).toContain('峰值过后');
+    expect(callContract).toContain('停在新的神态留到下轮');
+    expect(callContract).toContain('外在态度和泄露的真心可以不同');
+    expect(callContract).not.toContain('无需为说话预留口型');
     expect(callContract).toContain('不要只换措辞重演');
     expect(voiceContract).not.toContain('实际画风');
     expect(voiceContract).not.toContain('眉眼和视线');
@@ -81,6 +90,20 @@ describe('envelope rejection diagnostics', () => {
     expect(readAvatarCallPerformance({ ...gesture, scene: '桥边' }).action).toBeUndefined();
     expect(readAvatarCallPerformance({ actionTiming: 'listening' }).actionTiming).toBeUndefined();
     expect(readAvatarCallPerformance({ action }).actionTiming).toBeUndefined();
+  });
+
+  it('keeps model timing only for playable video actions and bounds invalid durations', () => {
+    const action = '转过身靠着椅背听';
+    const parsed = parseInlineInteractionEnvelope(JSON.stringify({
+      messages: [{ content: '我在听。' }], avatarPerformance: { action, actionSeconds: 16.5 },
+    }));
+    expect(readAvatarCallPerformance(parsed?.avatarPerformance)).toMatchObject({ action, actionSeconds: 16.5 });
+    expect(readAvatarCallPerformance({ action, actionSeconds: 999 }).actionSeconds).toBe(20);
+    for (const actionSeconds of [NaN, Infinity, '15', null]) {
+      expect(readAvatarCallPerformance({ action, actionSeconds }).actionSeconds).toBeUndefined();
+    }
+    expect(readAvatarCallPerformance({ actionSeconds: 17 }).actionSeconds).toBeUndefined();
+    expect(readAvatarCallPerformance({ action, actionSeconds: 17, actionTiming: 'listening', scene: '河边' }).actionSeconds).toBeUndefined();
   });
 
   it('accepts only local call effect styles and leaves the character line intact', () => {

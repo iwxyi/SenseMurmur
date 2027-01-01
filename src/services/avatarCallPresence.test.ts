@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { carryIntoListening, scheduleGestureEnd, gestureResetDelay, canContinuePresence, createActivityHistory, createAvatarPresence, createVoiceDynamics, followsListeningTurn } from './avatarCallPresence';
+import { pauseIsDue, createCallTurnMemory, speakingActivityContext, carryIntoListening, scheduleGestureEnd, gestureResetDelay, canContinuePresence, createActivityHistory, createAvatarPresence, createVoiceDynamics, followsListeningTurn } from './avatarCallPresence';
 
 it('paces autonomous requests and lets the model extend the quiet interval', () => {
   const cue = createAvatarPresence();
@@ -120,6 +120,9 @@ it('allows remote body motion to finish without restarting its clock at speech e
   expect(gestureResetDelay(600, 3200)).toBe(4300);
   expect(gestureResetDelay(600, 6300)).toBe(1200);
   expect(gestureResetDelay(600, 7600)).toBe(600);
+  expect(gestureResetDelay(1200, 4000, 16.5)).toBe(12500);
+  expect(gestureResetDelay(1200, 17000, 16.5)).toBe(1200);
+  expect(gestureResetDelay(1200, 4000, 2)).toBe(3500);
 });
 
 it('only advances an accepted current beat in an uninterrupted quiet interval', () => {
@@ -172,4 +175,67 @@ it('keeps a submitted activity when speech starts, but never carries an expired 
   clock.confirmSpeech(5000, true);
   expect(clock.due(5100, 'listening')).toBe(true);
   expect(clock.due(5300, 'listening')).toBe(false);
+});
+
+it('lets a finished reply flow into listening only during its requested hold', () => {
+  const pose = { text: '侧坐看向镜头', submitted: true, finished: true, holdUntil: 15000 };
+  expect(carryIntoListening(pose, 14999)).toEqual({ current: pose.text, remaining: [] });
+  expect(carryIntoListening(pose, 15000)).toBeUndefined();
+  expect(carryIntoListening({ ...pose, finished: false }, 7000)).toBeUndefined();
+  expect(carryIntoListening({ ...pose, submitted: false }, 7000)).toBeUndefined();
+  expect(carryIntoListening({ ...pose, stillRelevant: () => false }, 7000)).toBeUndefined();
+});
+
+it('remembers an interrupted delivery only after the caller could hear it', () => {
+  const memory = createCallTurnMemory();
+  const first = new AbortController();
+  memory.start(first.signal, 'main', '轻笑');
+  memory.finish(first.signal);
+  const next = new AbortController();
+  memory.finish(next.signal, true);
+  expect(memory.read('main')).toBe('轻笑');
+  memory.start(next.signal, 'main', '犹豫');
+  memory.finish(first.signal, true);
+  expect(memory.read('main')).toBe('轻笑');
+  memory.finish(next.signal, true);
+  next.abort();
+  memory.finish(next.signal);
+  expect(memory.read('main')).toContain('不能假定对方听完');
+  expect(memory.read('main')).toContain('犹豫');
+  expect(memory.read('other')).toBeUndefined();
+  const final = new AbortController();
+  memory.start(final.signal, 'main');
+  memory.finish(final.signal);
+  expect(memory.read('main')).toBeUndefined();
+});
+
+it('does not confuse a lost connection or a new call with a caller interruption', () => {
+  const memory = createCallTurnMemory();
+  const lost = new AbortController();
+  memory.start(lost.signal, 'main');
+  lost.abort();
+  memory.finish(lost.signal, true);
+  expect(memory.read('main')).toBeUndefined();
+  const live = new AbortController();
+  memory.start(live.signal, 'main');
+  memory.finish(live.signal, true);
+  expect(memory.read('main')).toContain('接话');
+  memory.clear();
+  expect(memory.read('main')).toBeUndefined();
+});
+
+it('distinguishes the current cue from a paused plan without treating either as observed', () => {
+  const cue = { text: '靠着椅背翻书', submitted: true, branchName: 'main', remaining: ['合上书', '把书放回桌面'] };
+  const context = speakingActivityContext(cue, 'main');
+  expect(context).toContain('画面进度未知）：靠着椅背翻书');
+  expect(context).toContain('尚未发出：合上书、把书放回桌面');
+  expect(speakingActivityContext(cue, 'other')).toBeUndefined();
+  expect(speakingActivityContext({ ...cue, submitted: false }, 'main')).toBeUndefined();
+  expect(speakingActivityContext({ ...cue, stillRelevant: () => false }, 'main')).toBeUndefined();
+});
+
+it('keeps an optional pause check pending until the current activity finishes', () => {
+  expect(pauseIsDue(8500, 1000, 8000, false)).toBe(false);
+  expect(pauseIsDue(9000, 1000, 8000, true)).toBe(false);
+  expect(pauseIsDue(10500, 1000, 8000, false)).toBe(true);
 });

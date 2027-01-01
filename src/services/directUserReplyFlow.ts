@@ -422,7 +422,7 @@ function directTurnState(directCharacter: AICharacter, content: string) {
 type Situation = typeof import('./avatarCallSituation').buildAvatarCallSituation;
 function callConstraints(callSituation: ReturnType<Situation> | undefined, params: { previousTone?: string; avatarSceneContext?: string }) {
   return [
-    '这轮回复会在通话中朗读。用一个气泡自然接住对方刚说的话，通常一到两句，需要细节时再展开。',
+    '这轮回复会在通话中朗读。用一个气泡自然接住对方刚说的话，通常一到两句，需要细节时再展开。听出对方这次接话改变了什么，沿着角色自己的关注点回应。可以把话说短、顺口改口或留白，不必每轮复述对方、总结感受再反问。口头习惯随人和情境变化，别刻意填语气词。',
     '来电者只提供语音或文字。没有对方摄像头画面，不说看到了对方、对方的画面或表情。',
     params.avatarSceneContext ? '安静交流是合理选择，避免重复动作。保持角色当前场景，在活动或视角确实发生变化时才建议换景。'
       : '这轮是语音通话。台词只写角色说的话，语气、语速和音量另填 avatarPerformance。',
@@ -431,7 +431,7 @@ function callConstraints(callSituation: ReturnType<Situation> | undefined, param
     ...(callSituation ? [`通话此刻的处境（以最新的有效记录为准）：${JSON.stringify(callSituation.scene)}`] : []),
     ...(callSituation ? [`角色在通话中的表达习惯、行为倾向和当前情绪：${JSON.stringify(callSituation.expressionProfile)}。结合本轮关系与处境决定台词、声音和动作；这些线索不规定固定表现。`] : []),
     ...(callSituation?.callerRelationshipNote ? [`角色和这位来电者的具体相处记录：${JSON.stringify(callSituation.callerRelationshipNote)}。结合最新对话判断是否仍适用，尤其留意记录里已有的分享意愿。`] : []),
-    ...(params.previousTone ? ['上一轮已播语气，仅供衔接，根据新对话自然变化。' + params.previousTone] : []),
+    ...(params.previousTone ? ['上一句的语气与接话情况，仅供衔接，根据新对话自然变化。' + params.previousTone] : []),
     ...(params.avatarSceneContext ? [params.avatarSceneContext] : []),
     '给对方看眼前的事物或聊你正在做什么时，先以最新有效的在场活动和之后由角色明确确认的进展为依据。来电者的提问或猜测不能改变角色自己所在的地点或正在做的事。画面可能比实际进展晚，素材目录也包含未使用的旧图。不要从图片标签、过往场景或现有画面推断角色现在做过什么或清点了多少。若想聊过去或之后的安排，清楚说出时间或地点的转换。',
   ];

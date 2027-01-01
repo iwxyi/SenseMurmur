@@ -4605,10 +4605,14 @@ describe('chatEngine streaming preview', () => {
     generateResponseMock.mockReset().mockResolvedValue(JSON.stringify({
       delivery: 'send', messages: [{ content: draft }], reactionOnly: flag, avatarPerformance: { scene },
     }));
-    const reviewAvatarSpeech = vi.fn().mockResolvedValue(undefined);
+    const prepareCallVoice = vi.fn();
+    const reviewAvatarSpeech = vi.fn(async () => {
+      expect(prepareCallVoice).toHaveBeenCalledTimes(expected ? 1 : 0);
+      return undefined;
+    });
     const reply = await generateSpeakerMessage({ chat: buildChat({ type: 'direct', memberIds: [speaker.id] }),
       speaker, characters: [speaker], messages: [buildUserMessage(caller, 2)], apiConfig: buildProfiles(),
-      audioOnlyCall, onAvatarPerformance: vi.fn(), reviewAvatarSpeech });
+      prepareCallVoice, audioOnlyCall, onAvatarPerformance: vi.fn(), reviewAvatarSpeech });
     expect(reviewAvatarSpeech).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ draft, reactionOnly: expected }));
     expect(reply.content).toBe(draft);
     expect(reply.metadata).not.toHaveProperty('reactionOnly');
