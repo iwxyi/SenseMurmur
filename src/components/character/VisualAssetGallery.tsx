@@ -1,3 +1,5 @@
+import { useLocalChatImage } from '../../hooks/useLocalChatImage';
+import type { BoxProps } from '@mui/material';
 import { imageBlob, downloadImage } from '../../utils/downloadImage';
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { Alert, Box, Button, ButtonBase, Card, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Menu, MenuItem, Snackbar, TextField, Typography } from '@mui/material';
@@ -34,6 +36,12 @@ async function pngBlob(url: string) {
   return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((png) => png ? resolve(png) : reject(new Error('Image conversion failed')), 'image/png');
   });
+}
+
+function GalleryImage({ src, alt, sx, ...props }: Pick<BoxProps, 'sx'> & { src: string; alt: string; draggable?: boolean }) {
+  const image = useLocalChatImage(src);
+  if (image.failed) return <Typography role="status">原图加载失败</Typography>;
+  return <Box component="img" {...props} src={image.src} alt={alt} sx={sx} />;
 }
 
 export default function VisualAssetGallery({ compact, characterName, assets, busy, onPrimary, onDescribe, onDelete, sheetActions }: {
@@ -111,7 +119,7 @@ export default function VisualAssetGallery({ compact, characterName, assets, bus
         : { xs: 'repeat(2, minmax(0, 1fr))', sm: 'repeat(3, minmax(0, 1fr))' } }}>
       {visible.map(asset => {
         const label = labelFor(asset);
-        const image = <Box component="img" data-route-hero={sheetActions ? undefined : 'portrait'} src={asset.url} alt={label} draggable={false}
+        const image = <GalleryImage data-route-hero={sheetActions ? undefined : 'portrait'} src={asset.url} alt={label} draggable={false}
           sx={{ width: '100%', aspectRatio: sheetActions ? '3 / 4' : '1 / 1', objectFit: sheetActions ? 'contain' : 'cover',
             objectPosition: sheetActions ? 'center' : 'center 20%', display: 'block', bgcolor: 'action.hover' }} />;
         return (
@@ -169,7 +177,7 @@ export default function VisualAssetGallery({ compact, characterName, assets, bus
           </IconButton>
         </DialogTitle>
         <DialogContent sx={{ p: 0 }}>
-          {preview && <Box component="img" src={preview.url} alt={labelFor(preview)}
+          {preview && <GalleryImage src={preview.url} alt={labelFor(preview)}
             sx={{ display: 'block', width: '100%', maxHeight: 'calc(100dvh - 124px)', objectFit: 'contain' }} />}
           {preview?.visionDescription && <Typography variant="body2" sx={{ p: 1.5, overflowWrap: 'anywhere' }}>
             {preview.visionDescription}
@@ -215,7 +223,7 @@ export default function VisualAssetGallery({ compact, characterName, assets, bus
       <Dialog open={Boolean(editing)} onClose={() => !working && setEditing(null)} fullWidth maxWidth="xs">
         <DialogTitle>{editTitle}</DialogTitle>
         {editing && <DialogContent>
-          <Box component="img" src={editing.asset.url} alt="" sx={{ width: '100%', height: 'min(24dvh, 180px)', objectFit: 'contain', mb: 2 }} />
+          <GalleryImage src={editing.asset.url} alt="" sx={{ width: '100%', height: 'min(24dvh, 180px)', objectFit: 'contain', mb: 2 }} />
           <TextField autoFocus fullWidth multiline={!sheetActions} minRows={sheetActions ? undefined : 2} disabled={working} value={editing.text}
             placeholder={sheetActions ? editTitle : zh ? '例如，半身近景，双手放在桌上' : 'For example, waist up with hands on the table'}
             label={editing.visionDescription !== undefined ? (zh ? '图片标题' : 'Image title') : undefined}

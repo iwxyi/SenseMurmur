@@ -22,6 +22,48 @@ describe('aiClient multimodal requests', () => {
     expect(bodies[1]).not.toHaveProperty('instructions');
   });
 
+  it.each([
+    [new TypeError('Failed to fetch'), '无法连接参考图地址'],
+    [new Response('private upstream details', { status: 403 }), '参考图读取失败（HTTP 403）'],
+  ] as const)('explains reference failures before submitting an image request', async (failure, reason) => {
+    const request = vi.fn(async () => {
+      if (failure instanceof Error) throw failure;
+      return failure;
+    });
+    globalThis.fetch = request;
+    await expect(generateImage({ provider: 'google', model: 'gemini', apiKey: '', baseUrl: '/api' }, {
+      prompt: 'tea', referenceImages: [{ url: 'https://example.test/reference.png' }],
+    })).rejects.toThrow(reason + '，未发起生图请求');
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['google', 'openai'] as const)('reads cloud character references through the content endpoint for %s', async provider => {
+    const calls: string[] = [];
+    globalThis.fetch = async (input, init) => {
+      calls.push(String(input));
+      if (init?.method !== 'POST') {
+        return new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'image/png' } });
+      }
+      if (provider === 'google') {
+        expect(JSON.parse(String(init.body)).contents[0].parts[1].inlineData.data).toBe('AQID');
+      } else {
+        expect((init.body as FormData).getAll('image[]')).toHaveLength(2);
+      }
+      return Response.json({ candidates: [], data: [] });
+    };
+    await generateImage({ provider, model: 'image', apiKey: '', baseUrl: '/api' }, {
+      prompt: '自拍', referenceImages: [{ url: '/uploads/visual-identity/sheet.png?v=2' }, { url: '/uploads/avatars/avatar.png' }],
+    });
+    expect(calls.slice(0, 2)).toEqual(['/uploads/visual-identity/sheet.png?v=2&content=1', '/uploads/avatars/avatar.png?content=1']);
+    expect(calls).toHaveLength(3);
+  });
+
+  it('explains oversized image requests without showing the gateway response', async () => {
+    globalThis.fetch = async () => new Response('private gateway details', { status: 413 });
+    await expect(generateImage({ provider: 'google', model: 'gemini', apiKey: '', baseUrl: '/api' },
+      { prompt: 'tea' })).rejects.toThrow('请求内容过大（HTTP 413），请压缩参考图或减少输入内容后重试。');
+  });
+
   it('routes a custom Ace-NanoBanana model ID through the Gemini image proxy', async () => {
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -37,14 +79,14 @@ describe('aiClient multimodal requests', () => {
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       calls.push({ url: String(input), init });
-      if (String(input).startsWith('/uploads/media/')) return new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'image/png' } });
+      if (String(input).startsWith('/api/media-assets/content?')) return new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'image/png' } });
       return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: 'AQID' } }] } }] }),
         { status: 200, headers: { 'Content-Type': 'application/json' } });
     }) as typeof fetch;
     await generateImage({ provider: 'official-ace', apiKey: '', baseUrl: '/api/ai', model: 'nano-banana-2' }, {
       prompt: '保留森林背景，加入角色', referenceImages: [{ url: '/uploads/media/user/chat/scene.png', mimeType: 'image/png' }],
     });
-    expect(calls.map((call) => call.url)).toEqual(['/uploads/media/user/chat/scene.png', '/api/ai/gemini/models/nano-banana-2/generateContent']);
+    expect(calls.map((call) => call.url)).toEqual(['/api/media-assets/content?url=%2Fuploads%2Fmedia%2Fuser%2Fchat%2Fscene.png', '/api/ai/gemini/models/nano-banana-2/generateContent']);
     expect(JSON.parse(String(calls[1].init?.body)).contents[0].parts).toEqual([
       { text: '保留森林背景，加入角色' }, { inlineData: { mimeType: 'image/png', data: 'AQID' } },
     ]);

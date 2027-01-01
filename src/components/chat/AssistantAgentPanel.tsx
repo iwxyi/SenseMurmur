@@ -1,3 +1,4 @@
+import { useLocalChatImage } from '../../hooks/useLocalChatImage';
 import ChatFiles from './ChatFiles';
 import {
   PencilIcon as EditOutlinedIcon,
@@ -468,10 +469,11 @@ function AssistantLocalWorkspaceFiles({ chatId, onHasFilesChange }: { chatId: st
 function ArtifactImage({ src, fallbackSrc, alt, thumbnail = false }: { src: string; fallbackSrc?: string; alt: string; thumbnail?: boolean }) {
   const [failedSources, setFailedSources] = useState<string[]>([]);
   const resolvedSrc = failedSources.includes(src) ? fallbackSrc : src;
-  if (!resolvedSrc || failedSources.includes(resolvedSrc)) {
+  const original = useLocalChatImage(resolvedSrc);
+  if (!resolvedSrc || failedSources.includes(resolvedSrc) || original.failed) {
     return <Typography variant="body2" color="text.secondary" role="status">图片加载失败，请稍后重试。</Typography>;
   }
-  return <Box component="img" src={resolvedSrc} alt={alt} loading="lazy" decoding="async" onError={() => setFailedSources((previous) => [...previous, resolvedSrc])} sx={{ display: 'block', width: thumbnail ? '100%' : 'auto', maxWidth: '100%', height: 'auto', maxHeight: thumbnail ? 'none' : '80vh', objectFit: 'contain', borderRadius: '8px', boxShadow: thumbnail ? '0 1px 4px rgba(0,0,0,0.1)' : 'none' }} />;
+  return <Box component="img" src={original.src} alt={alt} loading="lazy" decoding="async" onError={() => setFailedSources((previous) => [...previous, resolvedSrc])} sx={{ display: 'block', width: thumbnail ? '100%' : 'auto', maxWidth: '100%', height: 'auto', maxHeight: thumbnail ? 'none' : '80vh', objectFit: 'contain', borderRadius: '8px', boxShadow: thumbnail ? '0 1px 4px rgba(0,0,0,0.1)' : 'none' }} />;
 }
 
 function ArtifactImages({ item, version, thumbnail = false }: { item: AssistantArtifactItem; version?: AssistantArtifactVersion | null; thumbnail?: boolean }) {
@@ -480,8 +482,8 @@ function ArtifactImages({ item, version, thumbnail = false }: { item: AssistantA
   if (!images.length) return <Typography variant="body2" color="text.secondary">当前版本没有可显示的图片。</Typography>;
   return <Stack spacing={thumbnail ? 0 : 1} sx={{ width: '100%', alignItems: 'center', justifyContent: 'center' }}>
     {images.map((image, index) => {
-      const src = thumbnail ? image.thumbnailUrl || image.url : image.url || image.thumbnailUrl;
-      return src ? <ArtifactImage key={`${index}-${src}`} src={src} fallbackSrc={thumbnail ? image.url : undefined} alt={image.alt || item.title} thumbnail={thumbnail} /> : <Typography key={index} variant="body2" color="text.secondary">图片不可用。</Typography>;
+      const src = image.url || image.thumbnailUrl;
+      return src ? <ArtifactImage key={`${index}-${src}`} src={src} fallbackSrc={thumbnail ? image.thumbnailUrl : undefined} alt={image.alt || item.title} thumbnail={thumbnail} /> : <Typography key={index} variant="body2" color="text.secondary">图片不可用。</Typography>;
     })}
   </Stack>;
 }

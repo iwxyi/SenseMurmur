@@ -1,5 +1,5 @@
 import { characterImageContentUrl } from './backendUrl';
-import { imageBlob } from '../utils/downloadImage';
+import { readReferenceImage } from './referenceImageCache';
 import { readDataUrl } from '../utils/avatarUpload';
 import type { PublicAiRequestError } from './aiClient';
 import { referenceOrder, type CharacterDraftReference } from './characterDraftReferences';
@@ -105,7 +105,7 @@ export function characterImageMedium(language: 'zh' | 'en') {
 export async function snapshotCharacterReference(reference: { url: string; mimeType?: string }) {
   const url = characterImageContentUrl(reference.url);
   if (!url.includes('/uploads/visual-identity/') || reference.url.startsWith('data:')) return;
-  const blob = await imageBlob(url, AbortSignal.timeout(60_000));
+  const blob = await readReferenceImage(reference.url, reference.mimeType);
   reference.url = await readDataUrl(blob);
   reference.mimeType = blob.type;
 }

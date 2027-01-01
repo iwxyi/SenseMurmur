@@ -1,3 +1,4 @@
+import { forgetReferenceImage } from './referenceImageCache';
 import { DEFAULT_CORE_PROFILE, DEFAULT_CHARACTER_BEHAVIOR, DEFAULT_SPEECH_PROFILE, type AICharacter } from '../types/character';
 import type { GroupChat } from '../types/chat';
 import { useCharacterStore } from '../stores/useCharacterStore';
@@ -37,7 +38,10 @@ export async function clearCharacterData(characters: AICharacter[], fields: Char
   for (const character of characters) {
     if (fields.includes('visual') && useAuthStore.getState().authMode === 'cloud') {
       const assets = await api.listCharacterVisualAssets(character.id);
-      for (const asset of assets) await api.deleteCharacterVisualAsset(character.id, asset.id);
+      for (const asset of assets) {
+        await api.deleteCharacterVisualAsset(character.id, asset.id);
+        if (asset.url) await forgetReferenceImage(asset.url);
+      }
     }
     await useCharacterStore.getState().updateCharacter(character.id, buildCharacterClearPatch(fields));
   }

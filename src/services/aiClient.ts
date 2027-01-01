@@ -1,3 +1,4 @@
+import { readReferenceImage } from './referenceImageCache';
 import { v4 as uuidv4 } from 'uuid';
 import { readDataUrl } from '../utils/avatarUpload';
 import { readVideoUsage, type VideoUsage } from './videoUsage';
@@ -918,6 +919,7 @@ async function createPublicAiRequestError(response: Response, fallbackPrefix: st
   else if (diagnostic.upstreamCode === 'insufficient_balance_error') message = upstreamMessages[402];
   else if (response.status === 402) message = diagnostic.error || 'AI 点数不足，暂时无法继续生成。';
   else if (response.status === 403) message = diagnostic.error || '当前账号无权使用该 AI 服务或模型。';
+  else if (response.status === 413) message = '请求内容过大（HTTP 413），请压缩参考图或减少输入内容后重试。';
   else if (response.status === 429) message = 'AI 服务请求过于频繁，请稍后重试。';
   else if (diagnostic.upstreamStatus) message = upstreamMessages[diagnostic.upstreamStatus]
     || `AI 上游请求失败（HTTP ${diagnostic.upstreamStatus}），请管理员检查服务状态。`;
@@ -930,16 +932,6 @@ async function createPublicAiRequestError(response: Response, fallbackPrefix: st
   error.diagnostic = diagnostic;
   console.error('[ai-request:failed]', diagnostic);
   return error;
-}
-
-async function urlToBlob(value: string, fallbackMimeType = 'image/png') {
-  const response = await fetch(value);
-  if (!response.ok) {
-    const errorText = await response.text().catch(() => '');
-    throw new Error(errorText || `Failed to load reference image: ${response.status}`);
-  }
-  const blob = await response.blob();
-  return blob.type ? blob : new Blob([blob], { type: fallbackMimeType });
 }
 
 async function blobToBase64(blob: Blob) {
@@ -1505,7 +1497,7 @@ async function generateOpenAICompatibleImage(config: APIConfig, options: ImageGe
     if (officialProxy && options.aiUsage) formData.append('metadata', JSON.stringify({ aiUsage: options.aiUsage }));
 
     for (const [index, reference] of options.referenceImages.entries()) {
-      const blob = await urlToBlob(reference.url, reference.mimeType || 'image/png');
+      const blob = await readReferenceImage(reference.url, reference.mimeType || 'image/png');
       formData.append('image[]', blob, `reference-${index + 1}.${getBlobExtension(reference.mimeType || blob.type || 'image/png')}`);
     }
 
@@ -1687,9 +1679,11 @@ async function generateAceCharacterImage(config: APIConfig, options: ImageGenera
 async function generateGeminiImage(config: APIConfig, options: ImageGenerationOptions): Promise<GeneratedImage[]> {
   const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [{ text: options.prompt }];
   for (const reference of options.referenceImages || []) {
-    const dataUrl = reference.url.startsWith('data:')
-      ? reference.url
-      : encodeDataUrl(reference.mimeType || 'image/png', await blobToBase64(await urlToBlob(reference.url, reference.mimeType || 'image/png')));
+    let dataUrl = reference.url;
+    if (!dataUrl.startsWith('data:')) {
+      const blob = await readReferenceImage(dataUrl, reference.mimeType);
+      dataUrl = encodeDataUrl(blob.type, await blobToBase64(blob));
+    }
     const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
     if (match) {
       parts.push({ inlineData: { mimeType: match[1], data: match[2] } });

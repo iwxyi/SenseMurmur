@@ -1,3 +1,4 @@
+import { getLocalDataUserId } from './authStorageScope';
 // HTTP API client for chat backend
 
 import { cloudVideoMetadata } from './chatVideoStorage';
@@ -8,6 +9,9 @@ import type { Message } from '../types/message';
 import type { AssistantArtifactItem } from '../types/assistantArtifact';
 import { dispatchAuthSessionExpired } from './authSession';
 import { backendUrl } from './backendUrl';
+import { readMediaOriginal, reportOriginalStorageError } from './mediaOriginal';
+import { saveOriginal } from './resourceStorage';
+import { cacheKey, originalBlob, cacheUploadedReference } from './referenceImageCache';
 import { assertWorkspaceActive, getResponseWorkspaceSignal, getWorkspaceSignal, workspaceFetch as fetch, type WorkspaceRequestInit } from './workspaceLifecycle';
 import { readAuthSnapshot, updateAuthSnapshot } from './authSnapshot';
 import { getChatExecutionFence, pendingFenceAcquisition } from './chatExecutionFence';
@@ -1079,10 +1083,14 @@ class ApiClient {
 
   async createMediaAssetFromAiTask(input: { chatId: string; messageId: string; attachmentId: string; taskId: string; kind?: 'image' | 'audio' | 'video'; description?: string; promptText?: string }, options: { signal?: AbortSignal } = {}) {
     const fence = getChatExecutionFence(input.chatId);
-    return this.request<{ id: string; url: string; mimeType: string; sizeBytes: number; checksum?: string }>('POST', '/media-assets/from-ai-task', {
+    const saved = await this.request<{ id: string; url: string; mimeType: string; sizeBytes: number; checksum?: string }>('POST', '/media-assets/from-ai-task', {
       ...input,
       ...(fence ? { executionFence: fence } : {}),
     }, options);
+    if (typeof indexedDB !== 'undefined' && saved.url.startsWith('/uploads/media/')) {
+      void readMediaOriginal(saved.url, input.kind || 'video', saved.checksum).catch(reportOriginalStorageError);
+    }
+    return saved;
   }
 
   async claimBillingVipPoints(kind: 'daily' | 'monthly') {
@@ -1527,10 +1535,16 @@ class ApiClient {
     chatId: string; messageId: string; attachmentId: string; kind: 'image' | 'audio' | 'video' | 'sticker' | 'thumbnail'; dataUrl: string; description?: string; promptText?: string; sourceType?: string; characterId?: string;
   }, options: { signal?: AbortSignal } = {}) {
     const fence = getChatExecutionFence(data.chatId);
-    return this.request<{ id: string; url: string; mimeType: string; sizeBytes: number; checksum?: string }>('POST', '/media-assets', {
+    const saved = await this.request<{ id: string; url: string; mimeType: string; sizeBytes: number; checksum?: string }>('POST', '/media-assets', {
       ...data,
       ...(fence ? { executionFence: fence } : {}),
     }, options);
+    if (data.kind === 'image') await cacheUploadedReference(saved.url, data.dataUrl, saved.checksum);
+    if ((data.kind === 'audio' || data.kind === 'video') && typeof indexedDB !== 'undefined') {
+      const blob = originalBlob(data.dataUrl);
+      if (blob) await saveOriginal(getLocalDataUserId(), data.kind + '/' + cacheKey(saved.url), blob, saved.checksum).catch(reportOriginalStorageError);
+    }
+    return saved;
   }
 
   async listFiles(params?: { trash?: boolean | 'unreferenced'; category?: string; from?: number; to?: number; limit?: number; offset?: number }, signal?: AbortSignal) {
@@ -1675,7 +1689,9 @@ class ApiClient {
   async createCharacterVisualAsset<S extends 'uploaded' | 'generated' | 'sheet' = 'uploaded' | 'generated'>(characterId: string, data: {
     dataUrl: string; label?: string | null; visionDescription?: string; generationPrompt?: string; source?: S; isPrimary?: boolean;
   }) {
-    return this.request<{ id: string; assetId?: string; characterId: string; url: string; mimeType: string; sizeBytes: number; checksum?: string; label?: string | null; visionDescription?: string; generationPrompt?: string; source: S; isPrimary: boolean; createdAt: number }>('POST', `/characters/${characterId}/visual-assets`, data);
+    const saved = await this.request<{ id: string; assetId?: string; characterId: string; url: string; mimeType: string; sizeBytes: number; checksum?: string; label?: string | null; visionDescription?: string; generationPrompt?: string; source: S; isPrimary: boolean; createdAt: number }>('POST', `/characters/${characterId}/visual-assets`, data);
+    await cacheUploadedReference(saved.url, data.dataUrl, saved.checksum);
+    return saved;
   }
 
   async updateCharacterVisualAsset(characterId: string, assetId: string, data: { isPrimary?: boolean; label?: string; visionDescription?: string; onlyIfMissing?: boolean }) {

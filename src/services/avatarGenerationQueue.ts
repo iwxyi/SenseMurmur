@@ -1,3 +1,4 @@
+import { archiveWork } from './mediaOriginal';
 import { shouldSkipCloudSync } from '../stores/storeSyncHelpers';
 import type { AIModelProfile } from '../types/settings';
 import { generateImageWithAdapter, type ImageReferenceInput } from './aiGenerationAdapter';
@@ -394,6 +395,8 @@ class AvatarGenerationQueueService {
         });
         task.controller.signal.throwIfAborted();
         if (!image?.dataUrl) throw Object.assign(new Error('No character sheet returned'), { code: 'AI_IMAGE_EMPTY_RESPONSE' });
+        await archiveWork(image.dataUrl);
+        task.controller.signal.throwIfAborted();
         sheetStep = 'prepare';
         const prepared = await prepareGeneratedSheet(image.dataUrl, task.controller.signal);
         task.controller.signal.throwIfAborted();
@@ -440,6 +443,8 @@ class AvatarGenerationQueueService {
         throw new Error('No image returned');
       }
 
+      await archiveWork(firstImage.dataUrl);
+      task.controller.signal.throwIfAborted();
       task.imageDataUrl = firstImage.dataUrl;
       task.error = null;
 

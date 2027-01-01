@@ -1,3 +1,4 @@
+import { forgetReferenceImage } from '../../services/referenceImageCache';
 import { buildApiErrorUserMessage } from '../../services/apiErrorMessage';
 import AppSnackbar from '../common/AppSnackbar';
 import { copyTextToClipboard } from '../../utils/clipboard';
@@ -1135,6 +1136,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
     const reading = readingReference.current;
     if (reading && reading.url === url) await reading.done;
     await api.deleteCharacterVisualAsset(initial.id, id);
+    if (url) await forgetReferenceImage(url);
   };
 
   const handleDeleteVisualAsset = async (assetId: string) => {

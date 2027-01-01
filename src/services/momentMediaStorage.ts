@@ -1,3 +1,4 @@
+import { archiveWork } from './mediaOriginal';
 import { readAuthSnapshot } from './authSnapshot';
 import type { AICharacter } from '../types/character';
 import { prepareAvatarUploadDataUrl } from '../utils/avatarUpload';
@@ -153,6 +154,7 @@ export async function persistGeneratedMomentMedia(params: {
   alt?: string;
 }) {
   if (!params.dataUrl.startsWith('data:image/')) return null;
+  await archiveWork(params.dataUrl, params.chatId);
   const prepared = await prepareMomentImageDataUrls(params.dataUrl);
   const mimeType = prepared.mimeType || params.mimeType;
   if (isCloudMode()) {

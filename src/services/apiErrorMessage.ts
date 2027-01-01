@@ -1,4 +1,7 @@
+import { isNetworkError } from './networkError';
 import { ApiError } from './api';
+
+export { isNetworkError };
 
 const AUTH_EXPIRED_CODES = new Set([
   'AUTH_EXPIRED',
@@ -8,28 +11,12 @@ const AUTH_EXPIRED_CODES = new Set([
   'UNAUTHORIZED',
 ]);
 
-const NETWORK_ERROR_PATTERNS = [
-  'failed to fetch',
-  'networkerror',
-  'network error',
-  'load failed',
-  'fetch failed',
-  'err_connection_refused',
-  'err_network',
-];
-
 function cleanAction(action: string) {
   return action.replace(/[。.!！\s]+$/g, '').trim() || '请求';
 }
 
 function isAuthExpiredCode(code?: string) {
   return Boolean(code && AUTH_EXPIRED_CODES.has(code.toUpperCase()));
-}
-
-export function isNetworkError(error: unknown) {
-  const message = error instanceof Error ? error.message : String(error || '');
-  const normalized = message.toLowerCase();
-  return NETWORK_ERROR_PATTERNS.some((pattern) => normalized.includes(pattern));
 }
 
 function getReadableApiMessage(error: ApiError) {

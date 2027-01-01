@@ -1,9 +1,11 @@
+import { useStoredMedia } from './useLocalChatImage';
 import { useEffect, useState } from 'react';
 import { localVideoPrefix, videoRecord } from '../services/chatVideoDb';
 
 // Poster-only bubbles don't open the underlying video again. Playback owns its own URL.
 export function useLocalVideo(source?: string, preferPoster = false) {
   const [resolved, setResolved] = useState<{ key: string; src?: string; poster?: string }>();
+  const remote = useStoredMedia(source, 'video');
   const key = source?.startsWith(localVideoPrefix) ? source : undefined;
   useEffect(() => {
     if (!key) return;
@@ -24,6 +26,6 @@ export function useLocalVideo(source?: string, preferPoster = false) {
     });
     return () => { active = false; if (url) URL.revokeObjectURL(url); };
   }, [key, preferPoster]);
-  if (!key) return { src: source, pending: false, poster: undefined };
+  if (!key) return { src: remote.src, pending: !!source && !remote.src && !remote.failed, poster: undefined };
   return resolved?.key === key ? { ...resolved, pending: false } : { pending: true };
 }
