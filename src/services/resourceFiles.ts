@@ -39,7 +39,7 @@ export type LibraryFile = FileOrigin & {
   remoteOnly?: boolean;
   sharedAt?: number;
   syncedAt?: number;
-  callUses?: { count: number; last: number };
+  callUses?: { count: number; last: number; recent?: { chat: string; speaker: string; call: string; at: number; part?: string }[] };
   semanticSummary?: string;
   insight?: Insight;
   documentIndex?: DocumentIndex;

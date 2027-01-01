@@ -6,7 +6,9 @@ type Point = 'end' | 'stop' | 'final' | 'start' | 'model' | 'token' | 'generated
   'committed' | 'tts' | 'pcm' | 'ready' | 'submit' | 'ack' | 'play' | 'finished';
 export type SpeechEnd = { end: number; stop?: number; final: number };
 type Status = '进行中' | '已完成' | '已中断' | '未播放' | '失败';
+type ResourceStep = '文档检索' | '素材索引' | '历史翻页' | '资源库翻页' | '候选排序' | 'AI 选材' | '提取素材' | '画面准备' | '画面请求至确认' | '确认至观察到换景';
 type Turn = {
+  resources?: Partial<Record<ResourceStep, number>>;
   call: string; key: string; number: number; mode: 'voice' | 'video'; source: '语音输入' | '文字输入' | '主动发言';
   at: Partial<Record<Point, number>>; status: Status; serverMs?: number; upstreamMs?: number; sendMs?: number;
   attempts: number; syntheses: number; userLine?: string; roleLine?: string;
@@ -77,6 +79,16 @@ export function finishTiming(key: string | undefined, status: Exclude<Status, '�
   notify();
 }
 
+// A visual update can finish after speech playback. Keep it attached to the original turn.
+export function resourceTiming(key: string | undefined, step: ResourceStep, elapsed: number) {
+  if (!key || !useSettingsStore.getState().developerMode || !Number.isFinite(elapsed) || elapsed < 0) return;
+  const turn = turns.get(key);
+  if (!turn || turn.status === '已中断' || turn.status === '失败') return;
+  const values = turn.resources ??= {};
+  values[step] = (values[step] ?? 0) + Math.round(elapsed);
+  notify();
+}
+
 export function timingSummary(turn: Turn) {
   const { at, mode } = turn;
   const start = at.end === undefined ? 'start' : 'end';
@@ -105,6 +117,7 @@ export function timingSummary(turn: Turn) {
     ['其中服务端发送音频', turn.sendMs],
     ['提交视频 → 检测到人声', span('submit', 'play')],
     ['首块就绪 → 排入播放', mode === 'voice' ? span('ready', 'play') : undefined],
+    ...Object.entries(turn.resources ?? {}),
     ['本轮用时（含播放）', span(start, 'finished')],
   ];
   return { total: span(start, 'play'), rows: rows.filter((row): row is [string, number] => row[1] !== undefined) };

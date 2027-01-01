@@ -52,3 +52,17 @@ it('stops retrying a failed provider across tiers of the same call search', asyn
   expect(await session(['query'],signal)).toBeUndefined();
   expect(embed).toHaveBeenCalledOnce();
 });
+
+it('reuses authorized image vectors across lookups, embedding only changed text', async () => {
+  const { IDBFactory } = await import('fake-indexeddb');
+  vi.stubGlobal('indexedDB',new IDBFactory());
+  vi.stubGlobal('window',new EventTarget());
+  vi.stubGlobal('navigator',{onLine:true});
+  vi.stubGlobal('localStorage',{getItem:()=>null});
+  vi.mocked(generateEmbeddings).mockImplementation(async (_, input) => ({ embeddings:[input].flat().map(()=>[1,0]) }));
+  const find = (name:string) => rankedImages([{url:'a',description:'红茶'},{url:'b',description:name}],'茶杯',new Set(),new AbortController().signal);
+  await find('玻璃杯');
+  await find('玻璃杯');
+  await find('保温杯');
+  expect(vi.mocked(generateEmbeddings).mock.calls.map(call=>call[1])).toEqual([['茶杯','红茶','玻璃杯'],['保温杯']]);
+});

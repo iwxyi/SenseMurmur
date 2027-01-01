@@ -96,3 +96,13 @@ it('exports only this call in chronological order, with dialogue, synthesis and 
   useSettingsStore.setState({ developerMode: false });
   expect(callDebugReport('private-call')).toBeUndefined();
 });
+
+it('includes overlapping resource steps even when the video arrives after speech', async () => {
+  const { resourceTiming } = await import('./callTiming');
+  startTiming('visual', 'images', 'video');
+  resourceTiming('visual', 'AI 选材', 120);
+  resourceTiming('visual', 'AI 选材', 90);
+  finishTiming('visual', '已完成');
+  resourceTiming('visual', '画面请求至确认', 715);
+  expect(callDebugReport('images')?.text).toMatch(/AI 选材 210.*画面请求至确认 715/);
+});

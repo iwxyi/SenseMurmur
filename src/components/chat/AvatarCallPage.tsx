@@ -52,7 +52,7 @@ import { CallTimingDialog } from './CallTimingDialog';
 import AppSnackbar from '../common/AppSnackbar';
 import { CopyTextDialog } from '../common/CopyTextDialog';
 import { copyTextToClipboard } from '../../utils/clipboard';
-import { callDebugReport, recordCallLine, finishTiming, markTiming, serverTiming, startTiming, type SpeechEnd } from '../../services/callTiming';
+import { resourceTiming, callDebugReport, recordCallLine, finishTiming, markTiming, serverTiming, startTiming, type SpeechEnd } from '../../services/callTiming';
 import { newSpeechTrace } from '../../services/callSpeechDebug';
 type CallExpression = import('../../services/callExpression').CallExpression;
 type CallRecord = NonNullable<NonNullable<Message['metadata']>['avatarCall']>;
@@ -68,7 +68,8 @@ const idlePoseResetDelayMs = 1_200;
 const openingActionSceneWaitMs = 1_600;
 type AudioSource = 'mic' | 'avatar';
 // A confirmed location can outlive a reply. Its relevance is checked against the branch and scene.
-type SceneRequest = { replySignal?: AbortSignal; key: string; description?: string; epoch: number | undefined; stillRelevant?: () => boolean };
+type SceneFrame = import('../../services/avatarCallSearch').SceneFrame;
+type SceneRequest = { timingKey?: string; frame?: SceneFrame; acknowledged?: AvatarSceneAsset['acknowledged']; replySignal?: AbortSignal; key: string; description?: string; epoch: number | undefined; stillRelevant?: () => boolean };
 type AppliedReference = Pick<SceneRequest, 'key' | 'description'>;
 type ReplayableAudio = Pick<AvatarCallPerformance, 'voiceStyle' | 'voiceDelivery' | 'speechTrace'> & {
   sessionId: string;
@@ -458,7 +459,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     appearance?: AppliedReference & { assetId: string; transitionAssetId?: string };
   }>({});
   // A replaced track can lose the visible scene while the room still has a custom background.
-  const appliedBackground = useRef<{ key?: string; description?: string; presented: boolean } | null>(null);
+  const appliedBackground = useRef<{ key?: string; description?: string; presented: boolean; frame?: SceneFrame } | null>(null);
   const visualReferenceIsReady = useCallback((key?: string) => Boolean(key && (
     (appliedBackground.current?.presented && appliedBackground.current.key === key) ||
     Object.values(appliedReferences.current).some((reference) => reference.key === key)
@@ -801,6 +802,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         initialScene.current = captureAvatarScene(video);
       }
       const waitForPresentation = background.kind ? undefined : observeAvatarScenePlayback(video);
+      const visualStart = performance.now();
       const reference = background.kind ? { kind: background.kind, description } : undefined;
       try {
         await api.setAvatarCallBackground(active.id, background.image, signal, reference);
@@ -812,6 +814,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         logDeveloperDiagnostic('avatar-call:background-retry', { reason: 'render_failed' }, 'debug', 'avatar-call');
         await api.setAvatarCallBackground(active.id, background.image, signal, reference);
       }
+      resourceTiming(background.timingKey, '画面请求至确认', performance.now() - visualStart);
       if (!signal.aborted && session.current === active && sameVideoScene()) {
         if (background.kind) {
           const next = { ...references };
@@ -829,16 +832,24 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
             shownGarments.current = [...shownGarments.current.filter(item => item !== description), description].slice(-8);
           }
         }
+        const callId = callRecord.current?.id;
+        if (callId && background.acknowledged && stillRelevant()) {
+          void background.acknowledged(callId).catch((error: unknown) =>
+            logDeveloperDiagnostic('avatar-call:reference-history-failed', { errorType: error instanceof Error ? error.name : 'unknown' }));
+        }
         logDeveloperDiagnostic('avatar-call:visual-acknowledged', { kind: background.kind ?? 'background' }, 'debug', 'avatar-call');
         if (background.kind) return;
-        const scene = { key, description, presented: false };
+        const scene = { key, description, frame: background.frame, presented: false };
         appliedBackground.current = scene;
         activityHistory.clear();
         recentAction.current = null;
         const submittedAt = performance.now();
         const presented = await waitForPresentation?.(signal, () => session.current === active &&
           sameVideoScene() && stillRelevant() && videoHost.current?.querySelector('video') === video);
-        if (presented && session.current === active && sameVideoScene()) scene.presented = true;
+        if (presented && session.current === active && sameVideoScene()) {
+          scene.presented = true;
+          resourceTiming(background.timingKey, '确认至观察到换景', performance.now() - submittedAt);
+        }
         if (!signal.aborted && session.current === active) {
           logDeveloperDiagnostic('avatar-call:background-presentation', {
             result: presented ? 'observed' : waitForPresentation ? 'unconfirmed' : 'unavailable',
@@ -1088,10 +1099,10 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
   }, [phase, videoReady, transportPaused, showPendingBackground, showOpeningAction]);
 
   const prepareBackground = useCallback(async (
-    plan: AvatarCallPerformance, epoch: number | undefined, assets: AvatarSceneAsset[], stillRelevant?: () => boolean, referenceSelected = false, replySignal?: AbortSignal,
+    plan: AvatarCallPerformance, epoch: number | undefined, assets: AvatarSceneAsset[], stillRelevant?: () => boolean, referenceSelected = false, replySignal?: AbortSignal, timingKey?: string,
   ): Promise<boolean> => {
     const signal = sceneController.current?.signal;
-    const asset = plan.asset ? assets[plan.asset - 1] : undefined;
+    let asset = plan.asset ? assets[plan.asset - 1] : undefined;
     const kind = plan.referenceKind === 'background' ? undefined : plan.referenceKind;
     const description = asset?.description ?? (kind ? undefined : plan.scene);
     const key = avatarCallBackgroundKey(plan, assets);
@@ -1100,7 +1111,9 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     if (key === appliedBackground.current?.key) return false;
     if (key === sceneRequest.current?.key && epoch === sceneRequest.current.epoch &&
       sceneRequest.current.stillRelevant?.() !== false) return false;
-    const request = { key, description, epoch, stillRelevant, replySignal };
+    const frame = asset?.locator?.kind === 'clip' && asset.sourceKey
+      ? { sourceKey: asset.sourceKey, frame: asset.locator.frame } : undefined;
+    const request = { key, description, epoch, stillRelevant, replySignal, timingKey, frame };
     sceneRequest.current = request;
     pendingBackground.current = null;
     const isCurrent = () => sceneRequest.current === request && !signal.aborted &&
@@ -1127,13 +1140,21 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         if (!asset?.appearanceAssetId || epoch !== interactionEpoch.current) return false;
         pendingBackground.current = { ...request, kind, assetId: asset.appearanceAssetId, transitionAssetId };
       } else {
+        const start = performance.now();
+        if (asset?.url.startsWith('resource:') && plan.asset) {
+          const { resolveCallImage } = await import('../../services/avatarCallSearch');
+          asset = await resolveCallImage(asset, signal, chatId, character.id);
+          assets = assets.slice();
+          assets[plan.asset - 1] = asset;
+        }
         const image = await prepareAvatarCallBackground({ chatId, plan, assets, signal, imageProfile, isCurrent });
+        resourceTiming(timingKey, '画面准备', performance.now() - start);
         if (!isCurrent()) {
           if (!signal.aborted) logDeveloperDiagnostic('avatar-call:visual-discarded', { stage: 'after-preparation' }, 'debug', 'avatar-call');
           return false;
         }
         if (!image) return false;
-        pendingBackground.current = { ...request, image, kind };
+        pendingBackground.current = { ...request, image, kind, acknowledged: asset?.acknowledged };
       }
       setSceneNotice('');
       await showPendingBackground();
@@ -1373,11 +1394,11 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
                   JSON.stringify(collectAvatarSceneAssets(current.sceneMessages, current.generationInputs.speaker.visualIdentity, currentAssetId)) === assetsKey;
               };
               const canGenerate = allowSceneGeneration && Boolean(avatarCallProfile(speaker, profiles, 'image'));
-              const selected = await searchCallReference({ intent: result, profile: textProfile, assets, situation,
+              const selected = await searchCallReference({ intent: result, timingKey, profile: textProfile, assets, situation,
                 callerLine: prompt.trim(), shownGarments: shownGarments.current, previousScene: observedBackground?.description, allowBackgroundGeneration: canGenerate, signal: selectionSignal });
               if (!selected || !isCurrent()) return;
               actionBackgroundKey = avatarCallBackgroundKey(selected.plan, selected.assets);
-              await prepareBackground(selected.plan, epoch, selected.assets, isCurrent, true, abort.signal);
+              await prepareBackground(selected.plan, epoch, selected.assets, isCurrent, true, abort.signal, timingKey);
             } catch (failure) {
               if (canSelect()) logDeveloperDiagnostic('avatar-call:reply-reference-selection-failed', {
                 errorType: failure instanceof Error ? failure.name : 'unknown',
@@ -2294,7 +2315,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         }
         if (mode === 'waiting' && plan.scene && valid(true) && !userInputPending.current && !controller.current) {
           const selected = await searchCallReference({ profile, situation, assets, intent: plan, callerLine: '',
-            previousScene: background?.description, allowBackgroundGeneration: allowSceneGeneration, signal: request });
+            previousScene: background?.description, previousFrame: background?.frame, allowBackgroundGeneration: allowSceneGeneration, signal: request });
           if (selected && valid(true)) await prepareBackground(selected.plan, epoch, selected.assets, () => !lifetime.aborted &&
             session.current === active && epoch === interactionEpoch.current && readBranchName() === branch &&
             situation.activityKey === buildAvatarCallSituation(situationInput()).activityKey, true);
@@ -2459,7 +2480,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       ambientPlanning.current = planning;
       let attemptedKey: string | undefined;
       try {
-        const [{ buildAvatarCallSituation }, { avatarCallReactionScene, collectAvatarSceneAssets, planAvatarScene }] = await Promise.all([
+        const [{ buildAvatarCallSituation }, { avatarCallReactionScene, collectAvatarSceneAssets, planAvatarScene, conversationSceneSuggestions }] = await Promise.all([
           import('../../services/avatarCallSituation'), import('../../services/avatarCallScene'),
           opening && useChatStore.getState().loadWorldRuntime(),
         ]);
@@ -2491,6 +2512,14 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         }
         const assets = active ? collectAvatarSceneAssets(situation.sceneMessages, situation.generationInputs.speaker.visualIdentity,
           appliedReferences.current.appearance?.assetId ?? referenceAssetId) : [];
+        if (active && pauseDue) {
+          try {
+            assets.push(...await conversationSceneSuggestions(situation.sceneMessages, situation.generationInputs.chat.id, situation.generationInputs.speaker.id));
+          } catch (error) {
+            logDeveloperDiagnostic('avatar-call:suggestions-failed', { errorType: error instanceof Error ? error.name : 'unknown' });
+          }
+          if (!quiet() || epoch !== interactionEpoch.current || readBranchName() !== branch) return;
+        }
         const stillRelevant: ReactionValidity = (ownSpeechClientKey) => {
           if (interactionEpoch.current !== epoch || readBranchName() !== branch ||
             (opening && Date.now() - record.startedAt > 15_000) ||

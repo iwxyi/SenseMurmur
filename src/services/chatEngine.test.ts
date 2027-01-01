@@ -4622,6 +4622,29 @@ describe('chatEngine streaming preview', () => {
     expect(reply.content).toBe(draft);
   });
 
+  it.each(['chat', 'voice', 'video'])('passes the same bounded resource evidence to %s replies', async mode => {
+    const speaker = buildCharacter('actor', '余夏');
+    const content = '星河大桥在哪里集合？';
+    const documents = await import('./conversationResources');
+    const lookup = vi.spyOn(documents, 'conversationDocuments').mockResolvedValue('星河大桥行程第4页，东门九点集合');
+    const { IDBFactory } = await import('fake-indexeddb');
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    try {
+      generateResponseMock.mockReset().mockResolvedValue(JSON.stringify({
+        delivery: 'send', messages: [{ content: '在东门呀。' }], reactionOnly: true,
+      }));
+      await generateSpeakerMessage({ chat: buildChat({ type: 'direct', memberIds: [speaker.id] }), speaker,
+        characters: [speaker], messages: [buildUserMessage(content, Date.now())], apiConfig: buildProfiles(),
+        ...(mode === 'chat' ? {} : { voiceCall: true, audioOnlyCall: mode === 'voice',
+          reviewAvatarSpeech: vi.fn().mockResolvedValue(undefined), onAvatarPerformance: vi.fn() }) });
+      expect(lookup).toHaveBeenCalledOnce();
+      expect(generateResponseMock.mock.calls[0][1]).toContain('东门九点集合');
+    } finally {
+      lookup.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([true, false])('generates and reviews one reply for a finalized call transcript (audio %s)', async audioOnlyCall => {
     const speaker = buildCharacter('actor', '余夏');
     const params = { chat: buildChat({ type: 'direct' as const, memberIds: [speaker.id] }), speaker,

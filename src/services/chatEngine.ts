@@ -1,4 +1,4 @@
-import { markTiming } from './callTiming';
+import { markTiming, resourceTiming } from './callTiming';
 import { videoContext } from './videoContext';
 import { readCallSpeechPrefix, type PrepareCallVoice } from './avatarCallSpeechPrefix';
 import { allowsQuietPlans, selectedInspiration } from './personalActivity';
@@ -4634,6 +4634,28 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
 
   const memoryConfig = getChatMemoryRuntimeConfig();
   const call = Boolean(params.voiceCall || params.onAvatarPerformance || params.reviewAvatarSpeech);
+  const turn = activeMessages.findLast(message => message.type !== 'system' && message.type !== 'event');
+  const documents = turn && turn.type === 'user' && turn.senderId === 'user' && !params.opening && params.chat.type === 'direct' &&
+    !isStoryReader && typeof indexedDB !== 'undefined'
+    ? (async () => {
+      const start = nowMs();
+      const timeout = AbortSignal.timeout(call ? 150 : 800);
+      const signal = params.signal ? AbortSignal.any([timeout, params.signal]) : timeout;
+      try {
+        const { conversationDocuments } = await import('./conversationResources');
+        signal.throwIfAborted();
+        return await Promise.race([
+          conversationDocuments(params.chat.id, params.speaker.id, turn.content, activeMessages, signal),
+          new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })),
+        ]);
+      } catch (error) {
+        if (!params.signal?.aborted) logDeveloperDiagnostic('chat:document-search-failed',
+          { errorType: error instanceof Error ? error.name : 'unknown' });
+        return '';
+      } finally {
+        resourceTiming(params.callTimingKey, '文档检索', nowMs() - start);
+      }
+    })() : '';
   const roomScope = recallScope(params.chat);
   const scope = params.opening || (call && params.chat.type !== 'direct') ? 'off' : roomScope;
   const callHistory = call && params.reviewAvatarSpeech ? callHistoryEvidence(params.speaker.id, params.speaker.memory?.secrets) : undefined;
@@ -4778,7 +4800,6 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     { id: 'engine_suffix', layer: 'suffix', priority: 100, content: promptSuffix },
   ];
   let skillPrompt = '';
-  const turn = activeMessages.findLast(message => message.type !== 'system' && message.type !== 'event');
   if (!params.opening && turn && isHumanDirectedMessage(turn) && typeof localStorage !== 'undefined') {
     const { runAssistantToolTurn } = await import('./assistantSkillTurn');
     const result = await runAssistantToolTurn({
@@ -4787,6 +4808,8 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     });
     if (result.context) skillPrompt = '本轮技能参考资料，保持角色身份与原有输出格式。\n' + result.context;
   }
+  const documentPrompt = await documents;
+  params.signal?.throwIfAborted();
   const baseSystemPrompt = isStoryReader
     ? buildStoryReaderSystemPrompt({
       chat: params.chat,
@@ -4798,11 +4821,11 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
       promptSuffix,
     }) + buildChatReplyPreferencesPrompt(params.chat, useSettingsStore.getState().chatReplyPreferences)
     : composePromptBlocks(promptBlocks, promptPlayMode,
-      CHAT_INPUT_UNITS - Math.min(window.units, 3000) - textUnits(recallInstruction) - textUnits(skillPrompt) - 160);
+      CHAT_INPUT_UNITS - Math.min(window.units, 3000) - textUnits(recallInstruction) - textUnits(skillPrompt) - textUnits(documentPrompt) - 160);
   const canLeave = !params.opening && !call && allowsQuietPlans(params.chat);
   const groupWorks = !params.opening && !call && acceptsGroupText(params.chat)
     ? currentGroupTexts(params.chat, params.speaker.id) : undefined;
-  const systemPrompt = [baseSystemPrompt, recallInstruction, skillPrompt, simulationTimePrompt(simulationMinute),
+  const systemPrompt = [baseSystemPrompt, recallInstruction, skillPrompt, documentPrompt, simulationTimePrompt(simulationMinute),
     allowNoSend && !call && params.chat.sessionKind?.scenarioId === 'open-chat'
       && '这是线上群聊。同群不代表在同一地点。可以打趣、想象，但没有共同在场的依据时，别把群友的描述说成自己刚收到、看到或尝到的东西。',
     groupWorks && groupTextPrompt(groupWorks),
