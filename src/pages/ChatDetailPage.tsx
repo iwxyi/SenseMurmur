@@ -2517,6 +2517,17 @@ export default function ChatDetailPage() {
   });
   isManualInputPendingRef.current = isManualInputPending;
 
+  const documentSpeaker = callCharacter?.id;
+  const canWarmDocuments = detailBootstrapComplete && !chatInteractionDisabled && !isStoryRoom && !callRequested &&
+    !isLoading && !isDirectReplyPending && !isRunning && !visibleDirectBackgroundRun;
+  useEffect(() => {
+    if (!id || !documentSpeaker || !canWarmDocuments) return;
+    return scheduleHistoryIdle(async signal => {
+      const { prewarmDocumentCache } = await import('../services/conversationResources');
+      await prewarmDocumentCache(id, documentSpeaker, signal);
+    }, 'documents');
+  }, [id, documentSpeaker, canWarmDocuments]);
+
   const warmRecall = useSettingsStore(({ chatMemory: m }) => m.aceSemanticRecall && m.enabled
     && m.visibleRecallMode !== 'implicit' && m.maxCuesPerTurn > 0);
   useEffect(() => {

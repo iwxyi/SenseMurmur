@@ -28,7 +28,7 @@ export async function conversationFiles() {
 type DocumentSnapshot = {
   owner: string; revision?: string; remote: unknown; db: IDBFactory; files: LibraryFile[];
 };
-const snapshots = new WeakMap<AbortSignal, DocumentSnapshot>();
+const snapshots = new WeakMap<AbortSignal, Omit<DocumentSnapshot, 'files'> & { load: Promise<DocumentSnapshot> }>();
 
 async function documents(signal?: AbortSignal) {
   const workspace = getWorkspaceSignal();
@@ -41,19 +41,24 @@ async function documents(signal?: AbortSignal) {
   const remote = state.owner === owner ? state.summary : undefined;
   if (owner !== libraryOwner()) throw new DOMException('Workspace changed', 'AbortError');
   workspace.throwIfAborted();
-  const current = () => {
-    const item = snapshots.get(workspace);
-    return item && item.db === indexedDB && item.owner === owner && item.revision === revision &&
-      item.remote === remote ? item : undefined;
-  };
-  const cached = current();
-  if (cached) return cached;
-  const files = Array.from((await conversationFiles()).values()).filter(file => file.documentIndex);
+  // A foreground query can join an in-flight IndexedDB read. Cancellation
+  // belongs to the caller, so stopping idle work cannot cancel the query.
+  let entry = snapshots.get(workspace);
+  if (!entry || entry.db !== indexedDB || entry.owner !== owner || entry.revision !== revision || entry.remote !== remote) {
+    const version = { owner, revision, remote, db: indexedDB };
+    const load = conversationFiles().then(files => ({
+      ...version, files: Array.from(files.values()).filter(file => file.documentIndex),
+    })).catch(error => {
+      if (snapshots.get(workspace)?.load === load) snapshots.delete(workspace);
+      throw error;
+    });
+    entry = { ...version, load };
+    snapshots.set(workspace, entry);
+  }
+  const snapshot = await entry.load;
   signal?.throwIfAborted();
-  if (owner !== libraryOwner()) throw new DOMException('Workspace changed', 'AbortError');
   workspace.throwIfAborted();
-  const snapshot = current() ?? { owner, revision, remote, db: indexedDB, files };
-  snapshots.set(workspace, snapshot);
+  if (owner !== libraryOwner()) throw new DOMException('Workspace changed', 'AbortError');
   return snapshot;
 }
 
@@ -129,6 +134,25 @@ async function yieldScan(signal?: AbortSignal) {
   if (scheduler?.yield) await scheduler.yield();
   else await new Promise(resolve => setTimeout(resolve, 0));
   signal?.throwIfAborted();
+}
+
+// Local preparation only. No query, vector request or original file read.
+export async function prewarmDocumentCache(chat: string, speaker: string, signal: AbortSignal) {
+  signal.throwIfAborted();
+  if (typeof indexedDB === 'undefined') return;
+  const workspace = getWorkspaceSignal();
+  const source = await documents(signal);
+  let start = performance.now();
+  for (const file of source.files) {
+    if (prepared.has(file) || !allowedFor(file, chat, speaker)) continue;
+    for (const block of blocks(file, chat, speaker)) {
+      if (block.parts.length && performance.now() - start >= 3) {
+        await yieldScan(signal);
+        workspace.throwIfAborted();
+        start = performance.now();
+      }
+    }
+  }
 }
 
 export async function documentEvidence(files: Iterable<LibraryFile>, chat: string, speaker: string, query: string,

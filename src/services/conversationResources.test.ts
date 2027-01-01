@@ -2,7 +2,7 @@ import { setChatMemoryRuntimeConfig } from './chatMemoryRuntimeConfig';
 import { historyRanker, HISTORY_MODEL } from './historyVectorIndex';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
-import { warmConversationDocuments, conversationDocuments, documentEvidence } from './conversationResources';
+import { prewarmDocumentCache, warmConversationDocuments, conversationDocuments, documentEvidence } from './conversationResources';
 import { adjacentFrames, messageImages, resolveCallImage, standaloneCallImages, withReferenceHistory } from './avatarCallSearch';
 import { conversationSceneSuggestions } from './avatarCallScene';
 import { documentPlan } from './resourceInsights';
@@ -143,4 +143,47 @@ it('yields within a long single document and respects an abort during the scan',
   await expect(documentEvidence([file],'chat','role','远足方案',new Set(),new Set(),controller.signal))
     .rejects.toMatchObject({name:'AbortError'});
   expect(pause).toHaveBeenCalledOnce();
+});
+
+it('prepares only permitted pages locally and reuses them for the first query', async () => {
+  for (const id of ['one','two']) {
+    const file = await saveLibraryFile('local',id+'.pdf',new Blob([id]),false);
+    const index = documentPlan({},true,1,false);
+    index.parts.push({number:1,visual:false,tokens:4,category:'行程',summary:'集合地点为东门'+id,tags:[]});
+    await patchLibraryFile('local',file.key,{documentIndex:index, edits:{editedAt:1,access:{scope:'character',id}}});
+  }
+  const format = vi.spyOn(await import('./resourceInsights'),'formatInsight');
+  const list = vi.spyOn(await import('./resourceFiles'),'listLocalFiles');
+  await prewarmDocumentCache('chat','one',new AbortController().signal);
+  expect(format).toHaveBeenCalledOnce();
+  expect(format.mock.calls[0][0].summary).toContain('东门one');
+  const evidence = await conversationDocuments('chat','one','集合地点在哪里',[]);
+  expect(evidence).toContain('东门one');
+  expect(evidence).not.toContain('东门two');
+  expect(format).toHaveBeenCalledOnce();
+  expect(list).toHaveBeenCalledOnce();
+});
+
+it('shares a pending read with a query even if idle preparation is interrupted and retries failed reads', async () => {
+  const files = await import('./resourceFiles');
+  const file = await saveLibraryFile('local','行程.pdf',new Blob(['test']),false);
+  await patchLibraryFile('local',file.key,{documentIndex:documentPlan({},true,1,false), semanticSummary:'集合地点为东门'});
+  const rows = await files.listLocalFiles('local');
+  const list = vi.spyOn(files,'listLocalFiles').mockRejectedValueOnce(new Error('read failed'));
+  const controller = new AbortController();
+  const warm = () => prewarmDocumentCache('chat','one',controller.signal);
+  await expect(warm()).rejects.toThrow('read failed');
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  list.mockImplementationOnce(async () => { await gate; return rows; });
+  const pending = expect(warm()).rejects.toMatchObject({name:'AbortError'});
+  await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+  const revision = vi.spyOn(files,'libraryRevision');
+  const query = conversationDocuments('chat','one','集合地点在哪里',[]);
+  await vi.waitFor(() => expect(revision).toHaveBeenCalled());
+  controller.abort();
+  release();
+  await pending;
+  expect(await query).toContain('东门');
+  expect(list).toHaveBeenCalledTimes(2);
 });

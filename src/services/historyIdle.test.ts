@@ -41,3 +41,19 @@ it('skips hidden tabs, falls back without idle API and interrupts work on input'
   expect(run).toHaveBeenCalledOnce();
   stop();
 });
+
+it('prepares local documents offline after quiet time and cancels on navigation', async () => {
+  Object.assign(navigator, { onLine: false });
+  const run = vi.fn().mockResolvedValue(undefined);
+  const leave = scheduleHistoryIdle(run, 'documents');
+  vi.advanceTimersByTime(490);
+  document.dispatchEvent(new Event('input'));
+  vi.advanceTimersByTime(490);
+  expect(run).not.toHaveBeenCalled();
+  leave();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(run).not.toHaveBeenCalled();
+  scheduleHistoryIdle(run, 'documents');
+  await vi.advanceTimersByTimeAsync(500);
+  expect(run).toHaveBeenCalledOnce();
+});
