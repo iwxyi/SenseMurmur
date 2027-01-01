@@ -8,11 +8,11 @@ import { listAssistantSkills, parseAssistantSkill, saveAssistantSkills, skillLib
 import { normalizeSkillConfigField, validateSkillConfigValue } from './assistantSkillConfig';
 import { extensionStorageKey, parsePlugin, readExtensions } from './chatExtensions';
 import { workflowJsonDigest } from './workflowToolRequest';
-import { encodeFile, forgetLocalFile, listLocalFiles, localFileData, markUploaded, resourceError, resourceEvent,
+import { patchLibraryFile, removeWorkspaceCopy, encodeFile, forgetLocalFile, listLocalFiles, localFileData, markUploaded, resourceError, resourceEvent,
   resourceOwner, resourcePath, setSyncOptions, syncOptions, type LibraryFile } from './resourceFiles';
 
 type Kind = 'preferences' | 'skill' | 'plugin';
-type Entry = Pick<LibraryFile, 'source' | 'chatId'> & { kind: Kind | 'file'; key: string; name: string; sizeBytes: number; revision: number; updatedAt: number; deletedAt: number | null };
+export type Entry = Pick<LibraryFile, 'source' | 'chatId' | 'semanticSummary' | 'mimeType'> & { analysisRevision?: number; kind: Kind | 'file'; key: string; name: string; sizeBytes: number; revision: number; updatedAt: number; deletedAt: number | null };
 type Summary = {
   used: number; limit: number; totals: Record<string, number>; items: Entry[];
   artifacts: { mediaIds?: string[]; thumbnailIds?: string[]; id: string; title: string; kind: string; chatId: string; sizeBytes: number; updatedAt: number }[];
@@ -28,7 +28,7 @@ const hash = (change?: Change) => change ? workflowJsonDigest(change.value) : ''
 const accountName = (owner: string) => 'cloud:' + owner;
 const read = (owner: string) => readExtensions(localStorage.getItem(extensionStorageKey(accountName(owner))));
 const stampKey = (owner: string) => 'resource-versions:' + owner;
-function canSync(owner: string) {
+export function canSync(owner: string) {
   return owner === resourceOwner() && !isCloudSyncBootstrapLocked() && isCloudSyncEnabled() && readAuthSnapshot().user?.cloudSyncEntitled !== false;
 }
 function check(owner: string) {
@@ -202,17 +202,30 @@ async function sync(owner: string, choice?: { conflict: Conflict; keep: 'local' 
       const row = remote.get(id);
       if (row?.deletedAt && !file.pending && file.uploaded) {
         await forgetLocalFile(owner, file.key);
-      } else if (file.pending && (!row || row.deletedAt)) {
+      } else if (row?.semanticSummary && !row.deletedAt && !file.semanticSummary) {
+        await patchLibraryFile(owner, file.key, { semanticSummary: row.semanticSummary, analysis: undefined, uploaded: true, pending: false }, file);
+      } else if ((file.pending && (!row || row.deletedAt)) ||
+          (row && !row.deletedAt && !row.semanticSummary && !file.sharedAt && file.semanticSummary && (file.uploaded || file.pending))) {
         try {
-          const value = await encodeFile(await localFileData(owner, file.key));
-          await request(owner, '/' + id, { name: file.name, source: file.source, chatId: file.chatId, revision: row?.revision ?? 0, value });
+          if (row && !row.deletedAt) {
+            await request(owner, '/' + id, { summaryOnly: true, semanticSummary: file.semanticSummary, revision: row.revision });
+          } else {
+            const value = await encodeFile(await localFileData(owner, file.key));
+            await request(owner, '/' + id, { name: file.name, source: file.source, chatId: file.chatId,
+              mimeType: file.mimeType?.split(';')[0], semanticSummary: file.semanticSummary, revision: row?.revision ?? 0, value });
+          }
           changed = true;
           await markUploaded(owner, file);
         } catch (cause) { check(owner); error = errorText(cause); }
       } else if (file.pending && row) await markUploaded(owner, file);
     }
+    const latest = changed ? await request<Summary>(owner) : summary;
+    if (changed) update({ summary: latest });
+    if (latest.items.some(row => row.kind === 'file' && !row.deletedAt)) {
+      const { syncAnalysis } = await import('./resourceSharing');
+      await syncAnalysis(owner, latest.items);
+    }
     update({ files: await listLocalFiles(owner), conflict, error });
-    if (changed) update({ summary: await request<Summary>(owner) });
   } catch (cause) {
     update({ error: errorText(cause) });
   } finally {
@@ -221,10 +234,12 @@ async function sync(owner: string, choice?: { conflict: Conflict; keep: 'local' 
 }
 
 export async function removeResource(owner: string, file: LibraryFile) {
+  while (running) await running;
   const state = useResourceSync.getState();
   if (state.owner !== owner || state.busy) throw new Error('正在同步');
   const row = state.summary?.items.find(item => item.kind === 'file' && item.key === file.key);
   if (row && !row.deletedAt) await request(owner, '/file/' + file.key, { remove: true, revision: row.revision });
+  await removeWorkspaceCopy(file);
   await forgetLocalFile(owner, file.key);
   await syncResources(owner);
 }

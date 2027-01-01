@@ -150,3 +150,13 @@ it('keeps recent observations intact while bounding older video history', () => 
   expect(text).toContain('结尾4');
   expect(messages[0].metadata?.attachments?.[0].videoDescription).toContain('结尾0');
 });
+
+it('retains structured video details while keeping model context readable', async () => {
+  const data = { summary: '白船靠岸', story: '船只回港', tags: ['码头'], interpretation: '可能表现归途',
+    timeline: [{ start: 1, end: 3, event: '船员抛出缆绳' }] };
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(JSON.stringify(data))));
+  const result = await describeChatVideo(config, video, '', new AbortController().signal);
+  expect(result.videoInsight).toMatchObject(data);
+  expect(result.videoDescription).toContain('1–3 秒 · 船员抛出缆绳');
+  expect(result.videoDescription).not.toContain('timeline');
+});

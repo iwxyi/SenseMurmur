@@ -1,3 +1,4 @@
+import { foregroundWork } from '../services/resourcePolicy';
 import { useStore } from 'zustand';
 import { chatVideoOutbox } from '../services/chatVideoOutbox';
 import ChatVideoQueue from '../components/chat/ChatVideoQueue';
@@ -764,7 +765,7 @@ function buildLocalInterceptionSummary(event: LocalInterceptionEvent) {
   return `${kind}：拦截了${actor}的发言：${draft}（原因：${reason}）`;
 }
 
-type SidebarTabValue = 'session' | 'members' | 'narrative' | 'chapters' | 'clues' | 'roles' | 'world' | 'developer' | 'activities';
+type SidebarTabValue = 'files' | 'session' | 'members' | 'narrative' | 'chapters' | 'clues' | 'roles' | 'world' | 'developer' | 'activities';
 const EMPTY_MESSAGES: never[] = [];
 
 function diagnosticMessageKey(value: string) {
@@ -1051,6 +1052,9 @@ export default function ChatDetailPage() {
   } = useReplyOperation();
   const activeAssistantBackgroundChats = useSyncExternalStore(subscribeAssistantBackgroundReplies, getActiveAssistantBackgroundChats, getActiveAssistantBackgroundChats);
   const isAssistantBackgroundPending = Boolean(id && activeAssistantBackgroundChats.split('\n').includes(id));
+  useEffect(() => {
+    if (isDirectReplyPending || isAssistantBackgroundPending) return foregroundWork();
+  }, [isDirectReplyPending, isAssistantBackgroundPending]);
   const assistantBackgroundStreamingMessages = useSyncExternalStore(subscribeAssistantBackgroundStreaming, getAssistantBackgroundStreamingSnapshot, getAssistantBackgroundStreamingSnapshot);
   const assistantBackgroundRunRevision = useSyncExternalStore(subscribeAssistantBackgroundRunChanges, getAssistantBackgroundRunRevision, getAssistantBackgroundRunRevision);
   const [assistantBackgroundNotice, setAssistantBackgroundNotice] = useState<string | null>(null);
@@ -2083,7 +2087,7 @@ export default function ChatDetailPage() {
     speakAsChar: effectiveSpeakAsChar,
     language: i18n.language,
   });
-  const sidebarTabValue = activeSidebarTab === 'actions' ? (showSessionTab ? 'session' : 'activities') : activeSidebarTab;
+  const sidebarTabValue = rightPanelTab === 'files' ? 'files' : activeSidebarTab === 'actions' ? (showSessionTab ? 'session' : 'activities') : activeSidebarTab;
   const storyRoomOpeningPreview = useMemo(
     () => buildStoryRoomOpeningPreview(chat, members),
     [chat, members],
@@ -5665,7 +5669,7 @@ export default function ChatDetailPage() {
       ) : null}
 
       {(chatInteractionDisabled && !relationshipInitializationBlocked) || ((isAssistantChat || isLearningProgressRoom || chat?.modeState.agentCapabilities?.enabled) && !rightPanelOpen) ? null : <RightPanel
-        title={isAssistantChat ? '助手能力' : isLearningProgressRoom ? '学习资料' : sidebarTitle}
+        title={isAssistantChat ? '助手能力' : isLearningProgressRoom ? '学习资料' : sidebarTabValue === 'files' ? '文件' : sidebarTitle}
         hideMobileTitle
         desktopMaxWidth={isSplitDetailPane ? 340 : 420}
         desktopViewportRatio={isSplitDetailPane ? 0.28 : 0.34}

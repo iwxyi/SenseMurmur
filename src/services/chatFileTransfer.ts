@@ -1,3 +1,4 @@
+import { isTextResource, readResourceText } from './resourceFormats';
 import { fileKey, queueGeneratedFile } from './resourceFiles';
 import type { ChatFileAttachment } from '../types/message';
 
@@ -22,8 +23,8 @@ export async function readUploadedChatFiles(files: File[], limits: { maxFiles?: 
   const result: ChatFileAttachment[] = [];
   for (const file of files.slice(0, maxFiles)) {
     if (file.size > maxBytes) continue;
-    const isText = file.type.startsWith('text/') || /\.(txt|md|json|csv|xml|html|css|js|ts|py|yaml|yml|toml)$/i.test(file.name);
-    result.push({ id: `upload-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, checksum: await fileKey(file), source: 'message_upload', name: file.name, mimeType: file.type || undefined, sizeBytes: file.size, url: URL.createObjectURL(file), textContent: isText ? await file.text() : undefined, createdAt: Date.now() });
+    const isText = isTextResource(file.name, file.type);
+    result.push({ id: `upload-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, checksum: await fileKey(file), source: 'message_upload', name: file.name, mimeType: file.type || undefined, sizeBytes: file.size, url: URL.createObjectURL(file), textContent: isText ? await readResourceText(file, maxBytes) : undefined, createdAt: Date.now() });
   }
   return result;
 }

@@ -3,7 +3,7 @@ import { persist } from 'zustand/middleware';
 import { CLIENT_STORE_SCHEMA_VERSION, migrateUiStoreState } from './storeMigrations';
 import { scopedStorageKey } from '../constants/brand';
 
-export type RightPanelTab = 'session' | 'members' | 'narrative' | 'chapters' | 'clues' | 'roles' | 'world' | 'developer' | 'activities' | 'actions';
+export type RightPanelTab = 'files' | 'session' | 'members' | 'narrative' | 'chapters' | 'clues' | 'roles' | 'world' | 'developer' | 'activities' | 'actions';
 
 interface UIStore {
   sidebarOpen: boolean;

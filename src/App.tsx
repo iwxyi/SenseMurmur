@@ -391,6 +391,25 @@ function DataLoader({ children, initialRouteReady }: { children: React.ReactNode
   }, [authMode, isAdminRoute, isLoggedIn, isWorkspaceReady, loadSettings]);
 
   useEffect(() => {
+    if (isAdminRoute || !isWorkspaceReady || (authMode === 'cloud' && (!isLoggedIn || !resourceAccount))) return;
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    const timer = window.setTimeout(() => {
+      void Promise.all([settingsReady.current, import('./services/resourceAnalysis')]).then(([, service]) => {
+        if (disposed) return;
+        const owner = authMode === 'cloud' ? resourceAccount! : 'local';
+        const watch = () => service.watchResourceAnalysis(owner, () => useSettingsStore.getState().aiProfiles);
+        let cancel = watch();
+        const unsubscribe = useSettingsStore.subscribe((state, old) => {
+          if (state.aiProfiles !== old.aiProfiles) { cancel(); cancel = watch(); }
+        });
+        stop = () => { unsubscribe(); cancel(); };
+      }).catch(() => console.warn('资源分析队列启动失败'));
+    }, 1800);
+    return () => { disposed = true; window.clearTimeout(timer); stop?.(); };
+  }, [authMode, isAdminRoute, isLoggedIn, isWorkspaceReady, resourceAccount]);
+
+  useEffect(() => {
     const initialSettings = settingsReady.current;
     if (!initialRouteReady || !initialSettings) return;
     let disposed = false;

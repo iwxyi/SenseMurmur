@@ -1,3 +1,4 @@
+import ChatFiles from './ChatFiles';
 import {
   PencilIcon as EditOutlinedIcon,
   NewspaperIcon as ArticleOutlinedIcon,
@@ -1238,6 +1239,7 @@ export default function AssistantAgentPanel({
   onHtmlSubmit,
   onHtmlRepair,
 }: AssistantAgentPanelProps) {
+  const [panel, setPanel] = useState('artifacts');
   const [hasWorkspaceFiles, setHasWorkspaceFiles] = useState(false);
   const capabilities = chat.modeState.assistantCapabilities || {};
   const genericCapabilities = chat.modeState.agentCapabilities || {};
@@ -1248,6 +1250,8 @@ export default function AssistantAgentPanel({
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, height: '100%', minHeight: 0 }}>
       <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', pr: { xs: 0.25, md: 0.5 }, ...buildScrollableRegionSx() }}>
         <Stack spacing={2}>
+          <FloatingSegmentedTabs value={panel} onChange={setPanel} items={[{ value: 'artifacts', label: '产物' }, { value: 'files', label: '文件' }]} />
+          {panel === 'files' ? <ChatFiles key={chat.id} chatId={chat.id} /> : <>
           <LearningProgressSummary chat={chat} />
           {agentEnabled ? (
             <>
@@ -1269,6 +1273,7 @@ export default function AssistantAgentPanel({
               </Typography>
             </Box>
           )}
+          </>}
         </Stack>
       </Box>
     </Box>

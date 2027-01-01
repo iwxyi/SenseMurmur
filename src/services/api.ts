@@ -1532,11 +1532,16 @@ class ApiClient {
     if (params?.limit) query.set('limit', String(params.limit));
     if (params?.offset) query.set('offset', String(params.offset));
     if (params?.trash === 'unreferenced') query.set('unreferenced', 'true');
-    return this.request<{ hasMore?: boolean; items: Array<{ id: string; name: string; url: string; mimeType: string; sizeBytes: number; kind: string; category: string; createdAt: number; deletedAt: number | null; chatId: string; messageId: string; attachmentId?: string; checksum?: string; description?: string; promptText?: string; syncStatus?: 'local-only' | 'cloud-only' | 'synced' | 'metadata-only' | 'missing'; characterId?: string; characterName?: string; sourceType?: string }> }>('GET', `/files${query.toString() ? `?${query}` : ''}`, undefined, signal ? { signal } : undefined);
+    return this.request<{ hasMore?: boolean; items: Array<{ id: string; name: string; url: string; mimeType: string; sizeBytes: number; kind: string; category: string; createdAt: number; deletedAt: number | null; chatId: string; messageId: string; attachmentId?: string; checksum?: string; semanticSummary?: string; videoDescription?: string; description?: string; promptText?: string; syncStatus?: 'local-only' | 'cloud-only' | 'synced' | 'metadata-only' | 'missing'; characterId?: string; characterName?: string; sourceType?: string }> }>('GET', `/files${query.toString() ? `?${query}` : ''}`, undefined, signal ? { signal } : undefined);
+  }
+
+  async fileSources(key: string) {
+    return this.request<{ items: import('./libraryAttachments').ResourceSource[] }>('GET',
+      '/files/sources?key=' + encodeURIComponent(key), undefined, { signal: AbortSignal.timeout(15000) });
   }
 
   async deleteFiles(ids: string[]) {
-    return this.request<{ success: boolean; deleted: number }>('DELETE', '/files', { ids });
+    return this.request<{ success: boolean; deleted: number }>('DELETE', '/files', { ids, detach: true });
   }
 
   async synthesizeSpeech(data: {

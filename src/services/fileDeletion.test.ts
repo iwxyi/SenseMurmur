@@ -25,12 +25,14 @@ describe('file deletion source handling', () => {
     await deleteFileItems([item]);
     expect(mocks.deleteFiles).not.toHaveBeenCalled();
     expect(mocks.updateMessageMetadata).not.toHaveBeenCalled();
-    expect(mocks.upsertMessage.mock.calls[0][0].metadata.attachments.map((a: { id: string }) => a.id)).toEqual(['keep']);
+    expect(mocks.upsertMessage.mock.calls[0][0].metadata.attachments.map((a: { id: string }) => a.id)).toEqual(['sticker', 'keep'])
+    expect(mocks.upsertMessage.mock.calls[0][0].metadata.attachments[0]).toMatchObject({ status: 'deleted', altText: '此文件已删除' });
+    expect(mocks.upsertMessage.mock.calls[0][0].metadata.attachments[0]).not.toHaveProperty('url');
   });
   it('persists remote message metadata before updating the local projection', async () => {
     mocks.cloud = true;
     await deleteFileItems([item]);
-    expect(mocks.updateMessageMetadata).toHaveBeenCalledWith('server-message', { attachments: [mocks.messages[0].metadata!.attachments![1]] }, mocks.messages[0].chatId);
+    expect(mocks.updateMessageMetadata).toHaveBeenCalledWith('server-message', { attachments: [expect.objectContaining({ status: 'deleted' }), mocks.messages[0].metadata!.attachments![1]] }, mocks.messages[0].chatId);
     expect(mocks.upsertMessage).toHaveBeenCalledOnce();
   });
   it('keeps the local attachment when remote persistence fails', async () => {

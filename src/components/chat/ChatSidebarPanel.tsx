@@ -1,3 +1,4 @@
+import ChatFiles from './ChatFiles';
 import { lazy, Suspense, useState } from 'react';
 import { Box, Button, Chip, Stack, Typography } from '@mui/material';
 import { ChevronRightIcon as ChevronRightRoundedIcon, ChevronDownIcon as ExpandMoreRoundedIcon } from '../../icons';
@@ -19,7 +20,7 @@ const RelationshipPanel = lazy(() => import('../controls/RelationshipPanel'));
 const ChatRuntimePanel = lazy(() => import('./ChatRuntimePanel'));
 const ChatNarrativePanel = lazy(() => import('./ChatNarrativePanel'));
 
-type ChatSidebarTab = 'session' | 'members' | 'narrative' | 'chapters' | 'clues' | 'roles' | 'world' | 'developer' | 'activities';
+type ChatSidebarTab = 'files' | 'session' | 'members' | 'narrative' | 'chapters' | 'clues' | 'roles' | 'world' | 'developer' | 'activities';
 
 interface ChatSidebarPanelProps {
   chat: GroupChat & { primaryRecentEvent?: string };
@@ -724,6 +725,7 @@ export default function ChatSidebarPanel({
     showRuntimeTab ? { value: 'world' as const, label: runtimePanelTitle || '运行态' } : null,
     showActivityTab ? { value: 'activities' as const, label: '活动' } : null,
   ]).filter(Boolean) as Array<{ value: ChatSidebarTab; label: string }>;
+  panelTabs.push({ value: 'files', label: '文件' });
   const activePanelTab = panelTabs.some((item) => item.value === rightPanelTab)
     ? rightPanelTab as ChatSidebarTab
     : panelTabs[0]?.value || 'members';
@@ -743,6 +745,7 @@ export default function ChatSidebarPanel({
       ) : null}
 
       <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', pr: { xs: 0.25, md: 0.5 }, ...buildScrollableRegionSx() }}>
+        {activePanelTab === 'files' && <ChatFiles key={chat.id} chatId={chat.id} messages={messages} />}
         {activePanelTab === 'session' && (showSessionTab || isStoryRoom) ? (
           isStoryRoom ? (
             <Suspense fallback={<PanelFallback />}>

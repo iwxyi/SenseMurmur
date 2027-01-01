@@ -71,7 +71,7 @@ function buildImageAttachmentText(message: Message) {
   if (!attachments.length) return '';
   return attachments
     .slice(0, 4)
-    .map((attachment, index) => `[图片] ${attachment.caption || attachment.altText || `图片 ${index + 1}`}`)
+    .map((attachment, index) => `[图片] ${attachment.semanticSummary || (attachment.libraryId && attachment.promptText) || attachment.caption || attachment.altText || `图片 ${index + 1}`}`)
     .join('\n');
 }
 
@@ -89,7 +89,9 @@ function buildOtherAttachmentText(message: Message, compact: boolean) {
   const video = videoContext(message, compact);
   const attachments = (message.metadata?.attachments || [])
     .filter((attachment) => attachment.kind === 'sticker' && isDeliveredAttachment(attachment));
-  return [video, ...attachments.slice(0, 4)
+  const files = (message.metadata?.attachments ?? []).filter(a => a.kind === 'file' && a.semanticSummary && isDeliveredAttachment(a))
+    .map(a => '[文档摘要] ' + a.semanticSummary?.slice(0, compact ? 240 : 3000));
+  return [video, ...files, ...attachments.slice(0, 4)
     .map((attachment) => `[表情] ${attachment.caption || attachment.altText || '表情'}`)].filter(Boolean).join('\n');
 }
 
@@ -109,7 +111,7 @@ function isVisibleMessage(message: Message) {
 
 function buildProjectedImageAttachments(message: Message) {
   const attachments = (message.metadata?.attachments || [])
-    .filter((attachment) => attachment.kind === 'image' && attachment.url && isDeliveredAttachment(attachment))
+    .filter((attachment) => attachment.kind === 'image' && attachment.url && !(attachment.libraryId && (attachment.semanticSummary || attachment.promptText)) && isDeliveredAttachment(attachment))
     .map((attachment) => ({ url: attachment.url as string, mimeType: attachment.mimeType }))
     .slice(0, 8);
   return attachments.length ? attachments : undefined;

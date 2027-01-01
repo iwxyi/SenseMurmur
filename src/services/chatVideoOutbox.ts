@@ -147,7 +147,7 @@ export function createVideoOutbox(chatId?: string, branch = 'main') {
   }
 
   function remove(item: PendingChatItem, committed = false) {
-    const ref = item.attachments.find(entry => entry.kind === 'video')?.url;
+    const ref = item.attachments.find(entry => entry.kind === 'video' && !entry.libraryId)?.url;
     if (!committed && !item.unconfirmed && ref?.startsWith(localVideoPrefix)) void deleteLocalVideo(ref, owner).catch(storageError);
     release(item);
     if (state().draft?.id === item.id) store.setState({ draft: undefined });

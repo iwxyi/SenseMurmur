@@ -729,3 +729,12 @@ export async function removeAssistantArtifactFromLocalWorkspace(params: {
     await cleanupArtifactDirectoriesById(chatDir, params.artifactId);
   }
 }
+
+export async function workspaceLibraryEntry(directoryId: string, path: string, writable = false) {
+  const root = await getDirectoryHandle(directoryId);
+  if (!root || await ensureDirectoryPermission(root, writable) !== 'granted') throw new Error('请重新授权工作区');
+  const target = await getParentDirectoryHandle(root, path);
+  if (!target) throw new Error('未找到工作区文件');
+  const handle = await target.directory.getFileHandle(target.name);
+  return { file: await handle.getFile(), remove: () => target.directory.removeEntry(target.name) };
+}

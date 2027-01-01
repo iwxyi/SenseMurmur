@@ -1,9 +1,10 @@
+import LibraryMedia from './LibraryMedia';
 import { useLocalVideo } from '../../hooks/useLocalVideo';
 import { capturePreviewFrame, useVideoPreview } from '../../hooks/useVideoPreview';
 import { VideoDuration } from './VideoDuration';
 import { chatMediaMaxHeight, getAttachmentKnownSize, getAttachmentMaxWidth, parseAttachmentRatio, useChatMediaWidth, readVideoInfo } from './chatMediaLayout';
 import { formatVideoUsage } from '../../services/videoUsage';
-import { downloadResourceFile, resourceOwner } from '../../services/resourceFiles';
+import { downloadResourceFile, libraryOwner } from '../../services/resourceFiles';
 import { ReplySource } from './replyContext';
 import { useState, type MouseEvent } from 'react';
 import { Box, Button, CircularProgress, Dialog, LinearProgress, Typography, keyframes } from '@mui/material';
@@ -29,7 +30,7 @@ function FileDownload({ attachment }: { attachment: MessageAttachment }) {
   const [status, setStatus] = useState<'idle' | 'loading' | 'failed'>('idle');
   async function download() {
     const name = attachment.fileName || attachment.altText;
-    const owner = resourceOwner();
+    const owner = libraryOwner();
     setStatus('loading');
     try {
       if (owner && attachment.checksum && /^[a-f0-9]{64}$/.test(attachment.checksum)) {
@@ -445,6 +446,14 @@ export function MessageContent({ message, onRetryMedia, onOpenImage, onOpenPromp
   const hasInlineAttachments = visibleContentParts.some((part) => part.kind === 'attachment');
   const usedAttachmentIds = new Set<string>();
   const renderAttachment = (attachment: MessageAttachment, captionOverride?: string) => {
+    if (attachment.status === 'deleted') return (
+      <Box key={attachment.id} role="note" sx={{ px: 1.5, py: 1, borderRadius: 1.5, bgcolor: 'action.hover', color: 'text.secondary', typography: 'body2' }}>
+        此文件已删除
+      </Box>
+    );
+    if (attachment.resourceKey && (attachment.kind === 'image' || attachment.kind === 'video')) {
+      return <LibraryMedia key={attachment.id} attachment={attachment} />;
+    }
     if (attachment.kind === 'image' || attachment.kind === 'sticker') {
       const canRetryAttachment = attachment.status === 'failed' || attachment.status === 'queued' || attachment.status === 'generating' || (attachment.status === 'ready' && !attachment.url);
       if (attachment.status === 'ready' && attachment.url) {

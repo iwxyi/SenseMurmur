@@ -1,3 +1,4 @@
+import { libraryText } from './libraryAttachments';
 import { videoContext } from './videoContext';
 import { chatImageOptions } from './visualChat';
 import type { GroupChat } from '../types/chat';
@@ -114,7 +115,7 @@ function parseAssistantVisionReply(raw: string, imageSourceMessage: Message | nu
   const fallback = { content: raw.trim(), imageSourceMessage, imageSummaries: [] };
   if (!imageInputProjected || !imageSourceMessage) return { ...fallback, imageSourceMessage: null };
   const validAttachmentIds = new Set((imageSourceMessage.metadata?.attachments || [])
-    .filter((attachment) => attachment.kind === 'image' && attachment.status === 'ready' && Boolean(attachment.url))
+    .filter((attachment) => attachment.kind === 'image' && attachment.status === 'ready' && !attachment.libraryId && Boolean(attachment.url))
     .map((attachment) => attachment.id));
   if (!validAttachmentIds.size) return fallback;
   try {
@@ -149,13 +150,15 @@ function buildAssistantImageAttachmentText(message: Message) {
   if (!attachments.length) return '';
   const labels = attachments
     .slice(0, 6)
-    .map((attachment, index) => attachment.semanticSummary || attachment.caption || attachment.altText || attachment.promptText || `图片 ${index + 1}`);
+    .map((attachment, index) => attachment.semanticSummary || (attachment.libraryId && attachment.promptText) || attachment.caption || attachment.altText || attachment.promptText || `图片 ${index + 1}`);
   const suffix = attachments.length > labels.length ? ` 等 ${attachments.length} 张图片` : '';
   return `[图片附件：${labels.join('、')}${suffix}]`;
 }
 
-function buildUploadedFileContexts(message: Message): AssistantAgentLocalFileContext[] {
-  return (message.metadata?.attachments || []).flatMap((attachment) => {
+async function buildUploadedFileContexts(message: Message): Promise<AssistantAgentLocalFileContext[]> {
+  const files = (message.metadata?.attachments || []).filter(a => a.kind === 'file' && a.status === 'ready').slice(0, 12);
+  const resolved = await Promise.all(files.map(async a => ({ ...a, textContent: await libraryText(a) })));
+  return resolved.flatMap((attachment) => {
     if (attachment.kind !== 'file' || attachment.status !== 'ready' || !attachment.textContent) return [];
     const content = attachment.textContent.slice(0, MAX_LOCAL_FILE_CONTEXT_CHARS);
     return [{ directoryId: 'upload', path: attachment.fileName || attachment.altText, name: attachment.fileName || attachment.altText, mimeType: attachment.mimeType, sizeBytes: attachment.sizeBytes || content.length, content, truncated: content.length < attachment.textContent.length, originalLength: attachment.textContent.length }];
@@ -166,7 +169,7 @@ function buildAssistantProjectedImageAttachments(message: Message, capabilities:
   if (!capabilities.imageInput) return undefined;
   const maxAttachments = capabilities.multiImageInput ? capabilities.maxAttachments : 1;
   const attachments = (message.metadata?.attachments || [])
-    .filter((attachment) => attachment.kind === 'image' && attachment.status === 'ready' && Boolean(attachment.url))
+    .filter((attachment) => attachment.kind === 'image' && attachment.status === 'ready' && !attachment.libraryId && Boolean(attachment.url))
     .map((attachment) => ({ url: attachment.url as string, mimeType: attachment.mimeType }))
     .slice(0, Math.max(1, maxAttachments));
   return attachments.length ? attachments : undefined;
@@ -180,10 +183,13 @@ function asksAboutRecentImage(message: Message | undefined) {
 function selectAssistantImageSource(messages: Message[]) {
   const visible = messages.filter((message) => !message.isDeleted && message.type !== 'system' && message.type !== 'event').slice(-MAX_ASSISTANT_HISTORY);
   const hasReadyImage = (message: Message) => message.metadata?.attachments?.some((attachment) =>
-    attachment.kind === 'image' && attachment.status === 'ready' && Boolean(attachment.url));
+    attachment.kind === 'image' && attachment.status === 'ready' && !attachment.libraryId && Boolean(attachment.url));
   const latestUser = [...visible].reverse().find((message) => message.type === 'user' || message.type === 'god');
-  if (latestUser && hasReadyImage(latestUser)) return latestUser;
-  return asksAboutRecentImage(latestUser) ? [...visible].reverse().find(hasReadyImage) || null : null;
+  const hasImage = (message: Message) => message.metadata?.attachments?.some(attachment =>
+    attachment.kind === 'image' && attachment.status === 'ready');
+  const source = latestUser && hasImage(latestUser) ? latestUser
+    : asksAboutRecentImage(latestUser) ? [...visible].reverse().find(hasImage) : undefined;
+  return source && hasReadyImage(source) ? source : null;
 }
 
 function buildAppCommandRecentMessages(messages: Message[]) {
@@ -589,7 +595,7 @@ async function persistAssistantArtifactsFromReply(params: {
     })))
     : [];
   let localWorkspaceFileRegistry = directoryListings.flatMap((entry) => entry.files);
-  const uploadedFileContexts = buildUploadedFileContexts(params.userMessage);
+  const uploadedFileContexts = await buildUploadedFileContexts(params.userMessage);
   const sessionResourceRegistry = resolvedCapabilities.fileDownload
     ? await import('./sessionNetworkResourceStore').then(({ listSessionNetworkResourceRegistry }) => listSessionNetworkResourceRegistry(params.chatId, params.userMessage.content)).catch((error) => {
       console.error('[assistant-agent:session-resource-registry]', error);
@@ -1239,7 +1245,7 @@ function latestUserMessage(messages: Message[]) {
       && (message.type === 'user' || message.type === 'god')
       && (
         message.content.trim() || videoContext(message)
-        || message.metadata?.attachments?.some((attachment) => attachment.kind === 'image' && attachment.status === 'ready' && Boolean(attachment.url))
+        || message.metadata?.attachments?.some((attachment) => attachment.kind === 'image' && attachment.status === 'ready' && Boolean(attachment.url || attachment.semanticSummary || attachment.promptText))
       )
     )) || null;
 }
@@ -1248,7 +1254,7 @@ function hasReadyImageAttachments(message: Message | null | undefined) {
   return Boolean(message?.metadata?.attachments?.some((attachment) => (
     attachment.kind === 'image'
     && attachment.status === 'ready'
-    && Boolean(attachment.url)
+    && Boolean(attachment.url || attachment.semanticSummary || attachment.promptText)
   )));
 }
 
@@ -1263,7 +1269,7 @@ async function persistUserImageSemanticSummary(params: {
   const attachments = params.userMessage.metadata?.attachments || [];
   let changed = false;
   const nextAttachments = attachments.map((attachment) => {
-    if (attachment.kind !== 'image' || attachment.status !== 'ready' || !attachment.url) return attachment;
+    if (attachment.kind !== 'image' || attachment.libraryId || attachment.status !== 'ready' || !attachment.url) return attachment;
     const summary = summaries.get(attachment.id);
     if (!summary) return attachment;
     if (attachment.semanticSummary === summary) return attachment;

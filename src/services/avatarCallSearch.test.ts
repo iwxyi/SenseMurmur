@@ -48,3 +48,29 @@ describe('call reference retrieval', () => {
     expect(libraryImages([{ ...file, chatId: 'other' }, { ...file, deletedAt: 23 }, { ...file, promptText: '' }, file], chat.id, character.id, new Set())).toEqual([]);
   });
 });
+
+it('ranks authorized descriptions with one bounded online batch and never includes private context', async () => {
+  const { rankedImages, authorizedImages } = await import('./avatarCallSearch');
+  const images = Array.from({length:20},(_,i) => ({ url:'resource:'+i, description:'外套'+i,context:'隐私聊天' }));
+  const files = new Map(images.map((row,i) => [String(i), { key:String(i),name:'外套',sizeBytes:1,pending:false,
+    updatedAt:1,source:'upload' as const,edits:i ? undefined : { editedAt:1, access:{ scope:'blocked' as const } } }]));
+  const embed = vi.fn(async (texts:string[]) => texts.map((_,i) => i === 0 || i === 12 ? [1,0] : [0,1]));
+  const pool = authorizedImages(images,files,'chat','speaker');
+  const result = await rankedImages(pool,'衣服',new Set(),request.signal,embed);
+  expect(result[0].url).toBe('resource:12');
+  expect(result).toHaveLength(8);
+  expect(embed).toHaveBeenCalledOnce();
+  expect(embed.mock.calls[0][0]).toHaveLength(16);
+  expect(embed.mock.calls[0][0].join(' ')).not.toMatch(/外套0|隐私聊天|resource:/);
+});
+
+it('keeps lexical matches on unavailable, invalid or failed vectors, and propagates cancellation', async () => {
+  const { rankedImages } = await import('./avatarCallSearch');
+  const images = [{url:'1',description:'衬衫'},{url:'2',description:'红裙'}];
+  for (const values of [undefined,[],[[0],[1],[1]],[[1],[NaN],[1]],[[1],[1,2],[1]]]) {
+    expect((await rankedImages(images,'红裙',new Set(),request.signal,async () => values))[0].url).toBe('2');
+  }
+  expect((await rankedImages(images,'红裙',new Set(),request.signal,async () => { throw new DOMException('timeout','TimeoutError'); }))[0].url).toBe('2');
+  const stop = new AbortController();
+  await expect(rankedImages(images,'红裙',new Set(),stop.signal,async () => { stop.abort(); return undefined; })).rejects.toMatchObject({ name:'AbortError' });
+});

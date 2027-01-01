@@ -1,3 +1,4 @@
+import { foregroundWork } from '../../services/resourcePolicy';
 import { consumeVoiceCallRequest, hasVoiceCallRequest } from '../../services/avatarCallDial';
 import { isGenerationCancelledError } from '../../services/generationCancellation';
 import { useAvatarCallCaption } from '../../hooks/useAvatarCallCaption';
@@ -331,6 +332,7 @@ function agoraJoinMessage(error: unknown) {
 // The chat page updates during persistence and sync. Only redraw the call for new data,
 // while always sending and recording against the latest chat handlers.
 export default function AvatarCallPage(props: Props) {
+  useEffect(foregroundWork, []);
   const onSend = useEventCallback(props.onSend);
   const onCharacterSpeech = useEventCallback(props.onCharacterSpeech);
   const onRecord = useEventCallback(props.onRecord);

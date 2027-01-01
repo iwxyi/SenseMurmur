@@ -1,3 +1,4 @@
+import { foregroundWork } from './resourcePolicy';
 import { isChatVideo, withoutVideoSource } from './chatVideoStorage';
 import { canRegenerateImage, quickImageProfile } from './visualChat';
 import { modelVoiceName } from './modelVoice';
@@ -1005,6 +1006,7 @@ function pumpRichMediaQueue() {
   runningRichMediaQueueEntries.set(entry.lane, entry);
   entry.status = 'generating';
   publishRichMediaQueueSnapshot();
+  const finished = foregroundWork();
   void runRichMediaQueueEntryWithLease(entry)
     .then(entry.resolve, (error) => {
       const latest = getLatestRichMediaMessage(entry.messageId, entry.message);
@@ -1024,6 +1026,7 @@ function pumpRichMediaQueue() {
       entry.reject(error);
     })
     .finally(() => {
+      finished();
       activeRichMediaQueueEntriesById.delete(entry.id);
       if (runningRichMediaQueueEntries.get(entry.lane) === entry) runningRichMediaQueueEntries.delete(entry.lane);
       publishRichMediaQueueSnapshot();

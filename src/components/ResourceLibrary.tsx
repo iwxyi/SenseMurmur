@@ -1,25 +1,30 @@
+import { ResourceProgress } from './ResourceProgress';
+import { displaySummary } from '../services/resourcePolicy';
+import { AnalysisControls } from './ResourceInsights';
+import { analysisSettings, formatInsight, nextPart } from '../services/resourceInsights';
 import { useChatStore } from '../stores/useChatStore';
 import { useCharacterStore } from '../stores/useCharacterStore';
-import { currentImageIds, mediaOrigin, origins, rangeStart, resourceType, resourceTypes, storageStates,
+import { currentImageIds, mediaOrigin, origins, rangeStart, resourceType, resourceTabs, storageStates,
   type FileItem, type Origin, type ResourceType, type StorageState } from '../services/resourceCatalog';
-import { useEffect, useState, type ReactNode } from 'react';
-import { Alert, Box, Button, CircularProgress, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, TextField, MenuItem, FormControlLabel, IconButton, Stack, Switch, Tab, Tabs, Tooltip, Typography } from '@mui/material';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Alert, Badge, Box, Button, CircularProgress, Collapse, Fab, Snackbar, TextField, MenuItem, FormControlLabel, IconButton, Stack, Switch, Tooltip, Typography } from '@mui/material';
 import {
   RefreshCwIcon as Refresh,
+  SettingsIcon,
   SlidersHorizontalIcon as Tune,
-  DownloadIcon as Download,
-  Trash2Icon as DeleteOutline,
+  UploadIcon,
 } from '../icons';
 import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../stores/useAuthStore';
-import { useAssistantArtifactStore } from '../stores/useAssistantArtifactStore';
+import { getAssistantArtifactCurrentContent, useAssistantArtifactStore } from '../stores/useAssistantArtifactStore';
 import { useLayoutHeaderActions } from './layout/AppLayoutContext';
 import { isCloudSyncEnabled } from '../services/cloudSyncPreference';
 import { isAssistantArtifactCloudSyncEnabled, setAssistantArtifactCloudSyncEnabled } from '../services/assistantArtifactCloudSyncPreference';
-import { downloadResourceFile, saveLibraryFile, setSyncOptions, syncOptions, type LibraryFile } from '../services/resourceFiles';
+import { analysisEvent, analysisKind, queueAnalysis, libraryOwner, listLocalFiles, resourceEvent, uploadLibraryFile, saveLibraryFile, setSyncOptions, syncOptions, type LibraryFile } from '../services/resourceFiles';
 import { useChatExtensions } from '../hooks/useChatExtensions';
 import { listAssistantSkills, skillLibraryEvent } from '../services/assistantSkills';
-import { removeResource, syncResources, useResourceSync } from '../services/resourceSync';
+import { ResourceChips } from './ResourcePreview';
+import { syncResources, useResourceSync } from '../services/resourceSync';
 
 function size(bytes: number) {
   if (bytes < 1024) return bytes + ' B';
@@ -46,10 +51,10 @@ export type LibraryRow = {
   chatId?: string; characterId?: string; media?: FileItem; content?: ReactNode;
 };
 type Props = {
-  media: FileItem[]; range: string; setRange: (value: string) => void; reload: () => Promise<void>;
+  picking?: boolean; media: FileItem[]; range: string; setRange: (value: string) => void; reload: () => Promise<void>;
   children: (rows: LibraryRow[], filterKey: string) => ReactNode;
 };
-export default function ResourceLibrary({ children, media, range, setRange, reload }: Props) {
+export default function ResourceLibrary({ picking, children, media, range, setRange, reload }: Props) {
   const navigate = useNavigate();
   const { setHeaderTitle } = useLayoutHeaderActions();
   const user = useAuthStore(state => state.user);
@@ -61,13 +66,31 @@ export default function ResourceLibrary({ children, media, range, setRange, relo
   const state = useResourceSync();
   const active = owner && owner === state.owner && isCloudSyncEnabled() && user?.cloudSyncEntitled !== false;
   const summary = active ? state.summary : undefined;
+  const budget = analysisSettings(owner || 'local');
+  const [query, setQuery] = useState('');
   const [tab, setTab] = useState('all');
   const [filtering, setFiltering] = useState(false);
   const [filters, setFilters] = useState<Record<string, string>>({});
   const chats = useChatStore(state => state.chats);
   const characters = useCharacterStore(state => state.characters);
   const [expanded, setExpanded] = useState(false);
-  const [remove, setRemove] = useState<LibraryFile>();
+  const picker = useRef<HTMLInputElement>(null);
+  const [notice, setNotice] = useState('');
+  const [localFiles, setLocalFiles] = useState<LibraryFile[]>([]);
+  useEffect(() => {
+    let current = true;
+    let timer: number;
+    const read = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => void listLocalFiles(owner || 'local').then(files => {
+        if (current) setLocalFiles(files);
+      }, () => { if (current) setError('本机文件读取失败'); }), 80);
+    };
+    read();
+    window.addEventListener(analysisEvent, read);
+    window.addEventListener(resourceEvent, read);
+    return () => { current = false; window.clearTimeout(timer); window.removeEventListener(analysisEvent, read); window.removeEventListener(resourceEvent, read); };
+  }, [owner, state.files]);
   const [error, setError] = useState('');
   const [working, setWorking] = useState(false);
   const [, refresh] = useState(0);
@@ -78,20 +101,21 @@ export default function ResourceLibrary({ children, media, range, setRange, relo
   }, []);
   const artifacts = useAssistantArtifactStore(s => s.items);
   useEffect(() => {
+    if (picking) return;
     setHeaderTitle('资源库');
     return () => setHeaderTitle(null);
-  }, [setHeaderTitle]);
+  }, [picking, setHeaderTitle]);
   useEffect(() => {
     if (owner) void syncResources(owner);
   }, [owner]);
 
   const options = owner ? syncOptions(owner) : { files: false, extensions: false };
   const busy = working || state.busy;
-  const files = new Map((owner && owner === state.owner ? state.files : []).map(file => [file.key, file]));
+  const files = new Map(localFiles.map(file => [file.key, file]));
   const extensions = new Map<string, { name: string; info: string; time: number; storage: StorageState }>();
   for (const row of summary?.items || []) {
     if (row.deletedAt) continue;
-    if (row.kind === 'file') files.set(row.key, { ...row, pending: false });
+    if (row.kind === 'file') files.set(row.key, { ...row, ...files.get(row.key), pending: false });
     if (row.kind === 'skill' || row.kind === 'plugin') extensions.set(row.kind + row.key,
       { name: row.name, time: row.updatedAt, storage: 'remote', info: (row.kind === 'skill' ? '技能' : '插件') + ' · 云端 · ' + size(row.sizeBytes) });
   }
@@ -112,6 +136,16 @@ export default function ResourceLibrary({ children, media, range, setRange, relo
     if (item.deletedAt) products.delete(item.id);
     else if ((products.get(item.id)?.updatedAt ?? -1) < item.updatedAt) products.set(item.id, { ...item, ...currentImageIds(item), remote: false, sizeBytes: 0 });
   }
+  const artifactSync = isAssistantArtifactCloudSyncEnabled();
+  useEffect(() => {
+    if (!artifactSync || !summary) return;
+    const currentArtifacts = useAssistantArtifactStore.getState().items;
+    const missing = summary.artifacts.filter(item => !currentArtifacts.some(local => local.id === item.id && local.updatedAt >= item.updatedAt));
+    const chats = new Set(missing.map(item => item.chatId));
+    void (async () => {
+      for (const id of chats) await useAssistantArtifactStore.getState().refreshArtifactsFromCloud(id);
+    })().catch(() => setError('部分云端产物预览未能加载'));
+  }, [summary, artifactSync]);
   const conflict = active ? state.conflict : undefined;
   const run = async (action: () => Promise<void>, message: string) => {
     setError('');
@@ -121,7 +155,6 @@ export default function ResourceLibrary({ children, media, range, setRange, relo
     finally { setWorking(false); }
   };
   const issue = error || (owner === state.owner && state.error);
-  const artifactSync = isAssistantArtifactCloudSyncEnabled();
   const usage = groups.map(([label, color, keys]) => ({ label, color,
     bytes: keys.reduce((n, key) => n + (summary?.totals[key] ?? 0), 0) }));
 
@@ -136,7 +169,7 @@ export default function ResourceLibrary({ children, media, range, setRange, relo
     if (linked) referenced.add(linked.id);
     // Additional full-size images remain individually accessible.
     for (const id of item.thumbnailIds ?? []) referenced.add(id);
-    const local = artifacts.some(a => a.id === item.id);
+    const local = artifacts.find(a => a.id === item.id);
     const storage = item.remote ? local ? 'synced' : 'remote' : artifactSync ? 'pending' : 'local';
     const actions = <>
           {active && !item.remote && artifactSync && <Button disabled={busy} onClick={() => void run(async () => {
@@ -149,12 +182,16 @@ export default function ResourceLibrary({ children, media, range, setRange, relo
     </>;
     rows.push({ id: 'artifact/' + item.id, origin: 'ai', type: resourceType(item.kind === 'image' ? '' : item.title, item.kind),
       time: item.updatedAt, chatId: item.chatId, characterId: linked?.characterId, storage,
-      media: linked && { ...linked, name: item.title },
-      content: linked ? <Box onClick={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}>{actions}</Box>
-        : <Item title={item.title} detail={'AI 生成 · ' + storageStates[storage] + (item.remote ? ' · ' + size(item.sizeBytes) : '')}>{actions}</Item> });
+      media: linked ? { ...linked, name: item.title, artifactId: item.id } : {
+        id: 'artifact/' + item.id, artifactId: item.id, chatId: item.chatId, name: item.title, url: '',
+        category: item.kind, kind: item.kind, mimeType: '', createdAt: item.updatedAt, deletedAt: null,
+        sizeBytes: item.sizeBytes, textContent: local ? getAssistantArtifactCurrentContent(local) : undefined,
+        description: 'AI 生成 · ' + storageStates[storage],
+      },
+      content: <Box onClick={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}>{actions}</Box> });
   }
   for (const item of media) {
-    if (referenced.has(item.id)) continue;
+    if (item.resourceKey || (item.libraryId && item.id !== item.libraryId && byId.has(item.libraryId)) || referenced.has(item.id) || (item.kind === 'file' && item.checksum && files.has(item.checksum))) continue;
     referenced.add(item.id);
     rows.push({ id: 'media/' + item.id, media: item, type: resourceType(item.name, item.category, item.mimeType),
       origin: mediaOrigin(item), time: item.createdAt, characterId: item.characterId, chatId: item.chatId,
@@ -163,41 +200,64 @@ export default function ResourceLibrary({ children, media, range, setRange, relo
   for (const item of files.values()) {
     if (special) break;
     const uploaded = summary?.items.some(row => row.kind === 'file' && row.key === item.key && !row.deletedAt);
-    const storage = uploaded ? state.files.some(file => file.key === item.key) ? 'synced' : 'remote' : item.pending ? 'pending' : 'local';
-    const origin = item.source || 'unknown';
-    rows.push({ id: 'file/' + item.key, type: resourceType(item.name), origin, storage, time: item.updatedAt, chatId: item.chatId,
-      content: <Item title={item.name} detail={[origins[origin], size(item.sizeBytes), storageStates[storage]].join(' · ')}>
-          {active && !uploaded && !item.pending && <Button size="small" disabled={busy} onClick={() => void run(async () => {
+    const storage = uploaded ? state.files.some(file => file.key === item.key && !file.remoteOnly) ? 'synced' : 'remote' : item.pending ? 'pending' : 'local';
+    const origin = item.source === 'chat' ? 'upload' : item.source || 'unknown';
+    const type = resourceType(item.name, '', item.mimeType || '');
+    const kind = analysisKind(item);
+    const status = item.analysis === 'model' ? (kind === 'video' ? '需要视频理解模型' : kind === 'document' ? '需要文本模型' : '需要图片理解模型')
+      : item.analysis === 'failed' ? '分析失败' : item.analysis === 'running' ? '分析中' : item.analysis ? '等待分析' : '未分析';
+    const doc = item.documentIndex;
+    const deep = doc && nextPart(doc, budget);
+    const unprocessed = kind && !item.semanticSummary;
+    const retry = unprocessed && (item.analysis === 'failed' || !item.analysis) && storage !== 'remote';
+    rows.push({ id: 'file/' + item.key, type, origin, storage, time: item.updatedAt, chatId: item.chatId,
+      media: { id: 'file/' + item.key, libraryFile: item, name: item.edits?.title || item.name, url: '', mimeType: item.mimeType || '',
+        sizeBytes: item.sizeBytes, kind: 'file', category: type, createdAt: item.updatedAt, deletedAt: null, chatId: item.chatId,
+        semanticSummary: item.semanticSummary && displaySummary(item), resourceKey: item.key,
+        description: displaySummary(item) || (unprocessed ? status : [origins[origin], item.workspace ? '工作区' : storageStates[storage]].join(' · ')) },
+      content: <>
+        {doc && <Typography sx={{ display: 'block' }} variant="caption" color="text.secondary">
+          {item.deepAnalysis === 'failed' ? '深读失败' : deep && item.deepAnalysis === 'model' ? '等待模型' :
+            deep ? '深读中' : '已深读'} · {doc.parts.length}/{doc.total} {doc.pdf ? '页' : '段'}
+        </Typography>}
+        {retry && <Button size="small" disabled={working} onPointerDown={event => event.stopPropagation()}
+          onClick={event => { event.stopPropagation(); void run(() => queueAnalysis(libraryOwner(), item), '无法加入分析队列'); }}>
+          {item.analysis === 'failed' ? '重试分析' : '分析'}
+        </Button>}
+        {active && !uploaded && !item.pending && !item.workspace && <Button size="small" disabled={busy}
+        onPointerDown={event => event.stopPropagation()} onClick={event => {
+          event.stopPropagation();
+          void run(async () => {
             const { localFileData } = await import('../services/resourceFiles');
             await saveLibraryFile(owner, item.name, await localFileData(owner, item.key), true, item);
-          }, '文件暂时无法上传。')}>上传</Button>}
-          <Tooltip title="下载"><IconButton aria-label="下载" disabled={working} onClick={() => void run(() => downloadResourceFile(owner, item.key, item.name), '无法下载该文件。')}><Download /></IconButton></Tooltip>
-          <IconButton aria-label="删除" disabled={busy || !active} onClick={() => setRemove(item)}><DeleteOutline /></IconButton>
-
-      </Item> });
+          }, '文件暂时无法上传。');
+        }}>同步</Button>}</> });
   }
   for (const [id, item] of extensions) {
-    if (special) break;
+    if (special || picking) break;
     rows.push({ id, type: 'extension', origin: 'extension', storage: item.storage, time: item.time,
       content: <Item title={item.name} detail={item.info}>{null}</Item> });
   }
-  const tabs = Object.entries(resourceTypes).filter(([type]) => type === 'all' || rows.some(row => row.type === type));
+  const tabs = resourceTabs(rows);
   const current = tabs.some(([type]) => type === tab) ? tab : 'all';
   const since = rangeStart(range);
-  const visible = rows.filter(row => (current === 'all' || current === row.type) && row.time >= since
-    && (!filters.origin || filters.origin === row.origin) && (!filters.storage || filters.storage === row.storage)
+  const keyword = query.trim().toLowerCase();
+  const visible = rows.filter(row => (!keyword || row.media && ([row.media.name, row.media.libraryFile?.edits?.note, row.media.libraryFile?.insight?.objects?.map(o => [o.label,...o.tags].join(" ")).join(" "), row.media.semanticSummary, row.media.videoDescription, row.media.promptText].join(' ').toLowerCase().includes(keyword)
+    || row.media.libraryFile?.documentIndex?.parts.some(part => formatInsight(part).toLowerCase().includes(keyword)))) && (current === 'all' || current === row.type || (current === 'upload' && row.origin === 'upload')) && row.time >= since
+    && (!filters.favorite || row.media?.libraryFile?.edits?.favorite) && (!filters.origin || filters.origin === row.origin) && (!filters.storage || filters.storage === row.storage)
     && (!filters.chatId || filters.chatId === row.chatId) && (!filters.characterId || filters.characterId === row.characterId))
     .sort((a,b) => b.time - a.time);
   const controls: [string, string, Record<string,string>][] = [
     ['origin', '来源', origins], ['storage', '存储', storageStates],
     ['chatId', '会话', Object.fromEntries(chats.filter(c => rows.some(row => row.chatId === c.id)).map(c => [c.id, c.name]))],
     ['characterId', '角色', Object.fromEntries(characters.filter(c => rows.some(row => row.characterId === c.id)).map(c => [c.id, c.name]))],
+    ['favorite', '收藏', { yes: '仅看收藏' }],
     ['range', '时间', { today: '今天', week: '一周内', month: '一月内', halfYear: '半年内' }],
   ];
-  const count = Object.values(filters).filter(Boolean).length + Number(range !== 'all');
+  const count = Number(!!keyword) + Object.values(filters).filter(Boolean).length + Number(range !== 'all');
   return <>
     <Stack spacing={1.25} sx={{ mb: 2 }}>
-      {owner && <>
+      {!picking && owner && <>
       <Stack direction="row" sx={{ alignItems: 'center', gap: 0.5 }}>
         <Typography variant="subtitle1" sx={{ flex: 1, fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
           {summary ? size(summary.used) + ' / ' + (summary.limit === -1 ? '不限容量' : size(summary.limit)) : '云空间'}
@@ -206,7 +266,7 @@ export default function ResourceLibrary({ children, media, range, setRange, relo
         <IconButton aria-label="刷新资源库" disabled={busy || !active} onClick={() => { void reload(); void syncResources(owner); }}>
           {busy ? <CircularProgress size={20} /> : <Refresh fontSize="small" />}
         </IconButton>
-        <IconButton aria-label="同步设置" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}><Tune fontSize="small" /></IconButton>
+        <IconButton aria-label="资源与同步设置" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}><SettingsIcon fontSize="small" /></IconButton>
       </Stack>
       {summary && <>
         <Box sx={{ display: 'flex', height: 8, borderRadius: 4, overflow: 'hidden', bgcolor: 'action.hover' }}>
@@ -246,19 +306,31 @@ export default function ResourceLibrary({ children, media, range, setRange, relo
           onClick={() => void syncResources(owner, { conflict, keep })}>{keep === 'local' ? '保留本机版本' : '采用云端版本'}</Button>)}</Box>
       </Alert>}
       </>}
-      {extensionError && <Alert severity="warning">无法读取本机扩展，请检查本机存储。</Alert>}
+      {!picking && !owner && <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
+        <Button size="small" startIcon={<SettingsIcon fontSize="small" />} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>资源分析</Button>
+      </Box>}
+      {!picking && <Collapse in={expanded} unmountOnExit>
+        <AnalysisControls owner={owner || 'local'} refresh={() => refresh(n => n + 1)} />
+      </Collapse>}
+      {(!owner || picking) && error && <Alert severity="error" onClose={() => setError('')}>{error}</Alert>}
+      {!picking && extensionError && <Alert severity="warning">无法读取本机扩展，请检查本机存储。</Alert>}
       <Stack direction="row" sx={{ alignItems: 'center', gap: 0.5, minWidth: 0 }}>
-        <Tabs value={current} variant="scrollable" onChange={(_, value) => setTab(value)}
-          sx={{ flex: 1, minWidth: 0, '& .MuiTab-root': { minWidth: 60, px: 1.5 } }}>
-          {tabs.map(([value, label]) => <Tab key={value} value={value} label={label} />)}
-        </Tabs>
-        {current === 'extension' && <Button size="small" aria-label="管理技能与插件" sx={{ minWidth: 'max-content' }}
-          onClick={() => navigate('/settings?tab=plugins')}>管理<Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>技能与插件</Box></Button>}
-        <Button sx={{ minWidth: 'max-content' }} aria-expanded={filtering} onClick={() => setFiltering(!filtering)}>筛选{count ? ' (' + count + ')' : ''}</Button>
-        {count > 0 && <Button size="small" sx={{ minWidth: 'max-content' }} onClick={() => { setFilters({}); setRange('all'); }}>重置</Button>}
+        <ResourceChips singleRow tabs={tabs} current={current} onChange={setTab} />
+        <Tooltip title="筛选">
+          <IconButton aria-label={count ? `筛选，已启用 ${count} 项` : '筛选'} aria-expanded={filtering}
+            color={filtering || count ? 'primary' : 'default'} onClick={() => setFiltering(!filtering)}
+            sx={{ flexShrink: 0, p: 1 }}>
+            <Badge badgeContent={count} color="primary" sx={{ '& .MuiBadge-badge': { minWidth: 15, height: 15, px: .4, fontSize: 10 } }}>
+              <Tune fontSize="small" />
+            </Badge>
+          </IconButton>
+        </Tooltip>
       </Stack>
+      {current === 'extension' && <Button size="small" sx={{ alignSelf: 'flex-start' }}
+        onClick={() => navigate('/settings?tab=plugins')}>管理技能与插件</Button>}
       <Collapse in={filtering}>
         <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(140px,100%),1fr))', gap: 1.5, pt: 1 }}>
+          <TextField label="文件名、标签或内容" size="small" value={query} onChange={event => setQuery(event.target.value)} />
           {controls.map(([key, label, choices]) => Object.keys(choices).length > 0 && <TextField key={key} select size="small" label={label}
             value={key === 'range' ? special ? '' : range === 'all' ? '' : range : filters[key] || ''}
             onChange={event => key === 'range' ? setRange(event.target.value || 'all') : setFilters({ ...filters, [key]: event.target.value })}>
@@ -266,23 +338,39 @@ export default function ResourceLibrary({ children, media, range, setRange, relo
             {Object.entries(choices).map(([value, name]) => <MenuItem key={value} value={value}>{name}</MenuItem>)}
           </TextField>)}
         </Box>
-        {owner && <Stack direction="row" sx={{ mt: 1 }}>
+        <Stack direction="row" sx={{ mt: 1, flexWrap: 'wrap' }}>
+          {!picking && owner && <>
           <Button size="small" variant={range === 'cloud-only' ? 'outlined' : 'text'} onClick={() => setRange(range === 'cloud-only' ? 'all' : 'cloud-only')}>其余设备媒体</Button>
           <Button size="small" variant={range === 'unreferenced' ? 'outlined' : 'text'} onClick={() => setRange(range === 'unreferenced' ? 'all' : 'unreferenced')}>即将删除的媒体</Button>
-        </Stack>}
+          </>}
+          {count > 0 && <Button size="small" onClick={() => { setQuery(''); setFilters({}); setRange('all'); }}>重置筛选</Button>}
+        </Stack>
       </Collapse>
     </Stack>
     {children(visible, JSON.stringify([current, filters, range]))}
-    <Dialog open={!!remove} onClose={() => setRemove(undefined)}>
-      <DialogTitle>删除文件</DialogTitle>
-      <DialogContent sx={{ overflowWrap: 'anywhere' }}>删除「{remove?.name}」及其云端副本？其他设备将无法再下载此文件。</DialogContent>
-      <DialogActions>
-        <Button onClick={() => setRemove(undefined)}>取消</Button>
-        <Button color="error" disabled={busy} onClick={() => {
-          if (remove) void run(() => removeResource(owner, remove), '删除失败，请刷新后重试。');
-          setRemove(undefined);
-        }}>删除</Button>
-      </DialogActions>
-    </Dialog>
+    <input hidden multiple type="file" ref={picker} onChange={event => {
+      const selected = Array.from(event.target.files ?? []);
+      event.target.value = '';
+      if (!selected.length) return;
+      const account = libraryOwner();
+      void run(async () => {
+        let failed = 0;
+        for (const file of selected) {
+          try { await uploadLibraryFile(account, file); }
+          catch { failed++; }
+        }
+        setRange('all');
+        setFilters({});
+        setTab('upload');
+        if (failed) setError(failed + ' 个文件未能上传，请检查存储权限和文件大小。内置存储单个文件上限为 10 MB。');
+        else setNotice('已保存到资源库');
+      }, '上传失败，请重试。');
+    }} />
+    {!picking && <ResourceProgress owner={owner || 'local'} files={localFiles} />}
+    {!picking && <Tooltip title="上传文件"><Fab color="primary" aria-label="上传文件" disabled={working}
+      onClick={() => picker.current?.click()} sx={{ position: 'fixed', right: { xs: 20, md: 36 }, bottom: 'calc(80px + env(safe-area-inset-bottom))' }}>
+      {working ? <CircularProgress size={22} /> : <UploadIcon />}
+    </Fab></Tooltip>}
+    <Snackbar open={!!notice} message={notice} autoHideDuration={2400} onClose={() => setNotice('')} />
   </>;
 }

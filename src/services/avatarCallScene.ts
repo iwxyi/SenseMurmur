@@ -2,7 +2,7 @@ import { generateImageWithAdapter, generateJsonWithAdapter } from './aiGeneratio
 import { api } from './api';
 import { generateJsonResponse, type PublicAiRequestError } from './aiClient';
 import { avatarActingContext, actionScopePrompt, listeningActivityPrompt, quietActivity, quietActivityPrompt, avatarCallBackgroundKey, avatarCallCamera, avatarCallExpressionPrompt, avatarCallSpeakingBoundaryPrompt, avatarCallVisualEffectPrompt, avatarCallSpontaneousVoicePrompt, describeCallDelivery, isSharedAvatarCallMessage, readAvatarCallPerformance, type AvatarCallPerformance, type AvatarCallReplyDraft, type AvatarCallReplyReviewer } from './avatarCall';
-import { imageDescription, libraryImages, messageImages, shortlist } from './avatarCallSearch';
+import { imageDescription, libraryImages, messageImages, rankedImages, authorizedImages, callFiles, callEmbeddingSession, standaloneCallImages, resolveCallImage } from './avatarCallSearch';
 import { buildAvatarCallSituation } from './avatarCallSituation';
 import { assertMultimediaGenerationPermission } from './multimediaPermission';
 import { sanitizeUserFacingText } from './displayTextSanitizer';
@@ -17,6 +17,9 @@ import type { AIModelProfile, APIConfig } from '../types/settings';
 import type { CharacterVisualIdentity } from '../types/character';
 
 export interface AvatarSceneAsset {
+  locator?: import('./resourceParts').Locator;
+  boost?: number;
+  mimeType?: string;
   context?: string;
   time?: number;
   url: string;
@@ -670,25 +673,31 @@ export async function searchCallReference(options: ReferenceRequest) {
   const { chat, speaker, characters } = situation.generationInputs;
   const query = intent.scene + ' ' + options.callerLine;
   const seen = new Set<string>();
+  const files = await callFiles();
+  const embed = callEmbeddingSession();
   let stopped = false;
   async function choose(tier: string, candidates: AvatarSceneAsset[], last = false) {
     signal.throwIfAborted();
-    const assets = shortlist(candidates, query, seen);
+    const assets = await rankedImages(authorizedImages(candidates, files, chat.id, speaker.id), query, seen, signal, embed);
     assets.forEach(item => seen.add(item.url));
     const allowBackgroundGeneration = last && options.allowBackgroundGeneration;
     if (!assets.length && !allowBackgroundGeneration) return;
     stopped = true;
     const plan = await selectAvatarCallReplyReference({ ...options, tier, assets, allowBackgroundGeneration,
       onMiss: () => { stopped = false; } });
+    if (plan?.asset && assets[plan.asset - 1]) {
+      assets[plan.asset - 1] = await resolveCallImage(assets[plan.asset - 1], signal, chat.id, speaker.id);
+    }
     return plan && { plan, assets };
   }
   const recent = situation.sceneMessages.slice(-30);
   const current = await choose('当前对话', messageImages(recent));
   if (current || stopped) return current;
+  const cloud = typeof window === 'undefined' || Boolean((await import('./resourceFiles')).resourceOwner());
   const messages = new Map(situation.sceneMessages.map(m => [m.id, m]));
   let cursor = situation.sceneMessages[0];
   // Bound each lookup and preserve local withdrawals over stale server copies.
-  for (let page = 0; page < 6; page++) {
+  for (let page = 0; cloud && page < 6; page++) {
     signal.throwIfAborted();
     const older = await api.getMessages(chat.id, { limit: 500, before: cursor?.timestamp,
       beforeId: cursor?.serverId ?? cursor?.id, signal });
@@ -702,7 +711,8 @@ export async function searchCallReference(options: ReferenceRequest) {
   if (prior || stopped) return prior;
   const visible = new Set(history.flatMap(m => [m.id, m.serverId, m.clientKey].filter((id): id is string => !!id)));
   const library = options.assets.filter(item => item.appearanceAssetId);
-  for (let offset = 0; offset < 5000; offset += 100) {
+  library.push(...await standaloneCallImages(chat.id, speaker.id, files));
+  for (let offset = 0; cloud && offset < 5000; offset += 100) {
     signal.throwIfAborted();
     const page = await api.listFiles({ limit: 100, offset }, signal);
     library.push(...libraryImages(page.items, chat.id, speaker.id, visible));

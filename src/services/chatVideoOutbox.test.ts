@@ -105,3 +105,17 @@ it('never resubmits during recovery, including after switching to a third-party 
   expect(head().attachments[0].videoDescription).toBe('海面有船');
   queue.dispose();
 });
+
+it('sends a library reference without uploading or analyzing the video again', async () => {
+  const queue = createVideoOutbox();
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  const attachment = { ...clip, url: undefined, resourceKey: 'stored', libraryId: 'stored', videoDescription: '海面有船' };
+  queue.enqueue('reference', '船在哪里？', [attachment], []);
+  const deliver = vi.fn();
+  await queue.advance(deliver, false);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(deliver).toHaveBeenCalledOnce();
+  expect(deliver.mock.calls[0][0].attachments).toEqual([attachment]);
+  expect(queue.store.getState().items).toEqual([]);
+});

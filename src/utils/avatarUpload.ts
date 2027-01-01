@@ -6,7 +6,7 @@ function loadImage(src: string) {
   return new Promise<HTMLImageElement>((resolve, reject) => {
     const image = new Image();
     image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error('Failed to load avatar image'));
+    image.onerror = () => reject(new Error('当前设备无法读取此图片，请检查格式或转换为 JPEG、PNG 后重试'));
     image.src = src;
   });
 }
@@ -41,12 +41,18 @@ export async function prepareGeneratedSheet(value: string, signal: AbortSignal) 
   return { dataUrl, mimeType };
 }
 
-export async function prepareAvatarUploadDataUrl(dataUrl: string, options?: { maxSize?: number; quality?: number; maxBytes?: number }) {
-  if (!dataUrl.startsWith('data:image/')) {
+export async function prepareAvatarUploadDataUrl(source: string | Blob, options?: { maxSize?: number; quality?: number; maxBytes?: number; outputType?: string }) {
+  const dataUrl = typeof source === 'string' ? source : URL.createObjectURL(source);
+  if (typeof source === 'string' && !dataUrl.startsWith('data:image/')) {
     return dataUrl;
   }
 
-  const image = await loadImage(dataUrl);
+  let image: HTMLImageElement;
+  try {
+    image = await loadImage(dataUrl);
+  } finally {
+    if (typeof source !== 'string') URL.revokeObjectURL(dataUrl);
+  }
   const maxSize = Math.max(128, options?.maxSize || DEFAULT_MAX_SIZE);
   const quality = Math.min(1, Math.max(0.5, options?.quality || DEFAULT_QUALITY));
   const scale = Math.min(1, maxSize / Math.max(image.naturalWidth || 1, image.naturalHeight || 1));
@@ -59,6 +65,7 @@ export async function prepareAvatarUploadDataUrl(dataUrl: string, options?: { ma
 
   const context = canvas.getContext('2d');
   if (!context) {
+    if (typeof source !== 'string') throw new Error('当前设备无法转换图片');
     return dataUrl;
   }
 
@@ -67,6 +74,11 @@ export async function prepareAvatarUploadDataUrl(dataUrl: string, options?: { ma
   // Let the browser encode off the UI thread. Only base64-encode the chosen copy.
   const encode = (type: string, quality: number) =>
     new Promise<Blob | null>(resolve => canvas.toBlob(resolve, type, quality));
+  if (options?.outputType) {
+    const encoded = await encode(options.outputType, quality);
+    if (encoded?.size && encoded.type === options.outputType) return readDataUrl(encoded);
+    throw new Error('无法转换为模型支持的图片格式');
+  }
   const candidates = [
     { mimeType: 'image/webp', qualities: [quality, 0.76, 0.68] },
     { mimeType: 'image/jpeg', qualities: [quality, 0.76, 0.68] },
@@ -80,7 +92,9 @@ export async function prepareAvatarUploadDataUrl(dataUrl: string, options?: { ma
   }
 
   const fallback = await encode('image/jpeg', 0.62);
-  return fallback?.size ? readDataUrl(fallback) : dataUrl;
+  if (fallback?.size) return readDataUrl(fallback);
+  if (typeof source !== 'string') throw new Error('当前设备无法转换图片');
+  return dataUrl;
 }
 
 export function readDataUrl(image: Blob) {

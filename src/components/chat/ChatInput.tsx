@@ -1,16 +1,19 @@
+import { estimateDataUrlBytes, prepareAvatarUploadDataUrl, readDataUrl } from '../../utils/avatarUpload';
+import LibraryMedia from './LibraryMedia';
+import { existingMediaAttachment, libraryAttachment } from '../../services/libraryAttachments';
 import { useChatFileDrop } from './useChatFileDrop';
 import { useStore } from 'zustand';
 import { createVideoOutbox, type VideoOutbox } from '../../services/chatVideoOutbox';
 import { VideoQueueItem } from './ChatVideoQueue';
-import { videoMimeTypes } from '../../services/videoUnderstanding';
-import { resourceOwner, saveLibraryFile, syncOptions } from '../../services/resourceFiles';
+import { imageAccept, mediaFile, videoAccept } from '../../services/resourceFormats';
+import { libraryOwner, saveLibraryFile, syncOptions } from '../../services/resourceFiles';
 import { clipboardImages } from '../../utils/clipboardImages';
 import { FlowEditor } from './ReplyFlow';
 import { flowFeedback } from '../../services/replyFlow';
 import OfficeDialog from './OfficeDialog';
 import { ReplyContext } from './replyContext';
 import BoardDialog from './BoardDialog';
-import { useContext, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode, type Ref } from 'react';
+import { lazy, Suspense, useContext, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode, type Ref } from 'react';
 import { Button, Menu, MenuItem, Box, ButtonBase, IconButton, Chip, CircularProgress, Tooltip, Alert, Paper, Typography } from '@mui/material';
 import {
   SendIcon,
@@ -41,6 +44,8 @@ import { prefersReducedMotion } from '../../styles/motion';
 import { captureComposerSendOrigin, type ComposerSendOrigin } from './outgoingMessageMotion';
 import { prepareJellyComposer, type JellyComposerLaunch } from './jellySendMotion';
 import { shouldUseRichMarkdown } from '../common/MarkdownText';
+
+const ResourcePicker = lazy(() => import('../../pages/FilesPage').then(module => ({ default: module.ResourcePicker })));
 
 type Feedback = string | { kind: 'board' | 'snapshot'; url: string; size: number };
 
@@ -114,15 +119,6 @@ function clearPanelGestureCss() {
   document.documentElement.style.removeProperty(PANEL_BACKDROP_OPACITY_VAR);
 }
 
-function fileToDataUrl(file: File) {
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(reader.error || new Error('读取媒体文件失败'));
-    reader.readAsDataURL(file);
-  });
-}
-
 function buildAttachmentId() {
   return `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -161,6 +157,7 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
   const delivering = useStore(queue.store, state => state.delivering);
   const replies = useContext(ReplyContext);
   const boardEnabled = replies?.canAttach && replies.enabled('board');
+  const [libraryOpen, setLibraryOpen] = useState(false);
   const [imageMenu, setImageMenu] = useState<HTMLElement | null>(null);
   const [boardOpen, setBoardOpen] = useState(false);
   const canAttachFiles = capabilities.fileInput;
@@ -194,13 +191,13 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
   });
   const submit = useCallback(async (content: string, outgoingAttachments: MessageAttachment[], outgoingMentions: CharacterMention[],
     origin?: ComposerSendOrigin, committed?: () => void) => {
-    const owner = resourceOwner();
+    const owner = libraryOwner();
     await onSend(content, outgoingAttachments.length ? outgoingAttachments : undefined, outgoingMentions.length ? outgoingMentions : undefined, origin, committed);
-    if (owner && resourceOwner() === owner) {
+    if (owner && libraryOwner() === owner) {
       for (const file of outgoingAttachments) {
         if (file.kind !== 'file' || !file.url?.startsWith('blob:')) continue;
         void fetch(file.url).then(response => response.blob()).then(blob =>
-          saveLibraryFile(owner, file.fileName || file.altText, blob, syncOptions(owner).files, { source: 'chat', chatId }))
+          saveLibraryFile(owner, file.fileName || file.altText, blob, owner !== 'local' && syncOptions(owner).files, { source: 'chat', chatId }))
           .catch(() => onSendError?.('消息已发送，文件未能存入资源库。'));
       }
     }
@@ -483,8 +480,9 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
     if (remaining <= 0) return onSendError?.('附件数量已达上限');
     const allowed = new Set(capabilities.supportedMimeTypes);
     const asImage = (file: File) => mode !== 'files' && file.type.startsWith('image/');
-    const supported = selected.filter(file => asImage(file)
-      ? canAttachImages && (!allowed.size || allowed.has(file.type))
+    const outputType = ['image/webp', 'image/jpeg', 'image/png'].find(type => allowed.has(type));
+    const supported = selected.map(mediaFile).filter(file => asImage(file)
+      ? canAttachImages && (!allowed.size || allowed.has(file.type) || (outputType && file.type !== 'image/svg+xml'))
       : mode !== 'images' && canAttachFiles);
     if (supported.length < selected.length) {
       onSendError?.(inputCapabilityWarning || t('common.unsupportedFileType', { defaultValue: '不支持的文件类型' }));
@@ -494,8 +492,13 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
       const next: MessageAttachment[] = [];
       for (const file of supported.slice(0, remaining)) {
         if (asImage(file)) {
+          const existing = await existingMediaAttachment(file, buildAttachmentId());
+          if (existing) { next.push(existing); continue; }
+          const convert = outputType && allowed.size && !allowed.has(file.type) ? outputType : undefined;
+          const url = convert ? await prepareAvatarUploadDataUrl(file,
+            { maxSize: 2048, quality: .9, outputType: convert }) : await readDataUrl(file);
           next.push({ id: buildAttachmentId(), kind: 'image', status: 'ready', altText: file.name || `image-${next.length + 1}`,
-            url: await fileToDataUrl(file), mimeType: file.type, sizeBytes: file.size, createdAt: now, updatedAt: now });
+            url, mimeType: convert || file.type, sizeBytes: convert ? estimateDataUrlBytes(url) : file.size, createdAt: now, updatedAt: now });
         } else {
           const [upload] = await readUploadedChatFiles([file]);
           if (!upload) {
@@ -515,12 +518,18 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
     isSending, maxAttachments, onSendError, showStopReply, t]);
 
   const addChatMedia = useCallback(async (selectedFiles: File[], mode: 'images' | 'drop' = 'images') => {
-    const video = selectedFiles.find(file => file.type.startsWith('video/'));
+    const video = selectedFiles.map(mediaFile).find(file => file.type.startsWith('video/'));
     if (!video) return addAttachments(selectedFiles, mode);
     if (!canAttachVideo || disabled || isSending || showStopReply) return onSendError?.('当前无法添加视频');
     if (selectedFiles.length > 1 || attachments.length) return onSendError?.('一次只能发送一个视频，可附带文字');
     if (queue.store.getState().draft) return onSendError?.('一次只能发送一个视频，可附带文字');
-    queue.select(video, buildAttachmentId());
+    try {
+      const existing = await existingMediaAttachment(video, buildAttachmentId());
+      if (existing) setAttachments([existing]);
+      else queue.select(video, buildAttachmentId());
+    } catch (error) {
+      onSendError?.(error instanceof Error ? error.message : '读取视频失败');
+    }
   }, [addAttachments, attachments.length, canAttachVideo, disabled, isSending, onSendError, queue, showStopReply]);
 
   const handlePickImages = (event: ChangeEvent<HTMLInputElement>) => {
@@ -811,14 +820,14 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
           {attachments.map((attachment) => {
             if (attachment.kind === 'video') return (
               <Box key={attachment.id} sx={{ display: 'flex', alignItems: 'center', gap: 1, maxWidth: '100%' }}>
-                <Box component="video" controls playsInline preload="metadata" src={attachment.url}
+                {attachment.resourceKey ? <LibraryMedia attachment={attachment} /> : <Box component="video" controls playsInline preload="metadata" src={attachment.url}
                   aria-label="视频预览" sx={{ width: 220, maxWidth: '65vw', height: 124, bgcolor: 'black', borderRadius: 1.5 }}
                   onLoadedMetadata={event => {
                     const duration = event.currentTarget.duration;
                     if (Number.isFinite(duration)) setAttachments(items => items.map(item =>
                       item.id === attachment.id ? { ...item, durationMs: Math.round(duration * 1000) } : item));
                   }}
-                  onError={() => onSendError?.('当前设备无法预览此视频，请检查视频格式')} />
+                  onError={() => onSendError?.('当前设备无法预览此视频，请检查视频格式')} />}
                 <Typography variant="caption">{attachment.durationMs ? Math.ceil(attachment.durationMs / 1000) + 's' : '视频'}</Typography>
                 <IconButton size="small" aria-label="移除视频" disabled={isSending}
                   onClick={() => setAttachments(items => items.filter(item => item.id !== attachment.id))}><CloseIcon /></IconButton>
@@ -837,7 +846,7 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
                   size="small"
                   label={attachment.altText || 'Image'}
                   onDelete={() => setAttachments((current) => current.filter((item) => item.id !== attachment.id))}
-                  avatar={attachment.url ? <Box component="img" src={attachment.url} alt="" sx={{ width: 24, height: 24, objectFit: 'cover' }} /> : undefined}
+                  avatar={attachment.resourceKey && attachment.kind === 'image' ? <Box><LibraryMedia attachment={attachment} compact /></Box> : attachment.url ? <Box component="img" src={attachment.url} alt="" sx={{ width: 24, height: 24, objectFit: 'cover' }} /> : undefined}
                   variant="outlined"
                   sx={{
                     flexShrink: 0,
@@ -886,27 +895,37 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
             <input
               ref={fileInputRef}
               type="file"
-              accept={[...(canAttachImages ? [acceptMimeTypes || 'image/*'] : []), ...(canAttachVideo ? videoMimeTypes : [])].join(',')}
+              accept={[...(canAttachImages ? ['image/*', ...imageAccept] : []), ...(canAttachVideo ? videoAccept : [])].join(',')}
               multiple={capabilities.multiImageInput}
               hidden
               onChange={handlePickImages}
             />
-            {boardEnabled && <Menu anchorEl={imageMenu} open={!!imageMenu} onClose={() => setImageMenu(null)}>
+            {libraryOpen && <Suspense fallback={<CircularProgress size={22} />}>
+              <ResourcePicker key={draftKey || chatId} close={() => setLibraryOpen(false)}
+                limits={{ images: canAttachImages, video: canAttachVideo, files: canAttachFiles,
+                  remaining: maxAttachments - attachments.length, empty: !attachments.length }}
+                attach={items => {
+                  if (imageDisabled || items.length + attachments.length > maxAttachments) return;
+                  setAttachments(current => [...current, ...items.map(item => libraryAttachment(item, buildAttachmentId()))]);
+                  setLibraryOpen(false);
+                }} />
+            </Suspense>}
+            <Menu anchorEl={imageMenu} open={!!imageMenu} onClose={() => setImageMenu(null)}>
               <MenuItem onClick={() => { setImageMenu(null); fileInputRef.current?.click(); }}>{mediaLabel}</MenuItem>
-              <MenuItem onClick={() => { setImageMenu(null); setBoardOpen(true); }}>白板与标注</MenuItem>
-            </Menu>}
+              <MenuItem onClick={() => { setImageMenu(null); setLibraryOpen(true); }}>资源库</MenuItem>
+              {boardEnabled && <MenuItem onClick={() => { setImageMenu(null); setBoardOpen(true); }}>白板与标注</MenuItem>}
+            </Menu>
             {boardEnabled && boardOpen && <BoardDialog key={draftKey || chatId} scope={draftKey || chatId || mode} close={() => setBoardOpen(false)} />}
-            <Tooltip disableTouchListener title={boardEnabled ? mediaLabel + '（长按打开菜单）' : mediaLabel}>
+            <Tooltip disableTouchListener title={mediaLabel + '（长按打开菜单）'}>
               <span>
                 <IconButton
                   aria-label={mediaLabel}
-                  aria-haspopup={boardEnabled ? 'menu' : undefined}
-                  aria-expanded={boardEnabled ? !!imageMenu : undefined}
+                  aria-haspopup="menu"
+                  aria-expanded={!!imageMenu}
                   onPointerDown={event => {
                     if (!event.isPrimary || event.button !== 0) return;
                     cancelImagePress();
                     suppressImageClick.current = false;
-                    if (!boardEnabled) return;
                     const button = event.currentTarget;
                     const timer = window.setTimeout(() => {
                       imagePress.current = null;
@@ -929,9 +948,14 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
                   onPointerUp={cancelImagePress}
                   onPointerLeave={cancelImagePress}
                   onPointerCancel={cancelImagePress}
-                  onContextMenu={event => { if (boardEnabled) event.preventDefault(); }}
+                  onContextMenu={event => {
+                    event.preventDefault();
+                    cancelImagePress();
+                    suppressImageClick.current = true;
+                    setImageMenu(event.currentTarget);
+                  }}
                   onKeyDown={event => {
-                    if (boardEnabled && event.key === 'ArrowDown') {
+                    if (event.key === 'ArrowDown') {
                       event.preventDefault();
                       setImageMenu(event.currentTarget);
                     }

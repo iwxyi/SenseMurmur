@@ -45,7 +45,7 @@ export async function reanalyzeChatVideo(message: Message, attachment: MessageAt
     function updated() {
       const current = latest();
       const attachments = current.metadata?.attachments?.map(row => row.id === attachment.id ? { ...row,
-        videoDescription: result.videoDescription, videoUsage: result.videoUsage, updatedAt: result.updatedAt } : row);
+        videoDescription: result.videoDescription, videoInsight: result.videoInsight, videoUsage: result.videoUsage, updatedAt: result.updatedAt } : row);
       return { ...current, metadata: { ...current.metadata, attachments } };
     }
     if (!local) {

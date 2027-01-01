@@ -53,9 +53,13 @@ export interface MessageAttachment {
   ttsSpeed?: number;
   ttsPitch?: number;
   ttsStyle?: string;
+  /** Content-addressed library blob. Never duplicate the bytes in message metadata. */
+  resourceKey?: string;
+  libraryId?: string;
   semanticSummary?: string;
   /** Plain text observation for model context only. Never render as a caption. */
   videoDescription?: string;
+  videoInsight?: import('../services/resourceInsights').Insight;
   videoUsage?: import('../services/videoUsage').VideoUsage;
   aspectRatio?: string;
   /** true 为快速图，false 为正式图，未标记的历史任务沿用角色配置。 */
