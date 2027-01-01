@@ -34,7 +34,7 @@ import { buildBubblePreview, resolveCharacterBubbleStyle } from '../../utils/bub
 import { prefersReducedMotion } from '../../styles/motion';
 import {
   buildMessageListRenderItems, getAvatarCallBranchEvidence, getUnfinishedAvatarCallIds, isVerifiedAvatarCallMessage, mergeAvatarCallHistory,
-  type CompletedAvatarCall, type MessageListRenderItem,
+  callSettlementIds, type CompletedAvatarCall, type MessageListRenderItem,
 } from './messageListRenderItems';
 import { api } from '../../services/api';
 import { useAuthStore } from '../../stores/useAuthStore';
@@ -909,6 +909,7 @@ export default function MessageList({
       return (
         <Box key={item.key} {...anchorProps}>
           <AvatarCallRecord key={`${cloudAccountId || ''}:${branch}`}
+            settlementIds={call && cloudAccountId && loadCallRecords ? callSettlementIds(call) : []}
             elapsedMs={call ? call.endedAt - call.startedAt : 0} estimated={call?.estimated} mode={call?.mode} historyRange={historyRange}>
             {(history) => {
               const entries = history.length && callHistoryContext && call

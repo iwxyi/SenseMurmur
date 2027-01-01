@@ -15,7 +15,7 @@ export type MessageListRenderKind =
   | 'avatar-call'
   | 'story-choice';
 
-export type CompletedAvatarCall = { id: string; startedAt: number; endedAt: number; estimated?: boolean; mode?: 'voice' | 'video' };
+export type CompletedAvatarCall = { id: string; startedAt: number; endedAt: number; estimated?: boolean; mode?: 'voice' | 'video'; videoSessionIds?: string[] };
 
 export function getAvatarCallBranchEvidence(
   chat: Parameters<typeof projectActiveBranchMessages>[0],
@@ -70,6 +70,12 @@ export interface MessageListRenderItem {
 }
 
 const serverAvatarCallId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+export function callSettlementIds(call: CompletedAvatarCall) {
+  // Older video calls used the room UUID itself as their timeline ID.
+  const ids = Array.isArray(call.videoSessionIds) ? call.videoSessionIds : call.mode === 'voice' ? [] : [call.id];
+  return [...new Set(ids.filter(id => typeof id === 'string' && serverAvatarCallId.test(id)))];
+}
 
 export function getUnfinishedAvatarCallIds(messages: Message[]) {
   const unfinished = new Set<string>();

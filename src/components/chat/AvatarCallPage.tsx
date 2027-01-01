@@ -59,7 +59,6 @@ type CallRecord = NonNullable<NonNullable<Message['metadata']>['avatarCall']>;
 type ReactionValidity = (ownSpeechClientKey?: string) => boolean;
 type ReactionScene = ReturnType<typeof avatarCallReactionScene>;
 type Phase = 'preview' | 'connecting' | 'connected' | 'ended';
-const providerEndPending = '已退出网页通话，平台结束状态待核对';
 const audioTrackInterruptedNotice = '这一轮播放时音轨中断。声音恢复后可以重试播放。';
 const audioOutputStoppedNotice = '数字人声音播放已中断。可以重试播放上一轮回复。';
 const networkInterruptedNotice = '网络中断，上一轮语音可能没有播完。连接恢复后可以重试播放。';
@@ -351,9 +350,9 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
   const [videoClosing, setVideoClosing] = useState(false);
   const [videoStarting, setVideoStarting] = useState(false);
   const callRecord = useRef<CallRecord | null>(null);
+  // A voice call can open several rooms, including one still being created at hangup.
+  const videoRooms = useRef<Promise<Session>[]>([]);
   const voiceOutput = useRef<{ context: AudioContext; gain: GainNode } | null>(null);
-  const [pendingSettlement, setPendingSettlement] = useState<string>();
-  const [settlement, setSettlement] = useState('');
   const [muted, setMuted] = useState(false);
   const [soundBlocked, setSoundBlocked] = useState(false);
   const [hasAudioTrack, setHasAudioTrack] = useState(false);
@@ -405,7 +404,6 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
   const [sceneNotice, setSceneNotice] = useState('');
   const [videoCountdown, setVideoCountdown] = useState(0);
   const [callStartedAt, setCallStartedAt] = useState(0);
-  const [voiceSeconds, setVoiceSeconds] = useState(0);
   const [replayableAudio, setReplayableAudio] = useState<ReplayableAudio | null>(null);
   const mounted = useRef(true);
   const videoHost = useRef<HTMLDivElement>(null);
@@ -608,22 +606,6 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     preparedMicrophone.current = null;
   }, []);
 
-  useEffect(() => {
-    if (!pendingSettlement) return undefined;
-    const abort = new AbortController();
-    const interval = window.setInterval(() => {
-      void api.getAvatarCallSettlement(pendingSettlement, abort.signal).then(({ chargedPoints }) => {
-        if (chargedPoints != null && !abort.signal.aborted) {
-          setSettlement(`通话已结束 · ${chargedPoints} P`);
-          setPendingSettlement(undefined);
-        }
-      }).catch((failure: unknown) => {
-        if (!abort.signal.aborted) logDeveloperDiagnostic('avatar-call:settlement-poll-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
-      });
-    }, 10_000);
-    return () => { abort.abort(); window.clearInterval(interval); };
-  }, [pendingSettlement]);
-
   const closeTransport = useCallback(async (videoOnly = false) => {
     if (!videoOnly || !voiceReply.current) controller.current?.abort();
     sceneController.current?.abort();
@@ -674,9 +656,16 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     const record = callRecord.current;
     callRecord.current = null;
     setDebugCopy(null);
-    if (record) void saveRecord.current({ ...record, endedAt: Date.now() }).catch((failure: unknown) => {
+    const rooms = videoRooms.current;
+    videoRooms.current = [];
+    const endedAt = Date.now();
+    const persist = saveRecord.current;
+    if (record) void Promise.allSettled(rooms).then(results => {
+      // startVideo handles failed starts. Only store room IDs, never RTC credentials.
+      const videoSessionIds = results.flatMap(result => result.status === 'fulfilled' ? [result.value.id] : []);
+      return persist({ ...record, endedAt, ...(videoSessionIds.length ? { videoSessionIds } : {}) });
+    }).catch((failure: unknown) => {
       logDeveloperDiagnostic('avatar-call:record-end-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
-      if (mounted.current) setError('通话记录保存失败');
     });
     const output = voiceOutput.current;
     voiceOutput.current = null;
@@ -712,26 +701,13 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     return () => window.clearTimeout(timer);
   }, [videoReady, visualEffect]);
 
-  const finish = useCallback(async (reason?: string) => {
+  const finish = useCallback(() => {
     if (phaseRef.current !== 'connected' && phaseRef.current !== 'connecting') return;
-    if (reason) setError(reason);
-    const activeId = session.current?.id;
-    if (callRecord.current) setVoiceSeconds(Math.floor((Date.now() - callRecord.current.startedAt) / 1000));
-    setSettlement(activeId ? providerEndPending : '通话已结束');
-    setPendingSettlement(activeId);
     changePhase('ended');
-    const ending = closeTransport();
+    void closeTransport();
     saveCallEnd();
-    const result = await ending;
-    if (!mounted.current || !result?.confirmed) return;
-    const points = result.chargedPoints;
-    if (points == null) {
-      setSettlement((current) => current === providerEndPending ? '通话已结束，账单待核对' : current);
-    } else {
-      setSettlement(`通话已结束 · ${points} P`);
-      setPendingSettlement(undefined);
-    }
-  }, [changePhase, closeTransport, saveCallEnd]);
+    onClose();
+  }, [changePhase, closeTransport, onClose, saveCallEnd]);
 
   useEffect(() => {
     mounted.current = true;
@@ -2807,7 +2783,9 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       signal.throwIfAborted();
       void inspectScene(referenceAssetId, signal);
       // Retrieve the room ID even if the user turns the camera off during creation.
-      const active = await api.startAvatarCall(chatId, provider, model, { referenceAssetId });
+      const creating = api.startAvatarCall(chatId, provider, model, { referenceAssetId });
+      videoRooms.current.push(creating);
+      const active = await creating;
       if (!mounted.current || signal.aborted) {
         await api.endAvatarCall(active.id);
         return;
@@ -3185,6 +3163,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     }
   };
 
+  if (phase === 'ended') return null;
   return (
     <Dialog open fullScreen onClose={inCall ? undefined : close} aria-labelledby="avatar-call-name"
       slotProps={{ paper: { sx: { bgcolor: callColors.background, color: callColors.text, backgroundImage: 'none',
@@ -3283,11 +3262,6 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
                       disabled={!online || !tts}>打电话</Button>
                   </Stack>
                 </>
-              ) : phase === 'ended' ? (
-                <Stack sx={{ gap: 2, alignItems: 'center' }}>
-                  <Typography sx={{ color: callColors.muted }}>{settlement} · {formatCallTime(voiceSeconds)}</Typography>
-                  <Button autoFocus disableFocusRipple variant="contained" sx={primaryButtonSx} onClick={onClose}>返回聊天</Button>
-                </Stack>
               ) : null}
             </Stack>
           ) : null}

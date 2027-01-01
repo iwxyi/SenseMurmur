@@ -302,7 +302,7 @@ export interface MessageMetadata {
     pitchSpan?: number;
     volumeSpan?: number;
   };
-  avatarCall?: { speechTrace?: string; id: string; startedAt: number; endedAt?: number; mode?: 'voice' | 'video' };
+  avatarCall?: { speechTrace?: string; id: string; startedAt: number; endedAt?: number; mode?: 'voice' | 'video'; videoSessionIds?: string[] };
   directReplyToUserMessageId?: string;
   assistantReplyToUserMessageId?: string;
   assistantReplyRunId?: string;

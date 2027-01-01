@@ -5595,6 +5595,9 @@ export default function ChatDetailPage() {
                   await addMessageStable({ chatId: chat.id, type: 'system', senderId: 'system', senderName: 'System',
                     clientKey: `call-end-${call.id}`, content: '', emotion: 0,
                     metadata: { avatarCall: call }, timestamp: getNextMessageTimestamp() });
+                }).catch((failure: unknown) => {
+                  setSnackbar({ open: true, severity: 'error', message: '通话记录保存失败' });
+                  throw failure;
                 });
               }}
               onCharacterSpeech={async (text, signal, call, clientKey, stillCurrent, expression) => {

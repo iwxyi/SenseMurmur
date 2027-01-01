@@ -7,6 +7,7 @@ import type { Message } from '../../types/message';
 
 type Props = {
   elapsedMs: number;
+  settlementIds: string[];
   estimated?: boolean;
   mode?: 'voice' | 'video';
   historyRange?: { chatId: string; startedAt: number; before: number };
@@ -19,7 +20,46 @@ type CallHistory = {
   messages?: Message[];
 };
 
-export default function AvatarCallRecord({ elapsedMs, estimated, mode, historyRange, children }: Props) {
+function VideoCharge({ rooms }: { rooms: string }) {
+  const [label, setLabel] = useState('正在查询视频消耗…');
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const pending = new Set(rooms.split(','));
+    let total = 0;
+    let timer: number | undefined;
+    const deadline = Date.now() + 180_000;
+    const load = async () => {
+      try {
+        for (const id of pending) {
+          const { chargedPoints } = await api.getAvatarCallSettlement(id, signal);
+          if (signal.aborted) return;
+          if (chargedPoints == null) continue;
+          total += chargedPoints;
+          pending.delete(id);
+        }
+        if (!pending.size) {
+          setLabel(`视频消耗 ${Number(total.toFixed(6))} P`);
+          return;
+        }
+        if (Date.now() < deadline) {
+          setLabel('视频费用结算中…');
+          timer = window.setTimeout(() => void load(), 10_000);
+        } else setLabel('视频费用尚未结算，稍后重新展开查看');
+      } catch (error) {
+        if (signal.aborted) return;
+        logDeveloperDiagnostic('avatar-call:settlement-load-failed', { errorType: error instanceof Error ? error.name : 'unknown' });
+        setLabel('视频费用读取失败，重新展开可重试');
+      }
+    };
+    void load();
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [rooms]);
+
+  return <Typography role="status" variant="body2" align="center" color="text.secondary">{label}</Typography>;
+}
+
+export default function AvatarCallRecord({ settlementIds, elapsedMs, estimated, mode, historyRange, children }: Props) {
   const [open, setOpen] = useState(false);
   const [history, setHistory] = useState<CallHistory>();
   const { chatId, startedAt, before } = historyRange || {};
@@ -79,6 +119,7 @@ export default function AvatarCallRecord({ elapsedMs, estimated, mode, historyRa
         <KeyboardArrowDownRounded className="call-record-chevron" fontSize="small" />
       </Stack>
       <Stack sx={{ gap: 1, pt: 1.25, '& [data-timeline-family="bubble"]': { boxSizing: 'border-box' } }}>
+        {open && settlementIds.length > 0 && <VideoCharge key={settlementIds.join(',')} rooms={settlementIds.join(',')} />}
         {status === 'loading' && <Typography variant="body2" align="center" color="text.secondary">正在读取其余发言…</Typography>}
         {status === 'error' && <Typography variant="body2" align="center" color="text.secondary">其余发言读取失败，重新展开可重试</Typography>}
         {transcript || ((status === 'loaded' || (status === 'idle' && !historyRange))

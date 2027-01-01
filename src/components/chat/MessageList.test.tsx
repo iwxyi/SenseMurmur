@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Message } from '../../types/message';
 import { buildChatRenderItems } from './chatRenderModel';
 import {
-  buildMessageListRenderItems, getAvatarCallBranchEvidence, getUnfinishedAvatarCallIds, isVerifiedAvatarCallMessage, mergeAvatarCallHistory,
+  buildMessageListRenderItems, callSettlementIds, getAvatarCallBranchEvidence, getUnfinishedAvatarCallIds, isVerifiedAvatarCallMessage, mergeAvatarCallHistory,
 } from './messageListRenderItems';
 import { getContinuousAiMessageKeys } from './messageListPresentation';
 import { shouldMaintainTailAfterMutation } from './messageListTailOwnership';
@@ -47,14 +47,24 @@ function buildNarrativeMessage(id: string, overrides: Partial<Message> = {}): Me
 describe('video call timeline', () => {
   const eventRenderFlags = { developerMode: false, showStateEvents: false, showRelationshipEvents: false, showAffectEvents: false, showMemoryDebug: false, showMemoryDistillationEvents: false, showDetailedFactHints: false, showCalendarEvents: false, showLocalInterceptionHints: false, showConflictEvents: false };
 
+  it('looks up each video room once, including legacy records, without billing local voice IDs', () => {
+    const first = 'a0123456-0000-4000-8000-000000000000';
+    const second = 'a0123456-0000-4000-8000-000000000001';
+    const call = { id: 'voice-example', startedAt: 1000, endedAt: 3000 };
+    expect(callSettlementIds({ ...call, mode: 'voice' })).toEqual([]);
+    expect(callSettlementIds({ ...call, mode: 'video' })).toEqual([]);
+    expect(callSettlementIds({ ...call, id: first })).toEqual([first]);
+    expect(callSettlementIds({ ...call, videoSessionIds: [first, second, first, 'invalid'] })).toEqual([first, second]);
+  });
+
   it('keeps voice and video turns in a single locally completed call record', () => {
     const call = { id: 'voice-example', startedAt: 1000, mode: 'voice' as const };
     const first = buildMessage('voice-turn', { type: 'user', timestamp: 1100, metadata: { avatarCall: call } });
     const second = buildMessage('video-turn', { type: 'ai', timestamp: 2000, metadata: { avatarCall: { ...call, mode: 'video' } } });
-    const end = buildMessage('end', { type: 'system', timestamp: 3000, metadata: { avatarCall: { ...call, mode: 'video', endedAt: 3000 } } });
+    const end = buildMessage('end', { type: 'system', timestamp: 3000, metadata: { avatarCall: { ...call, mode: 'video', endedAt: 3000, videoSessionIds: ['a0123456-0000-4000-8000-000000000000'] } } });
     expect(getUnfinishedAvatarCallIds([first, second])).toEqual([]);
     expect(buildMessageListRenderItems({ messages: [first, second, end], eventRenderFlags, showDeveloperDetails: false })).toMatchObject([
-      { renderKind: 'avatar-call', callRecord: { mode: 'video', endedAt: 3000 }, callMessages: [{ message: first }, { message: second }] },
+      { renderKind: 'avatar-call', callRecord: { mode: 'video', endedAt: 3000, videoSessionIds: ['a0123456-0000-4000-8000-000000000000'] }, callMessages: [{ message: first }, { message: second }] },
     ]);
   });
 
