@@ -6,6 +6,7 @@ import {
   LinearProgress,
   Box,
   Checkbox,
+  ClickAwayListener,
   Collapse,
   Dialog,
   DialogActions,
@@ -1475,6 +1476,22 @@ function BackupTreeSection({
   );
 }
 
+function MemoryHelp({ label, title }: { label: string; title: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <ClickAwayListener onClickAway={() => setOpen(false)}>
+      <Box component="span" sx={{ display: 'inline-flex' }}>
+        <Tooltip arrow describeChild title={title} open={open} disableTouchListener
+          onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
+          <IconButton size="small" aria-label={label} onClick={() => setOpen(true)}>
+            <HelpOutlineIcon sx={{ fontSize: 17, color: 'text.secondary' }} />
+          </IconButton>
+        </Tooltip>
+      </Box>
+    </ClickAwayListener>
+  );
+}
+
 export default function SettingsPage() {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
@@ -2697,39 +2714,45 @@ export default function SettingsPage() {
                 </ToggleButtonGroup>
               </Box>
               <Box>
-                <FormControlLabel
-                  control={<Switch checked={settings.chatMemory.aceSemanticRecall}
-                    disabled={!settings.chatMemory.aceSemanticRecall && (authMode !== 'cloud' || !settings.chatMemory.enabled
-                      || settings.chatMemory.visibleRecallMode === 'implicit' || !settings.chatMemory.maxCuesPerTurn)}
-                    onChange={(_, eventChecked) => settings.setChatMemory({ aceSemanticRecall: eventChecked })} />}
-                  label={i18n.language.startsWith('zh') ? '私聊与通话按意思联想旧事（ACE）' : 'Semantic callbacks in private chats (ACE)'}
-                />
-                <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
-                  {i18n.language.startsWith('zh')
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <FormControlLabel
+                    control={<Switch checked={settings.chatMemory.aceSemanticRecall}
+                      disabled={!settings.chatMemory.aceSemanticRecall && (authMode !== 'cloud' || !settings.chatMemory.enabled
+                        || settings.chatMemory.visibleRecallMode === 'implicit' || !settings.chatMemory.maxCuesPerTurn)}
+                      onChange={(_, eventChecked) => settings.setChatMemory({ aceSemanticRecall: eventChecked })} />}
+                    label={i18n.language.startsWith('zh') ? '私聊与通话按意思联想旧事（ACE）' : 'Semantic callbacks in private chats (ACE)'}
+                  />
+                  <MemoryHelp label={i18n.language.startsWith('zh') ? '私聊与通话的语义联想说明' : 'Semantic recall help'} title={i18n.language.startsWith('zh')
                     ? '仅在云端同步开启时生效。私聊页面空闲时，每次最多将 16 条角色可见的历史用户短句发给 ACE 建索引。聊天时仅发送未缓存的当前发言，可能消耗积分。向量在本机按账号缓存，有效期 30 天。'
-                    : 'Requires cloud sync. While this private chat is idle, ACE may index up to 16 visible user excerpts per pass. During chat only uncached current messages are sent. May use credits. Vectors are cached locally per account for 30 days.'}
-                </Typography>
-                <FormControlLabel
-                  control={<Switch checked={Boolean(settings.chatMemory.aceDocumentRecall)}
-                    disabled={!settings.chatMemory.aceDocumentRecall && (!settings.chatMemory.aceSemanticRecall || authMode !== 'cloud')}
-                    onChange={(_, checked) => settings.setChatMemory({ aceDocumentRecall: checked })} />}
-                  label={i18n.language.startsWith('zh') ? '同时联想已授权的文档（ACE）' : 'Include authorized document summaries (ACE)'}
-                />
-                <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
-                  {i18n.language.startsWith('zh')
+                    : 'Requires cloud sync. While this private chat is idle, ACE may index up to 16 visible user excerpts per pass. During chat only uncached current messages are sent. May use credits. Vectors are cached locally per account for 30 days.'} />
+                </Box>
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <FormControlLabel
+                    control={<Switch checked={Boolean(settings.chatMemory.aceDocumentRecall)}
+                      disabled={!settings.chatMemory.aceDocumentRecall && (!settings.chatMemory.aceSemanticRecall || authMode !== 'cloud')}
+                      onChange={(_, checked) => settings.setChatMemory({ aceDocumentRecall: checked })} />}
+                    label={i18n.language.startsWith('zh') ? '同时联想已授权的文档（ACE）' : 'Include authorized document summaries (ACE)'}
+                  />
+                  <MemoryHelp label={i18n.language.startsWith('zh') ? '文档联想说明' : 'Document recall help'} title={i18n.language.startsWith('zh')
                     ? '需开启上方语义联想。空闲时每批最多额外发送 16 条允许该角色使用的文档摘要给 ACE 建索引，可能消耗积分。关闭后仍可按原词查找。'
-                    : 'Requires semantic callbacks above. Idle indexing sends up to 16 additional authorized document summaries per batch to ACE and may use credits. Keyword search remains available when off.'}
-                </Typography>
-                <FormControlLabel
-                  control={<Switch checked={settings.chatMemory.aceAgentSearch}
-                    disabled={!settings.chatMemory.aceAgentSearch && authMode !== 'cloud'}
-                    onChange={(_, checked) => settings.setChatMemory({ aceAgentSearch: checked })} />}
-                  label={i18n.language.startsWith('zh') ? 'Agent 按意思搜索聊天记录（ACE）' : 'Semantic Agent history search (ACE)'}
-                />
+                    : 'Requires semantic callbacks above. Idle indexing sends up to 16 additional authorized document summaries per batch to ACE and may use credits. Keyword search remains available when off.'} />
+                </Box>
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <FormControlLabel
+                    control={<Switch checked={settings.chatMemory.aceAgentSearch}
+                      disabled={!settings.chatMemory.aceAgentSearch && authMode !== 'cloud'}
+                      onChange={(_, checked) => settings.setChatMemory({ aceAgentSearch: checked })} />}
+                    label={i18n.language.startsWith('zh') ? 'Agent 按意思搜索聊天记录（ACE）' : 'Semantic Agent history search (ACE)'}
+                  />
+                  <MemoryHelp label={i18n.language.startsWith('zh') ? 'Agent 语义搜索说明' : 'Agent search help'} title={i18n.language.startsWith('zh')
+                    ? '需要云端同步、跨会话搜索和联网权限。仅将未缓存的查询和最多 16 条本机已加载的历史用户短句发给 ACE，可能消耗积分。与角色共用本机向量缓存，有效期 30 天。'
+                    : 'Requires cloud sync, cross-chat search and network access. ACE receives uncached queries and up to 16 loaded user excerpts. May use credits. Shares the local 30-day vector cache with character recall.'} />
+                </Box>
+
                 <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
                   {i18n.language.startsWith('zh')
-                    ? '需要云端同步、跨会话搜索和联网权限。仅将未缓存的查询和最多 16 条本机已加载的历史用户短句发给 ACE，可能消耗积分。与角色共用本机向量缓存，有效期 30 天。'
-                    : 'Requires cloud sync, cross-chat search and network access. ACE receives uncached queries and up to 16 loaded user excerpts. May use credits. Shares the local 30-day vector cache with character recall.'}
+                    ? '需云端同步。启用的功能会向 ACE 发送查询、相关历史短句或授权文档摘要，可能消耗积分。'
+                    : 'Requires cloud sync. Enabled features send queries, past excerpts or authorized document summaries to ACE and may use credits.'}
                 </Typography>
               </Box>
               <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 1, opacity: settings.chatMemory.enabled ? 1 : 0.55 }}>

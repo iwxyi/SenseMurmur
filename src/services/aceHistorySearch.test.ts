@@ -72,3 +72,13 @@ it('charges a shared foreground query to its initiating turn only', async () => 
   expect(meter.onUsage).toHaveBeenCalledWith(usage);
   expect(meter.finish).toHaveBeenCalledOnce();
 });
+
+it('pauses upstream requests after a service outage but keeps the next workspace independent', async () => {
+  mocks.embed.mockRejectedValueOnce(Object.assign(new Error('unavailable'), {diagnostic:{status:502, upstreamStatus:503}}));
+  await expect(query()).rejects.toThrow('unavailable');
+  await expect(query()).rejects.toThrow('temporarily unavailable');
+  expect(mocks.embed).toHaveBeenCalledOnce();
+  adoptWorkspaceSession();
+  mocks.embed.mockResolvedValue({ embeddings:[[1,2]] });
+  expect(await query()).toEqual([[1,2]]);
+});

@@ -1,10 +1,11 @@
 import type { HistoryWitness } from './memoryHistory';
 import { useAuthStore } from '../stores/useAuthStore';
-import { generateEmbeddings } from './aiClient';
+import { generateEmbeddings, type PublicAiRequestError } from './aiClient';
 import { HISTORY_MODEL, historyRanker, type HistoryIndexOptions } from './historyVectorIndex';
 import { assertWorkspaceActive, getWorkspaceSignal } from './workspaceLifecycle';
 
 type QueryFlight = { controller: AbortController; readers: number; result: Promise<number[][]> };
+const unavailableUntil = new WeakMap<AbortSignal, number>();
 const pending = new WeakMap<AbortSignal, Map<string, QueryFlight>>();
 
 // Share only the foreground query, never candidates, ranks or permission
@@ -57,11 +58,18 @@ export function aceHistoryOptions(enabled: () => boolean, signal?: AbortSignal, 
     },
     async embed(input) {
       const send = async (cancel?: AbortSignal) => {
+        if ((unavailableUntil.get(workspace) ?? 0) > Date.now()) {
+          throw new Error('ACE embedding service temporarily unavailable');
+        }
         const timeout = AbortSignal.timeout(queryOnly ? 1600 : 4500);
         const meter = vector?.(input[0]);
         const result = await generateEmbeddings({
           provider: 'official-acedata', model: HISTORY_MODEL, baseUrl: '/api/ai', apiKey: '',
         }, input, { signal: AbortSignal.any(cancel ? [workspace, cancel, timeout] : [workspace, timeout]) }).catch(error => {
+          const diagnostic = (error as PublicAiRequestError | null)?.diagnostic;
+          if (diagnostic && [502, 503, 504].includes(diagnostic.upstreamStatus ?? diagnostic.status)) {
+            unavailableUntil.set(workspace, Date.now() + 60_000);
+          }
           meter?.finish();
           throw error;
         });

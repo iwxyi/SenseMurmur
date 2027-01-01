@@ -83,7 +83,7 @@ function buildSpeakerAliases(params: {
   return Array.from(aliases).filter(Boolean);
 }
 
-export function tokenizeChatRecordQuery(query: string) {
+export function tokenizeChatRecordQuery(query: string, limit = 24) {
   const ignored = new Set(['我', '聊到', '聊过', '聊天', '记录', '里面', '里的', '大纲', '帮我', '搜索', '查找', '找一下', '列出', '找到', '云端', '本地']);
   const normalized = query.toLowerCase();
   const tokens = new Set<string>();
@@ -102,7 +102,7 @@ export function tokenizeChatRecordQuery(query: string) {
       }
     }
   });
-  return Array.from(tokens).slice(0, 24);
+  return Array.from(tokens).slice(0, limit);
 }
 
 export function inferChatRecordDateRange(query: string, now = new Date()): { from?: number; to?: number } | null {

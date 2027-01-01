@@ -3453,6 +3453,7 @@ async function generateNonDuplicateResponse(params: {
   quietGroup?: boolean;
   callHistory?: ReturnType<typeof callHistoryEvidence>;
   proactiveOpening?: boolean;
+  vectorDeadline: number;
   allowAssociation: boolean;
   memoryTrace: PromptMemoryTrace;
   chat: GroupChat;
@@ -3517,7 +3518,7 @@ async function generateNonDuplicateResponse(params: {
         excerptAllowance(remaining(), lookupCount > 1), witness, undefined, undefined, {
           relationships: params.speaker.relationships,
           only: Boolean(params.meetingOnly), confirmed: () => { confirmed = true; },
-        }, params.avatarCall ? 150 : 800);
+        }, params.vectorDeadline);
       if (confirmed || params.meetingOnly) {
         const opinion = turn && asksMeetingOpinion(turn.content);
         if (confirmed) {
@@ -3585,7 +3586,7 @@ async function generateNonDuplicateResponse(params: {
         let association = turn && cue
           ? await recallHistory(params.chat, params.speaker.id, cue, localFacts ?? [], params.signal, undefined, turn, recent, undefined, observer,
             params.callHistory || params.avatarCall ? undefined : source => { selectedPlan = source; },
-            choice && !params.avatarCall ? angle => { perspective = angle; } : undefined)
+            choice && !params.avatarCall ? angle => { perspective = angle; } : undefined, undefined, params.vectorDeadline)
           : await peerActivityCue(params.chat, params.speaker.id, source, recent, cue?.terms || [], source => { selectedPlan = source; }, params.signal);
         if (turn && cue && !association) {
           const snapshot = localFacts ?? await listDetailedFacts(params.speaker.id, params.chat, false, { signal: params.signal });
@@ -4689,11 +4690,14 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
   const recallInstruction = params.opening?.instruction ?? (visibleRecall
     ? [care || reactionTask ? '' : roomRecallInstruction(scope, opportunity), roomCare, careInstruction].filter(Boolean).join('\n') : '');
   const allowDetails = (scope === 'history' || scope === 'facts') && (!opportunity || opportunity.mode === 'open');
+  // One deadline across document lookup, recollection and any follow-up tool round.
+  const lookupBudgetMs = call ? 150 : 800;
+  const vectorDeadline = globalThis.performance.now() + lookupBudgetMs;
   const documents = turn && turn.type === 'user' && turn.senderId === 'user' && !params.opening && params.chat.type === 'direct' &&
     !isStoryReader && typeof indexedDB !== 'undefined'
     ? (async () => {
       const start = nowMs();
-      const timeout = AbortSignal.timeout(call ? 150 : 800);
+      const timeout = AbortSignal.timeout(lookupBudgetMs);
       const signal = params.signal ? AbortSignal.any([timeout, params.signal]) : timeout;
       try {
         const { conversationDocuments } = await import('./conversationResources');
@@ -4877,6 +4881,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     characters: effectiveMembers,
     intent,
     activeMessages,
+    vectorDeadline,
     showRoleActions,
     surface: responseSurface,
     turnPlan: finalTurnPlan,

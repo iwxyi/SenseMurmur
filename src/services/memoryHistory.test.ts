@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { messageUnits, recallAllowance } from './chatContextBudget';
-import { eventTranscript, pendingMeetingQuestion, historyQuestionGuidance, associationRequest, semanticAssociation, conflictingMentionOrder, explicitHistoryRequest, type MentionOrder, historyPrompt, parseHistoryRequest, type HistoryExcerpt } from './memoryHistory';
+import { warmHistoryTexts, eventTranscript, pendingMeetingQuestion, historyQuestionGuidance, associationRequest, semanticAssociation, conflictingMentionOrder, explicitHistoryRequest, type MentionOrder, historyPrompt, parseHistoryRequest, type HistoryExcerpt } from './memoryHistory';
 
 it('accepts only bounded independent requests and scopes the requested calendar year', () => {
   expect(parseHistoryRequest('{"memoryLookup":{"terms":["亭子"],"year":2025}}', Date.now())).toEqual({
@@ -552,4 +552,12 @@ it('keeps a missed lookup small without turning related characters into a verifi
   expect(fallback.length).toBeLessThanOrEqual(4);
   expect(fallback.join('')).not.toContain('弄丢');
   expect(historyPrompt({...request,terms:[]},rows,[],false)).toContain('面包');
+});
+
+it('continues sampling different months after the first idle vector batch', () => {
+  const rows = Array.from({length:96},(_,i)=>({chatId:'room',speaker:'user' as const,
+    timestamp:Date.UTC(2020,Math.floor(i/6),1+i%6),text:Math.floor(i/6)+'月的事情'+i}));
+  const samples = warmHistoryTexts(rows,Date.UTC(2025,0,1));
+  expect(new Set(samples).size).toBe(96);
+  expect(new Set(samples.slice(16,32).map(s=>s.split('月')[0])).size).toBe(16);
 });

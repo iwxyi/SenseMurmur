@@ -1077,6 +1077,13 @@ describe('opt-in ACE private callbacks', () => {
     expect(mocks.embed.mock.calls.at(-1)?.[1]).toEqual([question]);
     expect(result).toContain(row.text);
   });
+  it('retains lexical evidence without a second vector wait once the shared deadline passes', async () => {
+    await warm();
+    const result = await recallHistory(chat, 'actor', { ...request, terms: ['小狗'] }, [], undefined, undefined,
+      query, [], undefined, undefined, undefined, undefined, undefined, performance.now() - 1);
+    expect(result).toContain(row.text);
+    expect(mocks.embed).toHaveBeenCalledOnce();
+  });
   it('never sends history in foreground and warms only eligible texts when idle', async () => {
     expect(await recall()).toBe('');
     expect(mocks.embed).not.toHaveBeenCalled();

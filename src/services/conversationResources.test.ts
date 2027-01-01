@@ -106,3 +106,11 @@ it('only indexes permitted summaries on opt-in and rechecks access after semanti
     expect(await read()).toBe('');
   } finally { setChatMemoryRuntimeConfig(null); }
 });
+
+it('finds short spoken terms even after longer phrases exhaust the initial token window', () => {
+  const file: LibraryFile = {key:'travel',name:'出行指南',sizeBytes:1,updatedAt:1,pending:false,source:'upload',
+    semanticSummary:'差旅费报销需在返程后十五天内提交。出差报账、回来后',documentIndex:documentPlan({},true,1,false)};
+  const read = (q:string) => documentEvidence([file],'chat','role',q,new Set(),new Set());
+  expect(read('这次出差回来多久之内要交票据？')[0]?.summary).toContain('十五天');
+  expect(read('今天几点回来？')).toEqual([]);
+});

@@ -756,7 +756,7 @@ export async function warmPrivateHistory(chat: GroupChat, signal: AbortSignal) {
   if (!valid()) return;
   const before = Date.now() - 6 * 3600000;
   const { excerpts } = await api.request<{ excerpts: HistoryExcerpt[] }>('POST',
-    `/chats/${encodeURIComponent(chat.id)}/memory-history`, { actorId, audience: ['user', actorId], terms: [], from: 0, before }, { signal });
+    `/chats/${encodeURIComponent(chat.id)}/memory-history`, { actorId, audience: ['user', actorId], terms: [], from: 0, before, semantic: true }, { signal });
   assertWorkspaceActive(workspace);
   signal.throwIfAborted();
   const blocked = blockedHistorySources();
@@ -1101,7 +1101,7 @@ export async function peerActivityCue(chat: GroupChat, actor: string, turn: Mess
 export async function recallHistory(chat: GroupChat, actorId: string, request: HistoryRequest, facts: RecalledFact[], signal?: AbortSignal,
   onOrder?: (order: MentionOrder) => void, turn?: string | Message, recent: Message[] = [], excerptBudget?: number, witness?: HistoryWitness,
   activityWitness?: (source: ActivitySource[]) => void, onChoice?: (angle: ChoicePerspective) => void,
-  meeting?: { relationships?: CharacterRelationshipPreset[]; only: boolean; confirmed: () => void }, rerankBudgetMs?: number) {
+  meeting?: { relationships?: CharacterRelationshipPreset[]; only: boolean; confirmed: () => void }, vectorDeadline?: number) {
   const turnText = typeof turn === 'string' ? turn : turn?.content;
   const workspace = getWorkspaceSignal();
   const audience = [...new Set(['user', ...chat.memberIds])];
@@ -1138,8 +1138,7 @@ export async function recallHistory(chat: GroupChat, actorId: string, request: H
       cloud ? blockedHistorySources() : undefined, witness?.post);
     if (post) return post;
   }
-  const semanticEnabled = () => semanticRecallEnabled(chat) && request.association && turnText;
-  const semantic = semanticEnabled();
+  const semantic = Boolean(turnText && request.terms.length && semanticRecallEnabled(chat));
   const result = cloud
     ? await api.request<{ excerpts: HistoryExcerpt[]; incomplete: boolean }>('POST',
       `/chats/${encodeURIComponent(chat.id)}/memory-history`, { actorId, audience, ...request, ...(semantic ? { semantic: true } : {}) }, { signal })
@@ -1159,7 +1158,9 @@ export async function recallHistory(chat: GroupChat, actorId: string, request: H
   let semanticAnchor: HistoryExcerpt | undefined;
   const rerank = !request.association && request.terms.length > 0 && !facts.some(f =>
     request.terms.some(term => f.text.toLowerCase().includes(term)));
-  if (blocked && (semantic || rerank) && turnText && semanticRecallEnabled(chat)) {
+  const remaining = vectorDeadline === undefined ? undefined : Math.floor(vectorDeadline - performance.now());
+  if (blocked && semantic && (remaining === undefined || remaining > 0) &&
+      (request.association || rerank) && turnText && semanticRecallEnabled(chat)) {
     const chats = useChatStore.getState().chats;
     const archives = useFactArchiveStore.getState().chats;
     const stillEligible = () => {
@@ -1169,7 +1170,7 @@ export async function recallHistory(chat: GroupChat, actorId: string, request: H
     };
     try {
       // A slow optional rerank must not discard the original authorized excerpts.
-      const timeout = rerank && rerankBudgetMs ? AbortSignal.timeout(rerankBudgetMs) : undefined;
+      const timeout = remaining ? AbortSignal.timeout(remaining) : undefined;
       const rankSignal = timeout && signal ? AbortSignal.any([timeout, signal]) : timeout ?? signal;
       const rank = aceHistoryRanker(stillEligible, rankSignal, true, witness?.vector);
       if (rerank) semanticAnchor = await semanticHistoryAnchor(request, excerpts, turnText, rank);
