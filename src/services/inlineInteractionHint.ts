@@ -19,7 +19,7 @@ import { currentGroupCalendar, dormantSoloActivity } from './worldEventPrompt';
 import { projectWorldCalendar } from './worldRuntimeProjection';
 import { buildPendingSocialIntentContext } from './socialIntentArtifact';
 import { chatVoicePrompt, messagePerformance } from './speechPerformance';
-import { describeCallDelivery, isSharedAvatarCallMessage, avatarCallExpressionPrompt, avatarCallSpeakingBoundaryPrompt, avatarCallVisualEffectPrompt, avatarCallVoiceDeliveryPrompt } from './avatarCall';
+import { voiceDirectionPrompt, describeCallDelivery, isSharedAvatarCallMessage, avatarCallExpressionPrompt, avatarCallSpeakingBoundaryPrompt, avatarCallVisualEffectPrompt, avatarCallVoiceDeliveryPrompt } from './avatarCall';
 
 export interface InlineStoryChoice {
   label: string;
@@ -114,6 +114,9 @@ export interface InlineInteractionEnvelope {
   content: string;
   messages?: Array<{
     content: string;
+    tone?: string;
+    sendAs?: 'text' | 'voice' | 'requested_voice';
+    voiceDelivery?: NonNullable<MediaGenerationDecision['audio']>['voiceDelivery'];
     mediaDecision?: MediaGenerationDecision | null;
     addressedTargets?: AddressedTargetHintEnvelope | null;
     replyDebtTargets?: ReplyDebtTargetHintEnvelope | null;
@@ -298,6 +301,9 @@ function sanitizeEnvelope(envelope: InlineInteractionEnvelope): InlineInteractio
       .filter((part): part is NonNullable<InlineInteractionEnvelope['messages']>[number] => Boolean(part && typeof part === 'object' && typeof part.content === 'string' && part.content.trim()))
       .map((part) => ({
         content: part.content.trim(),
+        ...(typeof part.tone === 'string' && part.tone.trim() ? { tone: part.tone.trim().slice(0, 180) } : {}),
+        ...(['text', 'voice', 'requested_voice'].includes(part.sendAs || '') ? { sendAs: part.sendAs } : {}),
+        ...(part.voiceDelivery ? { voiceDelivery: part.voiceDelivery } : {}),
         mediaDecision: part.mediaDecision && typeof part.mediaDecision === 'object' ? part.mediaDecision : null,
         ...(Object.hasOwn(part, 'addressedTargets') ? { addressedTargets: part.addressedTargets } : {}),
         ...(Object.hasOwn(part, 'replyDebtTargets') ? { replyDebtTargets: part.replyDebtTargets } : {}),
@@ -307,7 +313,7 @@ function sanitizeEnvelope(envelope: InlineInteractionEnvelope): InlineInteractio
   // transport cap for malformed/runaway output; overflow text remains visible.
   const messages = cleanMessages && cleanMessages.length > 8
     && !cleanMessages.some((part) => Object.hasOwn(part, 'addressedTargets') || Object.hasOwn(part, 'replyDebtTargets'))
-    && !cleanMessages.slice(8).some((part) => part.mediaDecision)
+    && !cleanMessages.slice(7).some((part) => part.mediaDecision || part.sendAs || part.tone)
     ? [
         ...cleanMessages.slice(0, 7),
         {
@@ -564,13 +570,14 @@ export function buildInlineInteractionSections(params: InteractionContractParams
     .map((event) => `- ${event.eventKind}${event.title ? ` / ${event.title}` : ''}${event.activityType ? ` / ${event.activityType}` : ''}: ${event.summary}`)
     .join('\n');
 
+  const directSpeech = isOrdinaryConversation && params.chat.type === 'direct' && mediaCapabilities.audio && !params.avatarCall;
   const mediaExampleFields = [
     mediaCapabilities.image ? `"images": [{"shouldGenerate": false, "reason": "只有当这条消息确实需要视觉补充时才为 true", "prompt": null, "altText": null, "aspectRatio": null, "imageSize": null, "targetImageIds": [], "referenceImageIds": [], "styleImageIds": []}]` : '',
-    mediaCapabilities.audio ? `"audio": {"shouldGenerate": false, "reason": "只有当这条消息特别适合语音播放时才为 true", "text": null, "voiceProfileId": null, "style": null, "voiceDelivery": null}` : '',
+    mediaCapabilities.audio && !directSpeech ? `"audio": {"shouldGenerate": false, "reason": "只有当这条消息特别适合语音播放时才为 true", "text": null, "voiceProfileId": null, "style": null, "voiceDelivery": null}` : '',
     mediaCapabilities.sticker ? `"sticker": {"shouldSend": false, "keyword": null, "altText": null}` : '',
   ].filter(Boolean);
   const sparseGroup = isOrdinaryConversation && params.chat.type === 'group' && !params.avatarCall;
-  const mediaExample = shouldIncludeMediaDecision
+  const mediaExample = shouldIncludeMediaDecision && mediaExampleFields.length
     ? sparseGroup
       ? ',"mediaDecision":{' + [
         mediaCapabilities.image && '"images":[{"shouldGenerate":false,"prompt":null,"altText":null}]',
@@ -596,15 +603,17 @@ export function buildInlineInteractionSections(params: InteractionContractParams
     ? `\nDelivery policy for this room: ${isOrdinaryConversation && params.chat.type === 'group' ? '' : `later text sends=${richDelivery.multiBubble.proactivity}; organization=${richDelivery.multiBubble.organization || 'balanced'}; `}${shouldIncludeMediaDecision ? `image=${richDelivery.image.proactivity}; audio=${richDelivery.audio.proactivity}; sticker=${richDelivery.sticker.proactivity}.` : ''} Willingness only, not a quota or target. “off” allows explicit requests only.`
     : '';
   const mediaRules = (shouldIncludeMediaDecision
-    ? `\n\nRules for mediaDecision:\n1. Media is optional. Follow this room's delivery policy before deciding; never pretend media was sent when no task is queued.\n${mediaCapabilities.image ? `2. Use images for requested or genuinely useful visual content. Infer the user's actual image goal from the latest message plus recent conversation. images is an array of 1-9 distinct image tasks; use one entry per image, never repeat the same prompt. Each image prompt must be final model-ready text and altText must be concise and specific.\n3. imageReferenceRegistry below lists recent chat images. Use IDs only when the request clearly identifies a reference; never output URLs, base64, or markdown image links.\nImage reference registry:\n${JSON.stringify(imageReferenceRegistry)}\n` : ''}${mediaCapabilities.audio ? '4. Use audio when the user asks for a voice reply or when the delivery policy permits it and speaking is a natural expression of the character\'s current emotion and relationship context. audio.text is the exact spoken content and must not add facts beyond the visible reply. When audio is selected, keep visible text concise and semantically aligned with the spoken content; do not send a long essay followed by a short unrelated audio clip.\n' : ''}5. Text, audio, and images may be combined in one turn. Each messages[] item has content and its own optional mediaDecision. A voice item must be a standalone bubble; text and images may be combined or sent separately when there are distinct communicative acts.`
+    ? `\n\nRules for mediaDecision:\n1. Media is optional. Follow this room's delivery policy before deciding; never pretend media was sent when no task is queued.\n${mediaCapabilities.image ? `2. Use images for requested or genuinely useful visual content. Infer the user's actual image goal from the latest message plus recent conversation. images is an array of 1-9 distinct image tasks; use one entry per image, never repeat the same prompt. Each image prompt must be final model-ready text and altText must be concise and specific.\n3. imageReferenceRegistry below lists recent chat images. Use IDs only when the request clearly identifies a reference; never output URLs, base64, or markdown image links.\nImage reference registry:\n${JSON.stringify(imageReferenceRegistry)}\n` : ''}${mediaCapabilities.audio && !directSpeech ? '4. Use audio when the user asks for a voice reply or when the delivery policy permits it and speaking is a natural expression of the character\'s current emotion and relationship context. audio.text is the exact spoken content and must not add facts beyond the visible reply. When audio is selected, keep visible text concise and semantically aligned with the spoken content; do not send a long essay followed by a short unrelated audio clip.\n' : ''}5. Text, audio, and images may be combined in one turn. Each messages[] item has content and its own optional mediaDecision. A voice item must be a standalone bubble; text and images may be combined or sent separately when there are distinct communicative acts.`
     : '');
   const recentDelivery = (mediaCapabilities.audio || params.avatarCall) ? params.recentMessages.slice(-8)
     .filter(message => message.type === 'ai' && message.senderId === params.speaker.id && message.chatId === params.chat.id
       && isSharedAvatarCallMessage(message))
     .map(message => describeCallDelivery(messagePerformance(message))).filter(Boolean).slice(-2) : [];
   const speechDirection = mediaCapabilities.audio && !params.avatarCall
-    ? '\n' + chatVoicePrompt + (recentDelivery.length ? ' 此前说话方式，仅供衔接：' + recentDelivery.join(' → ') : '') : '';
-  const expressiveAudioOverride = mediaCapabilities.audio
+    ? '\n' + (directSpeech ? voiceDirectionPrompt('tone') : chatVoicePrompt) + (recentDelivery.length ? ' 此前说话方式，仅供衔接：' + recentDelivery.join(' → ') : '') : '';
+  const expressiveAudioOverride = directSpeech
+    ? '\n每条先写 content。按最新请求和上下文选择 sendAs：普通聊天、只要文字或只是谈及语音选 text；对方明确想听这次回复时，对应一条必须选 requested_voice；角色主动发语音选 voice。语音直接读 content，不重复发文字或填 mediaDecision.audio。tone 是私下的演绎提示，不能写入正文。文字只用几个字概括语气供以后点读，不发音频；发送语音才展开设计句中变化，可另填 voiceDelivery。'
+    : mediaCapabilities.audio
     ? '\n\nAudio policy clarification: decide from the user\'s actual intent and the character\'s situation, not from a local keyword rule. If the latest user request explicitly asks to hear the reply, speak, sing, or send a voice message, audio is required when TTS is available. Character identity, habitual voice-message preference, affection, urgency, teasing, singing, crying, anger, or an emotionally important scene may also justify proactive audio. Consecutive audio turns are allowed when natural for the scene; do not suppress them merely because the previous turn also used audio. Keep each spoken text aligned with its visible message.\n'
     : '';
 
@@ -846,7 +855,7 @@ ${params.avatarCall === 'voice' ? avatarCallVoiceDeliveryPrompt : params.avatarC
   }
   const contract = `${mediaCapabilityInstruction}\n## Output Contract
 Return exactly one JSON object. It must be parseable. messages is the ordered list of this speaker's visible sends, including a single send; ${sparseGroup ? 'omit unchanged optional top-level fields such as "presenceUpdate":null and "conflictFocus":null. Keep both per-send routing fields and never expose protocol text' : 'use null for absent fields and never expose protocol text'}.
-{"messages":[{"content":"visible send","addressedTargets":null,"replyDebtTargets":null${mediaExample}}],"delivery":"send"${sparseGroup ? '' : ',"intentionalRepeat":false'}${deliberationExample}${studyUpdateExample}${sparseGroup ? '' : ',"presenceUpdate":null'},${attendanceKey ? '"outingAttendance":null,' : ''}"activityUpdate":${ongoing ? JSON.stringify({ calendarItemId: ongoing.calendarItemId, title: ongoing.title, kind: ongoing.kind, status: 'planned', evidenceText: 'exact words establishing next step' }) : 'null'}${sparseGroup ? '' : ',"conflictFocus":null,"incomingImpact":null,"interactionHints":null'},"socialEventHints":null${continuityEnabled ? ',"conversationUpdate":null' : ''}${toolRequestExample}${params.avatarCall ? ',"reactionOnly":false' : ''}${params.avatarCall === 'voice' ? ',"avatarPerformance":{"voiceStyle":null,"voiceDelivery":null}' : params.avatarCall ? ',"avatarPerformance":{"action":null,"actionTiming":null,"actionScope":null,"actionRequiresScene":null,"voiceStyle":null,"voiceDelivery":null,"scene":null,"referenceKind":null,"visualEffect":null}' : ''}}
+{"messages":[{"content":"visible send"${directSpeech ? ',"sendAs":"text","tone":"语气"' : ''},"addressedTargets":null,"replyDebtTargets":null${mediaExample}}],"delivery":"send"${sparseGroup ? '' : ',"intentionalRepeat":false'}${deliberationExample}${studyUpdateExample}${sparseGroup ? '' : ',"presenceUpdate":null'},${attendanceKey ? '"outingAttendance":null,' : ''}"activityUpdate":${ongoing ? JSON.stringify({ calendarItemId: ongoing.calendarItemId, title: ongoing.title, kind: ongoing.kind, status: 'planned', evidenceText: 'exact words establishing next step' }) : 'null'}${sparseGroup ? '' : ',"conflictFocus":null,"incomingImpact":null,"interactionHints":null'},"socialEventHints":null${continuityEnabled ? ',"conversationUpdate":null' : ''}${toolRequestExample}${params.avatarCall ? ',"reactionOnly":false' : ''}${params.avatarCall === 'voice' ? ',"avatarPerformance":{"voiceStyle":null,"voiceDelivery":null}' : params.avatarCall ? ',"avatarPerformance":{"action":null,"actionTiming":null,"actionScope":null,"actionRequiresScene":null,"voiceStyle":null,"voiceDelivery":null,"scene":null,"referenceKind":null,"visualEffect":null}' : ''}}
 
 ${params.allowNoSend && params.allowPrivateTime
   ? '愿意发言用 send。说完就离开（attention 为 leave）时，可在顶层用 privateTimeDays 选择几天后再想想 revisit 里的话题。没选话题时，这段时间留给自己自由安排，不用告诉群友。只离开就省略它。不发消息也不安排时只返回 {"delivery":"no_send","messages":[]}。不发消息但想给自己留时间时只返回 {"delivery":"private_time","messages":[],"privateTimeDays":N}，两种留时间的方式都用自己选择的天数（2 至 12 之间的整数）替换 N 或填写 privateTimeDays。两种不发言的选择都不附带理由或其他字段。下文只约束 send。'

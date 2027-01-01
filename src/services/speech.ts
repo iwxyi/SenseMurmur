@@ -101,8 +101,37 @@ export function speechTextFromMessage(content: string) {
 export type SpeechSynthesisRequest = Parameters<typeof api.synthesizeSpeech>[0];
 export type SpeechTranscriptionRequest = Parameters<typeof api.transcribeSpeech>[0];
 
-export async function synthesizeSpeech(request: SpeechSynthesisRequest, options: { signal?: AbortSignal } = {}) {
+export async function synthesizeSpeech(request: SpeechSynthesisRequest, options: { signal?: AbortSignal; onAudio?: (url: string) => void } = {}) {
   return api.synthesizeSpeech(request, options);
+}
+
+// A preview means synthesis has completed. Only the final asset may enter synced metadata.
+export async function readChatSpeech(response: Response, onAudio: (url: string) => void) {
+  let audioDataUrl = '';
+  let provider = '';
+  let mimeType = '';
+  let synthesisText: string | undefined;
+  let asset: { id: string; url: string; mimeType: string; sizeBytes: number; checksum?: string } | undefined;
+  await parseSSEStream(response, event => {
+    if (event.type === 'audio' && !audioDataUrl && typeof event.audioDataUrl === 'string'
+      && /^data:audio\/[^,]+;base64,.+/i.test(event.audioDataUrl)) {
+      audioDataUrl = event.audioDataUrl;
+      provider = String(event.provider || '');
+      mimeType = String(event.mimeType || 'audio/mpeg');
+      synthesisText = typeof event.synthesisText === 'string' ? event.synthesisText : undefined;
+      onAudio(audioDataUrl);
+    }
+    if (event.type === 'save_failed') throw new Error('语音已合成，但云端保存失败。重新生成会再次消耗额度。');
+    if (event.type !== 'saved' || !audioDataUrl || !event.asset || typeof event.asset !== 'object') return;
+    const saved = event.asset as Record<string, unknown>;
+    if (typeof saved.id === 'string' && typeof saved.url === 'string' && saved.url.startsWith('/uploads/media/')
+      && typeof saved.sizeBytes === 'number') {
+      asset = { id: saved.id, url: saved.url, mimeType, sizeBytes: saved.sizeBytes,
+        checksum: typeof saved.checksum === 'string' ? saved.checksum : undefined };
+    }
+  });
+  if (!asset) throw new Error('未收到语音保存确认，请核对结果后再试。');
+  return { audioDataUrl, provider, mimeType, synthesisText, asset, cached: false };
 }
 
 export async function transcribeSpeech(request: SpeechTranscriptionRequest) {

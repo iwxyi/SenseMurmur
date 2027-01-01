@@ -35,6 +35,15 @@ describe('shared speech performance', () => {
     expect(speechPerformance({ voiceStyle: false, voiceDelivery: { pace: 'wrong' } }).voiceDelivery).toBeUndefined();
   });
 
+  it('uses a prepared direction without treating it as previously spoken history', async () => {
+    const text = { ...message, metadata: { readingStyle: style } };
+    expect(messagePerformance(text).voiceStyle).toBeUndefined();
+    expect(await readAloudPerformance(text, line, character, [], new AbortController().signal))
+      .toEqual({ voiceStyle: style });
+    expect(await readAloudPerformance({ ...text, isDeleted: true }, line, character, [], new AbortController().signal))
+      .not.toHaveProperty('voiceStyle', style);
+  });
+
   it('references delivery across channels but excludes hidden, future and withdrawn turns', () => {
     const history = [call, { ...message, id: 'deleted', isDeleted: true }, { ...message, id: 'other', chatId: 'other' },
       { ...message, id: 'gone', metadata: { withdrawal: { withdrawn: true } } }, { ...message, id: 'target' }, chatVoice] as Message[];

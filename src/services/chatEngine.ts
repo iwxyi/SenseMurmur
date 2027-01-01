@@ -2550,6 +2550,7 @@ function selectedDecisionReferenceImages(decision: MediaGenerationDecision['imag
 function buildMessageMetadata(params: {
   eventRetelling?: boolean;
   decision: MediaGenerationDecision | null | undefined;
+  readingStyle?: string;
   capabilities: { image: boolean; audio: boolean; video?: boolean; sticker?: boolean };
   richDelivery?: RichDeliveryPolicy;
   explicitMediaRequests?: { image?: boolean; audio?: boolean; sticker?: boolean };
@@ -2575,7 +2576,7 @@ function buildMessageMetadata(params: {
   const storyChoices = normalizeStoryChoiceSuggestions(params.storyChoices);
   const storyEvents = params.storyEventsNormalized ? (params.storyEvents || []) : [];
   const storyQuality = params.storyQuality || null;
-  if (!decision && !params.eventRetelling && !params.careFollowUp && !params.runtimeDecision && !params.deliberationArtifacts && !params.presenceUpdate && !params.activityUpdate && !params.conversationUpdate && !params.studyUpdate && !params.narrativeTurn && !storyChoices?.length && !storyEvents.length && !params.storyAssets) return undefined;
+  if (!decision && !params.readingStyle && !params.eventRetelling && !params.careFollowUp && !params.runtimeDecision && !params.deliberationArtifacts && !params.presenceUpdate && !params.activityUpdate && !params.conversationUpdate && !params.studyUpdate && !params.narrativeTurn && !storyChoices?.length && !storyEvents.length && !params.storyAssets) return undefined;
   const now = typeof params.now === 'number' && Number.isFinite(params.now) ? Math.round(params.now) : Date.now();
   const contextText = params.narrativeTurn?.blocks.map((block) => block.text).filter(Boolean).join('\n\n') || params.content;
   const attachments: MessageAttachment[] = [];
@@ -2663,6 +2664,7 @@ function buildMessageMetadata(params: {
   return {
     format: params.surface?.allowMarkdown ? 'markdown' : 'plain',
     contextText,
+    ...(params.readingStyle && !decision?.audio ? { readingStyle: params.readingStyle } : {}),
     storyEvents: storyEvents.length ? storyEvents : undefined,
     storyAssets: params.storyAssets || undefined,
     storyQuality: storyQuality || undefined,
@@ -5169,33 +5171,50 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     runtimeDecision: runtimeDecisionMetadata,
     ...(turnParameters ? { turnParameters } : {}),
   });
-  const messageParts = generated.messageParts?.map((part, index) => ({
-    content: part.content,
-    ...(partRouting?.[index] || {}),
-    metadata: buildMessageMetadata({
-      eventRetelling,
-      decision: part.mediaDecision || null,
-      capabilities: mediaCapabilities,
-      richDelivery,
-      explicitMediaRequests,
+  // Only the model can designate the bubble answering a direct voice request.
+  // A tone alone is a reading hint and never authorizes a media job.
+  const directSpeech = !call && !params.opening && params.chat.type === 'direct' && mediaCapabilities.audio;
+  const parts = generated.parsedEnvelope?.messages;
+  const messageParts = generated.messageParts?.map((part, index) => {
+    const source = directSpeech && parts?.[index]?.content === part.content ? parts[index] : undefined;
+    const tone = source?.tone;
+    const requested = source?.sendAs === 'requested_voice' && turn?.type === 'user';
+    const audio = part.mediaDecision?.audio;
+    const decision = source?.sendAs === 'text' && audio
+      ? { ...part.mediaDecision, audio: null }
+      : requested || source?.sendAs === 'voice' || (audio?.shouldGenerate && tone)
+        ? { ...part.mediaDecision, audio: { ...audio, shouldGenerate: true, style: audio?.style || tone,
+            voiceDelivery: audio?.voiceDelivery ?? source?.voiceDelivery } }
+        : part.mediaDecision;
+    return {
       content: part.content,
-      activeMessages,
-      surface: responseSurface,
-      storyEvents: index === 0 ? storyEvents : [],
-      storyAssets: index === 0 ? storyAssets : null,
-      storyEventsNormalized: true,
-      storyQuality: index === 0 && narrativeRuntime && storyEvents.length ? narrativeRuntime.evaluateStoryEventQuality(storyEvents, storyAssets) : null,
-      narrativeTurn: index === 0 ? narrativeTurn : null,
-      storyChoices: index === 0 ? storyChoices : null,
-      deliberationArtifacts: index === 0 ? generated.parsedEnvelope?.deliberationArtifacts || null : null,
-      presenceUpdate: index === 0 ? generated.parsedEnvelope?.presenceUpdate || null : null,
-      conversationUpdate: index === 0 ? generated.parsedEnvelope?.conversationUpdate || null : null,
-      studyUpdate: index === 0 ? generated.parsedEnvelope?.studyUpdate || null : null,
-      careFollowUp: deliveredCareFollowUp(careTopic, generated.parsedEnvelope?.careFollowUpQuote, part.content),
-      runtimeDecision: index === 0 ? runtimeDecisionMetadata : undefined,
-      ...(turnParameters ? { turnParameters } : {}),
-    }),
-  })) || null;
+      ...(partRouting?.[index] || {}),
+      metadata: buildMessageMetadata({
+        eventRetelling,
+        decision: decision || null,
+        readingStyle: tone,
+        capabilities: mediaCapabilities,
+        richDelivery,
+        explicitMediaRequests: requested ? { ...explicitMediaRequests, audio: true } : explicitMediaRequests,
+        content: part.content,
+        activeMessages,
+        surface: responseSurface,
+        storyEvents: index === 0 ? storyEvents : [],
+        storyAssets: index === 0 ? storyAssets : null,
+        storyEventsNormalized: true,
+        storyQuality: index === 0 && narrativeRuntime && storyEvents.length ? narrativeRuntime.evaluateStoryEventQuality(storyEvents, storyAssets) : null,
+        narrativeTurn: index === 0 ? narrativeTurn : null,
+        storyChoices: index === 0 ? storyChoices : null,
+        deliberationArtifacts: index === 0 ? generated.parsedEnvelope?.deliberationArtifacts || null : null,
+        presenceUpdate: index === 0 ? generated.parsedEnvelope?.presenceUpdate || null : null,
+        conversationUpdate: index === 0 ? generated.parsedEnvelope?.conversationUpdate || null : null,
+        studyUpdate: index === 0 ? generated.parsedEnvelope?.studyUpdate || null : null,
+        careFollowUp: deliveredCareFollowUp(careTopic, generated.parsedEnvelope?.careFollowUpQuote, part.content),
+        runtimeDecision: index === 0 ? runtimeDecisionMetadata : undefined,
+        ...(turnParameters ? { turnParameters } : {}),
+      }),
+    };
+  }) || null;
   const contribution = groupWorks && !eventRetelling
     ? bindContribution(generated.parsedEnvelope?.groupText, groupWorks) : undefined;
   const completedMessage = buildCompletedMessage({

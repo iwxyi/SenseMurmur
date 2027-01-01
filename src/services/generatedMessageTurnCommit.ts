@@ -69,7 +69,9 @@ export async function commitGeneratedMessageTurn(params: {
         }), { identitySalt: `${turnIdentitySalt}:${index}` });
       let locallyCommitted = false;
       try {
-        if (animateLocalReveal) {
+        // A voice bubble plays its own transcript. Don't type it out before queuing synthesis.
+        const queuedVoice = segmentMessage.metadata?.attachments?.some(a => a.kind === 'audio' && a.status === 'queued');
+        if (animateLocalReveal && !queuedVoice) {
           await revealMessageInPlace({
             message: streamingMessage,
             content: segmentMessage.content,

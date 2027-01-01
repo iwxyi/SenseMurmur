@@ -25,7 +25,10 @@ export function readingContext(message: Message, history: Message[]) {
 export async function readAloudPerformance(message: Message, text: string, character: AICharacter | undefined,
   profiles: AIModelProfile[], signal: AbortSignal): Promise<SpeechPerformance> {
   const existing = messagePerformance(message);
-  if (existing.voiceStyle || existing.voiceDelivery || !character || !isSharedAvatarCallMessage(message)) return existing;
+  if (existing.voiceStyle || existing.voiceDelivery || !isSharedAvatarCallMessage(message)) return existing;
+  const prepared = speechPerformance({ voiceStyle: message.metadata?.readingStyle });
+  if (prepared.voiceStyle) return prepared;
+  if (!character) return existing;
   const profile = avatarCallProfile(character, profiles, 'text');
   if (!profile) return existing;
   const chat = useChatStore.getState().chats.find(item => item.id === message.chatId);

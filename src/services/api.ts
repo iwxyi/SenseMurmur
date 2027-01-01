@@ -818,6 +818,10 @@ class ApiClient {
   }
 
   async request<T>(method: string, path: string, body?: unknown, options: { signal?: AbortSignal; keepalive?: boolean } = {}): Promise<T> {
+    return this.parseJsonResponse<T>(await this.checkedResponse(method, path, body, options));
+  }
+
+  private async checkedResponse(method: string, path: string, body?: unknown, options: { signal?: AbortSignal; keepalive?: boolean } = {}) {
     // Login endpoints must remain usable even with stale stored credentials.
     const publicAuth = /^\/auth\/(login|password-login|send-code|login-captcha-required)(?:\?|$)/.test(path);
     const send = publicAuth ? fetch : this.fetchWithAuth.bind(this);
@@ -838,7 +842,7 @@ class ApiClient {
       });
     }
 
-    return this.parseJsonResponse<T>(response);
+    return response;
   }
 
   async sendCode(phone: string, purpose: 'login' | 'register' | 'forgot-password' | 'change-phone' = 'login', captchaToken?: string) {
@@ -1566,16 +1570,31 @@ class ApiClient {
     chatId?: string;
     messageId?: string;
     attachmentId?: string;
-  }, options: { signal?: AbortSignal } = {}) {
+  }, options: { signal?: AbortSignal; onAudio?: (url: string) => void } = {}) {
     const fence = data.chatId ? getChatExecutionFence(data.chatId) : undefined;
-    return this.request<{
+    const previewAudio = Boolean(options.onAudio && data.chatId && data.messageId && data.attachmentId && !data.workflowUsage);
+    const response = await this.checkedResponse('POST', '/speech/tts', {
+      ...data, ...(fence ? { executionFence: fence } : {}), ...(previewAudio ? { previewAudio } : {}),
+    }, options);
+    if (previewAudio && options.onAudio && response.headers.get('content-type')?.includes('text/event-stream')) {
+      const signal = getResponseWorkspaceSignal(response);
+      const { readChatSpeech } = await import('./speech');
+      const receive = options.onAudio;
+      const result = await readChatSpeech(response, url => {
+        assertWorkspaceActive(signal);
+        receive(url);
+      });
+      assertWorkspaceActive(signal);
+      return result;
+    }
+    return this.parseJsonResponse<{
       provider: string;
       mimeType: string;
       audioDataUrl: string;
       synthesisText?: string;
       cached?: boolean;
       asset?: { id: string; url: string; mimeType: string; sizeBytes: number; checksum?: string };
-    }>('POST', '/speech/tts', { ...data, ...(fence ? { executionFence: fence } : {}) }, options);
+    }>(response);
   }
 
   async getSpeechPlatforms() {

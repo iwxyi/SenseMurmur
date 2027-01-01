@@ -249,6 +249,19 @@ describe('commitGeneratedMessageTurn', () => {
       .toEqual(['user-7', 'user-7']);
   });
 
+  it('queues a voice bubble without animating its transcript first', async () => {
+    useSettingsStore.setState({ enableStreamingDisplayAnimation: true });
+    const params = baseParams();
+    const message = buildPersistedMessage('我在。', 1);
+    message.metadata = { attachments: [{ id: 'voice', kind: 'audio', status: 'queued',
+      altText: '语音', createdAt: 1, updatedAt: 1 }] };
+    runSessionCommitPipelineMock.mockResolvedValue({ persistedMessage: message,
+      transition: { chatPatch: {}, characterPatches: [], runtimeEvents: [] }, nextChat: params.chat, nextCharacters: [] });
+    await commitGeneratedMessageTurn({ ...params, message } as never);
+    expect(params.upsertMessage).not.toHaveBeenCalled();
+    expect(runSessionCommitPipelineMock).toHaveBeenCalledOnce();
+  });
+
   it('commits every call segment without waiting for chat bubble animation', async () => {
     useSettingsStore.setState({ enableStreamingDisplayAnimation: true });
     const params = baseParams();

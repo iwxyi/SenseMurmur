@@ -1,3 +1,4 @@
+import { speechPreview, subscribeSpeechPreview } from '../../services/chatSpeechPreview';
 import LibraryMedia from './LibraryMedia';
 import { useLocalVideo } from '../../hooks/useLocalVideo';
 import { capturePreviewFrame, useVideoPreview } from '../../hooks/useVideoPreview';
@@ -6,7 +7,7 @@ import { chatMediaMaxHeight, getAttachmentKnownSize, getAttachmentMaxWidth, pars
 import { formatVideoUsage } from '../../services/videoUsage';
 import { downloadResourceFile, libraryOwner } from '../../services/resourceFiles';
 import { ReplySource } from './replyContext';
-import { useState, type MouseEvent } from 'react';
+import { useState, useSyncExternalStore, type ReactNode, type MouseEvent } from 'react';
 import { Box, Button, CircularProgress, Dialog, LinearProgress, Typography, keyframes } from '@mui/material';
 import { PlayIcon as PlayArrowIcon, VideoOffIcon } from '../../icons';
 import type { Message, MessageAttachment, NarrativeBlock } from '../../types/message';
@@ -75,20 +76,31 @@ function estimateAudioDurationMs(attachment: MessageAttachment) {
   return Math.max(1_500, Math.min(60_000, Math.round((textLength / 4.5) * 1_000)));
 }
 
-function MessageAudioAttachment({ attachment, showTranscript, characterId }: { attachment: MessageAttachment; showTranscript: boolean; characterId?: string }) {
-  const audioSource = attachment.url?.startsWith('/') ? backendUrl(attachment.url) : attachment.url;
-  if (!audioSource) return null;
+function MessageAudioAttachment({ attachment, showTranscript, characterId, children }: {
+  attachment: MessageAttachment; showTranscript: boolean; characterId?: string; children: ReactNode;
+}) {
+  const preview = useSyncExternalStore(subscribeSpeechPreview, () => speechPreview(attachment.generationJobId), () => undefined);
+  // Keep the same audio source when storage finishes mid-playback. The generation key resets it on retry.
+  const [received, setReceived] = useState(preview);
+  if (preview && received !== preview) setReceived(preview);
+  const local = preview || received;
+  const url = !local && attachment.status === 'ready' ? attachment.url : undefined;
+  const audioSource = local || (url?.startsWith('/') ? backendUrl(url) : url);
+  if (!audioSource) return children;
   return (
-    <VoicePlaybackBar
-      src={audioSource}
-      loudness={attachment.ttsDelivery?.loudness}
-      characterId={characterId}
-      initialDurationMs={attachment.durationMs}
-      estimatedDurationMs={estimateAudioDurationMs(attachment)}
-      transcript={attachment.transcriptVisibility === 'hidden'
-        ? undefined
-        : attachment.transcriptVisibility === 'visible' || showTranscript ? attachment.promptText : undefined}
-    />
+    <>
+      <VoicePlaybackBar
+        src={audioSource}
+        loudness={attachment.ttsDelivery?.loudness}
+        characterId={characterId}
+        initialDurationMs={attachment.durationMs}
+        estimatedDurationMs={estimateAudioDurationMs(attachment)}
+        transcript={attachment.transcriptVisibility === 'hidden'
+          ? undefined
+          : attachment.transcriptVisibility === 'visible' || showTranscript ? attachment.promptText : undefined}
+      />
+      {local && attachment.status === 'failed' && children}
+    </>
   );
 }
 
@@ -497,26 +509,26 @@ export function MessageContent({ message, onRetryMedia, onOpenImage, onOpenPromp
       );
     }
     if (attachment.kind === 'audio') {
-      if (attachment.status === 'ready' && attachment.url) {
-        return <MessageAudioAttachment key={attachment.id} attachment={attachment} showTranscript={showVoiceTranscript} characterId={message.type === 'ai' ? message.senderId : undefined} />;
-      }
       const estimatedDurationMs = estimateAudioDurationMs(attachment);
       const loadingWidth = Math.round(Math.min(300, Math.max(142, 118 + (estimatedDurationMs / 1000) * 9)));
       return (
-        <Box key={attachment.id} sx={{ width: loadingWidth, minWidth: 0, maxWidth: '100%', overflow: 'hidden', borderRadius: 999, border: '1px solid', borderColor: 'divider', px: 1.25, py: 0.75, bgcolor: 'action.hover' }}>
-          <Typography variant="caption" color={attachment.status === 'failed' ? 'error.main' : 'text.secondary'} sx={{ overflowWrap: 'anywhere' }}>
-            {attachment.status === 'failed' || attachment.audioPurpose === 'music_generation' ? getAttachmentStatusDetail(attachment) : getAttachmentStatusLabel(attachment)}
-          </Typography>
-          {attachment.status === 'generating' && attachment.audioPurpose === 'music_generation' && attachment.error ? (
-            <Typography variant="caption" color="warning.main" sx={{ overflowWrap: 'anywhere' }}>{attachment.error}。可检查原任务结果。</Typography>
-          ) : null}
-          {attachment.status !== 'failed' ? <LinearProgress sx={{ mt: 0.5 }} /> : null}
-          {(attachment.status === 'failed' || (attachment.audioPurpose === 'music_generation' && attachment.status === 'generating' && Boolean(attachment.mediaTaskId))) && onRetryMedia ? (
-            <Button size="small" variant="outlined" color={attachment.status === 'failed' ? 'error' : 'primary'} sx={{ mt: 0.6 }} onClick={() => void onRetryMedia?.(message, attachment.id)}>
-              {attachment.status === 'failed' ? '重试' : '检查结果'}
-            </Button>
-          ) : null}
-        </Box>
+        <MessageAudioAttachment key={JSON.stringify([attachment.id, attachment.generationJobId])} attachment={attachment}
+          showTranscript={showVoiceTranscript} characterId={message.type === 'ai' ? message.senderId : undefined}>
+          <Box sx={{ width: loadingWidth, minWidth: 0, maxWidth: '100%', overflow: 'hidden', borderRadius: 999, border: '1px solid', borderColor: 'divider', px: 1.25, py: 0.75, bgcolor: 'action.hover' }}>
+            <Typography variant="caption" color={attachment.status === 'failed' ? 'error.main' : 'text.secondary'} sx={{ overflowWrap: 'anywhere' }}>
+              {attachment.status === 'failed' || attachment.audioPurpose === 'music_generation' ? getAttachmentStatusDetail(attachment) : getAttachmentStatusLabel(attachment)}
+            </Typography>
+            {attachment.status === 'generating' && attachment.audioPurpose === 'music_generation' && attachment.error ? (
+              <Typography variant="caption" color="warning.main" sx={{ overflowWrap: 'anywhere' }}>{attachment.error}。可检查原任务结果。</Typography>
+            ) : null}
+            {attachment.status !== 'failed' ? <LinearProgress sx={{ mt: 0.5 }} /> : null}
+            {(attachment.status === 'failed' || (attachment.audioPurpose === 'music_generation' && attachment.status === 'generating' && Boolean(attachment.mediaTaskId))) && onRetryMedia ? (
+              <Button size="small" variant="outlined" color={attachment.status === 'failed' ? 'error' : 'primary'} sx={{ mt: 0.6 }} onClick={() => void onRetryMedia?.(message, attachment.id)}>
+                {attachment.status === 'failed' ? '重试' : '检查结果'}
+              </Button>
+            ) : null}
+          </Box>
+        </MessageAudioAttachment>
       );
     }
     if (attachment.kind === 'video') {

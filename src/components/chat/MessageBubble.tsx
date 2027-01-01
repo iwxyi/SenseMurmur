@@ -10,7 +10,7 @@ import { downloadImage } from '../../utils/downloadImage';
 import { backendUrl } from '../../services/backendUrl';
 import { consumeLongPressRelease } from '../../utils/consumeLongPress';
 import ImagePromptDialog from '../common/ImagePromptDialog';
-import { modelVoiceName } from '../../services/modelVoice';
+import { isAIProfileUsable } from '../../types/settings';
 import { speechRequest } from '../../services/speechPerformance';
 import { getWorkspaceSignal } from '../../services/workspaceLifecycle';
 import OfficeDialog from './OfficeDialog';
@@ -247,12 +247,14 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
     return () => { cancelled = true; };
   }, [voiceCacheKey, voiceUrl]);
   const aiProfiles = useSettingsStore((state) => state.aiProfiles);
-  const ttsProfiles = useMemo(() => aiProfiles.filter((profile) => profile.type === 'tts'), [aiProfiles]);
+  const ttsProfiles = useMemo(() => aiProfiles.filter((profile) => (profile.type === 'tts' || (profile.type === 'audio' && (profile.audioCapability === 'tts' || profile.audioCapability === 'both'))) && isAIProfileUsable(profile)), [aiProfiles]);
   const ttsModel = ttsProfiles.find((profile) => profile.id === (character?.modelProfileIds?.tts || character?.modelProfileIds?.audio))
     || ttsProfiles.find((profile) => profile.isDefault)
-    || ttsProfiles[0]
-    || useSettingsStore.getState().aiProfiles.find((profile) => profile.type === 'audio' && (profile.audioCapability === 'tts' || profile.audioCapability === 'both'));
-  const canPlayVoice = Boolean(message.type === 'ai' && !pending && message.content.trim() && ttsModel && modelVoiceName(character?.voiceConfig, ttsModel));
+    || ttsProfiles.find((profile) => profile.type === 'tts')
+    || ttsProfiles[0];
+  const hasVoice = message.metadata?.attachments?.some(item => item.kind === 'audio'
+    && item.audioPurpose !== 'music_generation' && item.status !== 'failed');
+  const canPlayVoice = Boolean(message.type === 'ai' && !pending && !hasVoice && message.content.trim() && ttsModel);
   const toggleVoice = async () => {
     if (!canPlayVoice || !ttsModel || voiceGenerationStage) return;
     if (!voiceUrl) {

@@ -290,6 +290,8 @@ export type MessageRouting = Pick<Message, 'addressedTargetIds' | 'primaryAddres
   | 'replyDebtTargetIds' | 'primaryReplyDebtTargetId'>;
 
 export interface MessageMetadata {
+  /** Optional reading direction for a text bubble. It has not been spoken. */
+  readingStyle?: string;
   /** Per-bubble routing on cloud messages. Omitted debt and explicit null differ. */
   replyRouting?: MessageRouting;
   groupText?: import('../services/groupText').TextContribution;

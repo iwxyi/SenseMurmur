@@ -2492,6 +2492,28 @@ describe('chatEngine streaming preview', () => {
     });
   });
 
+  it('keeps text reading cues private and honors the requested voice on its own bubble', async () => {
+    generateResponseMock.mockReset();
+    generateResponseMock.mockResolvedValue(JSON.stringify({ messages: [
+      { content: '我在。', sendAs: 'text', tone: '安静', mediaDecision: { audio: { shouldGenerate: true } } },
+      { content: '慢慢说。', sendAs: 'requested_voice', tone: '放柔', voiceDelivery: { loudness: 'soft' } },
+      { content: '等你。', tone: '平静' },
+    ] }));
+    const speaker = buildCharacter('speaker', '潇潇');
+    const result = await generateSpeakerMessage({
+      chat: buildChat({ type: 'direct', memberIds: [speaker.id] }), speaker, characters: [speaker],
+      messages: [buildUserMessage('第二条想听你说。')], apiConfig: buildProfiles(),
+    });
+    expect(generateResponseMock).toHaveBeenCalledTimes(1);
+    const parts = result.messageParts!;
+    expect(parts[0].metadata?.readingStyle).toBe('安静');
+    expect(parts[0].metadata?.attachments).toEqual([]);
+    expect(parts[1].metadata?.attachments).toMatchObject([{ kind: 'audio', status: 'queued',
+      promptText: '慢慢说。', ttsStyle: '放柔', ttsDelivery: { loudness: 'soft' } }]);
+    expect(parts[2].metadata?.readingStyle).toBe('平静');
+    expect(parts[2].metadata?.generation).toBeUndefined();
+  });
+
   it('uses the call audio path for a spoken turn without queuing another voice message', async () => {
     const performance = { action: '轻轻点头' };
     generateResponseMock.mockReset();

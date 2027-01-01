@@ -1678,7 +1678,9 @@ export const useMessageStore = create<MessageStore>()(
           pendingOperations: upsertPendingCreateOperation(state.pendingOperations, normalized),
         }));
         recordAiMessageStats(normalized);
-        messageSyncScheduler.schedule(flushPendingOperations, 120);
+        // Managed synthesis requires the saved message ID. Avoid the normal debounce for voice.
+        const queuedVoice = normalized.metadata?.attachments?.some(a => a.kind === 'audio' && a.status === 'queued');
+        messageSyncScheduler.schedule(flushPendingOperations, queuedVoice ? 0 : 120);
       },
 
       flushPendingOperations,

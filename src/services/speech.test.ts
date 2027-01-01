@@ -131,3 +131,25 @@ it('accepts final-only transcription and cancels before retrying a rejected stre
     expect(plain).not.toHaveBeenCalled();
   } finally { vi.restoreAllMocks(); }
 });
+
+describe('chat speech during cloud save', () => {
+  const data = { chatId: 'test-chat', messageId: 'test-message', attachmentId: 'test-audio', text: '我在' };
+  const audioDataUrl = 'data:audio/mpeg;base64,AAAA';
+  const preview = 'data: ' + JSON.stringify({ type: 'audio', audioDataUrl, synthesisText: '我在' }) + '\n\n';
+  const asset = { id: 'asset', url: '/uploads/media/test/clip', sizeBytes: 3 };
+  it.each(['saved', 'save_failed', 'interrupted', 'legacy'])('handles %s without a second synthesis', async mode => {
+    const end = mode === 'interrupted' ? '' : 'data: ' + JSON.stringify({ type: mode, asset }) + '\n\n';
+    const response = mode === 'legacy' ? Response.json({ audioDataUrl, asset })
+      : new Response(preview + end, { headers: { 'Content-Type': 'text/event-stream' } });
+    const fetch = vi.spyOn(api, 'fetchWithAuth').mockResolvedValueOnce(response);
+    const onAudio = vi.fn();
+    try {
+      const job = api.synthesizeSpeech(data, { onAudio });
+      if (mode === 'saved' || mode === 'legacy') await expect(job).resolves.toMatchObject({ audioDataUrl, asset });
+      else await expect(job).rejects.toThrow(/云端保存失败|未收到语音保存确认/);
+      expect(fetch).toHaveBeenCalledOnce();
+      if (mode !== 'legacy') expect(onAudio).toHaveBeenCalledWith(audioDataUrl);
+      else expect(onAudio).not.toHaveBeenCalled();
+    } finally { fetch.mockRestore(); }
+  });
+});
