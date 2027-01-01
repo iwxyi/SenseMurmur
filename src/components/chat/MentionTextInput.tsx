@@ -1,11 +1,17 @@
 import CharacterAvatar from '../character/CharacterAvatar';
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { Box, List, ListItemAvatar, ListItemButton, ListItemText, Paper, TextareaAutosize } from '@mui/material';
 import type { AICharacter } from '../../types/character';
 import type { CharacterMention } from '../../types/message';
 import { bindCompletedMentions, mentionQuery, reconcileMentionEdit, replaceMentionText } from '../../services/characterMentions';
 
 interface Props {
+  emptyGesture?: ReactNode;
+  previewing?: boolean;
+  voiceStart?: number;
+  liveSpeech?: boolean;
+  cancelling?: boolean;
+  finishing?: boolean;
   value: string;
   mentions: CharacterMention[];
   characters: AICharacter[];
@@ -18,7 +24,7 @@ interface Props {
   onKeyDown: (event: KeyboardEvent) => void;
 }
 
-export default function MentionTextInput({ value, mentions, characters, inputRef, disabled, placeholder, onChange, onFocus, onBlur, onKeyDown }: Props) {
+export default function MentionTextInput({ emptyGesture, previewing, voiceStart = 0, liveSpeech, cancelling, finishing, value, mentions, characters, inputRef, disabled, placeholder, onChange, onFocus, onBlur, onKeyDown }: Props) {
   const id = useId();
   const [caret, setCaret] = useState(0);
   const [focused, setFocused] = useState(false);
@@ -34,7 +40,13 @@ export default function MentionTextInput({ value, mentions, characters, inputRef
     inputRef.current?.focus({ preventScroll: true });
     inputRef.current?.setSelectionRange(position, position);
   });
-  const query = mentionQuery(value, caret, mentions);
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (!input || !previewing) return;
+    input.scrollTop = input.scrollHeight;
+    setScroll(input.scrollTop);
+  }, [previewing, value, inputRef]);
+  const query = previewing ? null : mentionQuery(value, caret, mentions);
   const queryKey = query ? `${query.start}:${query.query}` : null;
   const candidates = focused && query && queryKey !== dismissedQuery
     ? characters.filter((character) => !character.deletedAt && character.name.toLocaleLowerCase().includes(query.query.toLocaleLowerCase())) : [];
@@ -56,7 +68,12 @@ export default function MentionTextInput({ value, mentions, characters, inputRef
     segments.push(<Box component="span" key={`${mention.start}:${mention.characterId}`} sx={{ color: (theme) => theme.palette.mode === 'dark' ? '#a8c4ed' : '#576b95' }}>{value.slice(mention.start, mention.end)}</Box>);
     offset = mention.end;
   }
-  segments.push(value.slice(offset));
+  const boundary = Math.max(offset, voiceStart);
+  segments.push(value.slice(offset, boundary));
+  segments.push(<Box component="span" key="voice-tail" sx={{
+    opacity: liveSpeech ? 0.68 : 1,
+    '@media (prefers-reduced-motion: no-preference)': { transition: 'opacity 120ms ease-out' },
+  }}>{value.slice(boundary)}</Box>);
 
   return <Box sx={{ flex: 1, minWidth: 0, position: 'relative' }}>
     {candidates.length > 0 && <Paper sx={{ position: 'absolute', bottom: 'calc(100% + 8px)', left: 0, right: 0, maxHeight: 240, overflowY: 'auto', zIndex: 5 }} elevation={6}>
@@ -76,7 +93,7 @@ export default function MentionTextInput({ value, mentions, characters, inputRef
           input.focus({ preventScroll: true });
         }
       }}
-      sx={{ position: 'relative', cursor: disabled ? 'default' : 'text', p: '8.5px 14px', border: '1px solid', borderColor: focused ? 'primary.main' : 'divider', borderRadius: 2.25,
+      sx={{ position: 'relative', cursor: disabled ? 'default' : 'text', p: '8.5px 14px', border: '1px solid', borderColor: cancelling ? 'error.main' : focused || previewing ? 'primary.main' : 'divider', borderRadius: 2.25,
       bgcolor: (theme) => theme.palette.mode === 'light' ? 'rgba(248,250,252,0.74)' : 'rgba(255,255,255,0.065)',
       fontFamily: 'inherit', fontSize: '1rem', lineHeight: '1.4375em', opacity: disabled ? 0.6 : 1,
       '& textarea': { display: 'block', width: '100%', margin: 0, padding: 0, border: 0, outline: 0, resize: 'none', background: 'transparent', font: 'inherit', letterSpacing: 0,
@@ -85,11 +102,13 @@ export default function MentionTextInput({ value, mentions, characters, inputRef
         '&::placeholder': { color: 'text.secondary', WebkitTextFillColor: 'currentColor', opacity: 1 },
         '&[data-jelly-caret]': { caretColor: 'transparent' },
         '&[data-draft-in-flight]::placeholder': { opacity: 0 } } }}>
+      {!disabled && emptyGesture}
       <Box aria-hidden sx={{ position: 'absolute', inset: '8.5px 14px', overflow: 'hidden', pointerEvents: 'none', whiteSpace: 'pre-wrap', overflowWrap: 'break-word', color: 'text.primary' }}>
         <Box data-composer-draft-text sx={{ transform: `translateY(-${scroll}px)` }}>{segments}{'\u200b'}</Box>
       </Box>
-      <TextareaAutosize ref={(node: HTMLTextAreaElement | null) => { inputRef.current = node; }} data-chat-draft-editor value={value} maxRows={4} disabled={disabled} placeholder={placeholder}
-        role="combobox" aria-label={placeholder} aria-autocomplete="list" aria-expanded={candidates.length > 0} aria-controls={candidates.length ? id : undefined}
+      <TextareaAutosize ref={(node: HTMLTextAreaElement | null) => { inputRef.current = node; }} data-chat-draft-editor readOnly={previewing} aria-busy={finishing} value={value} maxRows={4} disabled={disabled} placeholder={placeholder}
+        role="combobox" aria-label={placeholder}
+        aria-description={!value && emptyGesture ? '点击输入，长按说话，松开发送。上滑到左侧取消，右侧转文字。' : undefined} aria-autocomplete="list" aria-expanded={candidates.length > 0} aria-controls={candidates.length ? id : undefined}
         aria-activedescendant={candidates.length ? `${id}-${activeIndex}` : undefined}
         onFocus={() => { setFocused(true); onFocus(); }} onBlur={() => { setFocused(false); onBlur(); }}
         onCompositionStart={() => { composing.current = true; }}
@@ -114,6 +133,7 @@ export default function MentionTextInput({ value, mentions, characters, inputRef
           if (result.text !== event.target.value) moveCaret(result.caret);
         }}
         onKeyDown={(event) => {
+          if (previewing) return;
           if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (candidates.length) {
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); setActive((activeIndex + (event.key === 'ArrowDown' ? 1 : -1) + candidates.length) % candidates.length); return; }

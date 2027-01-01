@@ -1,18 +1,21 @@
-import { useRef } from 'react';
+import { useRef, type ReactNode } from 'react';
 import { CircularProgress, IconButton, Tooltip } from '@mui/material';
 import { MicIcon as MicNoneIcon } from '../../icons';
 
-type VoiceInputButtonProps = { isRecording: boolean; isTranscribing: boolean; disabled?: boolean; onStart: () => void | Promise<void>; onStop: () => void; sx?: object };
+type VoiceInputButtonProps = { gesture?: ReactNode; preparing?: boolean; isRecording: boolean; isTranscribing: boolean; disabled?: boolean; onStart: () => void | Promise<void>; onStop: () => void; sx?: object };
 
-export default function VoiceInputButton({ isRecording, isTranscribing, disabled, onStart, onStop, sx }: VoiceInputButtonProps) {
+export default function VoiceInputButton({ gesture: holdGesture, preparing, isRecording, isTranscribing, disabled, onStart, onStop, sx }: VoiceInputButtonProps) {
   const gesture = useRef<{ timer: number | null; longPress: boolean; suppressClick: boolean }>({ timer: null, longPress: false, suppressClick: false });
   const clearTimer = () => { if (gesture.current.timer !== null) window.clearTimeout(gesture.current.timer); gesture.current.timer = null; };
+  const title = isTranscribing ? '语音识别中' : isRecording ? '点击结束录音' : preparing ? '' : holdGesture
+    ? <>点击语音输入，长按说话<br />空格按住说话 · Enter 发送 · Esc 取消</>
+    : '点击切换录音；长按说话、松开结束';
   return (
-    <Tooltip disableTouchListener title={isTranscribing ? '语音识别中' : isRecording ? '点击结束录音' : '点击切换录音；长按说话、松开结束'} arrow>
-      <span>
+    <Tooltip disableTouchListener title={title} arrow>
+      <span style={holdGesture ? { position: 'relative', display: 'inline-flex' } : undefined}>
         <IconButton
-          type="button" color={isRecording ? 'error' : 'default'} aria-label="语音输入"
-          disabled={disabled || isTranscribing}
+          type="button" color={isRecording ? 'error' : preparing ? 'primary' : 'default'} aria-label="语音输入"
+          disabled={disabled || isTranscribing || preparing}
           onMouseDown={event => event.preventDefault()}
           onPointerDown={event => {
             if (!event.isPrimary || event.button !== 0) return;
@@ -37,10 +40,11 @@ export default function VoiceInputButton({ isRecording, isTranscribing, disabled
             if (isRecording) onStop();
             else void onStart();
           }}
-          sx={{ flexShrink: 0, width: 42, height: 42, ...(isRecording ? { bgcolor: 'error.main', color: 'error.contrastText', '&:hover': { bgcolor: 'error.dark' } } : {}), ...sx }}
+          sx={{ flexShrink: 0, width: 42, height: 42, ...(preparing ? { '&.Mui-disabled': { color: 'primary.main' } } : {}), ...(isRecording ? { bgcolor: 'error.main', color: 'error.contrastText', '&:hover': { bgcolor: 'error.dark' } } : {}), ...sx }}
         >
           {isTranscribing ? <CircularProgress size={20} /> : <MicNoneIcon />}
         </IconButton>
+        {holdGesture}
       </span>
     </Tooltip>
   );

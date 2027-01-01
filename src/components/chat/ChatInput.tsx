@@ -39,6 +39,7 @@ import { resolveComposerControls, type ComposerState } from '../../types/compose
 import { getChatSendAnimation, useSettingsStore } from '../../stores/useSettingsStore';
 import { readUploadedChatFiles } from '../../services/chatFileTransfer';
 import VoiceInputButton from '../common/VoiceInputButton';
+import HoldToTalk, { VoiceArcs, type VoicePreview } from './HoldToTalk';
 import { useSpeechInput } from '../../hooks/useSpeechInput';
 import { toolPanelEnterSx } from '../../styles/interaction';
 import { motion, prefersReducedMotion } from '../../styles/motion';
@@ -352,11 +353,29 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
     },
   }), [disabled, effectiveDisabled, composerState?.canDraft, isSending, publishDraftActivity, text, mentions, mentionCharacters, canAttachImages, attachments, maxAttachments, addFeedback]);
 
+  const [voicePreview, setVoicePreview] = useState<VoicePreview | null>(null);
+  const [voiceStart, setVoiceStart] = useState(0);
+  const clickBase = useRef('');
+  const micRef = useRef<HTMLDivElement>(null);
+  const lastLevelAt = useRef(0);
+  const updateMicLevel = useCallback((level: number) => {
+    const now = performance.now();
+    if (now - lastLevelAt.current < 70 || prefersReducedMotion()) return;
+    lastLevelAt.current = now;
+    const scale = 1 + Math.min(0.17, level * 1.8);
+    micRef.current?.style.setProperty('--voice-scale', scale.toFixed(2));
+  }, []);
   const speechInput = useSpeechInput({
     profile: sttModel,
     disabled: disabled || isSending,
-    getBaseText: () => text,
+    onLevel: updateMicLevel,
+    getBaseText: () => {
+      clickBase.current = text.trim();
+      setVoiceStart(clickBase.current.length);
+      return text;
+    },
     onTranscript: (nextText) => {
+      if (nextText === clickBase.current) return;
       const result = reconcileMentionEdit(text, mentions, nextText);
       setText(result.text);
       setMentions(result.mentions);
@@ -371,8 +390,8 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
   const jellyLaunchRef = useRef<JellyComposerLaunch | undefined>(undefined);
   useEffect(() => () => jellyLaunchRef.current?.cancel(), []);
 
-  const handleSend = async (commandText?: string) => {
-    const { content, mentions: outgoingMentions } = trimMentionDraft(commandText ?? text, commandText === undefined ? mentions : []);
+  const handleSend = async (commandText?: string, fromHold = false) => {
+    const { content, mentions: outgoingMentions } = trimMentionDraft(commandText ?? text, commandText === undefined || fromHold ? mentions : []);
     const outgoingAttachments = attachments;
     if (restoring) return onSendError?.('正在恢复未发送的消息，请稍候');
     if (effectiveDisabled || (!content && !draftVideo && !attachments.length) || isSending || effectivePending) return;
@@ -422,7 +441,7 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
     setAttachments([]);
     draftRef.current = { text: '', mentions: [], attachments: [] };
     publishDraftActivity('', inputFocused);
-    window.requestAnimationFrame(() => {
+    if (!fromHold) window.requestAnimationFrame(() => {
       textInputRef.current?.focus({ preventScroll: true });
     });
     if (queued) {
@@ -445,7 +464,7 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
       onSendError?.(message || '发送失败，请稍后重试');
     } finally {
       setIsSending(false);
-      window.requestAnimationFrame(() => {
+      if (!fromHold) window.requestAnimationFrame(() => {
         textInputRef.current?.focus({ preventScroll: true });
       });
     }
@@ -705,6 +724,39 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
     };
   }, [cleanupPanelHandleListeners, finishPanelHandleDrag, inputHasTextSelection, onOpenPanel, updatePanelHandleDrag]);
 
+  useEffect(() => {
+    if (speechInput.isRecording) navigator.vibrate?.(10);
+  }, [speechInput.isRecording]);
+  const micActive = speechInput.isRecording || !!voicePreview;
+  useEffect(() => {
+    if (!micActive) micRef.current?.style.removeProperty('--voice-scale');
+  }, [micActive]);
+  const appendVoice = (speech: string) => text && speech && !/\s$/.test(text) ? text + ' ' + speech : text + speech;
+  const holdGesture = (source: 'button' | 'editor') => {
+    if (disabled || effectiveDisabled || effectivePending || isSending || restoring
+      || speechInput.isStarting || speechInput.isRecording || speechInput.isTranscribing) return null;
+    return <HoldToTalk
+      key={JSON.stringify([chatId, draftKey, mode, sttModel?.id])}
+      source={source}
+      onPreview={setVoicePreview}
+      onLevel={updateMicLevel}
+      profile={sttModel}
+      onTap={source === 'button' ? speechInput.startRecording : () => textInputRef.current?.focus({ preventScroll: true })}
+      onError={onSendError}
+      onResult={(result, send) => {
+        const nextText = appendVoice(result);
+        if (send) {
+          void handleSend(nextText, true);
+          return;
+        }
+        setVoiceStart(text.length);
+        setText(nextText);
+        textInputRef.current?.focus({ preventScroll: true });
+        publishDraftActivity(nextText, true);
+      }}
+    />;
+  };
+
   return (
     <Box
       sx={{
@@ -752,6 +804,13 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
       <Box
         ref={composerRef}
         data-chat-composer-surface
+        data-voice-session={voicePreview ? true : undefined}
+        onClickCapture={event => {
+          if (voicePreview?.finishing) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        }}
         onPaste={event => {
           if (event.defaultPrevented || disabled || isSending || showStopReply) return;
           try {
@@ -779,6 +838,7 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
           transition: 'outline-color 160ms ease, background-color 160ms ease',
         }}
       >
+        <VoiceArcs action={voicePreview?.action ?? null} />
         {receipt && (receipt.attachmentId ? attachments.some(file => file.id === receipt.attachmentId) : receipt.after === text) && (
           <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', columnGap: 0.5 }}>
             <Typography role="status" variant="caption" sx={{ mr: 'auto' }}>
@@ -1000,22 +1060,39 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
               sx={{ flexShrink: 0, width: 42, height: 42 }}><AttachFileIcon sx={{ fontSize: 20 }} /></IconButton></span>
           </Tooltip>
         </>}
-        <VoiceInputButton
-          isRecording={speechInput.isRecording}
-          isTranscribing={speechInput.isTranscribing}
-          disabled={disabled || isSending}
-          onStart={speechInput.startRecording}
-          onStop={speechInput.stopRecording}
-          sx={canAttachImages ? { ml: -0.75 } : undefined}
-        />
+        <Box ref={micRef} sx={{ display: 'flex', flexShrink: 0, ml: canAttachImages ? -0.75 : 0,
+          '@media (prefers-reduced-motion: no-preference)': {
+            '& .MuiIconButton-root > svg': {
+              transform: micActive ? 'scale(var(--voice-scale, 1))' : 'scale(1)',
+              transition: 'transform 100ms ease-out',
+            },
+          },
+        }}>
+          <VoiceInputButton
+            gesture={holdGesture('button')}
+            preparing={speechInput.isStarting || !!voicePreview}
+            isRecording={speechInput.isRecording}
+            isTranscribing={speechInput.isTranscribing || !!voicePreview?.finishing}
+            disabled={disabled || isSending || !!voicePreview}
+            onStart={speechInput.startRecording}
+            onStop={speechInput.stopRecording}
+          />
+        </Box>
         <MentionTextInput
+          emptyGesture={!text && holdGesture('editor')}
           characters={mentionCharacters}
           mentions={mentions}
-          placeholder={placeholder}
-          value={text}
+          placeholder={voicePreview?.placeholder ?? placeholder}
+          previewing={!!voicePreview}
+          cancelling={voicePreview?.action === 'cancel'}
+          voiceStart={voicePreview ? text.length : voiceStart}
+          liveSpeech={!!voicePreview || speechInput.isRecording || speechInput.isTranscribing}
+          finishing={voicePreview?.finishing}
+          value={voicePreview ? appendVoice(voicePreview.text) : text}
           onChange={(value, nextMentions) => {
             setDismissedSlash('');
             setSlashIndex(0);
+            setVoiceStart(0);
             setText(value);
             setMentions(nextMentions);
             publishDraftActivity(value, inputFocused);
@@ -1046,7 +1123,7 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
                 void handleSend();
               }}
               onMouseDown={(event) => event.preventDefault()}
-              disabled={buttonDisabled}
+              disabled={!!voicePreview || buttonDisabled}
               sx={{
                 flexShrink: 0,
                 width: 42,
