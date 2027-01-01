@@ -923,6 +923,7 @@ export interface CompanionshipSettings {
 export interface ChatMemorySettings {
   aceAgentSearch: boolean;
   aceSemanticRecall: boolean;
+  aceDocumentRecall?: boolean;
   enabled: boolean;
   visibleRecallMode: MemoryVisibleRecallMode;
   maxCuesPerTurn: number;
@@ -1059,6 +1060,7 @@ export const DEFAULT_COMPANIONSHIP_SETTINGS: CompanionshipSettings = {
 export const DEFAULT_CHAT_MEMORY_SETTINGS: ChatMemorySettings = {
   aceAgentSearch: false,
   aceSemanticRecall: false,
+  aceDocumentRecall: false,
   enabled: true,
   visibleRecallMode: 'balanced',
   maxCuesPerTurn: 3,
@@ -1073,6 +1075,7 @@ export function normalizeChatMemorySettings(input?: Partial<ChatMemorySettings> 
     enabled: input?.enabled ?? DEFAULT_CHAT_MEMORY_SETTINGS.enabled,
     aceAgentSearch: input?.aceAgentSearch === true,
     aceSemanticRecall: input?.aceSemanticRecall === true,
+    aceDocumentRecall: input?.aceDocumentRecall === true,
     visibleRecallMode,
     maxCuesPerTurn: Math.max(0, Math.min(3, Math.round(Number(input?.maxCuesPerTurn ?? DEFAULT_CHAT_MEMORY_SETTINGS.maxCuesPerTurn)))),
     cueCooldownTurns: Math.max(0, Math.min(24, Math.round(Number(input?.cueCooldownTurns ?? DEFAULT_CHAT_MEMORY_SETTINGS.cueCooldownTurns)))),

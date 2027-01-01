@@ -1067,6 +1067,16 @@ describe('opt-in ACE private callbacks', () => {
     mocks.embed.mockResolvedValueOnce({ embeddings: [[1,0]] });
     await warmPrivateHistory(chat, new AbortController().signal);
   };
+  it('uses a cached paraphrase when an explicit question misses literal terms', async () => {
+    await warm();
+    const question = '还记得家里那只幼犬叫什么吗？';
+    mocks.request.mockResolvedValueOnce({ excerpts: [row, ...Array.from({ length: 12 }, (_, i) =>
+      ({ ...row, timestamp: 10 + i, text: '今天出去散步遇见小猫' + i }))], incomplete: true });
+    mocks.embed.mockResolvedValueOnce({ embeddings: [[1,0]] });
+    const result = await recallHistory(chat, 'actor', { ...request, association: false }, [], undefined, undefined, question);
+    expect(mocks.embed.mock.calls.at(-1)?.[1]).toEqual([question]);
+    expect(result).toContain(row.text);
+  });
   it('never sends history in foreground and warms only eligible texts when idle', async () => {
     expect(await recall()).toBe('');
     expect(mocks.embed).not.toHaveBeenCalled();

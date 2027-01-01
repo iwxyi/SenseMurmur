@@ -121,7 +121,7 @@ function hasAssignedRoles(text: string) {
 }
 
 export function historyPrompt(request: HistoryRequest, excerpts: HistoryExcerpt[], facts: RecalledFact[], incomplete: boolean,
-  onOrder?: (order: MentionOrder) => void, recent: Message[] = [], question = '', excerptBudget = 5600, witness?: HistoryWitness) {
+  onOrder?: (order: MentionOrder) => void, recent: Message[] = [], question = '', excerptBudget = 5600, witness?: HistoryWitness, semanticAnchor?: HistoryExcerpt) {
   if (request.association) return associationPrompt(request, excerpts, recent, witness);
   // When verifying the user's own outcome, our previous guesses are not evidence.
   // Preserve both sides for requests about dialogue, joint actions and retrospectives.
@@ -173,7 +173,7 @@ export function historyPrompt(request: HistoryRequest, excerpts: HistoryExcerpt[
   const windows = [...rooms.values()].flatMap((rows, room) => {
     if (fallback) return rows.filter(row => row.speaker === (personal ? 'ai' : 'user')
       && !isRecallProbe(row.text) && safeExcerpt(row.text))
-      .map(anchor => ({ timestamp: anchor.timestamp, score: overlap(anchor.text), room, anchor, rows: [] }));
+      .map(anchor => ({ timestamp: anchor.timestamp, score: anchor === semanticAnchor ? fragments.length + 2 : overlap(anchor.text), room, anchor, rows: [] }));
     const indexes = rows.map((item, index) => ({ index, score: score(item.text), timestamp: item.timestamp }))
       .filter(hit => targeted ? hit.score : rows[hit.index].speaker === 'user');
     const chosen = targeted ? indexes.sort((a, b) => b.score - a.score || b.timestamp - a.timestamp).slice(0, 10) : acrossMonths(indexes, 16);
@@ -486,6 +486,20 @@ export function warmHistoryTexts(rows: HistoryExcerpt[], before: number) {
   const unique = [...new Map(eligible.map(row => [semanticText(row.text), row])).values()];
   const first = acrossMonths(unique, 16);
   return [...new Set([...first, ...unique])].map(row => semanticText(row.text));
+}
+
+// Rerank only the originals returned for this exact request. Never turn a semantic
+// resemblance into a literal quotation, a confirmed event or a new witness.
+export async function semanticHistoryAnchor(request: HistoryRequest, rows: HistoryExcerpt[], question: string, rank: HistoryRanker) {
+  const query = semanticText(question, 320);
+  if (!query || !request.terms.length || asksRoleExperience(query) || request.association ||
+      rows.some(row => request.terms.some(term => row.text.toLowerCase().includes(term)))) return;
+  const candidates = rows.filter(row => row.speaker === 'user' && !row.partial && !row.eventRetelling &&
+    row.timestamp >= request.from && row.timestamp < request.before && !isRecallProbe(row.text) && semanticText(row.text));
+  if (!candidates.length) return;
+  const ranks = await rank(query, candidates.map(row => semanticText(row.text)));
+  const index = selectHistoryVector(ranks, -1);
+  return candidates[index];
 }
 
 export async function semanticAssociation(request: HistoryRequest, rows: HistoryExcerpt[], content: string,

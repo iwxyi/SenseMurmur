@@ -18,7 +18,7 @@ import { mergeHistoryWindows } from './historySearch';
 import { collectActiveBranchEvidence, resolveBranchHead, storedBranchHead } from './messageBranching';
 import { canUseChatFacts, recallScope } from './recallScope';
 import { getChatMemoryRuntimeConfig } from './chatMemoryRuntimeConfig';
-import { historyTerms, semanticText, safeExcerpt, historyPrompt, semanticAssociation, warmHistoryTexts, type HistoryRequest, type HistoryWitness, type HistoryExcerpt, type MentionOrder } from './memoryHistory';
+import { historyTerms, semanticText, safeExcerpt, historyPrompt, semanticHistoryAnchor, semanticAssociation, warmHistoryTexts, type HistoryRequest, type HistoryWitness, type HistoryExcerpt, type MentionOrder } from './memoryHistory';
 import type { GroupChat } from '../types/chat';
 import type { Message } from '../types/message';
 import type { RuntimeEventPayload } from './runtimeEventFactory';
@@ -738,7 +738,7 @@ function visibleRoomMessages(chat: GroupChat, rows: Message[], actor: string, au
   });
 }
 
-function semanticRecallEnabled(chat: GroupChat) {
+export function semanticRecallEnabled(chat: GroupChat) {
   const config = getChatMemoryRuntimeConfig();
   return config.aceSemanticRecall && config.enabled && config.maxCuesPerTurn > 0 && config.visibleRecallMode !== 'implicit'
     && chat.type === 'direct' && !chat.deletedAt && recallScope(chat) === 'history'
@@ -767,6 +767,10 @@ export async function warmPrivateHistory(chat: GroupChat, signal: AbortSignal) {
   };
   if (!stillEligible()) return;
   await warmHistoryVectors(aceHistoryOptions(stillEligible, signal), warmHistoryTexts(visible, before));
+  if (getChatMemoryRuntimeConfig().aceDocumentRecall && stillEligible()) {
+    const { warmConversationDocuments } = await import('./conversationResources');
+    await warmConversationDocuments(chat.id, actorId, stillEligible, signal);
+  }
 }
 
 function currentRoomRows(chat: GroupChat) {
@@ -1097,7 +1101,7 @@ export async function peerActivityCue(chat: GroupChat, actor: string, turn: Mess
 export async function recallHistory(chat: GroupChat, actorId: string, request: HistoryRequest, facts: RecalledFact[], signal?: AbortSignal,
   onOrder?: (order: MentionOrder) => void, turn?: string | Message, recent: Message[] = [], excerptBudget?: number, witness?: HistoryWitness,
   activityWitness?: (source: ActivitySource[]) => void, onChoice?: (angle: ChoicePerspective) => void,
-  meeting?: { relationships?: CharacterRelationshipPreset[]; only: boolean; confirmed: () => void }) {
+  meeting?: { relationships?: CharacterRelationshipPreset[]; only: boolean; confirmed: () => void }, rerankBudgetMs?: number) {
   const turnText = typeof turn === 'string' ? turn : turn?.content;
   const workspace = getWorkspaceSignal();
   const audience = [...new Set(['user', ...chat.memberIds])];
@@ -1152,16 +1156,24 @@ export async function recallHistory(chat: GroupChat, actorId: string, request: H
   const excerpts = result.excerpts.filter(row => !blocked?.has(row.chatId) && !(request.association && row.eventRetelling));
   witness?.candidates?.(excerpts.length);
   let cue: string | undefined;
-  if (blocked && semantic && turnText && semanticEnabled()) {
+  let semanticAnchor: HistoryExcerpt | undefined;
+  const rerank = !request.association && request.terms.length > 0 && !facts.some(f =>
+    request.terms.some(term => f.text.toLowerCase().includes(term)));
+  if (blocked && (semantic || rerank) && turnText && semanticRecallEnabled(chat)) {
     const chats = useChatStore.getState().chats;
     const archives = useFactArchiveStore.getState().chats;
     const stillEligible = () => {
       const excluded = blockedHistorySources();
-      return Boolean(semanticEnabled()) && chats === useChatStore.getState().chats
+      return semanticRecallEnabled(chat) && chats === useChatStore.getState().chats
         && archives === useFactArchiveStore.getState().chats && !excerpts.some(row => excluded.has(row.chatId));
     };
     try {
-      cue = await semanticAssociation(request, excerpts, turnText, aceHistoryRanker(stillEligible, signal, true, witness?.vector), recent, witness);
+      // A slow optional rerank must not discard the original authorized excerpts.
+      const timeout = rerank && rerankBudgetMs ? AbortSignal.timeout(rerankBudgetMs) : undefined;
+      const rankSignal = timeout && signal ? AbortSignal.any([timeout, signal]) : timeout ?? signal;
+      const rank = aceHistoryRanker(stillEligible, rankSignal, true, witness?.vector);
+      if (rerank) semanticAnchor = await semanticHistoryAnchor(request, excerpts, turnText, rank);
+      else cue = await semanticAssociation(request, excerpts, turnText, rank, recent, witness);
     } catch (error) {
       assertWorkspaceActive(workspace);
       signal?.throwIfAborted();
@@ -1184,7 +1196,7 @@ export async function recallHistory(chat: GroupChat, actorId: string, request: H
   if (!blocked) return withPost(historyPrompt(request, excerpts, facts, result.incomplete, onOrder, recent, turnText, excerptBudget, witness), Boolean(excerpts.length || facts.length));
   const availableFacts = facts.filter(f => !blocked.has(f.chatId));
   return withPost(historyPrompt(request, excerpts, availableFacts,
-    result.incomplete || excerpts.length < result.excerpts.length, onOrder, recent, turnText, excerptBudget, witness), Boolean(excerpts.length || availableFacts.length), blocked);
+    result.incomplete || excerpts.length < result.excerpts.length, onOrder, recent, turnText, excerptBudget, witness, semanticAnchor), Boolean(excerpts.length || availableFacts.length), blocked);
 }
 
 // Only excerpts actually selected for this turn can be cited in the

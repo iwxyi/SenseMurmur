@@ -1,6 +1,8 @@
+import { setChatMemoryRuntimeConfig } from './chatMemoryRuntimeConfig';
+import { historyRanker, HISTORY_MODEL } from './historyVectorIndex';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
-import { conversationDocuments, documentEvidence } from './conversationResources';
+import { warmConversationDocuments, conversationDocuments, documentEvidence } from './conversationResources';
 import { adjacentFrames, messageImages, resolveCallImage, standaloneCallImages, withReferenceHistory } from './avatarCallSearch';
 import { conversationSceneSuggestions } from './avatarCallScene';
 import { documentPlan } from './resourceInsights';
@@ -70,4 +72,37 @@ it('only advances to later indexed frames from the same source', async () => {
   const assets = await standaloneCallImages('chat','role',new Map([['walk',file],['other',{...file,key:'other'}]]));
   expect(adjacentFrames(assets,{sourceKey:'walk',frame:1}).map(a=>a.description)).toEqual(['商场4','商场8']);
   expect(adjacentFrames(assets,{sourceKey:'walk',frame:9})).toEqual([]);
+});
+
+it('only indexes permitted summaries on opt-in and rechecks access after semantic lookup', async () => {
+  const file = await saveLibraryFile('local','计划.pdf',new Blob(['fixture']),false);
+  const index = documentPlan({},true,2,false);
+  await patchLibraryFile('local',file.key,{documentIndex:index, semanticSummary:'集合地点是东门，九点出发。'});
+  const other = await saveLibraryFile('local','秘密.pdf',new Blob(['restricted']),false);
+  const manual = {editedAt:1,access:{scope:'manual' as const}};
+  await patchLibraryFile('local',other.key,{documentIndex:index,semanticSummary:'机密资料',edits:manual});
+  const ace = await import('./aceHistorySearch');
+  const embed = vi.fn(async (texts: string[]) => texts.map(() => [1,0]));
+  const options = {owner:'local',model:HISTORY_MODEL,check:vi.fn(),embed};
+  vi.spyOn(ace,'aceHistoryOptions').mockReturnValue(options);
+  const rank = vi.spyOn(ace,'aceHistoryRanker').mockReturnValue(historyRanker(options,true));
+  const warm = () => warmConversationDocuments('chat','role',()=>true,new AbortController().signal);
+  const query = '明早几点碰头呀';
+  const read = () => conversationDocuments('chat','role',query,[],undefined,()=>true);
+  try {
+    setChatMemoryRuntimeConfig({aceSemanticRecall:true});
+    await warm();
+    expect(await read()).toBe('');
+    expect(embed).not.toHaveBeenCalled();
+    setChatMemoryRuntimeConfig({aceSemanticRecall:true,aceDocumentRecall:true});
+    await warm();
+    expect(embed.mock.calls[0][0]).toEqual(['集合地点是东门，九点出发。']);
+    expect(await read()).toContain('东门');
+    expect(embed.mock.calls[1][0]).toEqual([query]);
+    rank.mockReturnValueOnce(async () => {
+      await patchLibraryFile('local',file.key,{edits:manual});
+      return [{id:0,score:1}];
+    });
+    expect(await read()).toBe('');
+  } finally { setChatMemoryRuntimeConfig(null); }
 });

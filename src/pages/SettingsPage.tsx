@@ -2702,12 +2702,23 @@ export default function SettingsPage() {
                     disabled={!settings.chatMemory.aceSemanticRecall && (authMode !== 'cloud' || !settings.chatMemory.enabled
                       || settings.chatMemory.visibleRecallMode === 'implicit' || !settings.chatMemory.maxCuesPerTurn)}
                     onChange={(_, eventChecked) => settings.setChatMemory({ aceSemanticRecall: eventChecked })} />}
-                  label={i18n.language.startsWith('zh') ? '私聊时按意思联想旧事（ACE）' : 'Semantic callbacks in private chats (ACE)'}
+                  label={i18n.language.startsWith('zh') ? '私聊与通话按意思联想旧事（ACE）' : 'Semantic callbacks in private chats (ACE)'}
                 />
                 <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
                   {i18n.language.startsWith('zh')
                     ? '仅在云端同步开启时生效。私聊页面空闲时，每次最多将 16 条角色可见的历史用户短句发给 ACE 建索引。聊天时仅发送未缓存的当前发言，可能消耗积分。向量在本机按账号缓存，有效期 30 天。'
                     : 'Requires cloud sync. While this private chat is idle, ACE may index up to 16 visible user excerpts per pass. During chat only uncached current messages are sent. May use credits. Vectors are cached locally per account for 30 days.'}
+                </Typography>
+                <FormControlLabel
+                  control={<Switch checked={Boolean(settings.chatMemory.aceDocumentRecall)}
+                    disabled={!settings.chatMemory.aceDocumentRecall && (!settings.chatMemory.aceSemanticRecall || authMode !== 'cloud')}
+                    onChange={(_, checked) => settings.setChatMemory({ aceDocumentRecall: checked })} />}
+                  label={i18n.language.startsWith('zh') ? '同时联想已授权的文档（ACE）' : 'Include authorized document summaries (ACE)'}
+                />
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                  {i18n.language.startsWith('zh')
+                    ? '需开启上方语义联想。空闲时每批最多额外发送 16 条允许该角色使用的文档摘要给 ACE 建索引，可能消耗积分。关闭后仍可按原词查找。'
+                    : 'Requires semantic callbacks above. Idle indexing sends up to 16 additional authorized document summaries per batch to ACE and may use credits. Keyword search remains available when off.'}
                 </Typography>
                 <FormControlLabel
                   control={<Switch checked={settings.chatMemory.aceAgentSearch}

@@ -24,7 +24,7 @@ import { redactAiDiagnosticText } from './aiDiagnosticText';
 import { requestedUserMemories, buildPromptAssemblyWithContext, type PromptAssemblyWithContext, type PromptCharacterMindTrace, type PromptMemoryTrace } from './promptBuilder';
 import { beginReplyTrace, finishReplyTrace, measureModel, observed, recordEvidence, traceWitness, type ReplyTrace } from './replyDiagnostics';
 import { acceptsGroupText, bindContribution, groupTextPrompt } from './groupText';
-import { currentGroupTexts, localAssociationSnapshot, relatedFactPrompt, buildDetailedFactPrompt, listDetailedFacts, voluntaryGroupCue, peerActivityCue, recallHistory, callHistoryEvidence } from './factualMemory';
+import { semanticRecallEnabled, currentGroupTexts, localAssociationSnapshot, relatedFactPrompt, buildDetailedFactPrompt, listDetailedFacts, voluntaryGroupCue, peerActivityCue, recallHistory, callHistoryEvidence } from './factualMemory';
 import { CHAT_INPUT_UNITS, excerptAllowance, fitSearchResults, recallAllowance, OPTIONAL_CUE_UNITS, textUnits } from './chatContextBudget';
 import { containsAttachmentCard, prepareConversationWindow } from './conversationProjection';
 import { isEventRecall, eventTranscript, semanticText, asksMeetingOpinion, asksEventView, pendingMeetingQuestion, HISTORY_TOOL, historyQuestionGuidance, associationRequest, conflictingMentionOrder, explicitHistoryRequest, type HistoryWitness, type MentionOrder, historyTurn, parseHistoryRequest, type HistoryRequest } from './memoryHistory';
@@ -3517,7 +3517,7 @@ async function generateNonDuplicateResponse(params: {
         excerptAllowance(remaining(), lookupCount > 1), witness, undefined, undefined, {
           relationships: params.speaker.relationships,
           only: Boolean(params.meetingOnly), confirmed: () => { confirmed = true; },
-        });
+        }, params.avatarCall ? 150 : 800);
       if (confirmed || params.meetingOnly) {
         const opinion = turn && asksMeetingOpinion(turn.content);
         if (confirmed) {
@@ -4635,27 +4635,6 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
   const memoryConfig = getChatMemoryRuntimeConfig();
   const call = Boolean(params.voiceCall || params.onAvatarPerformance || params.reviewAvatarSpeech);
   const turn = activeMessages.findLast(message => message.type !== 'system' && message.type !== 'event');
-  const documents = turn && turn.type === 'user' && turn.senderId === 'user' && !params.opening && params.chat.type === 'direct' &&
-    !isStoryReader && typeof indexedDB !== 'undefined'
-    ? (async () => {
-      const start = nowMs();
-      const timeout = AbortSignal.timeout(call ? 150 : 800);
-      const signal = params.signal ? AbortSignal.any([timeout, params.signal]) : timeout;
-      try {
-        const { conversationDocuments } = await import('./conversationResources');
-        signal.throwIfAborted();
-        return await Promise.race([
-          conversationDocuments(params.chat.id, params.speaker.id, turn.content, activeMessages, signal),
-          new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })),
-        ]);
-      } catch (error) {
-        if (!params.signal?.aborted) logDeveloperDiagnostic('chat:document-search-failed',
-          { errorType: error instanceof Error ? error.name : 'unknown' });
-        return '';
-      } finally {
-        resourceTiming(params.callTimingKey, '文档检索', nowMs() - start);
-      }
-    })() : '';
   const roomScope = recallScope(params.chat);
   const scope = params.opening || (call && params.chat.type !== 'direct') ? 'off' : roomScope;
   const callHistory = call && params.reviewAvatarSpeech ? callHistoryEvidence(params.speaker.id, params.speaker.memory?.secrets) : undefined;
@@ -4710,6 +4689,28 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
   const recallInstruction = params.opening?.instruction ?? (visibleRecall
     ? [care || reactionTask ? '' : roomRecallInstruction(scope, opportunity), roomCare, careInstruction].filter(Boolean).join('\n') : '');
   const allowDetails = (scope === 'history' || scope === 'facts') && (!opportunity || opportunity.mode === 'open');
+  const documents = turn && turn.type === 'user' && turn.senderId === 'user' && !params.opening && params.chat.type === 'direct' &&
+    !isStoryReader && typeof indexedDB !== 'undefined'
+    ? (async () => {
+      const start = nowMs();
+      const timeout = AbortSignal.timeout(call ? 150 : 800);
+      const signal = params.signal ? AbortSignal.any([timeout, params.signal]) : timeout;
+      try {
+        const { conversationDocuments } = await import('./conversationResources');
+        signal.throwIfAborted();
+        return await Promise.race([
+          conversationDocuments(params.chat.id, params.speaker.id, turn.content, activeMessages, signal,
+            () => scope === 'history' && allowDetails && !care && !roomCare && recallTurn === turn && semanticRecallEnabled(params.chat)),
+          new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })),
+        ]);
+      } catch (error) {
+        if (!params.signal?.aborted) logDeveloperDiagnostic('chat:document-search-failed',
+          { errorType: error instanceof Error ? error.name : 'unknown' });
+        return '';
+      } finally {
+        resourceTiming(params.callTimingKey, '文档检索', nowMs() - start);
+      }
+    })() : '';
   const latest = activeMessages.at(-1);
   const peerTurn = scope === 'history' && visibleRecall && params.chat.type === 'group' && !contextTurn
     && latest?.type === 'ai'
