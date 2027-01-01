@@ -180,7 +180,7 @@ export default function CharacterEditorPage() {
     return (
       <Box sx={{ p: 3, pt: { xs: 1, sm: 1, md: 3 }, maxWidth: 600, mx: 'auto' }}>
         {loadedEditId !== editId ? (
-          <LoadingState title={zh ? '正在打开角色' : 'Opening character'} />
+          <Box data-route-fallback><LoadingState title={zh ? '正在打开角色' : 'Opening character'} /></Box>
         ) : (
           <>
             <Typography variant="body2" color="text.secondary">

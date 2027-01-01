@@ -1,6 +1,7 @@
 import { Fab, useMediaQuery } from '@mui/material';
 import { alpha, type SxProps, type Theme } from '@mui/material/styles';
-import type { ReactNode } from 'react';
+import { useLayoutEffect, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, transition } from '../../styles/motion';
 
 const fabSpring = 'linear(0, 0.01 1%, 0.042 2.1%, 0.161 4.7%, 0.353 7.9%, 0.616 12%, 0.986 17.9%, 1.179 22.8%, 1.276 28.2%, 1.237 34.4%, 1.118 44.8%, 1.028 56.4%, 0.982 69.2%, 0.998 84%, 1)';
@@ -151,4 +152,15 @@ export default function ExpandableFab({ icon, label, ariaLabel, onClick, color =
       </span>
     </Fab>
   );
+}
+
+// Keep fixed actions outside transformed scroll regions. Activity disconnects
+// layout effects when a cached page hides, but cannot hide a body portal itself.
+export function ViewportFab(props: ExpandableFabProps) {
+  const [host] = useState(() => document.createElement('div'));
+  useLayoutEffect(() => {
+    document.body.appendChild(host);
+    return () => host.remove();
+  }, [host]);
+  return createPortal(<ExpandableFab {...props} />, host);
 }

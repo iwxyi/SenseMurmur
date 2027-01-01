@@ -690,7 +690,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
         {!isUser && !hidePrivateChatIdentity ? (
           <Box {...roleAvatarHandlers}
             sx={{ cursor: message.type === 'ai' && !pending ? 'pointer' : 'default', flexShrink: 0, width: 38, userSelect: 'none', WebkitTouchCallout: 'none', '& img': { WebkitUserDrag: 'none' }, visibility: continuesPreviousSender ? 'hidden' : 'visible' }} aria-hidden={continuesPreviousSender}>
-            <CharacterAvatar character={effectiveCharacter} alt={message.senderName}
+            <CharacterAvatar data-route-hero="avatar" character={effectiveCharacter} alt={message.senderName}
               sx={{ width: 38, height: 38, bgcolor: resolvedStyle?.backgroundColor || 'primary.main' }} />
           </Box>
         ) : null}

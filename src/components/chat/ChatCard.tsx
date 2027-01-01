@@ -146,7 +146,7 @@ function ChatCard({ chat, characters, onClick, onPrefetch, selected = false, sel
   const subtitle = buildChatSubtitle(chat, members, resolvedLatestMessage);
   const gameplayLabel = getChatGameplayShortLabel(chat);
   const directAvatarContent = directMember ? (
-    <CharacterAvatar character={directMember} sx={{ width: 46, height: 46, fontSize: '1.05rem', bgcolor: 'primary.light', flexShrink: 0 }}
+    <CharacterAvatar data-route-hero="avatar" character={directMember} sx={{ width: 46, height: 46, fontSize: '1.05rem', bgcolor: 'primary.light', flexShrink: 0 }}
     />
   ) : (
     <Avatar sx={{ width: 46, height: 46, fontSize: '1.05rem', bgcolor: 'primary.light', flexShrink: 0 }}>
@@ -248,6 +248,7 @@ function ChatCard({ chat, characters, onClick, onPrefetch, selected = false, sel
 
   return (
     <Card
+      data-detail-path={`/chats/${chat.id}`}
       variant="outlined"
       sx={{
         ...buildInteractiveSurfaceSx({ selected: selected || multiSelected }),

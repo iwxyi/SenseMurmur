@@ -12,7 +12,7 @@ import PaneResizeDivider, { PANE_RESIZE_DIVIDER_LAYOUT_WIDTH } from './PaneResiz
 import { CONTENT_SCROLL_TO_TOP_EVENT, restoreContentScrollTop, type ContentScrollToTopDetail } from '../../services/contentScrollRegion';
 import { motion } from '../../styles/motion';
 import { useLocation } from 'react-router-dom';
-import { getMasterDetailSection } from '../../routes/masterDetailRoutes';
+import { detailListPath, getMasterDetailSection } from '../../routes/masterDetailRoutes';
 import { useAuthStore } from '../../stores/useAuthStore';
 
 const MIN_MASTER_WIDTH = 320;
@@ -215,6 +215,7 @@ export default function MasterDetailLayout({
   detailTitle: ReactNode | null;
   fallback?: 'master' | 'detail';
 }) {
+  const { pathname } = useLocation();
   const isThreeColumn = useMediaQuery('(min-width:1280px)');
   const isPhone = useMediaQuery('(max-width:599px)');
   const [masterWidth, setMasterWidth] = useState(getInitialMasterWidth);
@@ -298,7 +299,7 @@ export default function MasterDetailLayout({
             display: 'flex',
             flexDirection: 'column',
           } : isPhone ? { height: '100%' } : {}),
-          ...(isPhone && showingDetail ? {
+          ...(isPhone && showingDetail && !detailListPath(pathname) ? {
             animation: `masterDetailPhoneIn ${motion.durations.slow}ms ${motion.emphasized}`,
             '@keyframes masterDetailPhoneIn': {
               from: { opacity: 0.72 },

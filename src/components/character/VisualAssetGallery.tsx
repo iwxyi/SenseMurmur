@@ -111,7 +111,7 @@ export default function VisualAssetGallery({ compact, characterName, assets, bus
         : { xs: 'repeat(2, minmax(0, 1fr))', sm: 'repeat(3, minmax(0, 1fr))' } }}>
       {visible.map(asset => {
         const label = labelFor(asset);
-        const image = <Box component="img" src={asset.url} alt={label} draggable={false}
+        const image = <Box component="img" data-route-hero={sheetActions ? undefined : 'portrait'} src={asset.url} alt={label} draggable={false}
           sx={{ width: '100%', aspectRatio: sheetActions ? '3 / 4' : '1 / 1', objectFit: sheetActions ? 'contain' : 'cover',
             objectPosition: sheetActions ? 'center' : 'center 20%', display: 'block', bgcolor: 'action.hover' }} />;
         return (

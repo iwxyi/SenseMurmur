@@ -25,7 +25,7 @@ import EmptyState from '../components/common/EmptyState';
 import ListSkeletonGrid from '../components/common/ListSkeletonGrid';
 import { buildFloatingTabContainerSx } from '../components/common/FloatingSegmentedTabs.styles';
 import AppSnackbar from '../components/common/AppSnackbar';
-import ExpandableFab from '../components/common/ExpandableFab';
+import { ViewportFab } from '../components/common/ExpandableFab';
 import VipLimitDialog from '../components/common/VipLimitDialog';
 import { usePaneLayout } from '../components/layout/PaneLayoutContext';
 import { getCharacterAvatar, getVisualRequirements, canDeleteCharacterGroup, getCharacterGroupList, getCharactersInGroup, normalizeCharacterGroup, normalizeCharacterName, getDuplicateCharacterBannerText, getDuplicateCharacterCount, getDuplicateCharacters } from '../types/character';
@@ -1232,7 +1232,7 @@ export default function CharacterLibraryPage() {
         onClose={() => setVipLimitDialog(null)}
       />
 
-      <ExpandableFab
+      <ViewportFab
         icon={<AddIcon />}
         label={t('character.create')}
         ariaLabel={t('character.create')}

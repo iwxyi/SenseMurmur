@@ -108,6 +108,7 @@ export default function CharacterCard({ portrait, character, onEdit, onDelete, o
 
   return (
     <Card
+      data-detail-path={`/characters/${character.id}/edit`}
       variant="outlined"
       sx={portrait ? {
         position: 'relative', border: 0, borderRadius: '16px', bgcolor: 'transparent',
@@ -185,7 +186,7 @@ export default function CharacterCard({ portrait, character, onEdit, onDelete, o
           }}>
             <Box sx={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', gridTemplateRows: 'auto auto', columnGap: 1, rowGap: 0.35, minWidth: 0, alignItems: 'center', '@container (max-width: 175px)': { columnGap: 0.75, rowGap: 0.25 } }}>
               <CharacterAvatar character={character}
-                className="character-card-avatar"
+                data-route-hero="avatar" className="character-card-avatar"
                 sx={{ gridRow: '1 / span 2', width: 36, height: 36, fontSize: '1rem', bgcolor: 'primary.light', flexShrink: 0, viewTransitionName: `character-avatar-${character.id}`, '@container (max-width: 175px)': { width: 32, height: 32, fontSize: '0.9rem' } }} />
               <Typography variant="subtitle1" noWrap sx={{ minWidth: 0, pr: (onEdit || onDelete) ? 4 : 0, fontWeight: 400, '@container (max-width: 175px)': { fontSize: '0.9rem', lineHeight: 1.25 } }}>
                 {character.name}

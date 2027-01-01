@@ -4169,7 +4169,8 @@ export default function ChatDetailPage() {
     const node = composerDockRef.current;
     if (!node) return undefined;
     const measure = () => {
-      const nextHeight = Math.ceil(node.getBoundingClientRect().height);
+      // Route transforms change the visual rect, but not the space the composer occupies.
+      const nextHeight = node.offsetHeight;
       setComposerDockHeight((current) => (Math.abs(current - nextHeight) > 1 ? nextHeight : current));
     };
     measure();
@@ -4507,7 +4508,7 @@ export default function ChatDetailPage() {
     }
   }, [hasMoreNewer, id, openChatWindow]);
 
-  const fromTab = useMemo(() => new URLSearchParams(window.location.search).get('fromTab'), []);
+  const fromTab = useMemo(() => new URLSearchParams(location.search).get('fromTab'), [location.search]);
 
   const handleHeaderBack = useCallback(() => {
     navigate(fromTab ? `/chats?tab=${fromTab}` : '/chats');
@@ -4845,7 +4846,7 @@ export default function ChatDetailPage() {
             ? (isZh ? '本地聊天记录' : 'Local messages')
             : (isZh ? '本地聊天记录 · 后台同步中' : 'Local messages · syncing')}
           leading={(
-            <IconButton onClick={() => navigate('/chats')}>
+            <IconButton onClick={handleHeaderBack}>
               <ArrowBackIcon />
             </IconButton>
           )}

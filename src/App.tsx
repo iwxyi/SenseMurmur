@@ -11,6 +11,7 @@ import { readAuthSnapshot } from './services/authSnapshot';
 import { isWorkspaceActive } from './services/workspaceLifecycle';
 import AppLayout from './components/layout/AppLayout';
 import AppRouteScroll from './components/layout/AppRouteScroll';
+import DetailMotion from './components/layout/DetailMotion';
 import MasterDetailLayout from './components/layout/MasterDetailLayout';
 import AdminPermissionGate from './components/admin/AdminPermissionGate';
 import { useAdminAuthStore } from './stores/useAdminAuthStore';
@@ -186,7 +187,7 @@ const InitialRouteReadyContext = createContext<(() => void) | null>(null);
 
 function RouteFallback() {
   return (
-    <Box sx={{ px: 2.5, pt: 1.5 }}>
+    <Box data-route-fallback sx={{ px: 2.5, pt: 1.5 }}>
       <LinearProgress sx={{ borderRadius: 999 }} />
     </Box>
   );
@@ -788,7 +789,7 @@ function CachedAppRoutes() {
   }, [accountScope]);
 
   return (
-    <>
+    <DetailMotion pathname={location.pathname} split={split} accountScope={accountScope}>
       {split ? (['chats', 'characters'] as const).map((section) => {
         const entries = resolvedCache.entries.filter((entry) => getMasterDetailSection(entry.location.pathname) === section);
         if (!entries.length) return null;
@@ -840,7 +841,7 @@ function CachedAppRoutes() {
           </AppRouteScroll>
         </Activity>
       ))}
-    </>
+    </DetailMotion>
   );
 }
 

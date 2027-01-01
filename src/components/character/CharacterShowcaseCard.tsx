@@ -131,6 +131,7 @@ export default function CharacterShowcaseCard({ character, onEdit, onDelete, onS
 
   return (
     <Card
+      data-detail-path={`/characters/${character.id}/edit`}
       variant="outlined"
       sx={{
         ...buildInteractiveSurfaceSx({ selected: Boolean(selected), radius: 1.5 }),
@@ -228,7 +229,7 @@ export default function CharacterShowcaseCard({ character, onEdit, onDelete, onS
               <Box sx={{ position: 'relative', zIndex: 1, display: 'flex', alignItems: 'center', gap: 1, width: '100%' }}>
               <Box sx={{ position: 'relative', width: 34, height: 34, flexShrink: 0 }}>
                 <CharacterAvatar character={character}
-                  className="character-showcase-avatar"
+                  data-route-hero="avatar" className="character-showcase-avatar"
                   sx={{ width: 34, height: 34, fontSize: '1rem', bgcolor: 'primary.light', viewTransitionName: `character-avatar-${character.id}` }} />
                 {avatarGenerating ? (
                   <Box sx={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', borderRadius: '50%', bgcolor: 'rgba(10,15,25,0.52)', color: 'common.white' }}>
@@ -266,7 +267,7 @@ export default function CharacterShowcaseCard({ character, onEdit, onDelete, onS
                   onError={() => { if (visualImage?.url) rememberFailedAvatarUrl(visualImage.url); }}
                   loading="lazy"
                   decoding="async"
-                  className="character-showcase-visual"
+                  data-route-hero="portrait" className="character-showcase-visual"
                   sx={{ position: 'relative', zIndex: 0, width: '100%', height: '100%', display: 'block', objectFit: 'contain', objectPosition: 'center', transform: 'translate3d(0, 0, 0) scale(1)', transformOrigin: 'center center', backfaceVisibility: 'hidden', transition: transition(['transform'], 520, motion.softInOut), willChange: 'transform' }}
                 />
               ) : <VisualPlaceholder name={character.name} />}

@@ -13,7 +13,7 @@ function Portrait({ character }: { character: AICharacter }) {
   const avatar = character.avatar;
   const src = [portrait, avatar].find((url): url is string =>
     !!url && isImageAvatar(url) && !!resolveSafeAvatarSrc(url) && !failed.includes(url));
-  if (src) return <Box component="img" src={src} data-profile-part={src === portrait ? "portrait" : "avatar"} alt="" loading="lazy" decoding="async"
+  if (src) return <Box component="img" src={src} data-route-hero={src === portrait ? 'portrait' : 'avatar'} data-profile-part={src === portrait ? "portrait" : "avatar"} alt="" loading="lazy" decoding="async"
     onError={() => setFailed(previous => [...previous, src])}
     sx={{ position: 'absolute', inset: 0, display: 'block', width: '100%', height: '100%', objectFit: 'cover', objectPosition: src === portrait ? 'center top' : 'center' }} />;
   if (avatar && !isImageAvatar(avatar)) return <Typography data-profile-part="avatar" sx={{ fontSize: 'clamp(26px, 5vw, 52px)' }}>{avatar}</Typography>;

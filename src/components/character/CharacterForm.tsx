@@ -93,7 +93,7 @@ import { buildBubblePreview, cloneBubbleStyle, createCharacterBubbleStyleId, res
 import ArtifactCalendarReader from '../artifacts/ArtifactCalendarReader';
 import BubbleStylePickerDialog from '../bubble/BubbleStylePickerDialog';
 import ConfirmDialog from '../common/ConfirmDialog';
-import ExpandableFab from '../common/ExpandableFab';
+import { ViewportFab } from '../common/ExpandableFab';
 import WorldCalendarPanel from '../calendar/WorldCalendarPanel';
 import { modelLabels } from '../../services/modelLabels';
 import { AUTO_TAB, buildCharacterFormTabs, hasManualMemory } from './characterFormTabs';
@@ -1590,7 +1590,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         {duplicateNameWarning ? <Alert severity="warning">{duplicateNameWarning}</Alert> : null}
         <Box sx={{ display: 'grid', gridTemplateColumns: isEditingExistingCharacter ? '84px minmax(0, 1fr) auto' : '84px minmax(0, 1fr)', gap: { xs: 1.25, sm: 1.5 }, alignItems: 'center' }}>
           <Box component="button" type="button" aria-label={isZh ? '设置头像' : 'Choose avatar'} onClick={() => setAvatarPickerOpen(true)} sx={{ p: 0, border: 0, color: 'inherit', width: 84, height: 84, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '2.15rem', borderRadius: 1.25, cursor: 'pointer', position: 'relative', overflow: 'hidden', bgcolor: (theme) => theme.palette.mode === 'light' ? 'rgba(255,255,255,0.38)' : 'rgba(255,255,255,0.045)', transition: 'transform 160ms ease, background-color 160ms ease', '&::after': { content: '""', position: 'absolute', inset: 3, borderRadius: 1, border: '1px dashed', borderColor: 'primary.main', opacity: 0, pointerEvents: 'none', transition: 'opacity 160ms ease' }, '&::before': { content: '""', position: 'absolute', inset: 0, bgcolor: (theme) => theme.palette.mode === 'light' ? 'rgba(255,255,255,0.28)' : 'rgba(0,0,0,0.18)', opacity: 0, pointerEvents: 'none', transition: 'opacity 160ms ease' }, '&:hover': { transform: 'translateY(-1px)', bgcolor: (theme) => theme.palette.mode === 'light' ? 'rgba(255,255,255,0.58)' : 'rgba(255,255,255,0.07)' }, '&:hover::after, &:hover::before': { opacity: 1 } }}>
-            <CharacterAvatar character={avatarCharacter} sx={{ width: '100%', height: '100%', bgcolor: 'transparent', color: 'inherit', fontSize: 'inherit', borderRadius: 0 }} />
+            <CharacterAvatar data-route-hero="avatar" character={avatarCharacter} sx={{ width: '100%', height: '100%', bgcolor: 'transparent', color: 'inherit', fontSize: 'inherit', borderRadius: 0 }} />
           </Box>
           <Box sx={{ display: 'grid', gap: 0.35, minWidth: 0 }}>
             <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1, minWidth: 0 }}>
@@ -2574,7 +2574,7 @@ export default function CharacterForm({ initial, existingNames = [], saveError =
         onCustomStylesChange={settings.setCustomBubbleStyles}
       />
 
-      {configTab !== AUTO_TAB && <ExpandableFab
+      {configTab !== AUTO_TAB && <ViewportFab
         icon={isSaving ? <CircularProgress size={20} color="inherit" /> : <SaveIcon fontSize="small" />}
         label={t('character.save')}
         ariaLabel={t('character.save')}

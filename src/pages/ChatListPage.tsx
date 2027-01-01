@@ -28,7 +28,7 @@ import FloatingSegmentedTabs from '../components/common/FloatingSegmentedTabs';
 import { buildFloatingTabContainerSx } from '../components/common/FloatingSegmentedTabs.styles';
 import AnimatedTabContent from '../components/common/AnimatedTabContent';
 import { resolveTabTransitionDirection } from '../components/common/tabTransition';
-import ExpandableFab from '../components/common/ExpandableFab';
+import { ViewportFab } from '../components/common/ExpandableFab';
 import { usePaneLayout } from '../components/layout/PaneLayoutContext';
 import { useDetailCollapsedState, writeDetailCollapsedState } from '../components/layout/masterDetailState';
 import { readPersistentUiValue, writePersistentUiValue } from '../utils/persistentUiState';
@@ -401,7 +401,7 @@ export default function ChatListPage() {
   const [noCharactersDialogOpen, setNoCharactersDialogOpen] = useState(false);
   const [noCharactersReturnTo, setNoCharactersReturnTo] = useState('/chats/create');
   const [noCharactersRequiredCount, setNoCharactersRequiredCount] = useState(MIN_MEMBERS);
-  const emptyMessage = tab === ASSISTANT_TAB ? '还没有助手会话' : tab === 0 ? t('chat.noGroups') : tab === 1 ? '还没有单聊' : '还没有角色私聊';
+  const emptyMessage = tab === ASSISTANT_TAB ? '还没有助手会话' : tab === 0 ? t('chat.noGroups') : tab === 1 ? '还没有单聊' : '还没有私聊';
   const createPath = tab === 0 ? '/chats/create' : '/direct/create';
   const createLabel = tab === ASSISTANT_TAB ? '创建助手' : tab === 0 ? t('chat.create') : '创建单聊';
   const showCreateFab = tab !== 2;
@@ -520,7 +520,7 @@ export default function ChatListPage() {
             { value: ASSISTANT_TAB, label: `助手 ${assistantChats.length}` },
             { value: 0, label: `群聊 ${groupedChats.length}` },
             { value: 1, label: `单聊 ${userDirectChats.length}` },
-            { value: 2, label: `角色私聊 ${privateChats.length}` },
+            { value: 2, label: `私聊 ${privateChats.length}` },
           ]}
         />
       </Stack>
@@ -669,7 +669,7 @@ export default function ChatListPage() {
       />
 
       {showCreateFab ? (
-        <ExpandableFab
+        <ViewportFab
           icon={<AddIcon />}
           label={createLabel}
           ariaLabel={createLabel}

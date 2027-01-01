@@ -5,3 +5,8 @@ export function getMasterDetailSection(pathname: string): MasterDetailSection | 
   if (pathname === '/characters' || /^\/characters\/(create|[^/]+\/edit)$/.test(pathname)) return 'characters';
   return null;
 }
+
+export function detailListPath(path: string) {
+  if (/^\/chats\/[^/]+$/.test(path) && path !== '/chats/create') return '/chats';
+  if (/^\/characters\/[^/]+\/edit$/.test(path)) return '/characters';
+}

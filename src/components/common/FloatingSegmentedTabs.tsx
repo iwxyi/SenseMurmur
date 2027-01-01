@@ -58,7 +58,6 @@ export default function FloatingSegmentedTabs<T extends string | number>({
   const animateScrollRef = useRef(false);
   const hasPositionedScrollRef = useRef(false);
   const [previewValue, setPreviewValue] = useState<T | null>(null);
-  const [scrollEdges, setScrollEdges] = useState({ left: false, right: false });
   const visualValue = previewValue ?? value;
 
   const tabFeedbackBg = useCallback((theme: Theme) => (
@@ -169,20 +168,12 @@ export default function FloatingSegmentedTabs<T extends string | number>({
 
   const updateScrollEdges = useCallback(() => {
     const container = scrollContainerRef.current;
-    if (!container) {
-      setScrollEdges((current) => (
-        current.left === false && current.right === false ? current : { left: false, right: false }
-      ));
-      return;
-    }
+    if (!container) return;
     const maxLeft = Math.max(0, container.scrollWidth - container.clientWidth);
-    const nextEdges = {
-      left: container.scrollLeft > 1,
-      right: container.scrollLeft < maxLeft - 1,
-    };
-    setScrollEdges((current) => (
-      current.left === nextEdges.left && current.right === nextEdges.right ? current : nextEdges
-    ));
+    // The fades are purely visual. Update them alongside the indicator without
+    // rendering the tabs again during scroll restoration.
+    container.parentElement?.toggleAttribute('data-fade-left', container.scrollLeft > 1);
+    container.parentElement?.toggleAttribute('data-fade-right', container.scrollLeft < maxLeft - 1);
   }, []);
 
   const updateIndicator = useCallback(() => {
@@ -195,10 +186,10 @@ export default function FloatingSegmentedTabs<T extends string | number>({
       return;
     }
 
-    const groupBounds = group.getBoundingClientRect();
-    const targetBounds = target.getBoundingClientRect();
+    // Both nodes share the positioned group. Viewport rects would apply an
+    // ancestor's route scale twice, shifting the indicator during navigation.
     const currentLeft = Number(indicator.dataset.left || '0');
-    const nextLeft = targetBounds.left - groupBounds.left + group.scrollLeft;
+    const nextLeft = target.offsetLeft;
     const distance = Math.abs(nextLeft - currentLeft);
     const previewDuration = Math.max(TAB_INDICATOR_MIN_DURATION_MS, Math.min(TAB_INDICATOR_MAX_DURATION_MS, Math.round(distance * 0.5)));
     const settledDuration = Math.max(TAB_INDICATOR_MIN_DURATION_MS, Math.min(TAB_INDICATOR_MAX_DURATION_MS, Math.round(distance * 0.62)));
@@ -210,7 +201,7 @@ export default function FloatingSegmentedTabs<T extends string | number>({
       ? transition(['transform', 'width', 'opacity', 'background-color', 'box-shadow'], duration, easing)
       : 'none';
     indicator.style.transform = `translateX(${nextLeft}px)`;
-    indicator.style.width = `${targetBounds.width}px`;
+    indicator.style.width = `${target.offsetWidth}px`;
     indicator.dataset.left = String(nextLeft);
     animateIndicatorRef.current = false;
   }, [visualValue]);
@@ -436,7 +427,6 @@ export default function FloatingSegmentedTabs<T extends string | number>({
       updateScrollEdges();
     };
 
-    updateScrollEdges();
     container.addEventListener('scroll', handleScroll, { passive: true });
     container.addEventListener('wheel', handleWheel, { passive: false });
     return () => {
@@ -462,18 +452,17 @@ export default function FloatingSegmentedTabs<T extends string | number>({
           opacity: 0,
           transition: transition(['opacity'], motion.durations.base, motion.softOut),
         },
+        '&[data-fade-left]::before, &[data-fade-right]::after': { opacity: 1 },
         '&::before': {
           left: 1,
           borderTopLeftRadius: { xs: '14px', sm: '15px' },
           borderBottomLeftRadius: { xs: '14px', sm: '15px' },
-          opacity: scrollEdges.left ? 1 : 0,
           background: (theme) => `linear-gradient(90deg, ${theme.palette.mode === 'light' ? 'rgba(255,255,255,0.92)' : 'rgba(16,18,26,0.92)'}, transparent)`,
         },
         '&::after': {
           right: 1,
           borderTopRightRadius: { xs: '14px', sm: '15px' },
           borderBottomRightRadius: { xs: '14px', sm: '15px' },
-          opacity: scrollEdges.right ? 1 : 0,
           background: (theme) => `linear-gradient(270deg, ${theme.palette.mode === 'light' ? 'rgba(255,255,255,0.92)' : 'rgba(16,18,26,0.92)'}, transparent)`,
         },
         ...reducedMotionSx,
