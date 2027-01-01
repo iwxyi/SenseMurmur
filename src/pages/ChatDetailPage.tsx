@@ -20,6 +20,7 @@ import { downloadChatFile } from '../services/chatFileTransfer';
 import { assistantSkillOwner } from '../services/assistantSkillTurn';
 import PageSection from '../components/common/PageSection';
 import AppSnackbar from '../components/common/AppSnackbar';
+import { isModuleVersionMismatch, reloadLatest } from '../services/moduleReload';
 import LoadingState from '../components/common/LoadingState';
 import {
   UsersIcon as PeopleIcon,
@@ -960,7 +961,7 @@ export default function ChatDetailPage() {
   const upsertMessages = useMessageStore((state) => state.upsertMessages);
   const deleteMessage = useMessageStore((state) => state.deleteMessage);
   const withdrawMessage = useMessageStore((state) => state.withdrawMessage);
-  const [snackbar, setSnackbar] = useState<{ open: boolean; message: string; severity: 'error' | 'success' | 'info' }>({ open: false, message: '', severity: 'error' });
+  const [snackbar, setSnackbar] = useState<{ open: boolean; reload?: boolean; message: string; severity: 'error' | 'success' | 'info' }>({ open: false, message: '', severity: 'error' });
   const confirmWorkspaceMutationPlan = useCallback(async (message: Message) => {
     const plan = message.metadata?.workspaceMutationPlan;
     if (!plan || plan.status !== 'pending') return;
@@ -2268,6 +2269,12 @@ export default function ChatDetailPage() {
 
   const showErrorToast = useCallback((message: string) => {
     const normalized = message.trim();
+    if (isModuleVersionMismatch(normalized)) {
+      setSnackbar({ open: true, severity: 'error', reload: true, message: isZh
+        ? '页面组件版本不一致。请重新加载，核对聊天记录后再重试。'
+        : 'Page components are out of sync. Reload and check the chat before retrying.' });
+      return;
+    }
     const imageInputCompatibilityHint = isZh
       ? '当前服务商不兼容图片输入格式。可关闭该模型的图片输入能力，或改用官方支持多模态的模型。'
       : 'Current provider is not compatible with the image input format. Disable image input for this model or switch to an officially supported multimodal model.';
@@ -4405,7 +4412,13 @@ export default function ChatDetailPage() {
     }
     const replace = attachment?.kind === 'image' && attachment.status === 'ready' && attachment.url;
     if (replace && !window.confirm('使用原提示词重新生成这张图片？成功后将替换原图，可能产生费用。')) return;
-    const { retryRichMessageMedia, regenerateChatImage } = await import('../services/richMessageMedia');
+    const media = await import('../services/richMessageMedia').catch((error: unknown) => {
+      if (!isModuleVersionMismatch(error instanceof Error ? error.message : String(error))) throw error;
+      showErrorToast(String(error));
+      return null;
+    });
+    if (!media) return;
+    const { retryRichMessageMedia, regenerateChatImage } = media;
     const params = { message, attachmentId, character, characters, messages: currentChatMessages, aiProfiles, upsertMessage: upsertMessageStable };
     if (replace) {
       setSnackbar({ open: true, message: '正在重新生成图片', severity: 'info' });
@@ -5941,7 +5954,8 @@ export default function ChatDetailPage() {
       </>}</ChatSurface>
       <AppSnackbar
         open={snackbar.open}
-        autoHideDuration={3000}
+        autoHideDuration={snackbar.reload ? null : 3000}
+        action={snackbar.reload ? <Button color="inherit" size="small" onClick={reloadLatest}>{isZh ? '重新加载' : 'Reload'}</Button> : undefined}
         onClose={closeSnackbar}
         severity={snackbar.severity}
         message={snackbar.message}

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { clearReloadParam, isModuleLoadError, tryModuleReload } from './moduleReload';
+import { clearReloadParam, isModuleLoadError, isModuleVersionMismatch, tryModuleReload } from './moduleReload';
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -34,4 +34,13 @@ it('does not reload while offline', () => {
   vi.stubEnv('PROD', true);
   vi.stubGlobal('navigator', { onLine: false });
   expect(tryModuleReload()).toBe(false);
+});
+
+it('recognizes an incompatible lazy import separately from a network failure', () => {
+  const error = new SyntaxError("The requested module '/src/services/callTiming.ts' does not provide an export named 'resourceTiming'");
+  expect(isModuleVersionMismatch(error.message)).toBe(true);
+  expect(isModuleLoadError(error)).toBe(true);
+  expect(isModuleVersionMismatch("Importing binding name 'resourceTiming' is not found.")).toBe(true);
+  expect(isModuleVersionMismatch('Failed to fetch')).toBe(false);
+  expect(isModuleVersionMismatch('Unexpected token')).toBe(false);
 });

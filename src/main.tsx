@@ -2,7 +2,7 @@ import './services/workspaceLifecycleBootstrap';
 import { createRoot } from 'react-dom/client';
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import App from './App';
-import { clearReloadParam, isModuleLoadError, reloadLatest, tryModuleReload } from './services/moduleReload';
+import { clearReloadParam, isModuleLoadError, isModuleVersionMismatch, reloadLatest, tryModuleReload } from './services/moduleReload';
 import './services/diagnosticsBootstrap';
 
 clearReloadParam();
@@ -36,7 +36,9 @@ class StartupErrorBoundary extends Component<{ children: ReactNode }, { error: E
         <main style={{ minHeight: '100%', padding: 24, fontFamily: 'system-ui, sans-serif', color: '#333' }}>
           <h1 style={{ fontSize: 20, marginBottom: 12 }}>暂时无法打开页面</h1>
           <p style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: '#666' }}>
-            {isModuleLoadError(this.state.error) ? '请检查网络连接后重试。' : '请重新加载页面后再试。'}
+            {isModuleVersionMismatch(this.state.error.message)
+              ? '页面组件版本不一致，请重新加载页面。'
+              : isModuleLoadError(this.state.error) ? '请检查网络连接后重试。' : '请重新加载页面后再试。'}
           </p>
           <button type="button" onClick={reloadLatest} style={{ marginTop: 16, padding: '8px 14px' }}>
             重新加载

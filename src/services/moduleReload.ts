@@ -1,7 +1,12 @@
 const reloadParam = '__app_reload';
 const lastRetryKey = 'pneumata:module-retry';
 
+export function isModuleVersionMismatch(message: string) {
+  return /the requested module ['"][^'"]+['"] does not provide an export named ['"][^'"]+['"]|importing binding name ['"][^'"]+['"] is not found/i.test(message);
+}
+
 export function isModuleLoadError(error: Error) {
+  if (isModuleVersionMismatch(error?.message)) return true;
   return /failed to fetch dynamically imported module|importing a module script failed|error loading dynamically imported module|unable to preload css/i.test(error?.message);
 }
 
