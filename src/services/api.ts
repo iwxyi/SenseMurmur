@@ -1574,10 +1574,13 @@ class ApiClient {
     chatId?: string;
     messageId?: string;
     attachmentId?: string;
-  }, options: { signal?: AbortSignal; onAudio?: (url: string) => void } = {}) {
+  }, options: { signal?: AbortSignal; onAudio?: (url: string) => void; onMp3?: (bytes: Uint8Array<ArrayBuffer>) => void } = {}) {
     const fence = data.chatId ? getChatExecutionFence(data.chatId) : undefined;
     const previewAudio = Boolean(options.onAudio && data.chatId && data.messageId && data.attachmentId && !data.workflowUsage);
+    const streamMp3 = previewAudio && options.onMp3 && typeof MediaSource !== 'undefined'
+      && MediaSource.isTypeSupported?.('audio/mpeg');
     const response = await this.checkedResponse('POST', '/speech/tts', {
+      ...(streamMp3 ? { streamMp3: true } : {}),
       ...data, ...(fence ? { executionFence: fence } : {}), ...(previewAudio ? { previewAudio } : {}),
     }, options);
     if (previewAudio && options.onAudio && response.headers.get('content-type')?.includes('text/event-stream')) {
@@ -1587,7 +1590,10 @@ class ApiClient {
       const result = await readChatSpeech(response, url => {
         assertWorkspaceActive(signal);
         receive(url);
-      });
+      }, streamMp3 ? bytes => {
+        assertWorkspaceActive(signal);
+        options.onMp3?.(bytes);
+      } : undefined);
       assertWorkspaceActive(signal);
       return result;
     }

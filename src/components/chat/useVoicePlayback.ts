@@ -2,11 +2,12 @@ import { useCallback, useEffect, useRef, useState, type SyntheticEvent } from 'r
 
 export function useVoicePlayback(options: {
   src?: string | null;
+  streaming?: boolean;
   initialDurationMs?: number;
   estimatedDurationMs?: number;
   onError?: (message: string) => void;
 }) {
-  const onError = options.onError;
+  const { onError, streaming } = options;
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const waitingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -36,7 +37,7 @@ export function useVoicePlayback(options: {
     setPlaybackError(null);
     if (audio.paused) {
       try {
-        if (audio.readyState === HTMLMediaElement.HAVE_NOTHING) audio.load();
+        if (!streaming && audio.readyState === HTMLMediaElement.HAVE_NOTHING) audio.load();
         waitingTimerRef.current = setTimeout(() => fail('语音资源读取超时，请检查媒体地址或重新生成'), 6000);
         await audio.play();
       } catch (error) {
@@ -46,11 +47,11 @@ export function useVoicePlayback(options: {
       clearWaitingTimer();
       audio.pause();
     }
-  }, [clearWaitingTimer, fail]);
+  }, [clearWaitingTimer, fail, streaming]);
 
   const seek = useCallback((clientX: number, element: HTMLElement | null) => {
     const audio = audioRef.current;
-    if (!audio?.duration || !element) return;
+    if (!audio?.duration || !Number.isFinite(audio.duration) || !element) return;
     const rect = element.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     audio.currentTime = ratio * audio.duration;
@@ -63,7 +64,7 @@ export function useVoicePlayback(options: {
     preload: 'metadata' as const,
     onPlay: () => { clearWaitingTimer(); setPlaying(true); },
     onPlaying: () => { clearWaitingTimer(); setPlaying(true); setPlaybackError(null); },
-    onWaiting: (event: SyntheticEvent<HTMLAudioElement>) => {
+    onWaiting: () => {
       clearWaitingTimer();
       waitingTimerRef.current = setTimeout(() => fail('语音资源读取超时，请检查媒体地址或重新生成'), 6000);
     },

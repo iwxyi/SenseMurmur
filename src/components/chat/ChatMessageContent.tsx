@@ -1,4 +1,4 @@
-import { speechPreview, subscribeSpeechPreview } from '../../services/chatSpeechPreview';
+import { Mp3Preview, speechPreview, subscribeSpeechPreview } from '../../services/chatSpeechPreview';
 import LibraryMedia from './LibraryMedia';
 import { useLocalVideo } from '../../hooks/useLocalVideo';
 import { capturePreviewFrame, useVideoPreview } from '../../hooks/useVideoPreview';
@@ -7,7 +7,7 @@ import { chatMediaMaxHeight, getAttachmentKnownSize, getAttachmentMaxWidth, pars
 import { formatVideoUsage } from '../../services/videoUsage';
 import { downloadResourceFile, libraryOwner } from '../../services/resourceFiles';
 import { ReplySource } from './replyContext';
-import { useState, useSyncExternalStore, type ReactNode, type MouseEvent } from 'react';
+import { useEffect, useState, useSyncExternalStore, type ReactNode, type MouseEvent } from 'react';
 import { Box, Button, CircularProgress, Dialog, LinearProgress, Typography, keyframes } from '@mui/material';
 import { PlayIcon as PlayArrowIcon, VideoOffIcon } from '../../icons';
 import type { Message, MessageAttachment, NarrativeBlock } from '../../types/message';
@@ -83,7 +83,15 @@ function MessageAudioAttachment({ attachment, showTranscript, characterId, child
   // Keep the same audio source when storage finishes mid-playback. The generation key resets it on retry.
   const [received, setReceived] = useState(preview);
   if (preview && received !== preview) setReceived(preview);
-  const local = preview || received;
+  const [stream, setStream] = useState<Mp3Preview>();
+  if (preview instanceof Mp3Preview && preview !== stream) setStream(preview);
+  const [streamUrl, setStreamUrl] = useState<string>();
+  const interrupted = !preview && received instanceof Mp3Preview;
+  useEffect(() => {
+    if (stream && !interrupted) return stream.attach(setStreamUrl);
+  }, [stream, interrupted]);
+  const full = typeof received === 'string' ? received : undefined;
+  const local = !interrupted && streamUrl || full;
   const url = !local && attachment.status === 'ready' ? attachment.url : undefined;
   const audioSource = local || (url?.startsWith('/') ? backendUrl(url) : url);
   if (!audioSource) return children;
@@ -91,6 +99,9 @@ function MessageAudioAttachment({ attachment, showTranscript, characterId, child
     <>
       <VoicePlaybackBar
         src={audioSource}
+        streaming={Boolean(streamUrl && local === streamUrl)}
+        completeSource={full}
+        onPlaybackError={streamUrl ? () => setStreamUrl(undefined) : undefined}
         loudness={attachment.ttsDelivery?.loudness}
         characterId={characterId}
         initialDurationMs={attachment.durationMs}

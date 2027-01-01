@@ -101,18 +101,33 @@ export function speechTextFromMessage(content: string) {
 export type SpeechSynthesisRequest = Parameters<typeof api.synthesizeSpeech>[0];
 export type SpeechTranscriptionRequest = Parameters<typeof api.transcribeSpeech>[0];
 
-export async function synthesizeSpeech(request: SpeechSynthesisRequest, options: { signal?: AbortSignal; onAudio?: (url: string) => void } = {}) {
+export async function synthesizeSpeech(request: SpeechSynthesisRequest, options: { signal?: AbortSignal; onAudio?: (url: string) => void; onMp3?: (bytes: Uint8Array<ArrayBuffer>) => void } = {}) {
   return api.synthesizeSpeech(request, options);
 }
 
 // A preview means synthesis has completed. Only the final asset may enter synced metadata.
-export async function readChatSpeech(response: Response, onAudio: (url: string) => void) {
+export async function readChatSpeech(response: Response, onAudio: (url: string) => void,
+  onMp3?: (bytes: Uint8Array<ArrayBuffer>) => void) {
+  const chunks: string[] = [];
   let audioDataUrl = '';
   let provider = '';
   let mimeType = '';
   let synthesisText: string | undefined;
   let asset: { id: string; url: string; mimeType: string; sizeBytes: number; checksum?: string } | undefined;
   await parseSSEStream(response, event => {
+    if (event.type === 'synthesis_failed') throw new Error('语音合成中断，请核对结果后再试。');
+    if (event.type === 'mp3' && onMp3 && !audioDataUrl && typeof event.data === 'string') {
+      const chunk = atob(event.data);
+      chunks.push(chunk);
+      onMp3(Uint8Array.from(chunk, c => c.charCodeAt(0)));
+      return;
+    }
+    if (event.type === 'audio' && chunks.length) {
+      const mp3 = chunks.join('');
+      chunks.length = 0;
+      if (event.sentBytes !== mp3.length || event.mimeType !== 'audio/mpeg') throw new Error('语音分段不完整，请核对保存结果。');
+      event.audioDataUrl = 'data:audio/mpeg;base64,' + btoa(mp3);
+    }
     if (event.type === 'audio' && !audioDataUrl && typeof event.audioDataUrl === 'string'
       && /^data:audio\/[^,]+;base64,.+/i.test(event.audioDataUrl)) {
       audioDataUrl = event.audioDataUrl;

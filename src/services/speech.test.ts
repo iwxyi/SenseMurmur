@@ -167,3 +167,30 @@ it('preconnects once for structured voice delivery, never for text or quoted pro
   expect(preconnect).toHaveBeenCalledTimes(2);
   preconnect.mockRestore();
 });
+
+describe('progressive chat voice', () => {
+  it.each(['ok', 'truncated', 'failed'] as const)('plays the prefix and validates completion (%s)', async mode => {
+    const source = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = source.writable.getWriter();
+    const event = (value: object) => writer.write(new TextEncoder().encode('data: ' + JSON.stringify(value) + '\n\n'));
+    const { readChatSpeech } = await import('./speech');
+    const chunk = vi.fn();
+    const audio = vi.fn();
+    const result = readChatSpeech(new Response(source.readable), audio, chunk);
+    const check = mode === 'ok'
+      ? expect(result).resolves.toMatchObject({ audioDataUrl: 'data:audio/mpeg;base64,AQIDBA==', synthesisText: '慢慢说' })
+      : expect(result).rejects.toThrow(/中断|不完整/);
+    await event({ type: 'mp3', data: 'AQ==' });
+    await vi.waitFor(() => expect(chunk).toHaveBeenCalledWith(new Uint8Array([1])));
+    expect(audio).not.toHaveBeenCalled();
+    if (mode === 'ok') await event({ type: 'mp3', data: 'AgME' });
+    await event(mode === 'failed' ? { type: 'synthesis_failed' }
+      : { type: 'audio', sentBytes: 4, mimeType: 'audio/mpeg', synthesisText: '慢慢说' });
+    if (mode === 'ok') {
+      await event({ type: 'saved', asset: { id: 'x', url: '/uploads/media/test/voice', sizeBytes: 4 } });
+      await writer.close();
+    }
+    await check;
+    expect(audio).toHaveBeenCalledTimes(mode === 'ok' ? 1 : 0);
+  });
+});

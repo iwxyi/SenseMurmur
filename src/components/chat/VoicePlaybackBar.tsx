@@ -35,6 +35,7 @@ function formatRemainingVoiceTime(milliseconds: number) {
 
 export function VoicePlaybackBar({
   src,
+  streaming, completeSource,
   loudness,
   initialDurationMs,
   estimatedDurationMs,
@@ -46,6 +47,8 @@ export function VoicePlaybackBar({
   characterId,
 }: {
   src: string;
+  streaming?: boolean;
+  completeSource?: string;
   loudness?: AvatarCallVoiceDelivery['loudness'];
   initialDurationMs?: number;
   estimatedDurationMs?: number;
@@ -59,7 +62,7 @@ export function VoicePlaybackBar({
   const live2d = useContext(Live2DVoiceContext);
   const live2dVoice = live2d?.characterId === characterId ? live2d?.voice : undefined;
   const waveformStyle = useSettingsStore((state) => state.chatAppearance.voiceWaveformStyle || 'wave');
-  const playback = useVoicePlayback({ src, initialDurationMs, estimatedDurationMs, onError: onPlaybackError });
+  const playback = useVoicePlayback({ src, streaming, initialDurationMs, estimatedDurationMs, onError: onPlaybackError });
   const { audioRef, audioProps, playing, progress, remainingDurationMs, playbackError, seek, toggle } = playback;
   useEffect(() => {
     // Media elements cap volume at 1. Reserve headroom for emphatic delivery.
@@ -68,13 +71,15 @@ export function VoicePlaybackBar({
   }, [audioRef, characterId, loudness, src]);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const autoPlayedSourceRef = useRef<string | null>(null);
+  const waveformSource = streaming ? completeSource : src;
   const [waveform, setWaveform] = useState<number[]>([]);
   useEffect(() => {
     let cancelled = false;
     let removeVoiceSource: (() => void) | undefined;
     const loadWaveform = async () => {
       try {
-        const response = await fetch(src);
+        if (!waveformSource) return;
+        const response = await fetch(waveformSource);
         if (!response.ok) throw new Error(`无法读取语音波形：${response.status}`);
         const audioData = await response.arrayBuffer();
         const AudioContextConstructor = window.AudioContext;
@@ -119,7 +124,7 @@ export function VoicePlaybackBar({
       cancelled = true;
       removeVoiceSource?.();
     };
-  }, [audioRef, live2dVoice, src]);
+  }, [audioRef, live2dVoice, waveformSource]);
 
   useEffect(() => {
     if (!autoPlay || autoPlayedSourceRef.current === src) return;
@@ -160,7 +165,7 @@ export function VoicePlaybackBar({
           onPointerCancel={(event) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); }}
           onKeyDown={(event) => {
             const audio = audioRef.current;
-            if (!audio?.duration) return;
+            if (!audio?.duration || !Number.isFinite(audio.duration)) return;
             const stepSeconds = event.shiftKey ? 10 : 5;
             if (event.key === 'ArrowLeft') { event.preventDefault(); audio.currentTime = Math.max(0, audio.currentTime - stepSeconds); }
             else if (event.key === 'ArrowRight') { event.preventDefault(); audio.currentTime = Math.min(audio.duration, audio.currentTime + stepSeconds); }

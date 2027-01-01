@@ -1,4 +1,4 @@
-import { setSpeechPreview } from './chatSpeechPreview';
+import { Mp3Preview, setSpeechPreview } from './chatSpeechPreview';
 import { foregroundWork } from './resourcePolicy';
 import { isChatVideo, withoutVideoSource } from './chatVideoStorage';
 import { canRegenerateImage, quickImageProfile } from './visualChat';
@@ -619,6 +619,7 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
   ));
   if (!attachment) return;
 
+  let mp3: Mp3Preview | undefined;
   const generationJobId = attachment.generationJobId || createGenerationJobId();
   if (richMediaGenerationErrors.delete(entry.id)) publishRichMediaQueueSnapshot();
   let workingMessage: Message = updateRichMediaMessage({
@@ -889,7 +890,16 @@ async function runRichMediaQueueEntry(entry: RichMediaQueueEntry, signal?: Abort
           workflowUsage: workingMessage.metadata?.workflowUsage,
         }, {
           signal,
+          onMp3: attachment.audioPurpose === 'chat_voice' ? bytes => {
+            if (signal?.aborted) return;
+            if (!mp3) {
+              mp3 = new Mp3Preview();
+              setSpeechPreview(generationJobId, mp3);
+            }
+            mp3.append(bytes);
+          } : undefined,
           onAudio: attachment.audioPurpose === 'chat_voice' ? url => {
+            mp3?.finish();
             if (!signal?.aborted) setSpeechPreview(generationJobId, url);
           } : undefined,
         })
