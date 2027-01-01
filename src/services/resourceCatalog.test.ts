@@ -36,3 +36,13 @@ it('shows only available types and includes user documents without a temporary U
   expect(resourceTabs(rows).map(([id]) => id)).toEqual(['all', 'upload', 'document']);
   expect(resourceTabs(rows, false).map(([id]) => id)).toEqual(['all', 'document']);
 });
+
+it('renders HTML artifacts and uploaded HTML without treating other interactive formats as webpages', async () => {
+  const { isResourceHtml } = await import('./resourceHtml');
+  const file = { kind:'file', category:'interactive', mimeType:'', name:'示例' };
+  expect(isResourceHtml({ ...file, kind:'html' })).toBe(true);
+  expect(isResourceHtml({ ...file, name:'页面.HTM' })).toBe(true);
+  expect(isResourceHtml({ ...file, mimeType:'text/html; charset=utf-8' })).toBe(true);
+  expect(isResourceHtml({ ...file, name:'图.svg' })).toBe(false);
+  expect(isResourceHtml({ ...file, kind:'diagram' })).toBe(false);
+});

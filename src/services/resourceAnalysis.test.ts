@@ -248,3 +248,11 @@ it('reserves output before dispatch and settles actual usage without exceeding t
   expect(todayUsage('local')).toMatchObject({ reserved:100,total:500,charges:{P:.3} });
   expect(reserveOutput('local',1000,900)).toBeDefined();
 });
+
+it('keeps the original artifact as a direct destination alongside separate chat references', () => {
+  const original = {id:'artifact/plan',name:'旅行',category:'html',kind:'html',mimeType:'',url:'',
+    artifactId:'plan',chatId:'home',sizeBytes:10,createdAt:2,deletedAt:null};
+  expect(resourceSources(original,[],[])).toEqual([{artifactId:'plan',chatId:'home',time:2}]);
+  const reference = {chatId:'home',messageId:'reply',time:3};
+  expect(resourceSources(original,[],[reference])).toEqual([reference,{artifactId:'plan',chatId:'home',time:2}]);
+});

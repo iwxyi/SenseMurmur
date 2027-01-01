@@ -129,6 +129,39 @@ function errorText(error: unknown) {
   }
   return '部分资源未能同步，请检查网络和本机存储后重试。';
 }
+// The cloud list excludes deleted artifacts. Never recreate a previously synced
+// artifact solely because it disappeared from that list.
+async function uploadPendingArtifacts(owner: string, remote: Summary['artifacts'], onFailure: (cause: unknown) => void) {
+  const enabled = () => canSync(owner) && readAuthSnapshot().user?.assistantArtifactCloudSyncEntitled === true
+    && isAssistantArtifactCloudSyncEnabled();
+  if (!enabled()) return false;
+  const { ensureAssistantArtifactStoreHydrated, useAssistantArtifactStore } = await import('../stores/useAssistantArtifactStore');
+  await ensureAssistantArtifactStoreHydrated();
+  if (!enabled()) return false;
+  const times = new Map(remote.map(item => [item.id, item.updatedAt]));
+  const batches = new Map<string,string[]>();
+  for (const item of useAssistantArtifactStore.getState().items) {
+    const known = times.get(item.id);
+    if (item.deletedAt != null || (known == null ? !!item.revision : known >= item.updatedAt)) continue;
+    const ids = batches.get(item.chatId) ?? [];
+    ids.push(item.id);
+    batches.set(item.chatId, ids);
+  }
+  let uploaded = false;
+  for (const [chatId, ids] of batches) {
+    if (!enabled()) break;
+    try {
+      await useAssistantArtifactStore.getState().pushArtifactsToCloud(chatId, ids);
+      uploaded = true;
+    } catch (cause) {
+      check(owner);
+      onFailure(cause);
+      if (!(cause instanceof ApiError) || !cause.status || cause.status === 429 || cause.status >= 500) break;
+    }
+  }
+  return uploaded;
+}
+
 async function sync(owner: string, choice?: { conflict: Conflict; keep: 'local' | 'cloud' }) {
   const update = (state: Partial<State>) => {
     if (canSync(owner) && useResourceSync.getState().owner === owner) useResourceSync.setState(state);
@@ -233,6 +266,7 @@ async function sync(owner: string, choice?: { conflict: Conflict; keep: 'local' 
         } catch (cause) { check(owner); error = errorText(cause); }
       } else if (file.pending && row) await markUploaded(owner, file);
     }
+    if (!conflict && await uploadPendingArtifacts(owner, summary.artifacts, cause => { error = errorText(cause); })) changed = true;
     const latest = changed ? await request<Summary>(owner) : summary;
     if (changed) update({ summary: latest });
     if (latest.items.some(row => row.kind === 'file' && !row.deletedAt)) {
@@ -306,7 +340,7 @@ export function watchResources(owner: string) {
     if (document.visibilityState === 'visible' && navigator.onLine && canSync(owner)) refresh();
   }, 120000);
   const failed = () => useResourceSync.setState({ error: '文件未能保存在本机，请检查存储空间。' });
-  const artifactFailed = () => useResourceSync.setState({ error: '产物未能上传，请检查云空间和网络后在产物列表重新同步。' });
+  const artifactFailed = () => useResourceSync.setState({ error: '产物未能上传，请检查云空间和网络，恢复后会自动重试。' });
   window.addEventListener('artifact-upload-failed', artifactFailed);
   const events = ['artifact-upload-complete', skillLibraryEvent, 'chat-extensions-changed', resourceEvent, 'online', 'focus',
     'pneumata-cloud-sync-bootstrap-lock-changed', 'pneumata-cloud-sync-preference-changed', 'pneumata-assistant-artifact-cloud-sync-preference-changed'];

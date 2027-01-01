@@ -16,7 +16,7 @@ import {
 } from '../icons';
 import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../stores/useAuthStore';
-import { getAssistantArtifactCurrentContent, useAssistantArtifactStore } from '../stores/useAssistantArtifactStore';
+import { ensureAssistantArtifactStoreHydrated, getAssistantArtifactCurrentContent, useAssistantArtifactStore } from '../stores/useAssistantArtifactStore';
 import { useLayoutHeaderActions } from './layout/AppLayoutContext';
 import { isCloudSyncEnabled } from '../services/cloudSyncPreference';
 import { isAssistantArtifactCloudSyncEnabled, setAssistantArtifactCloudSyncEnabled } from '../services/assistantArtifactCloudSyncPreference';
@@ -49,7 +49,7 @@ function Item({ title, detail, children }: { title: string; detail: string; chil
 
 export type LibraryRow = {
   id: string; type: ResourceType; origin: Origin; storage: StorageState; time: number;
-  chatId?: string; characterId?: string; media?: FileItem; content?: ReactNode;
+  chatId?: string; characterId?: string; media?: FileItem; content?: ReactNode; syncFile?: () => void;
 };
 type Props = {
   picking?: boolean; media: FileItem[]; range: string; setRange: (value: string) => void; reload: () => Promise<void>;
@@ -107,6 +107,7 @@ export default function ResourceLibrary({ picking, children, media, range, setRa
     return () => setHeaderTitle(null);
   }, [picking, setHeaderTitle]);
   useEffect(() => {
+    void ensureAssistantArtifactStoreHydrated().catch(() => setError('本机产物读取失败'));
     if (owner) void syncResources(owner);
   }, [owner]);
 
@@ -144,7 +145,7 @@ export default function ResourceLibrary({ picking, children, media, range, setRa
     if (item.deletedAt) products.delete(item.id);
     else if ((products.get(item.id)?.updatedAt ?? -1) < item.updatedAt) products.set(item.id, { ...item, ...currentImageIds(item), remote: false, sizeBytes: 0 });
   }
-  const artifactSync = isAssistantArtifactCloudSyncEnabled();
+  const artifactSync = isAssistantArtifactCloudSyncEnabled() && !!user?.assistantArtifactCloudSyncEntitled;
   useEffect(() => {
     if (!artifactSync || !summary) return;
     const currentArtifacts = useAssistantArtifactStore.getState().items;
@@ -178,27 +179,17 @@ export default function ResourceLibrary({ picking, children, media, range, setRa
     // Additional full-size images remain individually accessible.
     for (const id of item.thumbnailIds ?? []) referenced.add(id);
     const local = artifacts.find(a => a.id === item.id);
-    const storage = item.remote ? local ? 'synced' : 'remote' : artifactSync ? 'pending' : 'local';
-    const actions = <>
-          {active && !item.remote && artifactSync && <Button disabled={busy} onClick={() => void run(async () => {
-            await useAssistantArtifactStore.getState().pushArtifactsToCloud(item.chatId, [item.id]);
-            await syncResources(owner);
-          }, '产物未能同步，请检查云空间和网络。')}>同步</Button>}
-          <Button disabled={item.remote && !artifactSync && !artifacts.some(a => a.id === item.id)}
-            onClick={() => navigate('/chats/' + encodeURIComponent(item.chatId) + '?artifact=' + encodeURIComponent(item.id))}>打开</Button>
-
-    </>;
+    const storage = item.remote ? local ? 'synced' : 'remote' : active && artifactSync ? 'pending' : 'local';
     const identity = { resourceId: stableResourceId('artifact/' + item.id),
       versionId: initialVersionId('artifact/' + item.id + '/' + (local?.currentVersionId || item.updatedAt)) };
     rows.push({ id: 'artifact/' + item.id, origin: 'ai', type: resourceType(item.kind === 'image' ? '' : item.title, item.kind),
       time: item.updatedAt, chatId: item.chatId, characterId: linked?.characterId, storage,
-      media: linked ? { ...linked, ...identity, name: item.title, artifactId: item.id } : { ...identity,
+      media: linked ? { ...linked, ...identity, name: item.title, artifactId: item.id, chatId: item.chatId } : { ...identity,
         id: 'artifact/' + item.id, artifactId: item.id, chatId: item.chatId, name: item.title, url: '',
         category: item.kind, kind: item.kind, mimeType: '', createdAt: item.updatedAt, deletedAt: null,
         sizeBytes: item.sizeBytes, textContent: local ? getAssistantArtifactCurrentContent(local) : undefined,
         description: 'AI 生成 · ' + storageStates[storage],
-      },
-      content: <Box onClick={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}>{actions}</Box> });
+      } });
   }
   const generated = new Map([...files.values()].filter(f => f.generated && f.versions?.length === 1).map(f => [f.key, f]));
   const merged = new Set<string>();
@@ -242,13 +233,10 @@ export default function ResourceLibrary({ picking, children, media, range, setRa
           onClick={event => { event.stopPropagation(); void run(() => queueAnalysis(libraryOwner(), item), '无法加入分析队列'); }}>
           {item.analysis === 'failed' ? '重试分析' : '分析'}
         </Button>}
-        {active && !uploaded && !item.pending && !item.indexPending && item.sizeBytes <= 10 * 1024 * 1024 && <Button size="small" disabled={busy}
-        onPointerDown={event => event.stopPropagation()} onClick={event => {
-          event.stopPropagation();
-          void run(async () => {
-            await updateLibraryResource(owner, item, { sync: true });
-          }, '文件暂时无法上传。');
-        }}>同步</Button>}</> });
+      </>,
+      syncFile: active && !busy && !uploaded && !item.pending && !item.indexPending && item.sizeBytes <= 10 * 1024 * 1024
+        ? () => void run(async () => { await updateLibraryResource(owner, item, { sync: true }); }, '文件暂时无法上传。')
+        : undefined });
   }
   for (const [id, item] of extensions) {
     if (special || picking) break;
@@ -307,12 +295,6 @@ export default function ResourceLibrary({ picking, children, media, range, setRa
             checked={artifactSync} onChange={(_, enabled) => {
               setAssistantArtifactCloudSyncEnabled(enabled);
               refresh(n => n + 1);
-              if (enabled) void run(async () => {
-                for (const chatId of new Set(artifacts.map(item => item.chatId))) {
-                  await useAssistantArtifactStore.getState().pushArtifactsToCloud(chatId);
-                }
-                await syncResources(owner);
-              }, '部分产物未能上传，请检查云空间和网络。');
             }} />} />
         </Stack>
       </Collapse> : <Typography variant="body2" color="text.secondary">云同步未开启</Typography>}

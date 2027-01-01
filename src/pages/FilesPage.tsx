@@ -255,6 +255,7 @@ function LibraryGrid({ picker, rows, load, setError, setNotice, isCloudOnly }: {
   const [editing,setEditing] = useState<LibraryFile>();
   const [versions, setVersions] = useState<LibraryFile>();
   const currentFile = menuItem?.libraryFile;
+  const syncFile = menuItem && rows.find(row => row.media?.id === menuItem.id)?.syncFile;
   function schedule(command: 'refresh'|'backfill'|'resume') {
     setMenuAnchor(null);
     if (currentFile) void controlResource(libraryOwner(),currentFile.key,command).catch(() => setError('无法加入分析队列'));
@@ -318,7 +319,8 @@ function LibraryGrid({ picker, rows, load, setError, setNotice, isCloudOnly }: {
   const openCharacter = () => { if (!menuItem?.characterId) return; window.open(`/characters/${encodeURIComponent(menuItem.characterId)}/edit`, '_blank', 'noopener,noreferrer'); setMenuAnchor(null); setMenuItem(null); };
   const openSource = (source: ResourceSource) => {
     const query = new URLSearchParams();
-    if (source.messageId) {
+    if (source.artifactId) query.set('artifact', source.artifactId);
+    else if (source.messageId) {
       query.set('messageId', source.messageId);
       query.set('aroundTimestamp', String(source.time));
     }
@@ -331,7 +333,7 @@ function LibraryGrid({ picker, rows, load, setError, setNotice, isCloudOnly }: {
     setMenuAnchor(null);
     setFinding(true);
     try {
-      const cloud = useAuthStore.getState().authMode === 'cloud';
+      const cloud = useAuthStore.getState().authMode === 'cloud' && navigator.onLine;
       const keys = new Set([sourceKey(menuItem), menuItem.libraryFile?.resourceId, menuItem.libraryFile?.versions?.[0]?.checksum]);
       const remote = cloud ? (await Promise.all([...keys].flatMap(key => key ? [api.fileSources(key)] : []))).flatMap(result => result.items) : [];
       const state = useMessageStore.getState();
@@ -363,6 +365,7 @@ function LibraryGrid({ picker, rows, load, setError, setNotice, isCloudOnly }: {
   const endPress = () => { if (pressTimer.current !== null) { window.clearTimeout(pressTimer.current); pressTimer.current = null; } };
   return <Box sx={{ '& .MuiCard-root': { opacity: 1, backgroundColor: 'background.paper' }, '& .MuiCard-root:hover': { opacity: 1, backgroundColor: 'background.paper' }, '& .MuiCard-root .MuiCheckbox-root': { width: 30, height: 30, backgroundColor: 'background.paper', borderRadius: 1, zIndex: 3 } }}>
     <Menu anchorEl={menuAnchor} open={Boolean(menuAnchor)} onClose={() => { setMenuAnchor(null); setMenuItem(null); }}>{menuItem?.characterId && <MenuItem onClick={openCharacter}>查看角色</MenuItem>}<MenuItem disabled={finding} onClick={() => void findSources()}>查看来源</MenuItem>
+      {syncFile && <MenuItem onClick={() => { setMenuAnchor(null); syncFile(); }}>同步到云端</MenuItem>}
       {currentFile?.resourceId && <MenuItem onClick={() => { setVersions(currentFile); setMenuAnchor(null); }}>文件版本</MenuItem>}
       {currentFile && (currentFile.uploaded || currentFile.pending || !('revision' in currentFile)) && <MenuItem onClick={() => { setEditing(currentFile); setMenuAnchor(null); }}>编辑与权限</MenuItem>}
       {currentFile && analysisKind(currentFile) && currentFile.semanticSummary && currentFile.analysis !== 'running' &&
@@ -383,8 +386,8 @@ function LibraryGrid({ picker, rows, load, setError, setNotice, isCloudOnly }: {
     <Dialog open={!!sources.length} onClose={() => setSources([])} fullWidth maxWidth="xs">
       <DialogTitle>选择文件来源</DialogTitle>
       <DialogContent sx={{ px: 1 }}>
-        {sources.map(source => <ListItemButton key={source.chatId + '/' + source.messageId} onClick={() => openSource(source)}>
-          <ListItemText primary={source.name} secondary={new Date(source.time).toLocaleString()} sx={{ overflowWrap: 'anywhere' }} />
+        {sources.map(source => <ListItemButton key={source.chatId + '/' + (source.artifactId || source.messageId)} onClick={() => openSource(source)}>
+          <ListItemText primary={source.artifactId ? '原始产物 · ' + source.name : source.name} secondary={new Date(source.time).toLocaleString()} sx={{ overflowWrap: 'anywhere' }} />
         </ListItemButton>)}
       </DialogContent>
       <DialogActions><Button onClick={() => setSources([])}>取消</Button></DialogActions>

@@ -1,3 +1,4 @@
+import { isResourceHtml, resourceHtmlDocument } from '../services/resourceHtml';
 import { isTextResource, mediaMime, readResourceText } from '../services/resourceFormats';
 import { useEffect, useRef, useState } from 'react';
 import { Box, Chip, Typography } from '@mui/material';
@@ -27,9 +28,13 @@ export function ResourceChips({ tabs, current, onChange, singleRow = false }: {
 }
 
 type PreviewSource = Pick<FileItem, 'name' | 'category' | 'kind' | 'mimeType' | 'url' | 'checksum' | 'textContent'> & { key?: string };
-async function preview(item: PreviewSource, full: boolean) {
+type PreviewResult = { text?: string; html?: string; url?: string; owned?: boolean };
+async function preview(item: PreviewSource, full: boolean, html: boolean): Promise<PreviewResult> {
+  const limit = full ? 1024 * 1024 : 128 * 1024;
+  const content = (text: string) => html && text.trim()
+    ? { html: resourceHtmlDocument(text.slice(0, limit), full) } : { text };
   const type = resourceType(item.name, item.category, item.mimeType);
-  const media = ['image', 'video', 'audio'].includes(type);
+  const media = !html && ['image', 'video', 'audio'].includes(type);
   if (type === 'video' && item.url.startsWith('local-video:')) {
     const { videoRecord } = await import('../services/chatVideoDb');
     const video = await videoRecord<Blob>('videos', item.url);
@@ -44,11 +49,11 @@ async function preview(item: PreviewSource, full: boolean) {
     }
     return { url: item.url };
   }
-  if (item.textContent != null) return { text: item.textContent };
+  if (item.textContent != null) return content(item.textContent);
   const key = item.key || (item.kind === 'file' && item.checksum);
   const office = /\.(docx|xlsx)$/i.test(item.name);
   const pdf = /\.pdf$/i.test(item.name) || item.mimeType === 'application/pdf';
-  const textual = isTextResource(item.name, item.mimeType);
+  const textual = html || isTextResource(item.name, item.mimeType);
   if (!media && !office && !pdf && !textual) return { text: '此格式暂不支持预览' };
   if (!key && !item.url) return { text: '打开查看内容' };
   const blob = key ? await resourceBlob(libraryOwner(), key, item.mimeType) : await fetch(item.url).then(response => {
@@ -59,6 +64,7 @@ async function preview(item: PreviewSource, full: boolean) {
     const mime = mediaMime(item.name, item.mimeType || blob.type);
     return { url: URL.createObjectURL(mime === blob.type ? blob : blob.slice(0, blob.size, mime)), owned: true };
   }
+  if (html) return content(await readResourceText(blob, limit));
   if (office) {
     const { readOffice } = await import('../services/replyOffice');
     const parts = await readOffice(new File([blob], item.name));
@@ -73,21 +79,23 @@ async function preview(item: PreviewSource, full: boolean) {
 }
 
 export default function ResourcePreview({ item, full = false }: { item: FileItem; full?: boolean }) {
-  return <PreviewContent key={item.libraryFile?.versionId || item.id} item={item} full={full} />;
+  return <PreviewContent key={item.libraryFile?.versionId || item.versionId || item.id} item={item} full={full} />;
 }
 
 function PreviewContent({ item, full }: { item: FileItem; full: boolean }) {
+  const html = isResourceHtml(item);
   const target = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(full || typeof IntersectionObserver === 'undefined');
   useEffect(() => {
-    if (visible || !target.current) return;
+    if (full || !target.current || typeof IntersectionObserver === 'undefined') return;
     const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) setVisible(true);
+      const near = entries.some(entry => entry.isIntersecting);
+      if (html || near) setVisible(near);
     }, { rootMargin: '180px' });
     observer.observe(target.current);
     return () => observer.disconnect();
-  }, [visible]);
-  const [result, setResult] = useState<{ text?: string; url?: string }>();
+  }, [full, html]);
+  const [result, setResult] = useState<PreviewResult>();
   const type = resourceType(item.name, item.category, item.mimeType);
   const { name, category, kind, mimeType, url, checksum, textContent, libraryFile } = item;
   const key = libraryFile?.key || item.resourceKey;
@@ -95,13 +103,20 @@ function PreviewContent({ item, full }: { item: FileItem; full: boolean }) {
     if (!visible) return;
     let disposed = false;
     let owned: string | undefined;
-    void preview({ name, category, kind, mimeType, url, checksum, textContent, key }, full).then(value => {
+    void preview({ name, category, kind, mimeType, url, checksum, textContent, key }, full, html).then(value => {
       if (value.owned) owned = value.url;
       if (disposed && owned) URL.revokeObjectURL(owned);
       if (!disposed) setResult(value);
     }, () => { if (!disposed) setResult({ text: '无法读取预览' }); });
     return () => { disposed = true; if (owned) URL.revokeObjectURL(owned); };
-  }, [visible, name, category, kind, mimeType, url, checksum, textContent, key, full]);
+  }, [visible, name, category, kind, mimeType, url, checksum, textContent, key, full, html]);
+  if (html) return <Box ref={target} sx={{ width: '100%', height: full ? '70dvh' : '100%', overflow: 'hidden', position: 'relative' }}>
+    {visible && (result?.html ? <Box component="iframe" sandbox="" referrerPolicy="no-referrer"
+      title={name + ' · 网页预览'} srcDoc={result.html} tabIndex={full ? 0 : -1}
+      sx={{ display: 'block', border: 0, bgcolor: '#fff', width: full ? '100%' : '250%', height: full ? '100%' : '250%',
+        ...(!full && { pointerEvents: 'none', transform: 'scale(.4)', transformOrigin: 'top left' }) }} />
+      : <Typography variant="caption" color="text.secondary" sx={{ p: 1.25 }}>{result ? result.text || '空文档' : '正在加载预览…'}</Typography>)}
+  </Box>;
   if (!visible) return <Box ref={target} sx={{ width: '100%', height: '100%' }} />;
   const style = { display: 'block', width: '100%', height: full ? 'auto' : '100%', maxHeight: full ? '70vh' : '100%', objectFit: full ? 'contain' : 'cover' };
   const unavailable = () => setResult({ text: '当前设备无法预览此格式，可下载原文件' });

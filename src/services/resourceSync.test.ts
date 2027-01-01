@@ -6,6 +6,15 @@ import { listAssistantSkills, parseAssistantSkill, saveAssistantSkills } from '.
 import { localChanges, reconcile, syncableConfig, syncResources, useResourceSync } from './resourceSync';
 import { setSyncOptions, syncOptions } from './resourceFiles';
 
+const artifacts = vi.hoisted(() => ({
+  items: [] as { id:string; chatId:string; updatedAt:number; revision?:number; deletedAt?:number }[],
+  remote: [] as { id:string; updatedAt:number }[],
+  pushArtifactsToCloud: vi.fn(async (_chatId:string, _ids:string[]) => undefined),
+}));
+vi.mock('../stores/useAssistantArtifactStore', () => ({
+  ensureAssistantArtifactStoreHydrated: () => Promise.resolve(),
+  useAssistantArtifactStore: { getState: () => artifacts },
+}));
 const session = vi.hoisted(() => ({ mode: 'cloud', user: { id: 'alice', assistantArtifactCloudSyncEntitled: true } }));
 vi.mock('./authSnapshot', async original => ({ ...await original<typeof import('./authSnapshot')>(), readAuthSnapshot: () => session }));
 vi.mock('./resourceFiles', async original => ({
@@ -28,6 +37,9 @@ const server = new Map<string, { kind: string; key: string; name: string; value:
 beforeEach(() => {
   session.user.id = 'alice';
   server.clear();
+  artifacts.items = [];
+  artifacts.remote = [];
+  artifacts.pushArtifactsToCloud.mockClear();
   vi.stubGlobal('window', new EventTarget());
   vi.stubGlobal('localStorage', device());
   useResourceSync.setState({ owner: 'alice', conflict: undefined, summary: undefined, error: '' });
@@ -36,7 +48,7 @@ beforeEach(() => {
     expect(url.searchParams.get('account')).toBe(session.user.id);
     const id = url.pathname.slice('/resources/'.length);
     const row = server.get(id);
-    if (method === 'GET') return (id ? row : { items: [...server.values()], artifacts: [] }) as T;
+    if (method === 'GET') return (id ? row : { items: [...server.values()], artifacts: artifacts.remote }) as T;
     const data = body as { revision: number; value: unknown; name: string; remove?: boolean };
     expect(data.revision).toBe(row?.revision ?? 0);
     const [kind, resourceKey] = id.split('/');
@@ -115,4 +127,35 @@ it('excludes local extensions from the outgoing changes when extension sync is o
   await syncResources('alice');
   expect([...server.keys()]).toEqual(['preferences/account']);
   expect(localChanges('alice').map(item => item.kind)).toEqual(['preferences']);
+});
+
+it('catches up missed uploads by chat only when AI artifact sync is enabled', async () => {
+  artifacts.items = [
+    { id:'offline',chatId:'a',updatedAt:10 },
+    { id:'edited',chatId:'a',updatedAt:20,revision:2 },
+    { id:'synced',chatId:'b',updatedAt:20 },
+    { id:'remote-deleted',chatId:'a',updatedAt:10,revision:3 },
+    { id:'deleted',chatId:'b',updatedAt:10,deletedAt:20 },
+  ];
+  artifacts.remote = [{id:'edited',updatedAt:10},{id:'synced',updatedAt:20}];
+  await syncResources('alice');
+  expect(artifacts.pushArtifactsToCloud).not.toHaveBeenCalled();
+  setAssistantArtifactCloudSyncEnabled(true);
+  await syncResources('alice');
+  expect(artifacts.pushArtifactsToCloud).toHaveBeenCalledExactlyOnceWith('a',['offline','edited']);
+  artifacts.remote.push({id:'offline',updatedAt:10});
+  artifacts.remote[0].updatedAt = 20;
+  await syncResources('alice');
+  expect(artifacts.pushArtifactsToCloud).toHaveBeenCalledOnce();
+});
+
+it('retries a failed artifact upload during the next resource sync', async () => {
+  artifacts.items = [{ id:'retry',chatId:'a',updatedAt:10 }];
+  artifacts.pushArtifactsToCloud.mockRejectedValueOnce(new TypeError('offline'));
+  setAssistantArtifactCloudSyncEnabled(true);
+  await syncResources('alice');
+  expect(useResourceSync.getState().error).toContain('未能同步');
+  await syncResources('alice');
+  expect(artifacts.pushArtifactsToCloud).toHaveBeenCalledTimes(2);
+  expect(useResourceSync.getState().error).toBe('');
 });

@@ -6,7 +6,7 @@ import { resourceType, type FileItem } from './resourceCatalog';
 import { controlResource, fileKey, libraryOwner, listLocalFiles, resourceBlob } from './resourceFiles';
 
 export type PickerLimits = { images: boolean; files: boolean; video: boolean; remaining: number; empty: boolean };
-export type ResourceSource = { chatId: string; messageId?: string; time: number; name?: string };
+export type ResourceSource = { artifactId?: string; chatId: string; messageId?: string; time: number; name?: string };
 export function sourceKey(item: FileItem) {
   return item.libraryFile?.key || item.resourceKey || item.libraryId || (item.kind === 'file' && item.checksum) || item.id;
 }
@@ -25,7 +25,9 @@ export function resourceSources(item: FileItem, messages: Message[], remote: Res
       sources.set(id, { chatId: message.chatId, messageId, time: message.timestamp, name: sources.get(id)?.name });
     }
   }
-  if (item.chatId && ![...sources.values()].some(source => source.chatId === item.chatId &&
+  if (item.chatId && item.artifactId) {
+    sources.set('original', { chatId: item.chatId, artifactId: item.artifactId, time: item.createdAt });
+  } else if (item.chatId && ![...sources.values()].some(source => source.chatId === item.chatId &&
     (!item.messageId || source.messageId === item.messageId || messages.some(m => m.id === item.messageId && m.serverId === source.messageId)))) {
     sources.set('original', { chatId: item.chatId, messageId: item.messageId, time: item.createdAt });
   }
