@@ -1,3 +1,4 @@
+import { replyModules } from './replyModules';
 import type { PrepareCallVoice } from './avatarCallSpeechPrefix';
 import type { AICharacter } from '../types/character';
 import type { DriverMessageCommitResult, GroupChat } from '../types/chat';
@@ -88,7 +89,7 @@ export async function generateAndCommitAiMessage(params: {
   let commitStarted = false;
 
   try {
-    const { generateSpeakerMessage } = await import('./chatEngine');
+    const { generateSpeakerMessage } = await replyModules.engine();
     const message = await generateSpeakerMessage({
       chat: params.generationInputs?.chat ?? generationChat,
       speaker: params.generationInputs?.speaker ?? params.speaker,

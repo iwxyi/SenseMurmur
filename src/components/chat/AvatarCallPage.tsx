@@ -1,3 +1,4 @@
+import { replyModules } from '../../services/replyModules';
 import { foregroundWork } from '../../services/resourcePolicy';
 import { scheduleHistoryIdle } from '../../services/historyIdle';
 import { consumeVoiceCallRequest, hasVoiceCallRequest } from '../../services/avatarCallDial';
@@ -548,7 +549,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
   useEffect(() => {
     if (!canWarmDocuments) return;
     return scheduleHistoryIdle(async signal => {
-      const { prewarmDocumentCache } = await import('../../services/conversationResources');
+      const { prewarmDocumentCache } = await replyModules.documents();
       await prewarmDocumentCache(chatId, character.id, signal);
     }, 'documents');
   }, [canWarmDocuments, chatId, character.id]);
@@ -1110,12 +1111,12 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     try {
       const transition = kind === 'appearance' && plan.transition ? assets[plan.transition - 1] : undefined;
       let transitionAssetId = referenceSelected ? transition?.transitionAssetId : undefined;
-      const { prepareAvatarCallBackground, reviewAvatarCallReference } = await import('../../services/avatarCallScene');
+      const { prepareAvatarCallBackground, reviewAvatarCallReference } = await replyModules.scene();
       if (!isCurrent()) return false;
       if (kind && description && !referenceSelected) {
         const textProfile = avatarCallProfile(character, profiles, 'text');
         if (!textProfile) return false;
-        const { buildAvatarCallSituation } = await import('../../services/avatarCallSituation');
+        const { buildAvatarCallSituation } = await replyModules.situation();
         if (!isCurrent()) return false;
         const decision = await reviewAvatarCallReference({
           profile: textProfile, situation: buildAvatarCallSituation(situationInput()), kind, description, signal,
@@ -1229,7 +1230,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       prepared?.abort.abort();
       const abort = new AbortController();
       const synthesisSignal = AbortSignal.any([signal, abort.signal]);
-      const audio = import('../../services/avatarCallAudio').then(({ prepareCallAudio }) => {
+      const audio = replyModules.audio().then(({ prepareCallAudio }) => {
         synthesisSignal.throwIfAborted();
         logDeveloperDiagnostic('avatar-call:synthesis-start', {
           elapsedMs: Math.round(performance.now() - startedAt), mode: record.mode === 'voice' ? 'voice' : 'video',
@@ -1322,7 +1323,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     try {
       const replyStartedAt = performance.now();
       // Load code in parallel with the model. Never synthesize an unreviewed draft.
-      const audioModule = isUserReply ? import('../../services/avatarCallAudio').catch((failure: unknown) => {
+      const audioModule = isUserReply ? replyModules.audio().catch((failure: unknown) => {
         logDeveloperDiagnostic('avatar-call:audio-preload-failed', { errorType: failure instanceof Error ? failure.name : 'unknown' });
         return undefined;
       }) : undefined;
@@ -1363,7 +1364,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
           void (async () => {
             try {
               const [{ buildAvatarCallSituation }, { collectAvatarSceneAssets, searchCallReference }] = await Promise.all([
-                import('../../services/avatarCallSituation'), import('../../services/avatarCallScene'),
+                replyModules.situation(), replyModules.scene(),
               ]);
               if (!canSelect()) return;
               const readSituation = () => buildAvatarCallSituation(situationInput());
@@ -1415,7 +1416,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       const staleVoice = discardStaleVoice();
       if (persisted && (!existingReply || staleVoice)) saveReplayAudio({ ...recording });
       const textReadyMs = performance.now() - replyStartedAt;
-      const { synthesizeAvatarAudio, encodeAvatarPcm, prepareFinalCallStream } = await audioModule ?? await import('../../services/avatarCallAudio');
+      const { synthesizeAvatarAudio, encodeAvatarPcm, prepareFinalCallStream } = await audioModule ?? await replyModules.audio();
       const synthesize = () => {
         setReplyStage('synthesizing');
         abort.signal.throwIfAborted();
@@ -1877,7 +1878,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       abort.signal.throwIfAborted();
       const text = speechTextFromMessage(result.text).slice(0, 1600);
       if (!text) throw new Error('角色没有生成可朗读的回复');
-      const { synthesizeAvatarAudio, playAvatarCallAudio, prepareFinalCallStream } = await import('../../services/avatarCallAudio');
+      const { synthesizeAvatarAudio, playAvatarCallAudio, prepareFinalCallStream } = await replyModules.audio();
       let saved: ReplayableAudio = {
         sessionId: record.id, branchName, text, delivery,
         speechTrace: result.speechTrace, voiceStyle: result.voiceStyle, voiceDelivery: result.voiceDelivery,
@@ -2100,7 +2101,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         (reaction.transition && (!transitionCompleted || references.appearance !== appliedReferences.current.appearance))) {
         return { action: approvedAction, actionStillRelevant: reviewedActionStillRelevant };
       }
-      const { synthesizeAvatarAudio } = await import('../../services/avatarCallAudio');
+      const { synthesizeAvatarAudio } = await replyModules.audio();
       if (!valid()) return;
       reaction = { ...reaction, speechTrace: newSpeechTrace() };
       startTiming(reaction.speechTrace, record.id, active ? 'video' : 'voice', reviewStart);
@@ -2241,7 +2242,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
         readBranchName() === branch && references === appliedReferences.current && background === readPresentedBackground();
       try {
         const [{ buildAvatarCallSituation }, { collectAvatarSceneAssets, planAvatarScene, searchCallReference }] = await Promise.all([
-          import('../../services/avatarCallSituation'), import('../../services/avatarCallScene'),
+          replyModules.situation(), replyModules.scene(),
         ]);
         if (!current() || modeNow(Boolean(carried)) !== mode || (carried && activeAction.current !== carried)) return;
         const situation = buildAvatarCallSituation(situationInput());
@@ -2469,7 +2470,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       let attemptedKey: string | undefined;
       try {
         const [{ buildAvatarCallSituation }, { avatarCallReactionScene, collectAvatarSceneAssets, planAvatarScene, conversationSceneSuggestions }] = await Promise.all([
-          import('../../services/avatarCallSituation'), import('../../services/avatarCallScene'),
+          replyModules.situation(), replyModules.scene(),
           opening && useChatStore.getState().loadWorldRuntime(),
         ]);
         if (!quiet() || (opening && voiceOpeningBranch.current !== readBranchName())) return;
@@ -2639,10 +2640,10 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     setCallStartedAt(record.startedAt);
     // Load the reply path while the caller is speaking, without loading Agora for voice calls.
     void Promise.all([
-      import('../../services/directUserReplyFlow'), import('../../services/aiMessageOrchestrator'),
-      import('../../services/chatEngine'), import('../../services/avatarCallAudio'),
-      import('../../services/sessionEngineRegistry'), import('../../services/avatarCallSituation'),
-      import('../../services/chatExecutionLease'),
+      replyModules.flow(), replyModules.orchestrator(),
+      replyModules.engine(), replyModules.audio(),
+      replyModules.registry(), replyModules.situation(),
+      replyModules.lease(), replyModules.scene(),
     ]).catch((error: unknown) => {
       logDeveloperDiagnostic('avatar-call:preload-failed', { errorType: error instanceof Error ? error.name : 'unknown' });
     });
@@ -2706,8 +2707,8 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
     };
     // Fetch the modules and world state during connection. Only plan a greeting once a room exists.
     const openingResources = Promise.all([
-      import('../../services/avatarCallScene'),
-      import('../../services/avatarCallSituation'),
+      replyModules.scene(),
+      replyModules.situation(),
       useChatStore.getState().loadWorldRuntime(),
     ]).catch(reportOpeningError);
     const prepareOpening = async () => {

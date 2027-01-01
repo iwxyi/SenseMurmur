@@ -1,3 +1,4 @@
+import { replyModules } from '../services/replyModules';
 import { foregroundWork } from '../services/resourcePolicy';
 import { useStore } from 'zustand';
 import { chatVideoOutbox } from '../services/chatVideoOutbox';
@@ -2523,7 +2524,7 @@ export default function ChatDetailPage() {
   useEffect(() => {
     if (!id || !documentSpeaker || !canWarmDocuments) return;
     return scheduleHistoryIdle(async signal => {
-      const { prewarmDocumentCache } = await import('../services/conversationResources');
+      const { prewarmDocumentCache } = await replyModules.documents();
       await prewarmDocumentCache(id, documentSpeaker, signal);
     }, 'documents');
   }, [id, documentSpeaker, canWarmDocuments]);
@@ -2586,7 +2587,7 @@ export default function ChatDetailPage() {
     const runtimeChat = useChatStore.getState().chats.find((item) => item.id === id) || chat;
     const [{ runPersistedSessionCommitRuntime }, { resolveSessionEngine }] = await Promise.all([
       import('../services/sessionCommitPipeline'),
-      import('../services/sessionEngineRegistry'),
+      replyModules.registry(),
     ]);
     const sessionEngine = resolveSessionEngine(runtimeChat);
     await runPersistedSessionCommitRuntime({
@@ -2690,7 +2691,7 @@ export default function ChatDetailPage() {
         };
         void (async () => {
           try {
-            const { runDirectUserReplyFlow } = await import('../services/directUserReplyFlow');
+            const { runDirectUserReplyFlow } = await replyModules.flow();
             await runDirectUserReplyFlow({
               api,
               aiProfiles,
@@ -3505,7 +3506,7 @@ export default function ChatDetailPage() {
         const { controller: directReplyAbortController, epoch: directReplyEpoch } = beginReplyOperation();
         const signal = callReply ? AbortSignal.any([directReplyAbortController.signal, callReply.signal]) : directReplyAbortController.signal;
         const runReply = async (replySignal: AbortSignal) => {
-          const [userMessage, { runDirectUserReplyFlow }] = await Promise.all([input, import('../services/directUserReplyFlow')]);
+          const [userMessage, { runDirectUserReplyFlow }] = await Promise.all([input, replyModules.flow()]);
           replySignal.throwIfAborted();
           // Resolve the branch only after the optimistic message and lease are ready.
           const latestChat = useChatStore.getState().chats.find(item => item.id === id) || chat;
@@ -3547,7 +3548,7 @@ export default function ChatDetailPage() {
             if (callReply) {
               // Persist the caller's words even if the lease is unavailable. Only generation
               // needs both the committed input and ownership of the conversation.
-              const leased = import('../services/chatExecutionLease').then(({ runWithChatExecutionLeaseWhenAvailable }) =>
+              const leased = replyModules.lease().then(({ runWithChatExecutionLeaseWhenAvailable }) =>
                 runWithChatExecutionLeaseWhenAvailable(id, runReply, signal));
               await Promise.all([input, leased]);
             } else {

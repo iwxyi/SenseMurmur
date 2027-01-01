@@ -1,3 +1,4 @@
+import { replyModules } from './replyModules';
 import { markTiming, resourceTiming } from './callTiming';
 import { videoContext } from './videoContext';
 import { readCallSpeechPrefix, type PrepareCallVoice } from './avatarCallSpeechPrefix';
@@ -4700,7 +4701,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
       const timeout = AbortSignal.timeout(lookupBudgetMs);
       const signal = params.signal ? AbortSignal.any([timeout, params.signal]) : timeout;
       try {
-        const { conversationDocuments } = await import('./conversationResources');
+        const { conversationDocuments } = await replyModules.documents();
         signal.throwIfAborted();
         return await Promise.race([
           conversationDocuments(params.chat.id, params.speaker.id, turn.content, activeMessages, signal,

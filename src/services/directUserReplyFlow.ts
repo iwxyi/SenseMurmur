@@ -1,3 +1,4 @@
+import { replyModules } from './replyModules';
 import type { PrepareCallVoice } from './avatarCallSpeechPrefix';
 import type { APIConfig, AIModelProfile } from '../types/settings';
 import type { AICharacter } from '../types/character';
@@ -161,9 +162,9 @@ export async function runDirectUserReplyFlow(params: {
   if (!params.deferRuntimePersistenceUntilCommit) persistDirectRuntimePatch();
 
   const [{ generateAndCommitAiMessage }, { resolveSessionEngine }, callContext] = await Promise.all([
-    import('./aiMessageOrchestrator'),
-    import('./sessionEngineRegistry'),
-    params.voiceCall ? import('./avatarCallSituation') : undefined,
+    replyModules.orchestrator(),
+    replyModules.registry(),
+    params.voiceCall ? replyModules.situation() : undefined,
   ]);
   logDeveloperDiagnostic('direct-reply:modules-ready', {
     chatId: params.chatId,
@@ -281,7 +282,7 @@ export async function runDirectUserReplyFlow(params: {
         !situation.generationInputs.messages.some((message) => message.type === 'ai');
       if (canUseDraft && reactionOnly && reply.action && reply.actionScope === 'self') return { actionAllowed: true };
       if (canUseDraft && !reply.action && (reactionOnly || legacyFirstExchange)) return;
-      const { reviewAvatarCallReply } = await import('./avatarCallScene');
+      const { reviewAvatarCallReply } = await replyModules.scene();
       const reviewOptions = { ...reply, renderContext: params.avatarSceneContext,
         language: useSettingsStore.getState().language, callerTurn: params.userMessage };
       for (let attempt = 0; attempt < 2; attempt++) {
