@@ -1,4 +1,8 @@
+import { useStoredMedia } from '../hooks/useLocalChatImage';
+import { readMediaOriginal, mediaPath } from '../services/mediaOriginal';
+import { downloadBlob } from '../utils/downloadImage';
 import { mediaPressSx, selectionCountSx, selectionMarkSx } from '../styles/interaction';
+import { ResourceVersionsDialog } from '../components/ResourceVersionsDialog';
 import { ResourceEditor } from '../components/ResourceEditor';
 import { insightVersion } from '../services/resourcePolicy';
 import { InsightDialog } from '../components/ResourceInsights';
@@ -49,6 +53,7 @@ function isVideoItem(item: { category: string; mimeType?: string; url?: string }
 function formatAudioTime(value: number) { if (!Number.isFinite(value) || value < 0) return '0:00'; const minutes = Math.floor(value / 60); const seconds = Math.floor(value % 60).toString().padStart(2, '0'); return `${minutes}:${seconds}`; }
 
 function AudioTile({ url, onOpen }: { url: string; onOpen?: () => void }) {
+  const audioOriginal = useStoredMedia(url, 'audio');
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -63,7 +68,7 @@ function AudioTile({ url, onOpen }: { url: string; onOpen?: () => void }) {
   }, []);
   const togglePlayback = async () => { const audio = audioRef.current; if (!audio) return; if (audio.paused) { await audio.play(); setPlaying(true); } else { audio.pause(); setPlaying(false); } };
   return <Box onClick={(event) => event.stopPropagation()} onDoubleClick={() => onOpen?.()} sx={{ width: '100%', height: '100%', position: 'relative', display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', gap: 0, px: 1, pt: 1, pb: .5 }}>
-    <audio ref={audioRef} src={url} preload="metadata" style={{ display: 'none' }} />
+    <audio ref={audioRef} src={audioOriginal.src} preload="metadata" style={{ display: 'none' }} />
     <IconButton aria-label={playing ? '暂停语音' : '播放语音'} size="small" onClick={() => void togglePlayback()} sx={{ p: .25, alignSelf: 'center', mt: .25 }}>{playing ? <PauseIcon /> : <PlayArrowIcon />}</IconButton>
     <Box sx={{ width: '78%', display: 'flex', justifyContent: 'flex-end', minHeight: 17 }}>{playing && <Typography variant="caption" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>{formatAudioTime(currentTime)} / {formatAudioTime(duration)}</Typography>}{!playing && duration > 0 && <Typography variant="caption" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>{formatAudioTime(duration)}</Typography>}</Box>
     <Slider aria-label="语音进度" size="small" value={duration ? currentTime : 0} max={duration || 1} onChange={(_, value) => { const next = Array.isArray(value) ? value[0] : value; if (audioRef.current) audioRef.current.currentTime = next; setCurrentTime(next); }} sx={{ width: '78%', py: .25, mt: -.25 }} />
@@ -94,9 +99,9 @@ export function ResourcePicker({ limits, close, attach }: {
       const owner = libraryOwner();
       const fresh: FileItem[] = [];
       for (const item of selected) {
-        const file = item.libraryFile && await libraryRecord(owner,item.libraryFile.key);
+        const file = item.libraryFile && await libraryRecord(owner,item.libraryFile.resourceId || item.libraryFile.key);
         if (item.libraryFile && !file && !('revision' in item.libraryFile)) throw new Error('资源已移除');
-        const current = file ? { ...item, libraryFile:file, name:file.edits?.title || file.name } : item;
+        const current = file ? { ...item, libraryFile:file, resourceKey:file.key, mimeType:file.mimeType || item.mimeType, sizeBytes:file.sizeBytes, name:file.edits?.title || file.name } : item;
         const problem = selectionProblem(current,limits,fresh);
         if (problem) return setWarning(problem);
         fresh.push(current);
@@ -202,7 +207,7 @@ function MediaLibrary({ picker }: { picker?: Picker }) {
             (candidate.attachmentId && candidate.chatId === item.chatId && candidate.messageId === item.messageId && candidate.attachmentId === item.attachmentId)));
         if (!local) return isCloudOnly ? { ...item, url: '', description: undefined, promptText: undefined } : item;
         matched.add(local.id);
-        return { ...item, semanticSummary: local.semanticSummary || item.semanticSummary, videoDescription: local.videoDescription || item.videoDescription, videoInsight: local.videoInsight, promptText: local.promptText || item.promptText, name: local.name, sourceType: local.sourceType || item.sourceType, url: local.url || item.url,
+        return { ...item, resourceId: local.resourceId, versionId: local.versionId, semanticSummary: local.semanticSummary || item.semanticSummary, videoDescription: local.videoDescription || item.videoDescription, videoInsight: local.videoInsight, promptText: local.promptText || item.promptText, name: local.name, sourceType: local.sourceType || item.sourceType, url: local.url || item.url,
           characterName: local.characterName || item.characterName, syncStatus: 'synced' };
       });
       const merged = isUnreferenced || isCloudOnly ? cloudItems : [...localItems.filter(item => !matched.has(item.id)), ...cloudItems];
@@ -248,6 +253,7 @@ function LibraryGrid({ picker, rows, load, setError, setNotice, isCloudOnly }: {
   const [menuItem, setMenuItem] = useState<(typeof items)[number] | null>(null);
   const picking = !!picker;
   const [editing,setEditing] = useState<LibraryFile>();
+  const [versions, setVersions] = useState<LibraryFile>();
   const currentFile = menuItem?.libraryFile;
   function schedule(command: 'refresh'|'backfill'|'resume') {
     setMenuAnchor(null);
@@ -265,6 +271,8 @@ function LibraryGrid({ picker, rows, load, setError, setNotice, isCloudOnly }: {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const selectionAnchor = useRef<number | null>(null);
   const activeItem = activeIndex == null ? null : items[activeIndex] ?? null;
+  const activeOriginal = useStoredMedia(activeItem && !isCloudOnly && (isImageItem(activeItem) || isVideoItem(activeItem) || activeItem.category === 'audio') ? activeItem.url : undefined,
+    activeItem && isImageItem(activeItem) ? 'image' : activeItem && isVideoItem(activeItem) ? 'video' : 'audio', activeItem?.checksum);
   const toggle = useCallback((id: string) => setSelected((current) => { const index = items.findIndex((item) => item.id === id); if (index >= 0) selectionAnchor.current = index; return current.includes(id) ? current.filter((item) => item !== id) : [...current, id]; }), [items]);
   const selectRange = useCallback((index: number) => { const anchor = selectionAnchor.current ?? index; const lo = Math.max(0, Math.min(anchor, index)); const hi = Math.min(items.length - 1, Math.max(anchor, index)); const ids = items.slice(lo, hi + 1).map((item) => item.id); setSelected((current) => { const allSelected = ids.every((id) => current.includes(id)); return allSelected ? current.filter((id) => !ids.includes(id)) : Array.from(new Set([...current, ...ids])); }); selectionAnchor.current = index; }, [items]);
   useEffect(() => { if (picking) return; const handleKeyDown = (event: KeyboardEvent) => { const target = event.target as HTMLElement | null; if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return; const modifier = event.ctrlKey || event.metaKey; if (items.length && modifier && event.key.toLowerCase() === 'a') { event.preventDefault(); setSelectionMode(true); setSelected(items.map((item) => item.id)); return; } if (event.key === 'Escape' && selectionMode) { event.preventDefault(); setSelectionMode(false); setSelected([]); return; } if (activeIndex == null || !items[activeIndex]) return; if (modifier && event.key === ' ') { event.preventDefault(); toggle(items[activeIndex].id); return; } if (event.shiftKey && (event.key === 'ArrowRight' || event.key === 'ArrowDown' || event.key === 'ArrowLeft' || event.key === 'ArrowUp')) { event.preventDefault(); const next = Math.max(0, Math.min(items.length - 1, activeIndex + ((event.key === 'ArrowRight' || event.key === 'ArrowDown') ? 1 : -1))); setSelectionMode(true); selectRange(next); setActiveIndex(next); } }; window.addEventListener('keydown', handleKeyDown); return () => window.removeEventListener('keydown', handleKeyDown); }, [items, activeIndex, selectionMode, toggle, selectRange, picking]);
@@ -298,6 +306,14 @@ function LibraryGrid({ picker, rows, load, setError, setNotice, isCloudOnly }: {
       setMenuAnchor(null);
       return;
     }
+    if (menuItem?.url && (mediaPath(menuItem.url) || /^\/uploads\/(avatars|visual-identity)\//.test(menuItem.url))) {
+      const kind = isImageItem(menuItem) ? 'image' : isVideoItem(menuItem) ? 'video' : 'audio';
+      void readMediaOriginal(menuItem.url, kind, menuItem.checksum)
+        .then(blob => downloadBlob(blob, menuItem.name.replace(/\.[^.]+$/, '')))
+        .catch(() => setError('下载原件失败'));
+      setMenuAnchor(null);
+      return;
+    }
     if (!menuItem?.url || !/^(https?:|blob:|data:|\/)/i.test(menuItem.url)) return; const link = document.createElement('a'); link.href = menuItem.url; link.download = menuItem.name || '文件'; link.target = '_blank'; link.rel = 'noreferrer'; link.click(); setMenuAnchor(null); setMenuItem(null); };
   const openCharacter = () => { if (!menuItem?.characterId) return; window.open(`/characters/${encodeURIComponent(menuItem.characterId)}/edit`, '_blank', 'noopener,noreferrer'); setMenuAnchor(null); setMenuItem(null); };
   const openSource = (source: ResourceSource) => {
@@ -316,7 +332,8 @@ function LibraryGrid({ picker, rows, load, setError, setNotice, isCloudOnly }: {
     setFinding(true);
     try {
       const cloud = useAuthStore.getState().authMode === 'cloud';
-      const remote = cloud ? (await api.fileSources(sourceKey(menuItem))).items : [];
+      const keys = new Set([sourceKey(menuItem), menuItem.libraryFile?.resourceId, menuItem.libraryFile?.versions?.[0]?.checksum]);
+      const remote = cloud ? (await Promise.all([...keys].flatMap(key => key ? [api.fileSources(key)] : []))).flatMap(result => result.items) : [];
       const state = useMessageStore.getState();
       const messages = [...state.messages, ...Object.values(state.messageWindowsByChatId).flatMap(window => window.messages)];
       const chats = useChatStore.getState().chats;
@@ -346,6 +363,7 @@ function LibraryGrid({ picker, rows, load, setError, setNotice, isCloudOnly }: {
   const endPress = () => { if (pressTimer.current !== null) { window.clearTimeout(pressTimer.current); pressTimer.current = null; } };
   return <Box sx={{ '& .MuiCard-root': { opacity: 1, backgroundColor: 'background.paper' }, '& .MuiCard-root:hover': { opacity: 1, backgroundColor: 'background.paper' }, '& .MuiCard-root .MuiCheckbox-root': { width: 30, height: 30, backgroundColor: 'background.paper', borderRadius: 1, zIndex: 3 } }}>
     <Menu anchorEl={menuAnchor} open={Boolean(menuAnchor)} onClose={() => { setMenuAnchor(null); setMenuItem(null); }}>{menuItem?.characterId && <MenuItem onClick={openCharacter}>查看角色</MenuItem>}<MenuItem disabled={finding} onClick={() => void findSources()}>查看来源</MenuItem>
+      {currentFile?.resourceId && <MenuItem onClick={() => { setVersions(currentFile); setMenuAnchor(null); }}>文件版本</MenuItem>}
       {currentFile && (currentFile.uploaded || currentFile.pending || !('revision' in currentFile)) && <MenuItem onClick={() => { setEditing(currentFile); setMenuAnchor(null); }}>编辑与权限</MenuItem>}
       {currentFile && analysisKind(currentFile) && currentFile.semanticSummary && currentFile.analysis !== 'running' &&
         <MenuItem onClick={() => schedule('refresh')}>重新分析</MenuItem>}
@@ -358,6 +376,7 @@ function LibraryGrid({ picker, rows, load, setError, setNotice, isCloudOnly }: {
       {picking && <MenuItem onClick={() => { if (menuItem) setActiveIndex(mediaIndices.get(menuItem.id) ?? null); setMenuAnchor(null); }}>预览</MenuItem>}{(menuItem?.url || menuItem?.libraryFile) && <MenuItem onClick={downloadItem}>下载文件</MenuItem>}
       <MenuItem sx={{ color: 'error.main' }} onClick={() => { if (menuItem) setConfirm([menuItem]); setMenuAnchor(null); }}>删除</MenuItem></Menu>
 
+    {versions && <ResourceVersionsDialog file={versions} close={() => setVersions(undefined)} />}
     {editing && <ResourceEditor file={editing} close={() => setEditing(undefined)} />}
     {insightFile && <InsightDialog key={insightId} file={insightFile} close={() => setInsightId('')} />}
     {finding && <Box role="status" sx={{ textAlign: 'center', py: 1 }}>正在查找来源…</Box>}
@@ -389,9 +408,9 @@ function LibraryGrid({ picker, rows, load, setError, setNotice, isCloudOnly }: {
           const index = mediaIndices.get(item.id)!;
           const checked = picker ? picker.selected.some(other => other.id === item.id) : selected.includes(item.id);
           const unavailable = picker && !checked && selectionProblem(item, picker.limits, []);
-          return <Card key={row.id} onClick={() => { if (picker) return picker.toggle(item); if (longPressed.current) { longPressed.current = false; return; } if (selectionMode) toggle(item.id); else if (!isCloudOnly) setActiveIndex(index); }} onContextMenu={(e) => { e.preventDefault(); if (picker) return; endPress(); if (longPressed.current) return; longPressed.current = true; if (selectionMode) selectRange(index); else { setSelectionMode(true); toggle(item.id); } }} onPointerDown={() => { if (!picker) beginPress(item.id); }} onPointerCancel={endPress} onPointerUp={endPress} onPointerLeave={endPress} sx={{ position: 'relative', outline: checked ? '2px solid' : undefined, outlineColor: 'primary.main', borderRadius: 2.5, cursor: 'pointer', ...mediaPressSx }}><CardContent sx={{ p: 1.5 }}>{(selectionMode || picking) && <Checkbox disabled={!!unavailable} size="small" onPointerDown={e => e.stopPropagation()} checked={checked} onChange={() => picker ? picker.toggle(item) : toggle(item.id)} onClick={(e) => e.stopPropagation()} sx={{ ...selectionMarkSx, position: 'absolute', top: 10, left: 10, zIndex: 2, p: .2, bgcolor: 'background.paper', borderRadius: 1 }} />}<Box sx={{ display: 'flex', alignItems: 'center', gap: .6, minWidth: 0, mb: .8, pl: picking || selectionMode ? 4 : 0, pr: .25 }}><Box sx={{ display: picking ? 'none' : 'grid', placeItems: 'center', color: 'primary.main' }}>{icon(item.category, item.name)}</Box><Typography noWrap sx={{ fontWeight: 600, fontSize: '0.9rem', lineHeight: 1.35, minWidth: 0 }}>{item.name}</Typography>{item.libraryFile?.edits?.favorite && <StarFilledIcon titleAccess="已收藏" color="warning" sx={{ fontSize: 16, flexShrink: 0 }} />}{!selectionMode && <IconButton aria-label="文件菜单" onPointerDown={e => e.stopPropagation()} size="small" onClick={(e) => { e.stopPropagation(); setMenuAnchor(e.currentTarget); setMenuItem(item); }} sx={{ ml: 'auto', p: .25 }}><MoreVertIcon fontSize="small" /></IconButton>}</Box><Box sx={{ width: '100%', aspectRatio: '1 / 1', height: 'auto', display: 'grid', gridTemplateRows: 'minmax(0,1fr)', gridTemplateColumns: 'minmax(0,1fr)', placeItems: 'center', overflow: 'hidden', borderRadius: 1.5, bgcolor: 'action.hover', color: 'primary.main' }}>{isImageItem(item) ? <Box component="img" src={item.url} alt={item.name} sx={{ width: '100%', height: '100%', objectFit: 'cover', objectPosition: 'center' }} /> : isVideoItem(item) ? <Box component="video" src={item.url} muted preload="metadata" sx={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : item.category === 'audio' && item.url ? <AudioTile url={item.url} onOpen={() => setActiveIndex(index)} /> : isCloudOnly ? <HelpOutlineIcon sx={{ fontSize: 42, color: 'text.disabled' }} /> : <ResourcePreview item={item} />}</Box>{unavailable && <Typography variant="caption" color="text.secondary">{unavailable}</Typography>}{item.description && !isCloudOnly && !unavailable && <Typography variant="caption" color="text.secondary" sx={{ display: "-webkit-box", mt: .8, minHeight: '2.6em', lineHeight: 1.3, overflow: 'hidden', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>{item.description}</Typography>}<Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: item.description ? .35 : .8 }}>{formatSize(item.sizeBytes)} · {new Date(item.createdAt).toLocaleDateString()}</Typography>{row.content}</CardContent></Card>;
+          return <Card key={row.id} onClick={() => { if (picker) return picker.toggle(item); if (longPressed.current) { longPressed.current = false; return; } if (selectionMode) toggle(item.id); else if (!isCloudOnly) setActiveIndex(index); }} onContextMenu={(e) => { e.preventDefault(); if (picker) return; endPress(); if (longPressed.current) return; longPressed.current = true; if (selectionMode) selectRange(index); else { setSelectionMode(true); toggle(item.id); } }} onPointerDown={() => { if (!picker) beginPress(item.id); }} onPointerCancel={endPress} onPointerUp={endPress} onPointerLeave={endPress} sx={{ position: 'relative', outline: checked ? '2px solid' : undefined, outlineColor: 'primary.main', borderRadius: 2.5, cursor: 'pointer', ...mediaPressSx }}><CardContent sx={{ p: 1.5 }}>{(selectionMode || picking) && <Checkbox disabled={!!unavailable} size="small" onPointerDown={e => e.stopPropagation()} checked={checked} onChange={() => picker ? picker.toggle(item) : toggle(item.id)} onClick={(e) => e.stopPropagation()} sx={{ ...selectionMarkSx, position: 'absolute', top: 10, left: 10, zIndex: 2, p: .2, bgcolor: 'background.paper', borderRadius: 1 }} />}<Box sx={{ display: 'flex', alignItems: 'center', gap: .6, minWidth: 0, mb: .8, pl: picking || selectionMode ? 4 : 0, pr: .25 }}><Box sx={{ display: picking ? 'none' : 'grid', placeItems: 'center', color: 'primary.main' }}>{icon(item.category, item.name)}</Box><Typography noWrap sx={{ fontWeight: 600, fontSize: '0.9rem', lineHeight: 1.35, minWidth: 0 }}>{item.name}</Typography>{item.libraryFile?.edits?.favorite && <StarFilledIcon titleAccess="已收藏" color="warning" sx={{ fontSize: 16, flexShrink: 0 }} />}{!selectionMode && <IconButton aria-label="文件菜单" onPointerDown={e => e.stopPropagation()} size="small" onClick={(e) => { e.stopPropagation(); setMenuAnchor(e.currentTarget); setMenuItem(item); }} sx={{ ml: 'auto', p: .25 }}><MoreVertIcon fontSize="small" /></IconButton>}</Box><Box sx={{ width: '100%', aspectRatio: '1 / 1', height: 'auto', display: 'grid', gridTemplateRows: 'minmax(0,1fr)', gridTemplateColumns: 'minmax(0,1fr)', placeItems: 'center', overflow: 'hidden', borderRadius: 1.5, bgcolor: 'action.hover', color: 'primary.main' }}>{isImageItem(item) || isVideoItem(item) ? <ResourcePreview item={item} /> : item.category === 'audio' && item.url ? <AudioTile url={item.url} onOpen={() => setActiveIndex(index)} /> : isCloudOnly ? <HelpOutlineIcon sx={{ fontSize: 42, color: 'text.disabled' }} /> : <ResourcePreview item={item} />}</Box>{unavailable && <Typography variant="caption" color="text.secondary">{unavailable}</Typography>}{item.description && !isCloudOnly && !unavailable && <Typography variant="caption" color="text.secondary" sx={{ display: "-webkit-box", mt: .8, minHeight: '2.6em', lineHeight: 1.3, overflow: 'hidden', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>{item.description}</Typography>}<Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: item.description ? .35 : .8 }}>{formatSize(item.sizeBytes)} · {new Date(item.createdAt).toLocaleDateString()}</Typography>{row.content}</CardContent></Card>;
         })}
       </Box>}
-    <Dialog open={activeItem !== null && !isCloudOnly} onClose={() => setActiveIndex(null)} maxWidth="md" fullWidth><DialogContent sx={{ p: 1.5, minHeight: 320, position: 'relative' }}>{activeItem && !isCloudOnly && <><IconButton onClick={() => setActiveIndex((index) => index == null ? null : (index - 1 + items.length) % items.length)} sx={{ position: 'absolute', left: 8, top: '50%', zIndex: 2 }}><ChevronLeftIcon /></IconButton><IconButton onClick={() => setActiveIndex((index) => index == null ? null : (index + 1) % items.length)} sx={{ position: 'absolute', right: 8, top: '50%', zIndex: 2 }}><ChevronRightIcon /></IconButton><Box sx={{ px: 5, py: 2 }}>{activeItem.characterName && <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 1, cursor: "pointer" }} onClick={() => navigate(`/characters/${activeItem.characterId}/edit`)}>角色：{activeItem.characterName}</Typography>}{activeItem.promptText && <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>提示词：{activeItem.promptText}</Typography>}{activeItem.description && <Typography variant="body2" sx={{ mb: 1 }}>{activeItem.description}</Typography>}{isImageItem(activeItem) ? <Box component="img" src={activeItem.url} alt={activeItem.name} sx={{ display: 'block', maxWidth: '100%', maxHeight: '70vh', mx: 'auto', objectFit: 'contain' }} /> : isVideoItem(activeItem) ? <Box component="video" src={activeItem.url} controls autoPlay sx={{ display: 'block', width: '100%', maxHeight: '70vh', bgcolor: 'common.black' }} /> : activeItem.category === 'audio' && activeItem.url ? <Box sx={{ display: 'grid', placeItems: 'center', minHeight: 220 }}><audio ref={audioRef} src={activeItem.url} controls autoPlay style={{ width: '100%' }} /></Box> : <ResourcePreview item={activeItem} full />}</Box></>}</DialogContent></Dialog>
+    <Dialog open={activeItem !== null && !isCloudOnly} onClose={() => setActiveIndex(null)} maxWidth="md" fullWidth><DialogContent sx={{ p: 1.5, minHeight: 320, position: 'relative' }}>{activeItem && !isCloudOnly && <><IconButton onClick={() => setActiveIndex((index) => index == null ? null : (index - 1 + items.length) % items.length)} sx={{ position: 'absolute', left: 8, top: '50%', zIndex: 2 }}><ChevronLeftIcon /></IconButton><IconButton onClick={() => setActiveIndex((index) => index == null ? null : (index + 1) % items.length)} sx={{ position: 'absolute', right: 8, top: '50%', zIndex: 2 }}><ChevronRightIcon /></IconButton><Box sx={{ px: 5, py: 2 }}>{activeItem.characterName && <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 1, cursor: "pointer" }} onClick={() => navigate(`/characters/${activeItem.characterId}/edit`)}>角色：{activeItem.characterName}</Typography>}{activeItem.promptText && <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>提示词：{activeItem.promptText}</Typography>}{activeItem.description && <Typography variant="body2" sx={{ mb: 1 }}>{activeItem.description}</Typography>}{activeOriginal.failed ? <Typography>原件加载失败</Typography> : isImageItem(activeItem) ? <Box component="img" src={activeOriginal.src} alt={activeItem.name} sx={{ display: 'block', maxWidth: '100%', maxHeight: '70vh', mx: 'auto', objectFit: 'contain' }} /> : isVideoItem(activeItem) ? <Box component="video" src={activeOriginal.src} controls autoPlay sx={{ display: 'block', width: '100%', maxHeight: '70vh', bgcolor: 'common.black' }} /> : activeItem.category === 'audio' && activeItem.url ? <Box sx={{ display: 'grid', placeItems: 'center', minHeight: 220 }}><audio ref={audioRef} src={activeOriginal.src} controls autoPlay style={{ width: '100%' }} /></Box> : <ResourcePreview item={activeItem} full />}</Box></>}</DialogContent></Dialog>
   </Box>;
 }

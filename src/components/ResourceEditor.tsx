@@ -4,7 +4,7 @@ import { motion, transition } from '../styles/motion';
 import { Button, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, MenuItem, Stack, Switch, TextField, Typography } from '@mui/material';
 import { useCharacterStore } from '../stores/useCharacterStore';
 import { useChatStore } from '../stores/useChatStore';
-import { libraryOwner, notifyLibrary, patchLibraryFile, type LibraryFile } from '../services/resourceFiles';
+import { libraryOwner, notifyLibrary, patchLibraryFile, updateLibraryResource, type LibraryFile } from '../services/resourceFiles';
 import type { ResourceAccess } from '../services/resourcePolicy';
 
 export function ResourceEditor({ file, close }: { file: LibraryFile; close: () => void }) {
@@ -29,7 +29,8 @@ export function ResourceEditor({ file, close }: { file: LibraryFile; close: () =
       if (owner !== libraryOwner()) throw new Error('账号已切换');
       const access: ResourceAccess = scope === 'chat' || scope === 'character' ? { scope,id } : { scope };
       const editedAt = Date.now();
-      const edits = { title: title.trim(), description: description.trim(), note: note.trim(), favorite, locked, access, editedAt,
+      if (title.trim() !== (file.edits?.title || file.name)) await updateLibraryResource(owner, file, { name: title.trim() });
+      const edits = { title: file.edits?.title === title.trim() ? title.trim() : undefined, description: description.trim(), note: note.trim(), favorite, locked, access, editedAt,
         tags: [...new Set(tags.split(/[、,，]/).map(t => t.trim().slice(0,32)).filter(Boolean))].slice(0,12) };
       await patchLibraryFile(owner,file.key,{ edits,sharedAt:editedAt },file);
       notifyLibrary();

@@ -36,7 +36,14 @@ async function preview(item: PreviewSource, full: boolean) {
     if (!video) throw new Error('本机视频已不存在');
     return { url: URL.createObjectURL(video), owned: true };
   }
-  if (media && item.url && !item.key) return { url: item.url };
+  if (media && item.url && !item.key) {
+    if (/^\/uploads\/(media|visual-identity|avatars)\//.test(item.url)) {
+      const { readMediaOriginal } = await import('../services/mediaOriginal');
+      const blob = await readMediaOriginal(item.url, type === 'audio' || type === 'video' ? type : 'image', item.checksum);
+      return { url: URL.createObjectURL(blob), owned: true };
+    }
+    return { url: item.url };
+  }
   if (item.textContent != null) return { text: item.textContent };
   const key = item.key || (item.kind === 'file' && item.checksum);
   const office = /\.(docx|xlsx)$/i.test(item.name);
@@ -66,7 +73,7 @@ async function preview(item: PreviewSource, full: boolean) {
 }
 
 export default function ResourcePreview({ item, full = false }: { item: FileItem; full?: boolean }) {
-  return <PreviewContent key={item.id} item={item} full={full} />;
+  return <PreviewContent key={item.libraryFile?.versionId || item.id} item={item} full={full} />;
 }
 
 function PreviewContent({ item, full }: { item: FileItem; full: boolean }) {

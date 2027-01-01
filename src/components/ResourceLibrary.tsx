@@ -20,7 +20,8 @@ import { getAssistantArtifactCurrentContent, useAssistantArtifactStore } from '.
 import { useLayoutHeaderActions } from './layout/AppLayoutContext';
 import { isCloudSyncEnabled } from '../services/cloudSyncPreference';
 import { isAssistantArtifactCloudSyncEnabled, setAssistantArtifactCloudSyncEnabled } from '../services/assistantArtifactCloudSyncPreference';
-import { analysisEvent, analysisKind, queueAnalysis, libraryOwner, listLocalFiles, resourceEvent, uploadLibraryFile, saveLibraryFile, setSyncOptions, syncOptions, type LibraryFile } from '../services/resourceFiles';
+import { initialVersionId, stableResourceId } from '../services/resourceIdentity';
+import { analysisEvent, analysisKind, queueAnalysis, libraryOwner, listLocalFiles, resourceEvent, uploadLibraryFile, updateLibraryResource, setSyncOptions, syncOptions, type LibraryFile } from '../services/resourceFiles';
 import { useChatExtensions } from '../hooks/useChatExtensions';
 import { listAssistantSkills, skillLibraryEvent } from '../services/assistantSkills';
 import { ResourceChips } from './ResourcePreview';
@@ -111,11 +112,18 @@ export default function ResourceLibrary({ picking, children, media, range, setRa
 
   const options = owner ? syncOptions(owner) : { files: false, extensions: false };
   const busy = working || state.busy;
-  const files = new Map(localFiles.map(file => [file.key, file]));
+  const files = new Map(localFiles.map(file => [file.resourceId || file.key, file]));
+  const covered = new Set(localFiles.flatMap(file => file.versions?.map(v => v.checksum) ?? [file.key]));
+  for (const index of summary?.catalogue ?? []) {
+    if (!index.deleted) for (const version of index.versions) covered.add(version.checksum);
+  }
   const extensions = new Map<string, { name: string; info: string; time: number; storage: StorageState }>();
   for (const row of summary?.items || []) {
     if (row.deletedAt) continue;
-    if (row.kind === 'file') files.set(row.key, { ...row, ...files.get(row.key), pending: false });
+    if (row.kind === 'file' && !covered.has(row.key)) {
+      files.set(row.key, { ...row, pending: false, remoteOnly: true });
+      covered.add(row.key);
+    }
     if (row.kind === 'skill' || row.kind === 'plugin') extensions.set(row.kind + row.key,
       { name: row.name, time: row.updatedAt, storage: 'remote', info: (row.kind === 'skill' ? '技能' : '插件') + ' · 云端 · ' + size(row.sizeBytes) });
   }
@@ -180,9 +188,11 @@ export default function ResourceLibrary({ picking, children, media, range, setRa
             onClick={() => navigate('/chats/' + encodeURIComponent(item.chatId) + '?artifact=' + encodeURIComponent(item.id))}>打开</Button>
 
     </>;
+    const identity = { resourceId: stableResourceId('artifact/' + item.id),
+      versionId: initialVersionId('artifact/' + item.id + '/' + (local?.currentVersionId || item.updatedAt)) };
     rows.push({ id: 'artifact/' + item.id, origin: 'ai', type: resourceType(item.kind === 'image' ? '' : item.title, item.kind),
       time: item.updatedAt, chatId: item.chatId, characterId: linked?.characterId, storage,
-      media: linked ? { ...linked, name: item.title, artifactId: item.id } : {
+      media: linked ? { ...linked, ...identity, name: item.title, artifactId: item.id } : { ...identity,
         id: 'artifact/' + item.id, artifactId: item.id, chatId: item.chatId, name: item.title, url: '',
         category: item.kind, kind: item.kind, mimeType: '', createdAt: item.updatedAt, deletedAt: null,
         sizeBytes: item.sizeBytes, textContent: local ? getAssistantArtifactCurrentContent(local) : undefined,
@@ -190,18 +200,26 @@ export default function ResourceLibrary({ picking, children, media, range, setRa
       },
       content: <Box onClick={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}>{actions}</Box> });
   }
+  const generated = new Map([...files.values()].filter(f => f.generated && f.versions?.length === 1).map(f => [f.key, f]));
+  const merged = new Set<string>();
   for (const item of media) {
-    if (item.resourceKey || (item.libraryId && item.id !== item.libraryId && byId.has(item.libraryId)) || referenced.has(item.id) || (item.kind === 'file' && item.checksum && files.has(item.checksum))) continue;
+    if (item.resourceKey || (item.libraryId && item.id !== item.libraryId && byId.has(item.libraryId)) || referenced.has(item.id) || (item.kind === 'file' && item.checksum && covered.has(item.checksum))) continue;
     referenced.add(item.id);
-    rows.push({ id: 'media/' + item.id, media: item, type: resourceType(item.name, item.category, item.mimeType),
+    const work = !special && item.checksum ? generated.get(item.checksum) : undefined;
+    if (work?.resourceId) merged.add(work.resourceId);
+    const resourceId = work?.resourceId || item.resourceId || stableResourceId('media/' + item.id);
+    const versionId = work?.versionId || item.versionId || initialVersionId(resourceId + '/' + (item.checksum || item.createdAt));
+    rows.push({ id: 'media/' + item.id, media: { ...item, resourceId, versionId, libraryFile: work, name: work?.name || item.name }, type: resourceType(item.name, item.category, item.mimeType),
       origin: mediaOrigin(item), time: item.createdAt, characterId: item.characterId, chatId: item.chatId,
       storage: item.syncStatus === 'local-only' ? 'local' : item.syncStatus === 'cloud-only' ? 'remote' : 'synced' });
   }
   for (const item of files.values()) {
     if (special) break;
-    const uploaded = summary?.items.some(row => row.kind === 'file' && row.key === item.key && !row.deletedAt);
-    const storage = uploaded ? state.files.some(file => file.key === item.key && !file.remoteOnly) ? 'synced' : 'remote' : item.pending ? 'pending' : 'local';
-    const origin = item.source === 'chat' ? 'upload' : item.source || 'unknown';
+    if (item.resourceId && merged.has(item.resourceId)) continue;
+    const enrolled = item.indexPending !== false || !!item.indexRevision;
+    const uploaded = enrolled && summary?.items.some(row => row.kind === 'file' && row.key === item.key && !row.deletedAt);
+    const storage = item.indexPending ? 'pending' : uploaded ? state.files.some(file => file.key === item.key && !file.remoteOnly) ? 'synced' : 'remote' : item.pending ? 'pending' : 'local';
+    const origin = item.generated ? 'ai' : item.source === 'chat' ? 'upload' : item.source || 'unknown';
     const type = resourceType(item.name, '', item.mimeType || '');
     const kind = analysisKind(item);
     const status = item.analysis === 'model' ? (kind === 'video' ? '需要视频理解模型' : kind === 'document' ? '需要文本模型' : '需要图片理解模型')
@@ -210,8 +228,8 @@ export default function ResourceLibrary({ picking, children, media, range, setRa
     const deep = doc && nextPart(doc, budget);
     const unprocessed = kind && !item.semanticSummary;
     const retry = unprocessed && (item.analysis === 'failed' || !item.analysis) && storage !== 'remote';
-    rows.push({ id: 'file/' + item.key, type, origin, storage, time: item.updatedAt, chatId: item.chatId,
-      media: { id: 'file/' + item.key, libraryFile: item, name: item.edits?.title || item.name, url: '', mimeType: item.mimeType || '',
+    rows.push({ id: 'file/' + (item.resourceId || item.key), type, origin, storage, time: item.updatedAt, chatId: item.chatId,
+      media: { id: 'file/' + (item.resourceId || item.key), libraryFile: item, resourceId: item.resourceId, versionId: item.versionId, name: item.edits?.title || item.name, url: '', mimeType: item.mimeType || '',
         sizeBytes: item.sizeBytes, kind: 'file', category: type, createdAt: item.updatedAt, deletedAt: null, chatId: item.chatId,
         semanticSummary: item.semanticSummary && displaySummary(item), resourceKey: item.key,
         description: displaySummary(item) || (unprocessed ? status : [origins[origin], item.workspace ? '工作区' : storageStates[storage]].join(' · ')) },
@@ -224,12 +242,11 @@ export default function ResourceLibrary({ picking, children, media, range, setRa
           onClick={event => { event.stopPropagation(); void run(() => queueAnalysis(libraryOwner(), item), '无法加入分析队列'); }}>
           {item.analysis === 'failed' ? '重试分析' : '分析'}
         </Button>}
-        {active && !uploaded && !item.pending && !item.workspace && <Button size="small" disabled={busy}
+        {active && !uploaded && !item.pending && !item.indexPending && item.sizeBytes <= 10 * 1024 * 1024 && <Button size="small" disabled={busy}
         onPointerDown={event => event.stopPropagation()} onClick={event => {
           event.stopPropagation();
           void run(async () => {
-            const { localFileData } = await import('../services/resourceFiles');
-            await saveLibraryFile(owner, item.name, await localFileData(owner, item.key), true, item);
+            await updateLibraryResource(owner, item, { sync: true });
           }, '文件暂时无法上传。');
         }}>同步</Button>}</> });
   }

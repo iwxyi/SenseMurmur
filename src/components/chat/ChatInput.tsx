@@ -199,16 +199,17 @@ export default function ChatInput({ videoOutbox, chatId, slashCommands, inputHan
   const submit = useCallback(async (content: string, outgoingAttachments: MessageAttachment[], outgoingMentions: CharacterMention[],
     origin?: ComposerSendOrigin, committed?: () => void) => {
     const owner = libraryOwner();
-    await onSend(content, outgoingAttachments.length ? outgoingAttachments : undefined, outgoingMentions.length ? outgoingMentions : undefined, origin, committed);
-    if (owner && libraryOwner() === owner) {
-      for (const file of outgoingAttachments) {
-        if (file.kind !== 'file' || !file.url?.startsWith('blob:')) continue;
-        void fetch(file.url).then(response => response.blob()).then(blob =>
-          saveLibraryFile(owner, file.fileName || file.altText, blob, owner !== 'local' && syncOptions(owner).files, { source: 'chat', chatId }))
-          .catch(() => onSendError?.('消息已发送，文件未能存入资源库。'));
-      }
-    }
-  }, [chatId, onSend, onSendError]);
+    const prepared = await Promise.all(outgoingAttachments.map(async file => {
+      if (file.kind !== 'file' || file.resourceKey || !file.url?.startsWith('blob:')) return file;
+      const response = await fetch(file.url);
+      if (!response.ok) throw new Error('无法读取待发送文件，请重新选择');
+      const stored = await saveLibraryFile(owner, file.fileName || file.altText, await response.blob(),
+        owner !== 'local' && syncOptions(owner).files, { source: 'chat', chatId });
+      return { ...file, resourceId: stored.resourceId, versionId: stored.versionId, resourceKey: stored.key, checksum: stored.key };
+    }));
+    if (libraryOwner() !== owner) throw new Error('账号已切换，请重新选择文件');
+    await onSend(content, prepared.length ? prepared : undefined, outgoingMentions.length ? outgoingMentions : undefined, origin, committed);
+  }, [chatId, onSend]);
 
   useEffect(() => {
     if (restoring || head?.phase !== 'waiting' || delivering || disabled || effectiveDisabled || effectivePending || isSending || mode === 'speakAs') return;
