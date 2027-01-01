@@ -173,6 +173,7 @@ function buildChatImageTimeline(messages: Message[]) {
         attachmentId: attachment.id,
         src: attachment.url as string,
         fullSrc: attachment.url as string,
+        checksum: attachment.checksum,
         alt: attachment.altText || message.senderName,
       })));
 }

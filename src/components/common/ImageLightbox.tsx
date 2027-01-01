@@ -1,3 +1,4 @@
+import { useLocalChatImage } from '../../hooks/useLocalChatImage';
 import { useLocalVideo } from '../../hooks/useLocalVideo';
 import type { MessageAttachment } from '../../types/message';
 import ImagePointActions, { type PictureActions } from './ImagePointActions';
@@ -23,6 +24,7 @@ export interface LightboxImageItem {
   kind?: 'image' | 'video';
   src: string;
   fullSrc?: string;
+  checksum?: string;
   alt?: string;
   poster?: string;
 }
@@ -104,6 +106,83 @@ function animateFromThumbnail(node: HTMLElement, rect: { x: number; y: number; w
   });
 }
 
+function photoKey(item: LightboxImageItem) {
+  return [item.key, item.fullSrc || item.src, item.checksum].join('\0');
+}
+
+function LightboxPhoto({ item, sourceRect, pending, imageRef, interactive, onReady }: {
+  item: LightboxImageItem;
+  sourceRect?: NonNullable<ImageLightboxProps['thumbnailOrigin']>['rect'];
+  pending: boolean;
+  imageRef: React.RefObject<HTMLImageElement | null>;
+  interactive: boolean;
+  onReady: (src: string) => void;
+}) {
+  const request = item.fullSrc || item.src;
+  const stored = item.kind === 'image' && request.startsWith('/uploads/media/');
+  const local = useLocalChatImage(stored ? request : undefined, item.checksum);
+  const activeSrc = stored ? local.src : request;
+  const [broken, setBroken] = useState(false);
+  const failed = local.failed || broken;
+  useEffect(() => {
+    if (failed && pending) onReady('');
+  }, [failed, pending, onReady]);
+  // Percentage-sized SVGs have no intrinsic pixel width in a shrink-to-fit grid.
+  const fitSvg = !sourceRect && activeSrc?.startsWith('data:image/svg+xml');
+  return (
+    <Box
+      data-media-stage={sourceRect && !pending ? true : undefined}
+      aria-hidden={pending}
+      style={pending ? { position: 'absolute', visibility: 'hidden', pointerEvents: 'none' } : undefined}
+      sx={{
+        width: sourceRect ? `min(calc(88dvh * ${sourceRect.width / sourceRect.height}), calc(100vw - 24px))` : fitSvg ? '100%' : 'auto',
+        maxWidth: '100%',
+        maxHeight: '88dvh',
+        aspectRatio: sourceRect ? `${sourceRect.width / sourceRect.height}` : undefined,
+        display: 'grid',
+        placeItems: 'center',
+      }}
+    >
+      {failed || !activeSrc ? (
+        failed ? <Typography color="text.primary" role="status">原图加载失败，请重新打开</Typography>
+          : <CircularProgress size={28} aria-label="正在加载原图" />
+      ) : <Box
+        ref={pending ? undefined : imageRef}
+        onLoad={async (event: React.SyntheticEvent<HTMLImageElement>) => {
+          const image = event.currentTarget;
+          if (pending && image.decode) {
+            try {
+              await image.decode();
+            } catch {
+              if (image.isConnected) setBroken(true);
+              return;
+            }
+          }
+          if (image.isConnected) onReady(activeSrc);
+        }}
+        onError={() => setBroken(true)}
+        component="img"
+        src={activeSrc}
+        alt={item.alt || ''}
+        draggable={false}
+        style={interactive ? { pointerEvents: 'auto', WebkitTouchCallout: 'none' } : undefined}
+        sx={{
+          width: sourceRect || fitSvg ? '100%' : undefined,
+          height: sourceRect ? '100%' : undefined,
+          maxWidth: '100%',
+          maxHeight: '88vh',
+          objectFit: 'contain',
+          userSelect: 'none',
+          borderRadius: activeSrc.startsWith('data:image/svg') ? 2 : 1.25,
+          boxShadow: (theme) => fitSvg ? 'none' : theme.palette.mode === 'light' ? '0 28px 80px rgba(15,23,42,0.18)' : '0 28px 80px rgba(0,0,0,0.34)',
+          transition: transition(['translate'], motion.durations.label, motion.softOut),
+          '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
+        }}
+      />}
+    </Box>
+  );
+}
+
 export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imageAttachment, pictureActions, open, images, index, onIndexChange, resolveImageSrc, onReachStart, reachStartVersion, maxReachStartAttempts = 20, onClose, onExited, thumbnailOrigin }: ImageLightboxProps) {
   const replies = useContext(ReplyContext);
   const [annotation, setAnnotation] = useState('');
@@ -121,9 +200,14 @@ export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imag
   // 切图时保持 Dialog 的过渡组件不变，只有原图使用缩略图的位置和比例。
   const sourceRect = thumbnailOrigin && thumbnailOrigin.key === activeImage?.key ? thumbnailOrigin.rect : undefined;
   const activeSrcRequest = activeImage?.fullSrc || activeImage?.src || '';
-  const activeSrc = resolvedActiveSrc?.request === activeSrcRequest ? resolvedActiveSrc.src : activeSrcRequest;
-  // Percentage-sized SVGs have no intrinsic pixel width in a shrink-to-fit grid.
-  const fitSvg = !sourceRect && activeSrc.startsWith('data:image/svg+xml');
+  const resolvedSrc = resolvedActiveSrc?.request === activeSrcRequest ? resolvedActiveSrc.src : activeSrcRequest;
+  const [displayed, setDisplayed] = useState<{ item: LightboxImageItem; src: string } | null>(null);
+  const photo = activeImage && activeImage.kind !== 'video'
+    ? (resolveImageSrc ? { ...activeImage, fullSrc: resolvedSrc } : activeImage) : null;
+  // 保留已显示的图片和它的本地 URL。新图加载完成后原位接替，快速连翻只保留最后一次请求。
+  const ready = photo && displayed && photoKey(displayed.item) === photoKey(photo);
+  const photos = photo ? (displayed?.src && !ready ? [displayed.item, photo] : [photo]) : [];
+  const activeSrc = ready ? displayed?.src : undefined;
   const hasMultiple = images.length > 1;
   const canUseGalleryNavigation = zoomScale <= 1.01;
   const canGoPrev = hasMultiple && safeIndex > 0;
@@ -159,7 +243,7 @@ export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imag
   }, [canGoNext, canUseGalleryNavigation, onIndexChange, resetDrag, safeIndex]);
 
   const handleKeyDown = useCallback((event: KeyboardEvent | React.KeyboardEvent<HTMLElement>) => {
-    if (annotation) return;
+    if (annotation || event.defaultPrevented) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       onClose();
@@ -303,8 +387,8 @@ export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imag
         transition: {
           timeout: { enter: sourceRect ? 240 : 180, exit: sourceRect ? 190 : 140 },
           onEnter: (node: HTMLElement) => { if (sourceRect) animateFromThumbnail(node, sourceRect, true); },
-          onExit: (node: HTMLElement) => { if (sourceRect) animateFromThumbnail(node, sourceRect, false); },
-          onExited,
+          onExit: (node: HTMLElement) => { if (sourceRect && photos.length < 2) animateFromThumbnail(node, sourceRect, false); },
+          onExited: () => { setDisplayed(null); onExited?.(); },
         },
         backdrop: {
           sx: (theme) => ({
@@ -437,7 +521,7 @@ export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imag
           </Box>
         ) : null}
 
-        {open && activeImage && activeImage.kind !== 'video' && (enableImageMenu || pictureActions) && (
+        {open && activeSrc && activeImage && activeImage.kind !== 'video' && (enableImageMenu || pictureActions) && (
           <ImagePointActions regenerate={onRegenerateImage} key={activeImage.key || activeSrc} image={imageRef} attachment={imageAttachment} actions={pictureActions} close={onClose} />
         )}
         {activeImage ? (
@@ -453,7 +537,7 @@ export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imag
             }}
           >
             <TransformWrapper
-              key={activeImage.key || activeSrcRequest}
+              key={activeImage.kind === 'video' ? activeImage.key || activeSrcRequest : 'photos'}
               ref={transformRef}
               initialScale={1}
               minScale={1}
@@ -468,6 +552,7 @@ export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imag
               onTransform={(ref) => setZoomScale(ref.state.scale)}
               onInit={(ref) => {
                 transformRef.current = ref;
+                if (activeImage.kind === 'video') setDisplayed(null);
                 setZoomScale(ref.state.scale);
               }}
             >
@@ -491,44 +576,23 @@ export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imag
                 {activeImage.kind === 'video' ? (
                   <LightboxVideo
                     key={activeImage.key || activeSrcRequest}
-                    src={activeSrc}
+                    src={resolvedSrc}
                     poster={activeImage.poster}
                     alt={activeImage.alt}
                     sourceRatio={sourceRect ? sourceRect.width / sourceRect.height : undefined}
                   />
                 ) : (
-                  <Box
-                    data-media-stage={sourceRect ? true : undefined}
-                    sx={{
-                      width: sourceRect ? `min(calc(88dvh * ${sourceRect.width / sourceRect.height}), calc(100vw - 24px))` : fitSvg ? '100%' : 'auto',
-                      maxWidth: '100%',
-                      maxHeight: '88dvh',
-                      aspectRatio: sourceRect ? `${sourceRect.width / sourceRect.height}` : undefined,
-                      display: 'grid',
-                      placeItems: 'center',
-                    }}
-                  >
-                    <Box
-                      ref={imageRef}
-                      component="img"
-                      src={activeSrc}
-                      alt={activeImage.alt || ''}
-                      draggable={false}
-                      style={enableImageMenu || pictureActions ? { pointerEvents: 'auto', WebkitTouchCallout: 'none' } : undefined}
-                      sx={{
-                        width: sourceRect || fitSvg ? '100%' : undefined,
-                        height: sourceRect ? '100%' : undefined,
-                        maxWidth: '100%',
-                        maxHeight: '88vh',
-                        objectFit: 'contain',
-                        userSelect: 'none',
-                        borderRadius: activeSrc.startsWith('data:image/svg') ? 2 : 1.25,
-                        boxShadow: (theme) => fitSvg ? 'none' : theme.palette.mode === 'light' ? '0 28px 80px rgba(15,23,42,0.18)' : '0 28px 80px rgba(0,0,0,0.34)',
-                        transition: transition(['translate'], motion.durations.label, motion.softOut),
-                        '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
-                      }}
+                  photos.map((item) => (
+                    <LightboxPhoto
+                      key={photoKey(item)}
+                      item={item}
+                      sourceRect={thumbnailOrigin?.key === item.key ? thumbnailOrigin?.rect : undefined}
+                      pending={photos.length > 1 && item === photo}
+                      imageRef={imageRef}
+                      interactive={Boolean(enableImageMenu || pictureActions)}
+                      onReady={(src) => setDisplayed({ item, src })}
                     />
-                  </Box>
+                  ))
                 )}
               </TransformComponent>
             </TransformWrapper>
@@ -608,16 +672,17 @@ export default function ImageLightbox({ onRegenerateImage, enableImageMenu, imag
             { label: '放大', icon: <ZoomInIcon />, action: 'zoomIn' },
             { label: '缩小', icon: <ZoomOutIcon />, action: 'zoomOut' },
             { label: '还原', icon: <RestartAltIcon />, action: 'reset' },
-            ...(activeSrc && activeImage?.kind !== 'video' && (!replies || replies.enabled('board'))
+            ...((activeSrc || photos.length > 1) && (!replies || replies.enabled('board'))
               ? [{ label: '编辑图片', icon: <EditOutlinedIcon />, action: 'edit' }] : []),
           ].map((item) => (
             <IconButton
               key={item.label}
               aria-label={item.label}
               title={item.label}
+              aria-disabled={item.action === 'edit' && !activeSrc || undefined}
               onClick={(event) => {
                 event.stopPropagation();
-                if (item.action === 'edit') setAnnotation(activeSrc);
+                if (item.action === 'edit' && activeSrc) setAnnotation(activeSrc);
                 if (item.action === 'zoomIn') transformRef.current?.zoomIn(0.32, 180);
                 if (item.action === 'zoomOut') transformRef.current?.zoomOut(0.32, 180);
                 if (item.action === 'reset') transformRef.current?.resetTransform(180);
