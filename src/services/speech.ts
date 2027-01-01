@@ -223,6 +223,20 @@ export async function streamCallPcm(request: SpeechSynthesisRequest, signal: Abo
   if (!finished) throw new Error('通话语音未完整返回');
 }
 
+// Only an explicit structured delivery choice can warm TLS. Never submit a draft.
+export function chatVoiceWarmup() {
+  let started = false;
+  return (raw: string) => {
+    if (started || !raw.includes('"sendAs"') || !/[{,]\s*"sendAs"\s*:\s*"(?:requested_voice|voice)"\s*[,}]/u.test(raw)) return;
+    started = true;
+    void api.preconnectSeedSpeech().catch((error: unknown) => {
+      logDeveloperDiagnostic('chat-voice:preconnect-failed', {
+        reason: error instanceof Error ? error.name : 'unknown',
+      }, 'warn', 'chat-run');
+    });
+  };
+}
+
 export function usesCallSeedVoice(profile?: AIModelProfile | null) {
   if (!profile || !usesManagedSpeechProfile(profile)) return false;
   const provider = managedSpeechProviderCode(profile.provider);

@@ -143,7 +143,7 @@ export async function runChatCommitPipeline(params: {
     if (persistedMessage.metadata?.attachments?.some((item) => item.status === 'queued')) {
       if (isLocalOnlyMediaMode() || persistedMessage.serverId) {
         startMediaProcessing(persistedMessage);
-      } else {
+      } else if (persistedMessage.metadata.generation?.status !== 'queued') {
         params.upsertMessage({
           ...persistedMessage,
           metadata: {

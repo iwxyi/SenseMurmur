@@ -5412,6 +5412,13 @@ export default function ChatDetailPage() {
             disabled={chatInteractionDisabled}
             disabledReason={chatReadOnlyReason}
             onDraftActivity={(activity) => {
+              if (chat?.type === 'direct' && !isStoryRoom && activity.hasDraft && !userDraftActivityRef.current?.hasDraft) {
+                // Load code only. No draft, model request or speech leaves the device.
+                void Promise.all([replyModules.flow(), replyModules.orchestrator(), replyModules.registry(), replyModules.engine()])
+                  .catch((error: unknown) => logDeveloperDiagnostic('direct-reply:preload-failed', {
+                    reason: error instanceof Error ? error.name : 'unknown',
+                  }, 'warn', 'chat-run'));
+              }
               if (isStoryRoom && activity.hasDraft && !userDraftActivityRef.current?.hasDraft
                 && isRunningRef.current && loopTokenRef.current?.startsWith('background-group-')) {
                 handleCancelStoryGeneration();

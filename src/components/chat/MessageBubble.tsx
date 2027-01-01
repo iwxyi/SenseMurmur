@@ -687,10 +687,10 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
             {narrativeParagraphBlocks.length ? <NarrativeParagraphContent blocks={narrativeParagraphBlocks} characters={narrativeCharacters} showDeveloperDetails={developerMode} /> : <PendingTypingDots />}
           </Box>
         </ChatTimelineFrame>
-        <Dialog open={viewerOpen} onClose={() => setViewerOpen(false)} maxWidth="sm" fullWidth>
+        {viewerOpen && <Dialog open={viewerOpen} onClose={() => setViewerOpen(false)} maxWidth="sm" fullWidth>
           <DialogTitle>{displaySenderName}</DialogTitle>
           <DialogContent><NarrativeParagraphContent blocks={narrativeParagraphBlocks} characters={narrativeCharacters} /></DialogContent>
-        </Dialog>
+        </Dialog>}
       </>
     );
   }
@@ -900,12 +900,12 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
         </Box>
       ) : null}
 
-      <Dialog open={viewerOpen} onClose={() => setViewerOpen(false)} maxWidth="sm" fullWidth>
+      {viewerOpen && <Dialog open={viewerOpen} onClose={() => setViewerOpen(false)} maxWidth="sm" fullWidth>
         <DialogTitle>{displaySenderName}</DialogTitle>
         <DialogContent><MessageContent message={visibleMessage} characters={characters} onCharacterMentionClick={onCharacterAvatarClick} onRetryMedia={onRetryMedia} onOpenImage={onOpenImage} onOpenPrompt={openPromptMenu} onOpenDiagram={onOpenDiagram} compactMediaLayout={compactMediaBubble} /></DialogContent>
-      </Dialog>
+      </Dialog>}
 
-      <Menu
+      {avatarMenuPosition && <Menu
         open={Boolean(avatarMenuPosition)}
         onClose={() => setAvatarMenuPosition(null)}
         anchorReference="anchorPosition"
@@ -925,7 +925,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
           <ListItemIcon><PersonOutlineIcon fontSize="small" /></ListItemIcon>
           查看资料
         </MenuItem>
-      </Menu>
+      </Menu>}
 
       {menuPosition && thumbnailMenu && <ImageActionMenu
         position={{ left: menuPosition.mouseX, top: menuPosition.mouseY }}
@@ -974,7 +974,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
         close={() => setExportOpen(false)} />}
       {fileNotice}
       <AppSnackbar open={downloadFailed} severity="error" message="保存图片失败" onClose={() => setDownloadFailed(false)} />
-      <Menu
+      {menuPosition && !thumbnailMenu && <Menu
         open={Boolean(menuPosition) && !thumbnailMenu}
         onClose={closeMenus}
         anchorReference="anchorPosition"
@@ -1068,7 +1068,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
             撤回
           </MenuItem>
         ) : null}
-      </Menu>
+      </Menu>}
       {timingOpen && timingTrace && <CallTimingDialog trace={timingTrace} onClose={() => setTimingOpen(false)} />}
       {expressionOpen && (expression || synthesis) ? <Dialog open onClose={() => setExpressionOpen(false)} fullWidth maxWidth="sm">
         <DialogTitle>演绎标签</DialogTitle>
@@ -1084,7 +1084,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
       </Dialog> : null}
       {developerMode && parametersDialogOpen ? <MessageParametersDialog message={message} members={characters} open onClose={() => setParametersDialogOpen(false)} /> : null}
       {promptDialogOpen && <ImagePromptDialog promptAttachment={promptAttachment ?? drawingPrompt} onClose={closePromptDialog} />}
-      <Dialog open={feedbackDialogOpen} onClose={() => setFeedbackDialogOpen(false)} maxWidth="xs" fullWidth>
+      {feedbackDialogOpen && <Dialog open={feedbackDialogOpen} onClose={() => setFeedbackDialogOpen(false)} maxWidth="xs" fullWidth>
         <DialogTitle>表达反馈</DialogTitle>
         <DialogContent sx={{ pt: 0.5 }}>
           <Stack spacing={1.25}>
@@ -1106,8 +1106,8 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
         <DialogActions>
           <Button onClick={() => setFeedbackDialogOpen(false)}>取消</Button>
         </DialogActions>
-      </Dialog>
-      <AppSnackbar
+      </Dialog>}
+      {copyStatus && <AppSnackbar
         open={Boolean(copyStatus)}
         autoHideDuration={1600}
         severity={copyStatus === 'error' ? 'error' : 'success'}
@@ -1115,22 +1115,22 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
         onClose={() => setCopyStatus(null)}
         offset="composer"
         alertVariant="filled"
-      />
-      <CopyTextDialog
+      />}
+      {copyFallback && <CopyTextDialog
         open={Boolean(copyFallback)}
         label={copyFallback?.label}
         value={copyFallback?.value || ''}
         onClose={() => setCopyFallback(null)}
-      />
-      <AppSnackbar
+      />}
+      {voiceError && <AppSnackbar
         open={Boolean(voiceError)}
         autoHideDuration={3000}
         onClose={() => setVoiceError(null)}
         severity="error"
         message={voiceError || ''}
-      />
+      />}
 
-      <Dialog open={revisionEditorOpen} onClose={closeRevisionEditor} maxWidth="sm" fullWidth>
+      {revisionEditorOpen && <Dialog open={revisionEditorOpen} onClose={closeRevisionEditor} maxWidth="sm" fullWidth>
         <DialogTitle>重新编辑</DialogTitle>
         <DialogContent sx={{ pt: 1 }}>
           <TextField
@@ -1148,7 +1148,7 @@ function MessageBubble({ message, playOutgoingMotion, continuesPreviousSender = 
           <Button onClick={closeRevisionEditor}>取消</Button>
           <Button variant="contained" onClick={handleSaveRevision}>生成新版本</Button>
         </DialogActions>
-      </Dialog>
+      </Dialog>}
     </Box>
   );
 }

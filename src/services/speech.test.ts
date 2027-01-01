@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { api } from './api';
-import { describeMicrophoneAccessError, normalizeAudioDataUrl, realtimeSpeechUrl, usesCallSeedVoice, streamCallPcm, streamSpeechTranscription } from './speech';
+import { chatVoiceWarmup, describeMicrophoneAccessError, normalizeAudioDataUrl, realtimeSpeechUrl, usesCallSeedVoice, streamCallPcm, streamSpeechTranscription } from './speech';
 
 describe('describeMicrophoneAccessError', () => {
   it.each([
@@ -152,4 +152,18 @@ describe('chat speech during cloud save', () => {
       else expect(onAudio).not.toHaveBeenCalled();
     } finally { fetch.mockRestore(); }
   });
+});
+
+it('preconnects once for structured voice delivery, never for text or quoted protocol', () => {
+  const preconnect = vi.spyOn(api, 'preconnectSeedSpeech').mockResolvedValue({ ok: true });
+  const warm = chatVoiceWarmup();
+  warm(JSON.stringify({ messages: [{ content: '{"sendAs":"voice"}', sendAs: 'text' }] }));
+  warm('{"messages":[{"content":"我在","sendAs":"requested_voice"');
+  expect(preconnect).not.toHaveBeenCalled();
+  warm('{"messages":[{"content":"我在","sendAs":"requested_voice",');
+  warm('{"messages":[{"content":"我在","sendAs":"requested_voice","tone":"轻声"}]}');
+  expect(preconnect.mock.calls).toEqual([[]]);
+  chatVoiceWarmup()('{"messages":[{"content":"好","sendAs": "voice"}]}');
+  expect(preconnect).toHaveBeenCalledTimes(2);
+  preconnect.mockRestore();
 });

@@ -1,3 +1,5 @@
+import { chatVoiceWarmup, usesCallSeedVoice } from './speech';
+import { isCloudSyncEnabled } from './cloudSyncPreference';
 import { speechPerformance } from './speechPerformance';
 import { replyModules } from './replyModules';
 import { markTiming, resourceTiming } from './callTiming';
@@ -3154,6 +3156,9 @@ function buildJsonProtocolReminder(chat: Pick<GroupChat, 'type' | 'mode' | 'sess
     }
     return '格式校验：只返回一个可解析的 JSON 对象。发言时先写 messages 数组中各条 content，再填与本轮台词相符的状态。勿把协议写进台词。';
   }
+  if (chat.type === 'direct' && media?.audio && resolveSessionFamilyKey(chat) === 'conversation' && chat.sessionKind?.scenarioId !== 'story-reader') {
+    return '只返回紧凑 JSON。messages 每条先写 content，再写 sendAs 和自然的 tone。语音独立成条。省略空值和未变化的可选状态，保留实际变化、演绎与必要的工具请求。';
+  }
   const isAnalysisRoom = resolveSessionFamilyKey(chat) === 'analysis';
   return isAnalysisRoom
     ? '格式校验：只返回一个可解析 JSON 对象，不要直接输出聊天正文。JSON 必须包含 content 字符串；如果本轮提出了观点、证据、问题、裁决或小结，必须在 deliberationArtifacts 中写入对应数组。'
@@ -3184,6 +3189,7 @@ async function generateWithPrompt(params: {
   allowPrivateTime?: boolean;
   avatarCall?: boolean;
   callTimingKey?: string;
+  warmChatVoice?: (raw: string) => void;
   prepareCallVoice?: PrepareCallVoice;
 }) {
   const streamBridge = createStreamingDisplayBridge(params.speaker, params.showRoleActions, params.onChunk);
@@ -3234,6 +3240,7 @@ async function generateWithPrompt(params: {
             elapsedMs: Number((nowMs() - requestStartedAt).toFixed(2)),
           }, 'info', 'chat-run');
         }
+        if (!streamedProtocolError && !params.signal?.aborted) params.warmChatVoice?.(raw);
         if (prepareVoice && !streamedProtocolError && !params.signal?.aborted) {
           const speech = readCallSpeechPrefix(raw);
           if (speech) {
@@ -3286,6 +3293,7 @@ async function generateWithPrompt(params: {
     const receivedType = response === null ? 'null' : typeof response;
     throw new TypeError(`AI generation returned ${receivedType}; expected a text response.`);
   }
+  if (!streamedProtocolError && !params.signal?.aborted) params.warmChatVoice?.(response);
   logDeveloperDiagnostic('chat-run:model-request-finished', {
     chatId: params.chat.id,
     speakerId: params.speaker.id,
@@ -3484,6 +3492,7 @@ async function generateNonDuplicateResponse(params: {
   allowPrivateTime?: boolean;
   avatarCall?: boolean;
   callTimingKey?: string;
+  warmChatVoice?: (raw: string) => void;
   prepareCallVoice?: PrepareCallVoice;
 }): Promise<GenerationWithGuidanceTrace> {
   const isStoryReader = params.chat.sessionKind?.scenarioId === 'story-reader';
@@ -4869,7 +4878,12 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
   }, 'debug', 'chat-run');
   const caller = call && params.reviewAvatarSpeech ? recallTurn ?? historyTurn(params.chat, activeMessages) : undefined;
   const needsCallEvidence = () => !caller || callHistory?.used || isExplicitRepeatOrAnswerRequest(caller.content) || explicitHistoryRequest(caller);
+  const directSpeech = !call && !params.opening && params.chat.type === 'direct' && mediaCapabilities.audio;
+  const warmChatVoice = directSpeech && useAuthStore.getState().authMode === 'cloud' && isCloudSyncEnabled()
+    && usesCallSeedVoice(resolveProfileForCharacter(params.speaker, mediaProfiles, 'audio'))
+    ? chatVoiceWarmup() : undefined;
   const generate = (onChunk?: (text: string) => void) => generateNonDuplicateResponse({
+    warmChatVoice,
     reading: params.reading, diagnostics, quietGroup: allowNoSend && scope === 'history' && visibleRecall && params.chat.type === 'group'
       && params.chat.isActive && !contextTurn && !userGuidance && Date.now() - params.chat.lastMessageAt >= 6 * 3600000
       && (!latest || latest.type === 'ai' && !latest.replyDebtTargetIds?.length && Date.now() - latest.timestamp >= 6 * 3600000
@@ -5173,7 +5187,6 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
   });
   // Only the model can designate the bubble answering a direct voice request.
   // A tone alone is a reading hint and never authorizes a media job.
-  const directSpeech = !call && !params.opening && params.chat.type === 'direct' && mediaCapabilities.audio;
   const parts = generated.parsedEnvelope?.messages;
   const messageParts = generated.messageParts?.map((part, index) => {
     const source = directSpeech && parts?.[index]?.content === part.content ? parts[index] : undefined;

@@ -1554,6 +1554,10 @@ class ApiClient {
     return this.request<{ success: boolean; deleted: number }>('DELETE', '/files', { ids, detach: true });
   }
 
+  preconnectSeedSpeech() {
+    return this.request<{ ok: boolean }>('POST', '/speech/tts/preconnect', {}, { signal: AbortSignal.timeout(3000) });
+  }
+
   async synthesizeSpeech(data: {
     inspectSpeech?: boolean;
     workflowUsage?: import('../types/workflowUsage').WorkflowUsageReference;
