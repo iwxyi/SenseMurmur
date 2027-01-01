@@ -2643,7 +2643,7 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
       replyModules.flow(), replyModules.orchestrator(),
       replyModules.engine(), replyModules.audio(),
       replyModules.registry(), replyModules.situation(),
-      replyModules.lease(), replyModules.scene(),
+      replyModules.scene(),
     ]).catch((error: unknown) => {
       logDeveloperDiagnostic('avatar-call:preload-failed', { errorType: error instanceof Error ? error.name : 'unknown' });
     });

@@ -1,3 +1,4 @@
+import { runWithChatExecutionLeaseWhenAvailable } from '../services/chatExecutionLease';
 import { replyModules } from '../services/replyModules';
 import { foregroundWork } from '../services/resourcePolicy';
 import { useStore } from 'zustand';
@@ -3548,8 +3549,7 @@ export default function ChatDetailPage() {
             if (callReply) {
               // Persist the caller's words even if the lease is unavailable. Only generation
               // needs both the committed input and ownership of the conversation.
-              const leased = replyModules.lease().then(({ runWithChatExecutionLeaseWhenAvailable }) =>
-                runWithChatExecutionLeaseWhenAvailable(id, runReply, signal));
+              const leased = runWithChatExecutionLeaseWhenAvailable(id, runReply, signal);
               await Promise.all([input, leased]);
             } else {
               await runReply(signal);
