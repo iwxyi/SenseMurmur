@@ -3,7 +3,7 @@ import { scopedStorageKey } from '../constants/brand';
 import { createBufferedJsonStorage } from '../stores/storePersistenceScope';
 import { AUTH_SNAPSHOT_KEY } from './authSnapshot';
 import { api, ApiError } from './api';
-import { getChatExecutionFence } from './chatExecutionFence';
+import { getChatExecutionFence, pendingFenceAcquisition } from './chatExecutionFence';
 import { commitChatExecutionCheckpoint, assertChatExecutionLease, refreshChatExecutionLeaseBeforeWrite, runWithChatExecutionLease, runWithChatExecutionLeaseWhenAvailable } from './chatExecutionLease';
 import { useMessageStore } from '../stores/useMessageStore';
 import { createTestChat } from '../test/fixtures';
@@ -57,6 +57,24 @@ afterEach(() => {
 });
 
 describe('chat execution lease', () => {
+  it('releases waiting updates on both acquisition failure and successful entry into work', async () => {
+    vi.mocked(api.acquireChatExecutionLease).mockRejectedValueOnce(new Error('denied'));
+    const work = vi.fn(async () => {
+      expect(pendingFenceAcquisition('room')).toBeUndefined();
+      expect(getChatExecutionFence('room')).toBeDefined();
+    });
+    const denied = runWithChatExecutionLease('room', work);
+    const pending = pendingFenceAcquisition('room');
+    expect(pending).toBeDefined();
+    await expect(denied).rejects.toThrow('denied');
+    await pending;
+    expect(pendingFenceAcquisition('room')).toBeUndefined();
+    expect(work).not.toHaveBeenCalled();
+    await runWithChatExecutionLease('room', work);
+    expect(work).toHaveBeenCalledOnce();
+    expect(pendingFenceAcquisition('room')).toBeUndefined();
+  });
+
   it('does not run a private choice on a server acknowledging only the room', async () => {
     const work = vi.fn();
     await expect(runWithChatExecutionLease('one', work, undefined, 'person')).rejects.toThrow('角色运行权');

@@ -10,7 +10,7 @@ import { dispatchAuthSessionExpired } from './authSession';
 import { backendUrl } from './backendUrl';
 import { assertWorkspaceActive, getResponseWorkspaceSignal, getWorkspaceSignal, workspaceFetch as fetch, type WorkspaceRequestInit } from './workspaceLifecycle';
 import { readAuthSnapshot, updateAuthSnapshot } from './authSnapshot';
-import { getChatExecutionFence } from './chatExecutionFence';
+import { getChatExecutionFence, pendingFenceAcquisition } from './chatExecutionFence';
 
 // Pending operations replay locally with their calendar links intact.
 // Only scheduling information may leave the device, including backup restores.
@@ -1326,9 +1326,15 @@ class ApiClient {
   }
 
   async syncChatPatch(id: string, data: { operationId: string; clientTimestamp: number; patch: Record<string, unknown>; executionFence?: { ownerId: string; generation: number } }) {
+    const pending = !data.executionFence && pendingFenceAcquisition(id);
+    if (pending) {
+      const workspace = getWorkspaceSignal();
+      await pending;
+      assertWorkspaceActive(workspace);
+    }
+    const executionFence = data.executionFence ?? getChatExecutionFence(id);
     return this.request<{ success: boolean; chat: Record<string, unknown> }>('PATCH', `/chats/${id}/sync`, {
-      ...data,
-      ...(data.executionFence ? {} : getChatExecutionFence(id) ? { executionFence: getChatExecutionFence(id) } : {}),
+      ...data, ...(executionFence ? { executionFence } : {}),
     });
   }
 

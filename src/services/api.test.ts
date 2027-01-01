@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import { readAuthSnapshot } from './authSnapshot';
 import { ApiError, api } from './api';
+import { beginFenceAcquisition, clearChatExecutionFence, setChatExecutionFence } from './chatExecutionFence';
 import { AUTH_SESSION_EXPIRED_EVENT } from './authSession';
 import { initializeWorkspaceLifecycle, stopWorkspace } from './workspaceLifecycle';
 
@@ -77,6 +78,34 @@ describe('character availability uploads', () => {
     expect([bodies[0].presence, bodies[1].items[0].presence, bodies[2].presence, bodies[3].patch.presence])
       .toEqual([timing, timing, timing, timing]);
     expect(character.presence.calendarItemId).toBe('local');
+  });
+});
+
+describe('chat updates during lease acquisition', () => {
+  beforeEach(() => { installLocalStorage(); });
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  it('waits only for the same conversation and never replaces an explicit fence', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse({ success: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    const release = beginFenceAcquisition('room');
+    const patch = { operationId: 'patch', clientTimestamp: 1, patch: { name: 'test' } };
+    const old = { ownerId: 'prior', generation: 1 };
+    const current = { ownerId: 'current', generation: 2 };
+    try {
+      const waiting = api.syncChatPatch('room', patch);
+      await api.syncChatPatch('other', patch);
+      await api.syncChatPatch('room', { ...patch, executionFence: old });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(fetchMock.mock.calls[1][1].body).executionFence).toEqual(old);
+      setChatExecutionFence('room', current);
+      release();
+      await waiting;
+      expect(JSON.parse(fetchMock.mock.calls[2][1].body).executionFence).toEqual(current);
+    } finally {
+      clearChatExecutionFence('room', current);
+      release();
+    }
   });
 });
 

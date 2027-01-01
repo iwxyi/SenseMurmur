@@ -3472,7 +3472,7 @@ export default function ChatDetailPage() {
     }
     await enqueueManualInput(async () => {
       callReply?.signal.throwIfAborted();
-      const userMessage = await addMessageStable({
+      const input = addMessageStable({
         chatId: id,
         type: 'user',
         senderId: 'user',
@@ -3482,17 +3482,14 @@ export default function ChatDetailPage() {
         timestamp: getNextMessageTimestamp(),
         metadata: callReply?.call ? { avatarCall: callReply.call, callExpression: callReply.callExpression }
           : attachments.length || mentions.length ? { attachments, mentions } : undefined,
+      }).then(userMessage => {
+        onLocalMessage?.(userMessage);
+        void updateChat(id, { lastMessageAt: userMessage.timestamp, latestMessage: userMessage });
+        return userMessage;
       });
-      onLocalMessage?.(userMessage);
-      void updateChat(id, { lastMessageAt: userMessage.timestamp, latestMessage: userMessage });
-      // Read both values after the optimistic user commit. The render
-      // closure can still hold the pre-clear branch head, which would attach
-      // the first AI reply to a deleted parent node.
-      const latestChat = useChatStore.getState().chats.find((item) => item.id === id) || chat;
-      const recentMessages = useMessageStore.getState().messages.filter((message) => message.chatId === id);
-      const recentMessagesWithUser = [...recentMessages.filter((message) => message.id !== userMessage.id), userMessage];
       if (chat.type === 'direct') {
         if (!callReply && canContinueConversationsInBackground()) {
+          const userMessage = await input;
           void startDirectBackgroundReply(id, userMessage.id).then((result) => {
             if (result.summary.blocked.length) showErrorToast(result.summary.blocked[0].reason);
           }).catch((error) => {
@@ -3501,11 +3498,17 @@ export default function ChatDetailPage() {
           });
           return;
         }
-        if (!callReply) showForegroundReplyNotice();
+        if (!callReply) {
+          await input;
+          showForegroundReplyNotice();
+        }
         const { controller: directReplyAbortController, epoch: directReplyEpoch } = beginReplyOperation();
         const signal = callReply ? AbortSignal.any([directReplyAbortController.signal, callReply.signal]) : directReplyAbortController.signal;
         const runReply = async (replySignal: AbortSignal) => {
-          const { runDirectUserReplyFlow } = await import('../services/directUserReplyFlow');
+          const [userMessage, { runDirectUserReplyFlow }] = await Promise.all([input, import('../services/directUserReplyFlow')]);
+          replySignal.throwIfAborted();
+          // Resolve the branch only after the optimistic message and lease are ready.
+          const latestChat = useChatStore.getState().chats.find(item => item.id === id) || chat;
           await runDirectUserReplyFlow({
             api,
             aiProfiles,
@@ -3542,13 +3545,19 @@ export default function ChatDetailPage() {
         const respond = async () => {
           try {
             if (callReply) {
-              const { runWithChatExecutionLeaseWhenAvailable } = await import('../services/chatExecutionLease');
-              await runWithChatExecutionLeaseWhenAvailable(id, runReply, signal);
+              // Persist the caller's words even if the lease is unavailable. Only generation
+              // needs both the committed input and ownership of the conversation.
+              const leased = import('../services/chatExecutionLease').then(({ runWithChatExecutionLeaseWhenAvailable }) =>
+                runWithChatExecutionLeaseWhenAvailable(id, runReply, signal));
+              await Promise.all([input, leased]);
             } else {
               await runReply(signal);
             }
           } catch (error) {
-            if (callReply) throw error;
+            if (callReply) {
+              directReplyAbortController.abort();
+              throw error;
+            }
             if (!isGenerationCancelledError(error)) {
               console.error('[direct-reply:send-error]', error);
               showErrorToast(error instanceof Error ? error.message : String(error));
@@ -3561,6 +3570,13 @@ export default function ChatDetailPage() {
         else void respond();
         return;
       }
+      const userMessage = await input;
+      // Read both values after the optimistic user commit. The render
+      // closure can still hold the pre-clear branch head, which would attach
+      // the first AI reply to a deleted parent node.
+      const latestChat = useChatStore.getState().chats.find((item) => item.id === id) || chat;
+      const recentMessages = useMessageStore.getState().messages.filter((message) => message.chatId === id);
+      const recentMessagesWithUser = [...recentMessages.filter((message) => message.id !== userMessage.id), userMessage];
       if (chat.type === 'assistant') {
         if (!canContinueConversationsInBackground()) {
           showForegroundReplyNotice();

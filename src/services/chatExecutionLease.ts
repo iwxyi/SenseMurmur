@@ -8,7 +8,7 @@ import { readAuthSnapshot } from './authSnapshot';
 import { isCloudSyncEnabled } from './cloudSyncPreference';
 import { api, ApiError } from './api';
 import { isNetworkError } from './apiErrorMessage';
-import { clearChatExecutionFence, getChatExecutionFence, setChatExecutionFence, type ChatExecutionFence } from './chatExecutionFence';
+import { beginFenceAcquisition, clearChatExecutionFence, getChatExecutionFence, setChatExecutionFence, type ChatExecutionFence } from './chatExecutionFence';
 import { canAttemptOnlineSync, getCloudSyncSkipDiagnostics } from '../stores/storeSyncHelpers';
 
 const LEASE_RENEW_INTERVAL_MS = 15_000;
@@ -204,6 +204,7 @@ export async function runWithChatExecutionLease<T>(chatId: string, work: (signal
   const ownerId = createLeaseOwnerId();
   const acquire = () => api.acquireChatExecutionLease(chatId, ownerId, quietActorId);
   let lease: Awaited<ReturnType<typeof api.acquireChatExecutionLease>>;
+  const acquired = beginFenceAcquisition(chatId);
   try {
     // A lost response may already have granted this owner the lease. Only retry acquisition, before any work starts.
     lease = await acquire().catch(async (error: unknown) => {
@@ -213,6 +214,7 @@ export async function runWithChatExecutionLease<T>(chatId: string, work: (signal
       return acquire();
     });
   } catch (error) {
+    acquired();
     if (error instanceof ApiError && error.code === 'CHAT_EXECUTION_OWNED') {
       throw new ChatExecutionLeaseOwnedError(error.message);
     }
@@ -226,6 +228,7 @@ export async function runWithChatExecutionLease<T>(chatId: string, work: (signal
   const leaseRequest = quietActorId === undefined ? fence : { ...fence, quietActorId };
   lostLeases.delete(leaseKey(chatId, fence));
   setChatExecutionFence(chatId, fence);
+  acquired();
   let leaseError: Error | null = null;
   let pendingRenewal: Promise<void> | null = null;
   let expiresAt = lease.expiresAt;

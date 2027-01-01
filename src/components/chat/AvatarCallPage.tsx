@@ -1,4 +1,5 @@
 import { foregroundWork } from '../../services/resourcePolicy';
+import { scheduleHistoryIdle } from '../../services/historyIdle';
 import { consumeVoiceCallRequest, hasVoiceCallRequest } from '../../services/avatarCallDial';
 import { isGenerationCancelledError } from '../../services/generationCancellation';
 import { useAvatarCallCaption } from '../../hooks/useAvatarCallCaption';
@@ -541,6 +542,17 @@ const CallSession = memo(function CallSession({ dialRequest, chat, character, pr
   const cameraPending = phase === 'connecting' || (videoMode && (connectedAt.current == null || voiceReply.current));
   const showVideo = videoMode && !cameraPending;
   const visibleFrame = showVideo && videoReady;
+  // Dialling cancels the chat's idle job. Give the first utterance a chance
+  // to warm local documents, without waiting for a camera or a network call.
+  const canWarmDocuments = inCall && !replyStage && !sendingText;
+  useEffect(() => {
+    if (!canWarmDocuments) return;
+    return scheduleHistoryIdle(async signal => {
+      const { prewarmDocumentCache } = await import('../../services/conversationResources');
+      await prewarmDocumentCache(chatId, character.id, signal);
+    }, 'documents');
+  }, [canWarmDocuments, chatId, character.id]);
+
   const readyForInput = !showVideo || videoReady;
   const transportPaused = !online || (showVideo && (reconnecting || videoStalled));
   const replySettled = useRef<Promise<void> | null>(null);
