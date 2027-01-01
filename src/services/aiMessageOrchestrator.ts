@@ -6,6 +6,7 @@ import type { Message } from '../types/message';
 import type { APIConfig, AIModelProfile } from '../types/settings';
 import type { SessionGenerationPromptContext } from '../types/sessionEngine';
 import { createStreamingLocalMessage } from './chatCommitMessage';
+import { buildGeneratedTurnContent } from './generatedMessageSegmenter';
 import { commitGeneratedMessageTurn } from './generatedMessageTurnCommit';
 import type { LocalInterceptionEvent } from './chatEngine';
 import { attachMessageToActiveBranch } from './messageBranching';
@@ -36,6 +37,7 @@ export async function generateAndCommitAiMessage(params: {
   onAvatarPerformance?: (value: unknown) => void;
   reviewAvatarSpeech?: AvatarCallReplyReviewer;
   prepareCallVoice?: PrepareCallVoice;
+  onReviewedCallLine?: (line: string) => void;
   onChunk?: (content: string) => void;
   signal?: AbortSignal;
   shouldContinue?: () => boolean;
@@ -117,6 +119,14 @@ export async function generateAndCommitAiMessage(params: {
 
     ensureGenerationStillCurrent(params);
     display?.freeze();
+    // Synthesis can overlap a slow commit. No playback or captions until the
+    // persisted line, voice and current conversation have all been checked.
+    if (params.onReviewedCallLine && params.avatarCall && params.reviewAvatarSpeech && params.directReplyToUserMessageId &&
+      message.type === 'ai' && !message.extraMessages?.length && (message.messageParts?.length ?? 0) <= 1 &&
+      !message.metadata?.withdrawal?.withdrawn) {
+      const line = buildGeneratedTurnContent(message);
+      if (line.trim()) params.onReviewedCallLine(line);
+    }
     commitStarted = true;
     return await commitGeneratedMessageTurn({
       api: params.api,

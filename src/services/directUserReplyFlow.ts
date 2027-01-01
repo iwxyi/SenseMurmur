@@ -56,6 +56,7 @@ export async function runDirectUserReplyFlow(params: {
   onVoiceReply?: (text: string, delivery?: AvatarCallReplyDelivery) => void;
   onAvatarPerformance?: (value: unknown, sceneStillCurrent?: () => boolean) => void;
   prepareCallVoice?: PrepareCallVoice;
+  onReviewedCallLine?: (line: string) => void;
   avatarSceneContext?: string;
   previousTone?: string;
 }) {
@@ -259,6 +260,10 @@ export async function runDirectUserReplyFlow(params: {
         if (params.signal?.aborted || params.shouldContinue?.() === false || mentionsScene(draft, callSituation) || !sceneStillCurrent()) return;
         params.prepareCallVoice?.(draft, tone);
       } : undefined,
+    onReviewedCallLine: params.onReviewedCallLine ? (line) => {
+      logDeveloperDiagnostic('avatar-call:reviewed-line', { elapsedMs: elapsed() }, 'debug', 'avatar-call');
+      params.onReviewedCallLine?.(line);
+    } : undefined,
     directReplyToUserMessageId: params.userMessage.id,
     avatarCall: params.userMessage.metadata?.avatarCall,
     audioOnlyCall: Boolean(params.voiceCall && !params.avatarSceneContext),

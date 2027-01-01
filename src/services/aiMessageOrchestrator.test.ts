@@ -150,6 +150,35 @@ describe('generateAndCommitAiMessage', () => {
     }));
   });
 
+  it('starts synthesis only on the reviewed call line before persistence', async () => {
+    const onReviewedCallLine = vi.fn();
+    chatEngineMocks.generateSpeakerMessage.mockImplementationOnce(async ({ onChunk }) => {
+      onChunk('未核对的内容');
+      expect(onReviewedCallLine).not.toHaveBeenCalled();
+      return { type: 'ai', content: '原文', messageParts: [{ content: '核对后的台词' }] };
+    });
+    await generateAndCommitAiMessage(buildParams({ avatarCall: { id: 'call', startedAt: 100 },
+      directReplyToUserMessageId: 'caller', reviewAvatarSpeech: vi.fn(), onReviewedCallLine }));
+    expect(onReviewedCallLine).toHaveBeenCalledExactlyOnceWith('核对后的台词');
+    expect(onReviewedCallLine).toHaveBeenCalledBefore(commitMocks.commitGeneratedMessageTurn);
+  });
+
+  it.each(['cancelled', 'unreviewed', 'multi', 'withdrawn'])('does not prepare a %s call turn before commit', async kind => {
+    const onReviewedCallLine = vi.fn();
+    const abort = new AbortController();
+    chatEngineMocks.generateSpeakerMessage.mockImplementationOnce(async () => {
+      if (kind === 'cancelled') abort.abort();
+      return { type: 'ai', content: '一句', extraMessages: kind === 'multi' ? ['两句'] : undefined,
+        metadata: { withdrawal: { withdrawn: kind === 'withdrawn' } } };
+    });
+    const result = generateAndCommitAiMessage(buildParams({ avatarCall: { id: 'call', startedAt: 100 },
+      signal: abort.signal, directReplyToUserMessageId: 'caller', onReviewedCallLine,
+      reviewAvatarSpeech: kind === 'unreviewed' ? undefined : vi.fn() }));
+    if (kind === 'cancelled') await expect(result).rejects.toThrow();
+    else await result;
+    expect(onReviewedCallLine).not.toHaveBeenCalled();
+  });
+
   it('deletes the streaming placeholder when generation ends with empty content', async () => {
     const upsertMessage = vi.fn();
     chatEngineMocks.generateSpeakerMessage.mockRejectedValueOnce(new chatEngineMocks.EmptyGeneratedResponseError('甲', { reason: 'empty_content' }));

@@ -3462,7 +3462,7 @@ export default function ChatDetailPage() {
 
   const handleMemberSpeakSend = useCallback(async (content: string, attachments: MessageAttachment[] = [], mentions: CharacterMention[] = [], onLocalMessage?: (message: Message) => void, callReply?: {
     signal: AbortSignal; onReply: (text: string, delivery?: AvatarCallReplyDelivery) => void; call: NonNullable<Message['metadata']>['avatarCall'];
-    onLocalReply?: (text: string) => void;
+    onReviewedCallLine?: (text: string) => void;
     prepareCallVoice?: PrepareCallVoice;
     callExpression?: CallExpression;
     onAvatarPerformance?: (value: unknown, sceneStillCurrent?: () => boolean) => void; sceneContext?: string; previousTone?: string;
@@ -3521,13 +3521,8 @@ export default function ChatDetailPage() {
             characters,
             updateCharacter,
             updateCharacters,
-            upsertMessage: callReply?.onLocalReply ? (message) => {
-              upsertMessageStable(message);
-              if (message.type === 'ai' && !message.isStreaming && !message.isDeleted && !message.metadata?.withdrawal?.withdrawn &&
-                message.metadata?.directReplyToUserMessageId === userMessage.id && (message.metadata.turnSegment?.count ?? 1) === 1) {
-                callReply.onLocalReply?.(message.content);
-              }
-            } : upsertMessageStable,
+            upsertMessage: upsertMessageStable,
+            onReviewedCallLine: callReply?.onReviewedCallLine,
             appendEventMessage: appendEventMessageStable,
             appendEventMessages: appendEventMessagesStable,
             updateChat,
@@ -5648,7 +5643,7 @@ export default function ChatDetailPage() {
                 let sceneStillCurrent: (() => boolean) | undefined;
                 await handleMemberSpeakSend(text, [], [], undefined, { signal, call, sceneContext, previousTone,
                   callExpression, prepareCallVoice: prepareVoice,
-                  onLocalReply: (line) => {
+                  onReviewedCallLine: (line) => {
                     if (sceneStillCurrent?.() !== false) prepareVoice?.(line, readAvatarCallPerformance(performance));
                   },
                   onReply: (content, guard) => { reply = content; delivery = guard; }, onAvatarPerformance: (value, isCurrent) => {
