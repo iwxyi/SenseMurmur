@@ -7,8 +7,8 @@ export function buildIncludeUserAsMemberCopy(params: {
     return {
       label: params.isZh ? '把我作为群成员' : 'Include me as a member',
       hint: params.isZh
-        ? '开启后，用户普通发言按群成员语义进入关系、关注与世界事件链路。'
-        : 'When enabled, normal user messages are treated as member participation for relationship, attention, and world-event runtime.',
+        ? '开启后，你可以作为群成员发言。关闭后，角色之间可以自己聊，你仍能从场外引入话题、提供素材。'
+        : 'Join to speak as a member. If you stay outside the group, characters can talk among themselves and you can still suggest topics and share materials.',
     };
   }
   if (params.includeUserAsMember) {

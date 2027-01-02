@@ -5,7 +5,7 @@ describe('buildIncludeUserAsMemberCopy', () => {
   it('keeps the normal group-chat participation copy for non-story rooms', () => {
     expect(buildIncludeUserAsMemberCopy({ isZh: true, isStoryRoom: false, includeUserAsMember: true })).toEqual({
       label: '把我作为群成员',
-      hint: '开启后，用户普通发言按群成员语义进入关系、关注与世界事件链路。',
+      hint: '开启后，你可以作为群成员发言。关闭后，角色之间可以自己聊，你仍能从场外引入话题、提供素材。',
     });
   });
 

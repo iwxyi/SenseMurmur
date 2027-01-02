@@ -257,12 +257,12 @@ describe('buildSystemPromptWithContext', () => {
     ]);
   });
 
-  it('includes visual grounding only for turns with user images in ordinary chat', () => {
+  it.each(['user', 'god'] as const)('grounds images supplied by %s in ordinary chat', (type) => {
     const speaker = buildCharacter();
     const render = (messages: Message[]) => buildSystemPromptWithContext(speaker, buildChat(), 0, messages,
       new Map([[speaker.id, speaker]]));
     expect(render([buildMessage({ type: 'user' })])).not.toContain('Visual Input Rules');
-    expect(render([buildMessage({ type: 'user', metadata: { attachments: [{
+    expect(render([buildMessage({ type, metadata: { attachments: [{
       id: 'photo', kind: 'image', status: 'ready', url: 'data:image/png;base64,AA==',
       mimeType: 'image/png', createdAt: 1, updatedAt: 1,
     }] } })])).toContain('Visual Input Rules');
@@ -270,7 +270,7 @@ describe('buildSystemPromptWithContext', () => {
 
   it.each(['free', 'roleplay'] as const)('grounds group speaker identity and past accounts in %s style', (style) => {
     const speaker = buildCharacter();
-    const prompt = buildSystemPromptWithContext(speaker, { ...buildChat(), style }, 0, [
+    const prompt = buildSystemPromptWithContext(speaker, { ...buildChat(), memberIds: [speaker.id, 'user'], style }, 0, [
       buildMessage({ type: 'user', senderId: 'user', senderName: '用户', content: '三弟，你怎么确认的？' }),
     ], new Map([[speaker.id, speaker]]));
     expect(prompt).toContain('Follow the named transcript speaker, not the API role');
@@ -278,6 +278,15 @@ describe('buildSystemPromptWithContext', () => {
     expect(prompt).toContain('unknown details remain unknown or clearly tentative');
     expect(prompt).toContain('A concise uncertainty is a complete answer');
     expect(prompt).toContain('New present actions may unfold');
+  });
+
+  it('keeps a topic guide outside the cast even when providing context', () => {
+    const speaker = buildCharacter();
+    const prompt = buildSystemPromptWithContext(speaker, buildChat(), 0, [
+      buildMessage({ type: 'god', senderId: 'user', content: '聊聊这张照片。' }),
+    ], new Map([[speaker.id, speaker]]));
+    expect(prompt).toContain('The user guides from outside the group');
+    expect(prompt).not.toContain('Give User an in-scene identity');
   });
 
   it('keeps ordinary group continuity rules out of private and story-reader contracts', () => {

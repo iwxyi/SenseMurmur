@@ -108,6 +108,7 @@ import { getLatestChatPreviewMessage } from '../services/chatLatestMessage';
 import { pendingAgentTeamMediaMessages, projectChatMessageViews, projectMergedChatMessages } from '../services/currentChatMessages';
 import { overlayTransientMessages, releaseConfirmedTransientMessages, removeTransientMessage, upsertTransientMessage } from '../services/transientMessageOverlay';
 import { assistantTeamProgressMessage, assistantTeamTaskOutputMessages } from '../services/assistantTeamProgress';
+import { isOutsideGroupGuide } from '../services/chatMessageSemantics';
 import { resolveSessionFamilyKey } from '../services/sessionEngineKeys';
 import { isAssistantArtifactCloudSyncEnabled, setAssistantArtifactCloudSyncEnabled } from '../services/assistantArtifactCloudSyncPreference';
 import { hasRoomCapability } from '../services/capabilityRuntime';
@@ -3751,18 +3752,6 @@ export default function ChatDetailPage() {
     }
   }, [cancelReplyOperation, addMessageStable, aiProfiles, api, chat, currentUser?.nickname, enqueueManualInput, getNextMessageTimestamp, id, showErrorToast, updateChat, visiblePendingAppCommand]);
 
-  useEffect(() => {
-    if (!chat || !id) return;
-    const state = location.state as HomeCommandChatLocationState | null;
-    const initialMessage = state?.homeCommandInitialMessage?.trim();
-    if (!initialMessage) return;
-    const consumeKey = `${id}:${initialMessage}`;
-    if (consumedHomeCommandRef.current === consumeKey) return;
-    consumedHomeCommandRef.current = consumeKey;
-    navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state: null });
-    void handleMemberSpeakSend(initialMessage);
-  }, [agentEntitled, chat, handleMemberSpeakSend, id, location.hash, location.pathname, location.search, location.state, navigate, updateChat]);
-
   const handleGuideSend = useCallback(async (content: string, attachments: MessageAttachment[] = [], mentions: CharacterMention[] = [], onLocalMessage?: (message: Message) => void) => {
     if (!chat || !id) return;
     if (chatInteractionDisabled) {
@@ -3788,6 +3777,19 @@ export default function ChatDetailPage() {
       startConversationLoopIfNeeded(chat);
     });
   }, [addMessageStable, chat, chatInteractionDisabled, chatReadOnlyReason, commitPersistedManualRuntime, currentChatMessages, enqueueManualInput, getNextMessageTimestamp, id, setSnackbar, startConversationLoopIfNeeded, updateChat]);
+
+  useEffect(() => {
+    if (!chat || !id) return;
+    const state = location.state as HomeCommandChatLocationState | null;
+    const initialMessage = state?.homeCommandInitialMessage?.trim();
+    if (!initialMessage) return;
+    const consumeKey = `${id}:${initialMessage}`;
+    if (consumedHomeCommandRef.current === consumeKey) return;
+    consumedHomeCommandRef.current = consumeKey;
+    navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state: null });
+    const send = isOutsideGroupGuide(chat) ? handleGuideSend : handleMemberSpeakSend;
+    void send(initialMessage);
+  }, [chat, handleGuideSend, handleMemberSpeakSend, id, location.hash, location.pathname, location.search, location.state, navigate]);
 
   const handleSpeakAs = useCallback(async (content: string, attachments: MessageAttachment[] = [], mentions: CharacterMention[] = []) => {
     if (!chat || !id || !effectiveSpeakAsChar) return;

@@ -1,5 +1,11 @@
 import type { AICharacter } from '../types/character';
 import type { Message } from '../types/message';
+import type { GroupChat } from '../types/chat';
+import { isOrdinarySocialGroup } from './recallScope';
+
+export function isOutsideGroupGuide(chat: GroupChat) {
+  return isOrdinarySocialGroup(chat) && !chat.memberIds.includes('user');
+}
 
 export const TOPIC_GUIDANCE_SENDER_NAME = '话题引导';
 export const TOPIC_GUIDANCE_PROMPT_SPEAKER_NAME = 'Topic guidance';

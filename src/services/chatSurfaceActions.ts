@@ -1,3 +1,4 @@
+import { isOutsideGroupGuide } from './chatMessageSemantics';
 import { sameStoryDecision } from './storyChoices';
 import { isOrdinarySocialGroup } from './recallScope';
 import type { AICharacter } from '../types/character';
@@ -435,7 +436,7 @@ export async function runSurfaceIntentImpl(
       await handlers.handleSpeakAs(content, attachments, mentions);
       return;
     }
-    if (intent.payload.mode === 'memberSpeak' || chat.type === 'direct') {
+    if (chat.type === 'direct' || (intent.payload.mode === 'memberSpeak' && !isOutsideGroupGuide(chat))) {
       await handlers.handleMemberSpeakSend(content, attachments, mentions);
       return;
     }

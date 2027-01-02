@@ -22,7 +22,7 @@ import { getCurrentRetentionLimits } from './retentionLimits';
 import type { SharedMemoryAnchor, UserProfileMemoryEventItem, UserProfileMemoryKind } from '../types/companionship';
 import type { RuntimeEventV2 } from '../types/runtimeEvent';
 import { CHAT_STYLE_PROMPT_DESCRIPTIONS } from '../constants/chatStyles';
-import { isHumanDirectedMessage } from './chatMessageSemantics';
+import { isHumanDirectedMessage, isOutsideGroupGuide } from './chatMessageSemantics';
 import { resolveSessionFamilyKey } from './sessionEngineKeys';
 
 const COMPANIONSHIP_SHARED_ANCHOR_SOURCE_TAG = 'companionship_shared_anchor';
@@ -773,7 +773,9 @@ function buildResponseRulesPrompt(chat: GroupChat) {
     : '- Do not default to a fixed medium length. Use the length this character would naturally use in this moment: sometimes one tiny reaction, sometimes one sentence, sometimes a fuller line when pressure, care, defense, or explanation calls for it.';
   const groupContinuityRules = chat.type === 'group' && usesUnifiedOrdinaryGroupTurnContract(chat)
     ? [
-        '- Follow the named transcript speaker, not the API role. User-side context includes other characters and Topic guidance (instructions, not speech). Give User an in-scene identity only when explicitly established.',
+        '- Follow the named transcript speaker, not the API role. User-side context includes other characters and Topic guidance (instructions, not speech).' + (isOutsideGroupGuide(chat)
+          ? ' The user guides from outside the group. Use supplied topics and materials in the exchange among members. Do not address the guide as a participant or attribute the material to a member.'
+          : ' Give User an in-scene identity only when explicitly established.'),
         '- For past events cite only known facts. If only the outcome is known, unknown details remain unknown or clearly tentative. A concise uncertainty is a complete answer. New present actions may unfold without inventing past scenes, witnesses, motives or others’ actions.',
       ]
     : [];
@@ -1296,8 +1298,8 @@ export function buildPromptAssemblyWithContext(character: AICharacter, chat: Gro
     buildMessageStyleRules(character, { includeGeneralNaturalness: !usesUnifiedOrdinaryGroupTurnContract(chat) }),
     '\n## Conversation Window\n- The recent transcript is provided separately as chat messages. Use speaker labels for attribution. Earlier turns may be omitted.',
     buildResponseRulesPrompt(chat),
-    (!compactForUnifiedGroup || messages.some(m => m.type === 'user' && m.metadata?.attachments?.some(a => a.kind === 'image')))
-      ? '\n## Visual Input Rules\n- If the latest user message includes image attachments and asks you to inspect, explain, read, or comment on them, answer from what is actually visible in the image.\n- If the image is too small, blurry, cropped, or unreadable, say that clearly and ask for a clearer image or the original text. Do not invent specific contents that you cannot verify.' : '',
+    (!compactForUnifiedGroup || messages.some(m => !m.isDeleted && isHumanDirectedMessage(m) && m.metadata?.attachments?.some(a => a.kind === 'image')))
+      ? '\n## Visual Input Rules\n- If the latest user message or topic guidance includes image attachments and asks you to inspect, explain, read, or comment on them, answer from what is actually visible in the image.\n- If the image is too small, blurry, cropped, or unreadable, say that clearly and ask for a clearer image or the original text. Do not invent specific contents that you cannot verify.' : '',
   ].filter(Boolean).join('\n\n');
   return {
     systemPrompt, companionship, personaActivation,

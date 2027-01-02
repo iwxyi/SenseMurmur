@@ -706,8 +706,21 @@ describe('chatSurfaceActions', () => {
     expect(runSessionAction).not.toHaveBeenCalled();
   });
 
+  it('keeps outside guidance, materials and mentions together even for a member-mode submission', async () => {
+    const handlers = { runSessionAction: vi.fn(), handleGuideSend: vi.fn(), handleMemberSpeakSend: vi.fn(), handleSpeakAs: vi.fn() };
+    const attachments = [{ id: 'photo', kind: 'image', status: 'ready' }];
+    const mentions = [{ characterId: 'a', name: '甲', start: 0, end: 2 }];
+    const intent = { intent: { type: 'message_intent', payload: {
+      mode: 'memberSpeak', content: '@甲 看看', attachments, mentions,
+    } } } as SessionNormalizedIntentResult;
+    await runSurfaceIntentImpl(buildContext(), intent, handlers);
+    expect(handlers.handleGuideSend).toHaveBeenCalledWith('@甲 看看', attachments, mentions);
+    expect(handlers.handleMemberSpeakSend).not.toHaveBeenCalled();
+  });
+
   it('routes memberSpeak mode to member sender', async () => {
     const context = buildContext();
+    context.chat = { ...buildChat(), memberIds: ['user', 'a', 'b'] };
     const runSessionAction = vi.fn(async () => undefined);
     const handleGuideSend = vi.fn(async () => undefined);
     const handleMemberSpeakSend = vi.fn(async () => undefined);
