@@ -1,5 +1,6 @@
 import { tryBeginCharacterWork, waitForCharacterWork, isCharacterAvailableForScheduling } from './characterAvailability';
 import { v4 as uuid } from 'uuid';
+import { canChooseGroupAttention } from './quietReviewSchedule';
 import { allowsQuietPlans, rememberInterest, requestPersonalTime } from './personalActivity';
 import type { AICharacter } from '../types/character';
 import type { GroupChat, DriverMessageCommitResult } from '../types/chat';
@@ -45,6 +46,7 @@ export function buildNoSendContextKey(chat: GroupChat, messages: Message[], prev
       input.addressedTargetIds, input.replyDebtTargetIds, input.metadata?.withdrawal] : null,
     room: [chat.topic, chat.runtimeSeed],
     personal: allowsQuietPlans(chat) || undefined,
+    member: chat.memberIds.includes('user') || undefined,
   });
 }
 
@@ -440,14 +442,14 @@ export async function runSessionLoop(params: {
             getEffectiveCharacterPresence(character).status !== 'away' && !consumedSpeakerIds.has(character.id));
           const lastTurn = waitingMessages.findLast(m => !m.isDeleted && !m.metadata?.withdrawal?.withdrawn
             && (m.type === 'ai' || m.type === 'user'));
-          const alone = allowsQuietPlans(waitingChat) && available.length === 1
+          const alone = canChooseGroupAttention(waitingChat) && available.length === 1
             && lastTurn?.type === 'ai' && lastTurn.senderId === available[0].id;
           if (getAutonomousContextKey(waitingChat, waitingMessages) === noSendContextKey
             && !hasPendingReply && (!available.length || alone)) {
             console.info('[chat-run:waiting-input]', alone ? '暂无其他成员参与，群聊已安静。' : '当前可发言角色均已离开或跳过。');
             // The next explicit start opens a fresh conversation. Within the
             // current run, each single-turn handoff still preserves departures.
-            if (allowsQuietPlans(waitingChat)) {
+            if (canChooseGroupAttention(waitingChat)) {
               consumedSpeakerIds.clear();
               consumedReplyDebtSpeakerIds.clear();
             }
@@ -857,10 +859,10 @@ export async function runSessionLoop(params: {
               const latestKey = getAutonomousContextKey(latestChat, params.getCurrentMessages());
               if (latestKey === roundContextKey && isAutonomousConversation(latestChat)
                 && committedTurn.results.length > 0) {
-                // In an opted-in room, another person's send does not cancel
+                // Another person's send does not cancel
                 // a choice to leave. Explicit questions still reach the addressee.
-                if (allowsQuietPlans(latestChat)) {
-                  if ((message.revisit || committedTurn.results.some(r => r.persistedMessage.metadata?.conversationUpdate?.items?.length))
+                if (canChooseGroupAttention(latestChat)) {
+                  if (allowsQuietPlans(latestChat) && (message.revisit || committedTurn.results.some(r => r.persistedMessage.metadata?.conversationUpdate?.items?.length))
                     && params.applyChatRuntimeDelta && isActiveLoop(params)) {
                     const delta = rememberInterest(latestChat, message.senderId,
                       committedTurn.results.map(result => result.persistedMessage), message.revisit, message.inspiration, params.getCurrentMessages(),

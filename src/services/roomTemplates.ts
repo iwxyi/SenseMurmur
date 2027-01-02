@@ -196,9 +196,6 @@ const ROOM_TEMPLATE_KERNELS: RoomTemplateDefinition[] = [
         key: 'social-advanced',
         label: '互动规则',
         fields: [
-          { key: 'allowQuietPlans', label: '群聊安静后的个人计划', kind: 'single_select', advanced: true,
-            helperText: '自然停聊后生效，需要应用运行并开启后台会话和角色日记。私下回顾只让一人考虑一次。自主跟进允许每人选择话题、留出时间、写私人草稿或预约一次跟进，全群最多一条邀约和一条自愿回复。会额外调用模型，手动停止不触发。',
-            options: [{ label: '关闭', value: 'false' }, { label: '仅私下回顾', value: 'true' }, { label: '自主跟进与交流', value: 'follow' }] },
           { key: 'allowPrivateThreads', label: '允许角色私聊', kind: 'single_select', advanced: true, options: [{ label: '允许', value: 'true' }, { label: '关闭', value: 'false' }] },
           { key: 'allowCliques', label: '允许小圈子', kind: 'single_select', advanced: true, options: [{ label: '允许', value: 'true' }, { label: '关闭', value: 'false' }] },
           { key: 'allowMockery', label: '允许冲突和嘲讽', kind: 'single_select', advanced: true, options: [{ label: '允许', value: 'true' }, { label: '关闭', value: 'false' }] },

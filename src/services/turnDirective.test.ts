@@ -406,7 +406,7 @@ describe('turnDirective', () => {
   it.each(['conversation_reply', 'user_message'] as const)('allows only a peer request to be declined in an autonomous group (%s)', source => {
     const directive = buildTurnDirective({
       chat: chat({ sessionKind: { family: 'conversation', scenarioId: 'open-chat', topology: 'group', surfaceProfile: 'text' },
-        scenarioState: { allowQuietPlans: 'follow' } }),
+        scenarioState: {} }),
       speaker: character('rui', '瑞瑞'), members: [character('rui', '瑞瑞'), character('chen', '陈越')],
       messages: [message({ type: source === 'user_message' ? 'user' : 'ai',
         senderId: source === 'user_message' ? 'user' : 'chen', content: '你怎么看？' })],
@@ -416,9 +416,9 @@ describe('turnDirective', () => {
     expect(directive?.addressedNeed).toBe(source === 'user_message');
   });
 
-  it('keeps a hard pending reply as a real live obligation', () => {
+  it('keeps a hard pending reply in a member-led room', () => {
     const directive = buildTurnDirective({
-      chat: chat(),
+      chat: chat({ memberIds: ['user', 'rui', 'chen'] }),
       speaker: character('rui', '瑞瑞'),
       members: [character('rui', '瑞瑞'), character('chen', '陈越')],
       messages: [message({ senderId: 'chen', content: '瑞瑞，你现在给个准话。' })],
@@ -468,7 +468,7 @@ describe('turnDirective', () => {
 
   it.each(['rui', 'chen'])('only presents director reply debt as a request to its actual recipient (%s)', (recipientId) => {
     const directive = buildTurnDirective({
-      chat: chat(), speaker: character('rui', '瑞瑞'),
+      chat: chat({ memberIds: ['user', 'rui', 'chen'] }), speaker: character('rui', '瑞瑞'),
       members: [character('rui', '瑞瑞'), character('chen', '陈越')],
       messages: [message()], intent, innerLife, turnPlan,
       conversationMovePlan: movePlan,

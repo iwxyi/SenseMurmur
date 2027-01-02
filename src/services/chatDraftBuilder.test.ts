@@ -371,12 +371,14 @@ it('keeps the world clock across edits but never copies it to ordinary chat', ()
   expect(scenarioStateAfterEdit(current, createTestChat())?.lastSimulationMinute).toBeUndefined();
 });
 
-it('keeps a claimed plan on rename, clearing it when permission or membership changes', () => {
+it('keeps legacy permission only for the same group and members', () => {
   const wake = { at: 10, sourceAt: 1, planId: 'plan', actorId: 'a', claimed: true };
   const current = createTestChat({ memberIds: ['a','b'], isActive: false, lastMessageAt: 1,
     scenarioState: { allowQuietPlans: true, quietPlanWake: wake } });
-  const draft = { ...current, name: '新群名', scenarioState: { allowQuietPlans: true } };
+  const draft = { ...current, name: '新群名', scenarioState: {} };
   expect(scenarioStateAfterEdit(current, draft)?.quietPlanWake).toEqual(wake);
   expect(scenarioStateAfterEdit(current, { ...draft, memberIds: ['a','c'] })?.quietPlanWake).toBeUndefined();
-  expect(scenarioStateAfterEdit(current, { ...draft, scenarioState: {} })?.quietPlanWake).toBeUndefined();
+  expect(scenarioStateAfterEdit(current, draft)?.allowQuietPlans).toBe(true);
+  expect(scenarioStateAfterEdit(current, { ...draft, memberIds: ['a','c'] })?.allowQuietPlans).toBeUndefined();
+  expect(scenarioStateAfterEdit({ ...current, scenarioState: {} }, draft)?.allowQuietPlans).toBeUndefined();
 });

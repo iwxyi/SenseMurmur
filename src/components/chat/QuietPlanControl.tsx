@@ -36,7 +36,7 @@ export default function QuietPlanControl({ chat }: { chat: GroupChat }) {
             : '自然停聊后，一位角色可以考虑自己的计划，最多发一条消息。'}
       </Typography>
       <Typography variant="caption" color="text.secondary">
-        关闭后会取消本群尚未执行的安排。已发出的请求仍可能计费。可在编辑群聊时重新开启。
+        关闭后会取消本群尚未执行的安排。已发出的请求仍可能计费。这是旧版设置，关闭后无法重新开启。
       </Typography>
       {status === 'failed' && <Typography variant="body2" color="error" role="alert">未能关闭，请重新打开侧栏后再试。</Typography>}
       <Button variant="outlined" size="small" disabled={status === 'saving' || chat.runtimeDetailLoaded === false} onClick={close}>

@@ -216,10 +216,6 @@ export interface StoryChapterState {
 
 export type QuietPlanPermission = boolean | 'offer' | 'each' | 'exchange' | 'follow';
 
-export function quietPlanPermission(value: unknown): QuietPlanPermission {
-  return value === 'offer' || value === 'each' || value === 'exchange' || value === 'follow' ? value : value === true;
-}
-
 export interface PersonalTimeRequest {
   id: string;
   actorId: string;

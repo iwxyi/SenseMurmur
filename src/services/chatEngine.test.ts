@@ -208,6 +208,20 @@ function buildGuidanceIntervention(
 }
 
 describe('autonomous no-send delivery', () => {
+  it('allows a member to leave an AI-only exchange without booking private work', async () => {
+    generateResponseMock.mockReset().mockResolvedValueOnce(JSON.stringify({ delivery: 'send',
+      messages: [{ content: '这点我还想再想想。' }], attention: 'leave', revisit: '再想想' }));
+    const characters = [buildCharacter('mei', '小梅'), buildCharacter('hui', '小灰')];
+    const result = await generateSpeakerMessage({ chat: buildChat(), speaker: characters[0], characters,
+      messages: [], apiConfig: buildProfiles(), allowNoSend: true });
+    const prompt = generateResponseMock.mock.calls[0][1];
+    expect(prompt).toContain('attention');
+    expect(prompt).not.toMatch(/revisit：|privateTimeDays/);
+    expect(result.leaveAfterSend).toBe(true);
+    expect(result.revisit).toBeUndefined();
+    expect(result.privateTimeDays).toBeUndefined();
+  });
+
   it('rejects the whole send when a second bubble imitates a file and retries without claiming delivery', async () => {
     generateResponseMock.mockReset();
     generateResponseMock.mockResolvedValueOnce(JSON.stringify({ delivery: 'send', messages: [
@@ -341,17 +355,22 @@ describe('autonomous no-send delivery', () => {
     expect(generateResponseMock).not.toHaveBeenCalled();
   });
 
-  it('keeps a pending addressed reply mandatory even in an autonomous loop', async () => {
-    generateResponseMock.mockReset();
-    generateResponseMock.mockResolvedValue('{"delivery":"no_send","messages":[]}');
+  it.each(['conversation_reply', 'user_message'] as const)('allows silence only for a peer request in an AI-only group (%s)', async source => {
+    generateResponseMock.mockReset().mockResolvedValue('{"delivery":"no_send","messages":[]}');
     const characters = [buildCharacter('mei', '美羊羊'), buildCharacter('hui', '灰太狼')];
-    await expect(generateSpeakerMessage({ chat: buildChat(), speaker: characters[0], characters,
+    const reply = generateSpeakerMessage({ chat: buildChat(), speaker: characters[0], characters,
       messages: [], apiConfig: buildProfiles(), allowNoSend: true,
-      directorIntent: { source: 'conversation_reply', targetActorIds: ['mei'], pressure: 0.9,
+      directorIntent: { source, targetActorIds: ['mei'], pressure: 0.9,
         beatType: 'answer', reason: '美羊羊，你什么时候过来？' },
-    })).rejects.toMatchObject({ reason: 'output_protocol_invalid', protocolReason: 'invalid_delivery' });
-    expect(generateResponseMock).toHaveBeenCalledTimes(3);
-    expect(generateResponseMock.mock.calls[0][1]).toContain('This turn requires a delivered reply');
+    });
+    if (source === 'conversation_reply') {
+      await expect(reply).resolves.toMatchObject({ delivery: 'no_send' });
+      expect(generateResponseMock).toHaveBeenCalledTimes(1);
+    } else {
+      await expect(reply).rejects.toMatchObject({ reason: 'output_protocol_invalid', protocolReason: 'invalid_delivery' });
+      expect(generateResponseMock).toHaveBeenCalledTimes(3);
+      expect(generateResponseMock.mock.calls[0][1]).toContain('This turn requires a delivered reply');
+    }
   });
 
   it('does not allow manual generation to silently succeed', async () => {

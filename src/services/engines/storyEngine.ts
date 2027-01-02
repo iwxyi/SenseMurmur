@@ -295,10 +295,9 @@ function onMessageCommitted(params: {
   if (!isPublicStoryMessage(params.message)) throw new Error('非公开消息不能推进故事。');
   const summary = storyBeatSummary(params.conversation, params.message);
   const currentBeatPlan = resolveStoryBeatPlan(params.conversation);
-  const readerRole = params.conversation.scenarioState?.readerRole || resolveStoryReaderRole(params.conversation);
-  const shouldValidateChoiceSubject = Boolean(params.conversation.scenarioState?.readerRole);
+  const readerRole = resolveStoryReaderRole(params.conversation);
   const rawModelChoices = normalizeStoryChoiceSuggestions(params.message.metadata?.storyChoices);
-  const roleValidChoices = shouldValidateChoiceSubject ? filterStoryChoicesByReaderRole(rawModelChoices, readerRole) : rawModelChoices;
+  const roleValidChoices = filterStoryChoicesByReaderRole(rawModelChoices, params.conversation);
   const modelChoices = currentBeatPlan.choicePolicy === 'forbid' ? [] : roleValidChoices;
   const diagnostics = [...(params.conversation.scenarioState?.storyProtocolDiagnostics || [])];
   const appendDiagnostic = (diagnostic: Omit<NonNullable<NonNullable<GroupChat['scenarioState']>['storyProtocolDiagnostics']>[number], 'createdAt' | 'beatKind' | 'choicePolicy' | 'choiceEpoch'>) => {

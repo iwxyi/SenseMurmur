@@ -5,6 +5,7 @@ import { replyModules } from './replyModules';
 import { markTiming, resourceTiming } from './callTiming';
 import { videoContext } from './videoContext';
 import { readCallSpeechPrefix, type PrepareCallVoice } from './avatarCallSpeechPrefix';
+import { canChooseGroupAttention } from './quietReviewSchedule';
 import { allowsQuietPlans, selectedInspiration } from './personalActivity';
 import { nextSimulationMinute, simulationTimePrompt } from './simulationClock';
 import { chatImageOptions } from './visualChat';
@@ -78,7 +79,7 @@ import { buildTurnDirective, buildTurnContextPrompt, shouldUseUnifiedTurnDirecti
 import { resolveSessionEngineKey, resolveSessionFamilyKey } from './sessionEngineKeys';
 import { isCharacterAvailableForScheduling } from './characterPresence';
 import { enrichRuntimeBundleWithHumanAppraisal } from './humanAppraisal';
-import { filterStoryChoicesByReaderRole, normalizeStoryChoiceSuggestions, resolveStoryReaderRole } from './storyChoices';
+import { filterStoryChoicesByReaderRole, normalizeStoryChoiceSuggestions } from './storyChoices';
 import type { StoryContinuationState } from './narrativeRuntime';
 import { sanitizeUserFacingText } from './displayTextSanitizer';
 import { enhanceImagePrompt } from './imagePromptComposer';
@@ -1034,11 +1035,8 @@ function validateStoryReaderGeneration(params: {
   }
   const beatPlan = params.narrativeRuntime.resolveStoryBeatPlan(params.chat);
   if (beatPlan.choicePolicy === 'require') {
-    const readerRole = params.chat.scenarioState?.readerRole || resolveStoryReaderRole(params.chat);
-    const proposedChoices = params.narrativeRuntime.getStoryChoicesFromEvents(storyEvents);
-    const choices = params.chat.scenarioState?.readerRole
-      ? filterStoryChoicesByReaderRole(proposedChoices, readerRole)
-      : proposedChoices;
+    const choices = filterStoryChoicesByReaderRole(
+      params.narrativeRuntime.getStoryChoicesFromEvents(storyEvents), params.chat);
     if (choices.length < 2) {
       return {
         code: 'story_choice_required',
@@ -4843,7 +4841,8 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     }) + buildChatReplyPreferencesPrompt(params.chat, useSettingsStore.getState().chatReplyPreferences)
     : composePromptBlocks(promptBlocks, promptPlayMode,
       CHAT_INPUT_UNITS - Math.min(window.units, 3000) - textUnits(recallInstruction) - textUnits(skillPrompt) - textUnits(documentPrompt) - 160);
-  const canLeave = !params.opening && !call && allowsQuietPlans(params.chat);
+  const canLeave = !params.opening && !call && canChooseGroupAttention(params.chat);
+  const canRevisit = canLeave && allowsQuietPlans(params.chat);
   const groupWorks = !params.opening && !call && acceptsGroupText(params.chat)
     ? currentGroupTexts(params.chat, params.speaker.id) : undefined;
   const systemPrompt = [baseSystemPrompt, recallInstruction, skillPrompt, documentPrompt, simulationTimePrompt(simulationMinute),
@@ -4852,7 +4851,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     groupWorks && groupTextPrompt(groupWorks),
     params.reading?.prompt(params.chat, params.speaker.id),
     canLeave && '发完后你还会留在群里看后续吗？在 JSON 顶层用 attention 记录自己的选择。还有话想聊或在等答复用 stay，准备去做自己的事或说完就走用 leave。不用向群里告别。离开只影响你本人，之后有人明确找你时仍能回来。若选择 no_send 则不填此项。',
-    canLeave && '发送时也在顶层回答 revisit：这次说到的事里，你自己过两天还想再琢磨哪一件？有就从本次一条消息里连续照抄 2 至 32 字，只摘自己的动作或关注的事物，避开涉及他人、共同安排或隐私的部分。若多次选话题，以你最后选的可用原话为准。没有新选择就填 null，不改变先前的选择。这只给自己看，不表示承诺。不要为此编造话题或发言。若这件事受最近几条群聊中某位群友的话启发，可在顶层 inspiredBy 逐字摘录那位群友的一小段原话（4 至 32 字），仅供自己回顾。否则省略。'].filter(Boolean).join('\n\n');
+    canRevisit && '发送时也在顶层回答 revisit：这次说到的事里，你自己过两天还想再琢磨哪一件？有就从本次一条消息里连续照抄 2 至 32 字，只摘自己的动作或关注的事物，避开涉及他人、共同安排或隐私的部分。若多次选话题，以你最后选的可用原话为准。没有新选择就填 null，不改变先前的选择。这只给自己看，不表示承诺。不要为此编造话题或发言。若这件事受最近几条群聊中某位群友的话启发，可在顶层 inspiredBy 逐字摘录那位群友的一小段原话（4 至 32 字），仅供自己回顾。否则省略。'].filter(Boolean).join('\n\n');
   const promptPrepElapsedMs = Number((nowMs() - promptPrepStartedAt).toFixed(2));
   if (diagnostics) diagnostics.preparation = Math.max(0, Math.round(promptPrepElapsedMs) - diagnostics.recall);
   logDeveloperDiagnostic('chat-run:prompt-prep-ready', {
@@ -5308,7 +5307,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
         visibleMessage.privateTimeDays = generated.parsedEnvelope.privateTimeDays;
       }
     }
-    if (!activityUpdate && typeof revisit === 'string' && revisit.trim()) {
+    if (canRevisit && !activityUpdate && typeof revisit === 'string' && revisit.trim()) {
       visibleMessage.revisit = revisit.trim();
       visibleMessage.inspiration = selectedInspiration(params.chat, params.speaker.id, activeMessages, generated.parsedEnvelope?.inspiredBy);
     }

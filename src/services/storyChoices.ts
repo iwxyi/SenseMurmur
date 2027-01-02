@@ -156,7 +156,10 @@ export function isStoryChoiceSubjectValid(label: string, readerRole: StoryReader
   return true;
 }
 
-export function filterStoryChoicesByReaderRole(choices: StoryChoiceSuggestion[], readerRole: StoryReaderRole) {
+export function filterStoryChoicesByReaderRole(choices: StoryChoiceSuggestion[], chat: GroupChat) {
+  // Older rooms accepted free-form branch labels. For role-aware rooms the current cast determines perspective.
+  if (!chat.scenarioState?.readerRole) return choices;
+  const readerRole = resolveStoryReaderRole(chat);
   return choices.filter((choice) => isStoryChoiceSubjectValid(choice.label, readerRole));
 }
 

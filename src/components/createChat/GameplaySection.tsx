@@ -1,4 +1,3 @@
-import { quietPlanPermission, type QuietPlanPermission } from '../../types/chat';
 import { useState } from 'react';
 import { ChevronDownIcon as ExpandMoreIcon, SparklesIcon as AutoAwesomeIcon } from '../../icons';
 import { Accordion, AccordionDetails, AccordionSummary, Box, Button, Chip, Divider, MenuItem, Stack, TextField, Typography } from '@mui/material';
@@ -46,8 +45,6 @@ interface GameplaySectionProps {
   onAssessmentPolicyChange: (value: string) => void;
   agentGoalLabel: string;
   onAgentGoalLabelChange: (value: string) => void;
-  allowQuietPlans: QuietPlanPermission;
-  onAllowQuietPlansChange: (enabled: QuietPlanPermission) => void;
   simulationStepMinutes: number;
   onSimulationStepChange: (minutes: number) => void;
   boardColumns: number;
@@ -123,7 +120,6 @@ function getFieldValue(field: RoomTemplateFieldDefinition, props: GameplaySectio
     case 'teacherExpertise': return props.teacherExpertise;
     case 'assessmentPolicy': return props.assessmentPolicy;
     case 'agentGoalLabel': return props.agentGoalLabel;
-    case 'allowQuietPlans': return String(props.allowQuietPlans);
     case 'simulationStepMinutes': return props.simulationStepMinutes;
     case 'boardColumns': return props.boardColumns;
     case 'boardRows': return props.boardRows;
@@ -151,7 +147,6 @@ function setFieldValue(field: RoomTemplateFieldDefinition, value: string, props:
     case 'teacherExpertise': props.onTeacherExpertiseChange(value); break;
     case 'assessmentPolicy': props.onAssessmentPolicyChange(value); break;
     case 'agentGoalLabel': props.onAgentGoalLabelChange(value); break;
-    case 'allowQuietPlans': props.onAllowQuietPlansChange(quietPlanPermission(value === 'true' ? true : value)); break;
     case 'simulationStepMinutes': props.onSimulationStepChange(Number(value)); break;
     case 'boardColumns': props.onBoardColumnsChange(Math.max(2, Number(value) || 2)); break;
     case 'boardRows': props.onBoardRowsChange(Math.max(2, Number(value) || 2)); break;
@@ -170,16 +165,8 @@ function setFieldValue(field: RoomTemplateFieldDefinition, value: string, props:
   }
 }
 
-// Keep the saved scope when editing an older room. Never promote it to follow.
-const legacyQuietLabels: Record<string, string> = {
-  offer: '一人回顾，可发言',
-  each: '各自回顾，可发言',
-  exchange: '各自回顾，可一问一答',
-};
-
 function renderField(field: RoomTemplateFieldDefinition, props: GameplaySectionProps) {
   const value = getFieldValue(field, props);
-  const legacy = field.key === 'allowQuietPlans' && legacyQuietLabels[String(value)];
   return (
     <TextField
       key={field.key}
@@ -196,7 +183,6 @@ function renderField(field: RoomTemplateFieldDefinition, props: GameplaySectionP
       helperText={field.helperText}
       slotProps={field.kind === 'number' ? { htmlInput: { min: 1 } } : undefined}
     >
-      {legacy && <MenuItem value={String(value)}>{legacy}（原设置）</MenuItem>}
       {field.kind === 'single_select'
         ? (field.options || []).map((option) => <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>)
         : null}

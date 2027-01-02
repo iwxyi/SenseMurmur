@@ -162,14 +162,14 @@ describe('STORY_ENGINE', () => {
     ]));
   });
 
-  it('records a protocol error when explicit director choices use internal let wording', async () => {
+  it.each(['director', 'participant'] as const)('checks choices against current membership despite saved role %s', async saved => {
     const chat = buildStoryChat();
     chat.scenarioState = {
       phase: 'scene',
       sceneBeatCount: 3,
       choiceEpoch: 1,
       branches: [],
-      readerRole: 'director',
+      readerRole: saved,
       currentScene: { location: '旧医院走廊', visibleThreat: '护士开始隐瞒停电记录' },
       openQuestions: ['停电记录是谁改过的？'],
       clues: ['墙边的新鲜血迹'],

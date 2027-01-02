@@ -361,9 +361,10 @@ describe('runSessionLoop', () => {
     expect(params.onLoopError).not.toHaveBeenCalled();
   });
 
-  it('carries declined speakers into the next scheduled turn and resets for new input', async () => {
+  it.each(['user', 'god'] as const)('resets declined speakers on a fresh %s input', async type => {
     const chat = buildChat({ mode: 'open_chat', sessionKind: { topology: 'group', family: 'conversation', scenarioId: 'open-chat', surfaceProfile: 'text' } });
-    const input = { id: 'input-1', type: 'user', content: '聊聊吧', timestamp: 1 } as Message;
+    if (type === 'user') chat.memberIds.push('user');
+    const input = { id: 'input-1', type, content: '聊聊吧', timestamp: 1 } as Message;
     let messages = [input];
     let continuation: SessionLoopContinuation | undefined;
     const onContinuation = vi.fn((value: SessionLoopContinuation) => { continuation = value; });
@@ -398,7 +399,8 @@ describe('runSessionLoop', () => {
     expect(onWaitingForInput).toHaveBeenCalledWith('all_passed');
     expect(runOneRoundMock).toHaveBeenCalledTimes(2);
 
-    messages = [...messages, { id: 'input-2', type: 'user', content: '换个话题', timestamp: 2 } as Message];
+    messages = [...messages, { id: 'input-2', type, content: type === 'user' ? '换个话题' : '', timestamp: 2,
+      metadata: type === 'god' ? { attachments: [{ id: 'photo', kind: 'image', status: 'ready' }] } : undefined } as Message];
     const third = buildLoopParams(chat);
     third.getCurrentMessages = () => messages;
     await runSessionLoop({ ...third, executionMode: 'single_turn', continuation, onContinuation } as never);
@@ -729,9 +731,9 @@ describe('runSessionLoop', () => {
       if (mode === 'sent') expect(latest?.scenarioState?.personalTimeRequests).toMatchObject([{ actorId: 'a', days: 3 }]);
     });
 
-  it.each([true, false])('ends the conversation without a monologue or publishing departures (last speaker leaves: %s)', async (leaves) => {
+  it.each([[true, true], [false, true], [true, false], [false, false]])('ends without a monologue (last speaker leaves %s, legacy plans %s)', async (leaves, legacy) => {
     const chat = buildChat({ mode: 'open_chat', sessionKind: { topology: 'group', family: 'conversation',
-      scenarioId: 'open-chat', surfaceProfile: 'text' }, scenarioState: { allowQuietPlans: true } });
+      scenarioId: 'open-chat', surfaceProfile: 'text' }, scenarioState: { allowQuietPlans: legacy } });
     const params = buildLoopParams(chat);
     const messages: Message[] = [];
     params.getCurrentMessages = () => messages;
@@ -755,8 +757,8 @@ describe('runSessionLoop', () => {
     expect(waiting).toHaveBeenCalledWith(leaves ? 'all_passed' : 'no_listener');
     expect(messages).toHaveLength(2);
     expect(messages.every(m => !('leaveAfterSend' in m) && !('revisit' in m))).toBe(true);
-    expect(applyChatRuntimeDelta).toHaveBeenCalledTimes(1);
-    expect(applyChatRuntimeDelta.mock.calls[0][1].runtimeEventsV2.upserts[0]).toMatchObject({
+    expect(applyChatRuntimeDelta).toHaveBeenCalledTimes(legacy ? 1 : 0);
+    if (legacy) expect(applyChatRuntimeDelta.mock.calls[0][1].runtimeEventsV2.upserts[0]).toMatchObject({
       actorIds: ['a'], visibility: 'role_private', evidenceMessageIds: [messages[0].id],
       payload: { artifactType: 'personal_interest', excerpt: '做饭' },
     });
@@ -819,7 +821,7 @@ describe('runSessionLoop', () => {
 
   it.each(['ordinary', 'new question', 'aside'] as const)('respects a declined reply across a later send (%s)', async mode => {
     const chat = buildChat({ mode: 'open_chat', sessionKind: { topology: 'group', family: 'conversation', scenarioId: 'open-chat', surfaceProfile: 'text' } });
-    if (mode !== 'ordinary') chat.scenarioState = { allowQuietPlans: 'follow' };
+    if (mode === 'ordinary') chat.memberIds.push('user');
     const params = buildLoopParams(chat);
     chat.memberIds.push('c');
     params.characters = [...params.characters, { id: 'c', name: '丙' } as never];

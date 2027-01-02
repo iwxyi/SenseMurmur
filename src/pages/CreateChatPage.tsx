@@ -1,4 +1,3 @@
-import { quietPlanPermission, type QuietPlanPermission } from '../types/chat';
 import { simulationStep } from '../services/simulationClock';
 import { lazy, Suspense, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useLayoutHeaderActions } from '../components/layout/AppLayoutContext';
@@ -295,7 +294,6 @@ export default function CreateChatPage() {
   const [teacherExpertise, setTeacherExpertise] = useState('');
   const [assessmentPolicy, setAssessmentPolicy] = useState('evidence_only');
   const [agentGoalLabel, setAgentGoalLabel] = useState('');
-  const [allowQuietPlans, setAllowQuietPlans] = useState<QuietPlanPermission>(false);
   const [simulationStepMinutes, setSimulationStepMinutes] = useState(() => simulationStep(undefined));
   const [boardColumns, setBoardColumns] = useState(8);
   const [boardRows, setBoardRows] = useState(8);
@@ -495,7 +493,6 @@ export default function CreateChatPage() {
         setTeacherExpertise(editingChat.scenarioState?.learning?.teacherExpertise || '');
         setAssessmentPolicy(editingChat.scenarioState?.learning?.assessmentPolicy || 'evidence_only');
         setAgentGoalLabel(editingChat.scenarioState?.goals?.find((item) => item.goalId === 'agent-goal')?.label || '');
-        setAllowQuietPlans(quietPlanPermission(editingChat.scenarioState?.allowQuietPlans));
         setSimulationStepMinutes(simulationStep(editingChat.scenarioState?.simulationStepMinutes));
         setBoardColumns(editingChat.scenarioState?.board?.schema?.columns || 8);
         setBoardRows(editingChat.scenarioState?.board?.schema?.rows || 8);
@@ -548,7 +545,6 @@ export default function CreateChatPage() {
         setTeacherExpertise(importedChat.scenarioState?.learning?.teacherExpertise || '');
         setAssessmentPolicy(importedChat.scenarioState?.learning?.assessmentPolicy || 'evidence_only');
         setAgentGoalLabel(importedChat.scenarioState?.goals?.find((item) => item.goalId === 'agent-goal')?.label || '');
-        setAllowQuietPlans(false);
         setSimulationStepMinutes(simulationStep(importedChat.scenarioState?.simulationStepMinutes));
         setBoardColumns(importedChat.scenarioState?.board?.schema?.columns || 8);
         setBoardRows(importedChat.scenarioState?.board?.schema?.rows || 8);
@@ -581,7 +577,6 @@ export default function CreateChatPage() {
       setStoryBranchMode('guided');
       setStudyGoalLabel('');
       setAgentGoalLabel('');
-      setAllowQuietPlans(false);
       setSimulationStepMinutes(simulationStep(undefined));
       setBoardColumns(8);
       setBoardRows(8);
@@ -647,7 +642,6 @@ export default function CreateChatPage() {
       teacherExpertise,
       assessmentPolicy,
       agentGoalLabel,
-      allowQuietPlans,
       simulationStepMinutes,
       boardColumns,
       boardRows,
@@ -707,7 +701,6 @@ export default function CreateChatPage() {
       setTeacherExpertise(String(draft.teacherExpertise || ''));
       setAssessmentPolicy(String(draft.assessmentPolicy || 'evidence_only'));
       setAgentGoalLabel(String(draft.agentGoalLabel || ''));
-      setAllowQuietPlans(quietPlanPermission(draft.allowQuietPlans));
       setSimulationStepMinutes(simulationStep(draft.simulationStepMinutes));
       setBoardColumns(Number(draft.boardColumns || 8));
       setBoardRows(Number(draft.boardRows || 8));
@@ -1416,7 +1409,6 @@ export default function CreateChatPage() {
     teachingMode: teachingMode as 'entertainment' | 'casual' | 'serious',
     teacherExpertise,
     assessmentPolicy: assessmentPolicy as 'evidence_only' | 'guided_estimate' | 'strict',
-    allowQuietPlans,
     simulationStepMinutes,
     agentGoalLabel,
     boardColumns,
@@ -1964,8 +1956,6 @@ export default function CreateChatPage() {
             onAssessmentPolicyChange={setAssessmentPolicy}
             agentGoalLabel={agentGoalLabel}
             onAgentGoalLabelChange={setAgentGoalLabel}
-            allowQuietPlans={allowQuietPlans}
-            onAllowQuietPlansChange={setAllowQuietPlans}
             simulationStepMinutes={simulationStepMinutes}
             onSimulationStepChange={setSimulationStepMinutes}
             boardColumns={boardColumns}

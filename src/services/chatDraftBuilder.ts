@@ -1,4 +1,3 @@
-import { type QuietPlanPermission } from '../types/chat';
 import { isWorldSimulation, simulationStep } from './simulationClock';
 import type { ChatStyle, DiscussionMode, GroupChat, RuntimeEvolutionIntensity, SessionKind } from '../types/chat';
 import {
@@ -30,7 +29,6 @@ export interface ChatDraftInput {
   teacherExpertise?: string;
   assessmentPolicy?: 'evidence_only' | 'guided_estimate' | 'strict';
   agentGoalLabel?: string;
-  allowQuietPlans?: QuietPlanPermission;
   simulationStepMinutes?: number;
   boardColumns?: number;
   werewolfRoleConfig?: string;
@@ -365,8 +363,6 @@ export function buildGroupChatDraft(input: ChatDraftInput): Omit<GroupChat, 'id'
       label: sessionKind.scenarioId,
     },
     scenarioState: {
-      ...(sessionKind.scenarioId === 'open-chat' && sessionKind.family === 'conversation' && input.allowQuietPlans
-        ? { allowQuietPlans: input.allowQuietPlans } : {}),
       ...(sessionKind.scenarioId === 'world-simulation' ? { simulationStepMinutes: simulationStep(input.simulationStepMinutes) } : {}),
       turnOrder: input.memberIds,
       currentTurnActorId: isOrderedDiscussionMode(discussionMode)
@@ -624,12 +620,11 @@ export function scenarioStateAfterEdit(current: GroupChat, draft: Pick<GroupChat
   if (isWorldSimulation(current) && isWorldSimulation(draft)) {
     return { ...state, lastSimulationMinute: current.scenarioState?.lastSimulationMinute };
   }
-  const wake = current.scenarioState?.quietPlanWake;
-  if (wake && current.sessionKind?.scenarioId === 'open-chat' && draft.sessionKind?.scenarioId === 'open-chat'
-    && state?.allowQuietPlans && (current.scenarioState?.allowQuietPlans === state.allowQuietPlans || state.allowQuietPlans === true) && !current.isActive
-    && wake.sourceAt === current.lastMessageAt && draft.memberIds.length === current.memberIds.length
-    && current.memberIds.every(id => draft.memberIds.includes(id))) {
-    return { ...state, quietPlanWake: wake };
+  // Legacy grants belong to the original room and cast. New drafts never carry them.
+  const { allowQuietPlans, quietPlanWake } = current.scenarioState ?? {};
+  if (allowQuietPlans && current.sessionKind?.scenarioId === 'open-chat' && draft.sessionKind?.scenarioId === 'open-chat'
+    && draft.memberIds.length === current.memberIds.length && current.memberIds.every(id => draft.memberIds.includes(id))) {
+    return { ...state, allowQuietPlans, ...(!current.isActive && quietPlanWake?.sourceAt === current.lastMessageAt ? { quietPlanWake } : {}) };
   }
   return state;
 }

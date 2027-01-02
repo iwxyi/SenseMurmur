@@ -1,6 +1,7 @@
 import { workflowJsonDigest } from './workflowToolRequest';
 import type { GroupChat, PersonalTimeRequest } from '../types/chat';
 import type { Message } from '../types/message';
+import { isOutsideGroupGuide } from './chatMessageSemantics';
 import { storedBranchHead } from './storedBranchHead';
 
 const day = 86400000;
@@ -27,6 +28,11 @@ export function allowsQuietPlans(chat: GroupChat) {
   return chat.type === 'group' && chat.mode === 'open_chat' && chat.deletedAt == null
     && chat.sessionKind?.scenarioId === 'open-chat' && chat.sessionKind.family === 'conversation'
     && (chat.scenarioState?.allowQuietPlans === true || allowsQuietOpening(chat));
+}
+
+// In-session attention never grants permission to schedule work after the chat.
+export function canChooseGroupAttention(chat: GroupChat) {
+  return isOutsideGroupGuide(chat) || allowsQuietPlans(chat);
 }
 
 export function validPersonalTime(chat: GroupChat, request: PersonalTimeRequest, now: number) {
