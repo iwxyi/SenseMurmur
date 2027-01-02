@@ -106,8 +106,9 @@ let discussionEvidence;
 let invitationAttempts = 0;
 let offeredInterest = false;
 let offeredAdvice = false;
-const sessionOnly = sessionHistory || process.env.SOCIETY_SCENARIO === 'session';
-const maxCalls = sessionOnly ? 20 : peerCheck || storyControl ? 4 : feedbackControl || (evictInterest && sound) ? 1 : revisionControl ? 2 : discussionControl ? 10 : process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
+const planSession = process.env.SOCIETY_SCENARIO === 'session-plan';
+const sessionOnly = planSession || sessionHistory || process.env.SOCIETY_SCENARIO === 'session';
+const maxCalls = planSession ? 38 : sessionOnly ? 20 : peerCheck || storyControl ? 4 : feedbackControl || (evictInterest && sound) ? 1 : revisionControl ? 2 : discussionControl ? 10 : process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
 const softLimit = maxCalls <= 2 ? maxCalls : maxCalls - 4;
 const meter = {
   calls: 0,
@@ -145,6 +146,15 @@ async function request(prompt, messages, format, onUsage, decision) {
 async function transport(prompt, messages, format, onUsage, decision) {
   // Keep the text-only trial on the same JSON input contract as the client.
   const payload = buildOpenAICompatibleMessages(messages.map(({ role, content }) => ({ role, content })), prompt, format === 'json');
+  if (planSession && prompt.includes('发完后你还会')) {
+    console.log('PLAN_INPUT', meter.calls + 1, selectedActor, JSON.stringify({
+      transcript: messages.some(m => m.content.includes('Room transcript')),
+      activity: prompt.includes('Known speaker activity records: [{'),
+      personal: prompt.includes('"writebackChannel":"activityUpdate"'),
+      commitment: prompt.includes('commitment/established'),
+      ownTopic: prompt.includes('你在本群提到过的个人近况'),
+    }));
+  }
   if (historyRegression && (interruption === 'withdraw' || selectedActor !== topicOwner)) {
     expect(JSON.stringify(payload)).not.toContain('桥洞下的回声');
   }
@@ -541,6 +551,15 @@ async function transport(prompt, messages, format, onUsage, decision) {
       assignedRole: flag('assignedRole') }));
   }
   const task = messages.at(-1)?.content || '';
+  if (planSession && prompt.includes('发完后你还会')) {
+    const answer = parseInlineInteractionEnvelope(choices[0].message.content, { allowNoSend: true });
+    console.log('PLAN_OUTPUT', requestNumber, JSON.stringify({
+      checked: prompt.includes('不为填字段编计划'),
+      returned: /"activityUpdate"\s*:/.test(choices[0].message.content),
+      activity: answer?.activityUpdate?.status ?? null,
+      publicItems: answer?.conversationUpdate?.items?.length ?? 0,
+    }));
+  }
   console.log('FRAME', JSON.stringify({
     requestNumber,
     ...(prompt.includes('顶层回答 revisit') ? inspectProposals(choices[0].message.content) : {}),
@@ -1290,6 +1309,14 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       }
       return;
     }
+    let priorCount = 0;
+    const planEvents = () => (room.runtimeEventsV2 ?? []).filter(e =>
+      e.kind === 'calendar_item_patch' && e.payload.source === 'actor_activity');
+    if (planSession) {
+      expect(messages()).toHaveLength(0);
+      expect(room.runtimeEventsV2 ?? []).toHaveLength(0);
+      expect(room.worldState.conversationContinuity?.items ?? []).toHaveLength(0);
+    }
     if (sessionHistory) {
       // The app has loaded an older public message outside the current transcript window.
       const memoryAudience = ['user', ...room.memberIds];
@@ -1324,7 +1351,20 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       if (day) await runDailyMomentFlow(room.id, ops);
       // Scripted public turns consume no model calls. Let every member pass before the private decision.
       const rounds = interestRegression ? 36 : textControl ? 5 : night ? 2 : simulation ? 6 : autonomous || sessionOnly ? softLimit : scheduled ? 24 : 4;
-      for (let i = 0; i < rounds && !stopped && meter.calls < softLimit; i++) {
+      for (let i = 0; i < rounds && meter.calls < softLimit; i++) {
+        if (planSession && !priorCount && committedCount && (stopped || meter.calls >= 16)) {
+          await flushFactRecording();
+          if (failure) throw failure;
+          priorCount = messages().length;
+          console.log('REOPEN', priorCount, stopReason || 'window_limit', JSON.stringify(
+            room.worldState.conversationContinuity?.items.map(item => [item.kind, item.status, item.summary, item.evidenceText]) ?? []));
+          room = { ...structuredClone(room), isActive: true };
+          sync();
+          continuation = undefined;
+          stopped = false;
+          stopReason = undefined;
+        }
+        if (stopped) break;
         if (autonomous && i) {
           const next = Date.now() + backgroundConversationDelayMs(room);
           await advanceUntil(next);
@@ -1343,6 +1383,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         }
         if (failure) throw failure;
         const expectedMinute = nextSimulationMinute(room, messages());
+        const beforeTurn = planSession ? messages().length : 0;
         const loopId = 'trial-' + day + '-' + i;
         await runSessionLoop({
           loopId,
@@ -1357,7 +1398,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
           chat: room,
           characters: actors,
           api: [profile],
-          getCurrentMessages: messages,
+          getCurrentMessages: priorCount ? () => messages().slice(priorCount) : messages,
           getCurrentChat: () => room,
           getKnownConversations: ops.getChats,
           getCurrentCharacters: ops.getCharacters,
@@ -1420,6 +1461,14 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
           signal: new AbortController().signal
         });
         if (failure) throw failure;
+        if (planSession) {
+          const plans = planEvents();
+          const sent = new Set(messages().slice(beforeTurn).map(m => m.id));
+          const keys = [...new Set(plans.map(e => e.payload.calendarItemId))];
+          for (const e of plans.filter(plan => plan.evidenceMessageIds?.some(id => sent.has(id)))) {
+            console.log('SAVE', i, keys.indexOf(e.payload.calendarItemId), e.actorIds[0], e.payload.title, e.payload.status, e.payload.evidenceText);
+          }
+        }
       }
       if (sessionOnly) {
         if (sessionHistory) {
@@ -1492,6 +1541,18 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
           useMessageStore.setState(state, true);
         }
         expect(works.some(w => new Set(w.versions.map(v => v.author)).size >= 2)).toBe(true);
+      }
+      if (planSession) {
+        // Separate diagnostic only. No transcript or reminder, and never commit the probe.
+        const { generateSpeakerMessage } = await import('../src/services/chatEngine');
+        const owners = new Set(planEvents().map(e => e.actorIds[0]));
+        for (const speaker of actors.filter(a => owners.has(a.id))) {
+          if (meter.calls >= maxCalls - 2) break;
+          selectedActor = speaker.id;
+          const probe = await generateSpeakerMessage({ chat: structuredClone(room), speaker, characters: actors,
+            messages: [], apiConfig: [profile], allowNoSend: true });
+          console.log('RECALL_PROBE', speaker.name, probe.content ?? probe.delivery, probe.extraMessages ?? []);
+        }
       }
       if (autonomous) console.log('CHOICES', JSON.stringify((room.runtimeEventsV2 || []).filter(e => e.payload?.artifactType === 'life_step').map(e => ({ choice: e.payload.choice, willing: e.payload.discuss, peerEvidence: e.evidenceMessageIds?.length === 2 && room.runtimeEventsV2.some(r => r.id === e.payload.planId && r.payload?.artifactType === 'personal_interest'), elapsed: e.createdAt - start }))));
       console.log('WORLD', day, JSON.stringify({

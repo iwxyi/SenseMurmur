@@ -865,7 +865,7 @@ One speaker. Each send needs non-empty content. No duplicate top-level content o
 ${split ? '' : presenceRule}
 ${activityRule}
 ${sparseGroup && params.allowNoSend
-  ? '只核对自己这次实际说的话。个人安排用 activityUpdate；共同出行用 socialEventHints，首次建活动需有本人之外的明确参与者或受邀者，用成员表里的 id，不替人答应。向全群征集、还没确定人选的具体提议用 conversationUpdate 的 open issue，自己明确答应做的事记为 established commitment。泛泛感兴趣不算承诺，日历过期不代表完成。'
+  ? '只核对自己这次实际说的话。个人安排用 activityUpdate；共同出行用 socialEventHints，首次建活动需有本人之外的明确参与者或受邀者，用成员表里的 id，不替人答应。向全群征集、还没确定人选的具体提议用 conversationUpdate 的 open issue，自己明确答应做的事记为 established commitment。分工或决定有变化时，只更新这次原话能证实的部分，沿用同一事项的 key。泛泛感兴趣不算承诺，日历过期不代表完成。'
   : isOrdinaryConversation ? '闲聊时可以有自己的兴趣和新打算。说出实际变化就填 activityUpdate。日历仅供核对，过期不代表现在。' : ''}
 ${split ? '' : interactionRule}
 Address people naturally from context. No forced names, @ mentions or invented familiarity.

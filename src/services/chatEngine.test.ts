@@ -292,6 +292,7 @@ describe('autonomous no-send delivery', () => {
     expect(generateResponseMock).toHaveBeenCalledTimes(2);
     expect(callbacks.onQuiet).toHaveBeenCalledTimes(1);
     expect(generateResponseMock.mock.calls[0][1]).toContain('This is an autonomous opportunity to speak');
+    expect(generateResponseMock.mock.calls[0][1]).toContain('不为填字段编计划');
     const task = (generateResponseMock.mock.calls[0][2] as Array<{ content: string }>).at(-1)?.content;
     if (hasAiHistory) expect(task).toContain('上次的话留作背景');
     else {

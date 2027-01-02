@@ -82,6 +82,7 @@ describe('projectConversationForModel', () => {
     }).at(-1)?.content;
     expect(task([], true)).toContain('从自己的兴趣出发');
     expect(task([], true)).toContain('也可以不发');
+    expect(task([], true)).toContain('自己记得的事');
     expect(task([message({ content: '下午见' })], true)).not.toContain('没有可见的聊天记录');
     expect(task([], false)).not.toContain('从自己的兴趣出发');
   });

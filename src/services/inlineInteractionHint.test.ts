@@ -303,6 +303,7 @@ describe('known activity writeback context', () => {
     expect(contract).toContain('本人之外的明确参与者或受邀者');
     expect(contract).toContain('open issue');
     expect(contract).toContain('泛泛感兴趣不算承诺');
+    expect(contract).toContain('沿用同一事项的 key');
     expect(buildInlineInteractionSections(options).contract).not.toContain('向全群征集');
   });
 
