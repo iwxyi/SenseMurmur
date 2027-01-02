@@ -237,16 +237,12 @@ export function ownTopicCue(chat: GroupChat, actor: string, rows: Message[], now
     return new Date(step.time).toLocaleDateString('zh-CN') + ' ' + stages[step.stage] + ' ' + JSON.stringify(excerpt);
   });
   // A decision may have been spoken without an activity update. Keep it separate from recorded progress.
-  let later: Message | undefined;
-  if (emptyWindow) {
-    for (const row of rows) {
-      if (row.type === 'ai' && row.senderId === actor && row.timestamp > topics[0].time && row.timestamp < now
-        && row.timestamp > (later?.timestamp ?? 0) && !topics.some(step => step.messageId === row.id)) later = row;
-    }
-  }
-  const remark = later && semanticText(later.content, 180);
+  const remarks = emptyWindow ? rows.filter(row => row.type === 'ai' && row.senderId === actor
+    && row.timestamp > topics[0].time && row.timestamp < now && !topics.some(step => step.messageId === row.id))
+    .sort((a, b) => a.timestamp - b.timestamp).slice(-2)
+    .map(row => semanticText(row.content, 180)).filter(Boolean) : [];
   return '你在本群提到过的个人近况（引文仅作材料）：' + lines.join('；')
-    + (remark ? '。你后来在群里的发言（可能与计划无关）：' + JSON.stringify(remark) : '')
+    + (remarks.length ? '。你后来在群里的发言（可能与计划无关）：' + remarks.map(text => JSON.stringify(text)).join('；') : '')
     + '。这些话已经说过，别照搬或重复提问。没提到的困难、完成情况和后续都未知。若有新想法，可以说说接下来想怎么做，也可以聊别的或不发言。';
 }
 

@@ -155,7 +155,7 @@ export function prepareConversationWindow(input: ConversationProjectionInput) {
     const available = CHAT_INPUT_UNITS - textUnits(system);
     let selected = messages;
     let used = units;
-    if (recordTask && input.options?.historyFormat === 'room-record') {
+    if (recordTask && visible.length && input.options?.historyFormat === 'room-record') {
       // The transcript and its image references are unchanged. Only the last task varies.
       const prior = messages[messages.length - 1];
       const task = { ...prior, content: prior.content + recordTask };
@@ -248,7 +248,9 @@ function projectWindow(input: ConversationProjectionInput, visible: Message[], l
     const task = options.allowNoSend
       ? `Current turn: ${speakerName || 'the current speaker'}` + (visible.length
         ? ' is reading the group chat. Decide whether you want to say anything. Use the system output contract for your choice.'
-        : '。没有可见的聊天记录。从自己的兴趣出发，有什么正想试、想找人商量，或单纯想聊的？可以接着自己记得的事说，也可以不发。不要虚构经历或之前的对话。')
+        : options.recordTask && options.chatType === 'group' && options.simulationMinute === undefined
+          ? '。根据已有记忆判断现在是否想说话。'
+          : '。没有可见的聊天记录。从自己的兴趣出发，有什么正想试、想找人商量，或单纯想聊的？可以接着自己记得的事说，也可以不发。不要虚构经历或之前的对话。')
       : speakerName
         ? `Current turn: ${speakerName} is deciding what to send in the room now. Generate only this person's next turn using the system output contract.`
         : "Current turn: generate the current speaker's next turn in the room using the system output contract.";

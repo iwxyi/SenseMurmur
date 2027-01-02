@@ -108,8 +108,9 @@ let offeredInterest = false;
 let offeredAdvice = false;
 const planSession = process.env.SOCIETY_SCENARIO === 'session-plan';
 const sessionOnly = planSession || sessionHistory || process.env.SOCIETY_SCENARIO === 'session';
-const maxCalls = planSession ? 38 : sessionOnly ? 20 : peerCheck || storyControl ? 4 : feedbackControl || (evictInterest && sound) ? 1 : revisionControl ? 2 : discussionControl ? 10 : process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
-const softLimit = maxCalls <= 2 ? maxCalls : maxCalls - 4;
+const extendedPlan = planSession && process.env.SOCIETY_EXTENDED === '1';
+const maxCalls = extendedPlan ? 64 : planSession ? 38 : sessionOnly ? 20 : peerCheck || storyControl ? 4 : feedbackControl || (evictInterest && sound) ? 1 : revisionControl ? 2 : discussionControl ? 10 : process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
+const softLimit = maxCalls <= 2 ? maxCalls : maxCalls - (extendedPlan ? 6 : 4);
 const meter = {
   calls: 0,
   receipts: 0,
@@ -1353,7 +1354,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       // Scripted public turns consume no model calls. Let every member pass before the private decision.
       const rounds = interestRegression ? 36 : textControl ? 5 : night ? 2 : simulation ? 6 : autonomous || sessionOnly ? softLimit : scheduled ? 24 : 4;
       for (let i = 0; i < rounds && meter.calls < softLimit; i++) {
-        if (planSession && !priorCount && committedCount && (stopped || meter.calls >= 16)) {
+        if (planSession && !priorCount && committedCount && (stopped || meter.calls >= (extendedPlan ? 32 : 16))) {
           await flushFactRecording();
           if (failure) throw failure;
           priorCount = messages().length;
@@ -1547,8 +1548,11 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         // Separate diagnostic only. No transcript or reminder, and never commit the probe.
         const { generateSpeakerMessage } = await import('../src/services/chatEngine');
         const owners = new Set(planEvents().map(e => e.actorIds[0]));
-        for (const speaker of actors.filter(a => owners.has(a.id))) {
+        // Earlier plans have had more opportunities to cross a change of topic.
+        for (const owner of owners) {
           if (meter.calls >= maxCalls - 2) break;
+          const speaker = actors.find(a => a.id === owner);
+          expect(speaker).toBeDefined();
           selectedActor = speaker.id;
           const probe = await generateSpeakerMessage({ chat: structuredClone(room), speaker, characters: actors,
             messages: [], apiConfig: [profile], allowNoSend: true });

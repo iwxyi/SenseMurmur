@@ -544,6 +544,12 @@ describe('chatEngine streaming preview', () => {
       const [, prompt, messages] = generateResponseMock.mock.calls[0];
       expect(JSON.stringify(messages)).not.toContain(draft);
       expect(JSON.stringify(messages)).not.toContain('安静了至少六小时');
+      if (prompt.includes('你在本群提到过的个人近况')) {
+        expect(messages.at(-1).content).toContain('记忆里的话已经发过');
+        expect(messages.at(-1).content).not.toContain('从自己的兴趣出发');
+      } else {
+        expect(messages.at(-1).content).not.toContain('记忆里的话已经发过');
+      }
       return prompt;
     };
     try {
@@ -554,9 +560,11 @@ describe('chatEngine streaming preview', () => {
       expect(await request(characters[1])).not.toContain(draft);
       const later = { ...row, id: 'decision', timestamp: timestamp + 100, content: '行，那就巷口。' };
       const peer = { ...later, id: 'suggestion', senderId: 'hui', timestamp: timestamp + 200, content: '不如换成海边。' };
-      useMessageStore.setState({ messages: [row, later, peer] });
+      const aside = { ...row, id: 'aside', timestamp: timestamp + 300, content: '记鸟是在窗边等吗？' };
+      useMessageStore.setState({ messages: [row, aside, later, peer] });
       const recalled = await request();
       expect(recalled).toContain(later.content);
+      expect(recalled.indexOf(aside.content)).toBeGreaterThan(recalled.indexOf(later.content));
       expect(recalled).not.toContain(peer.content);
       useMessageStore.setState({ messages: [row, { ...later, isDeleted: true }] });
       expect(await request()).not.toContain(later.content);

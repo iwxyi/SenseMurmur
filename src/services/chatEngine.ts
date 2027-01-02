@@ -3579,6 +3579,9 @@ async function generateNonDuplicateResponse(params: {
     if (cue && textUnits(cue) <= remaining()) {
       basePrompt += '\n\n' + cue;
       prompt = basePrompt;
+      if (!params.activeMessages.length) {
+        eventTask = '\n近期聊天窗口为空，记忆里的话已经发过。若想接着聊，以后来亲口选定的做法为准，别重新征询已经做过的选择。可以提出新想法、换话题或不发言。';
+      }
     }
   }
   else if ((turn || params.peerTurn) && params.allowAssociation && remaining() >= OPTIONAL_CUE_UNITS) {
