@@ -153,6 +153,7 @@ async function transport(prompt, messages, format, onUsage, decision) {
       personal: prompt.includes('"writebackChannel":"activityUpdate"'),
       commitment: prompt.includes('commitment/established'),
       ownTopic: prompt.includes('你在本群提到过的个人近况'),
+      laterRemark: prompt.includes('你后来在群里的发言（可能与计划无关）'),
     }));
   }
   if (historyRegression && (interruption === 'withdraw' || selectedActor !== topicOwner)) {

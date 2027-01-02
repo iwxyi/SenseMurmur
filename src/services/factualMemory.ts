@@ -1068,11 +1068,15 @@ async function outingRows(chat: GroupChat, actor: string, before: number, releva
 export async function voluntaryGroupCue(chat: GroupChat, actor: string, available: Set<string>, signal?: AbortSignal) {
   const now = Date.now();
   if (!chat.isActive || chat.type !== 'group' || chat.deletedAt || recallScope(chat) !== 'history'
-    || !chat.memberIds.includes(actor) || now - chat.lastMessageAt < 6 * 3600000 || !available.size) return '';
+    || !chat.memberIds.includes(actor) || !available.size) return '';
+  // A fresh transcript window is not proof that the room has been quiet.
+  const recent = now - chat.lastMessageAt < 6 * 3600000;
+  if (recent && !chat.runtimeEventsV2?.some(e => e.kind === 'calendar_item_patch' && e.actorIds?.includes(actor))) return '';
   const workspace = getWorkspaceSignal();
   await ensureArchiveHydrated();
   assertWorkspaceActive(workspace);
   signal?.throwIfAborted();
+  if (recent) return ownTopicCue(chat, actor, currentActivityMessages(chat, actor, now, true), now, true);
   const social = chat.runtimeEventsV2?.some(e => 'eventKind' in e.payload && e.payload.eventKind === 'social_outing');
   const rows = await outingRows(chat,actor,now,Boolean(social),signal);
   return circleOpening(chat, actor, rows, now, available, groupInterest(chat, actor, now, rows))

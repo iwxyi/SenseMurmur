@@ -726,3 +726,27 @@ it('offers an optional personal topic only from the speaker’s still-public act
     useMessageStore.setState(previous, true);
   }
 });
+
+it('retains the latest explicit choice on a plan without inventing work or reviving a withdrawn choice', async () => {
+  const { ownTopicCue } = await import('./personalActivity');
+  const actor = createTestCharacter({ id: 'a' });
+  const chat = createTestChat({ type: 'group', memberIds: ['a', 'b'], isActive: true, runtimeEventsV2: [] });
+  const rows = ['我想拼个旧街角。', '行，那就巷口。'].map((content, i) => ({
+    id: 'decision-' + i, type: 'ai', chatId: chat.id, senderId: actor.id, timestamp: start + i, content,
+  } as Message));
+  for (const [i, row] of rows.entries()) {
+    const change = applyPresenceUpdateToTransition({ chat, now: row.timestamp, characters: [actor],
+      transition: { chatPatch: {}, characterPatches: [], runtimeEvents: [] },
+      message: { ...row, metadata: { activityUpdate: {
+        calendarItemId: i ? 'actor-activity-decision-0' : undefined, title: '拼旧街角', kind: 'activity',
+        status: 'planned', evidenceText: row.content,
+      } } },
+    });
+    Object.assign(chat, change.chatPatch);
+  }
+  const cue = ownTopicCue(chat, actor.id, rows, start + 2);
+  expect(cue).toContain('打算做');
+  expect(cue).toContain(rows[1].content);
+  expect(cue).not.toContain(rows[0].content);
+  expect(ownTopicCue(chat, actor.id, rows.slice(0, 1), start + 2)).toBe('');
+});

@@ -522,6 +522,53 @@ describe('chatEngine streaming preview', () => {
     expect(callbacks.onError.mock.calls[0]?.[0]).toMatchObject({ reason: 'output_protocol_invalid', protocolReason: 'invalid_conversation_update' });
   });
 
+  it.each(['in_progress', 'planned'] as const)('recalls %s evidence in an empty window and expands only actual work', async status => {
+    const { useMessageStore } = await import('../stores/useMessageStore');
+    const previous = useMessageStore.getState();
+    const timestamp = Date.now() - 10000;
+    const quote = '我试一个：';
+    const draft = '信号从北边来，落在你调错的那个频率上';
+    const chat = buildChat({ lastMessageAt: timestamp, runtimeEventsV2: [{
+      id: 'writing', conversationId: 'chat-1', kind: 'calendar_item_patch', createdAt: timestamp,
+      actorIds: ['mei'], evidenceMessageIds: ['draft'], visibility: 'public', summary: '试写片头',
+      payload: { source: 'actor_activity', calendarItemId: 'intro', title: '试写片头', kind: 'activity',
+        participantIds: ['mei'], status, evidenceText: quote },
+    }] });
+    const characters = [buildCharacter('mei', '美羊羊'), buildCharacter('hui', '灰太狼')];
+    const row = { ...buildAiMessage('mei', '美羊羊', quote + '\n' + draft), id: 'draft', chatId: chat.id,
+      timestamp, metadata: { memoryAudience: ['user', ...chat.memberIds] } };
+    const request = async (speaker = characters[0]) => {
+      generateResponseMock.mockReset().mockResolvedValue('{"delivery":"no_send","messages":[]}');
+      await generateSpeakerMessage({ chat, speaker, characters, messages: [], apiConfig: buildProfiles(), allowNoSend: true });
+      expect(generateResponseMock).toHaveBeenCalledTimes(1);
+      const [, prompt, messages] = generateResponseMock.mock.calls[0];
+      expect(JSON.stringify(messages)).not.toContain(draft);
+      expect(JSON.stringify(messages)).not.toContain('安静了至少六小时');
+      return prompt;
+    };
+    try {
+      useMessageStore.setState({ messages: [row] });
+      const own = await request();
+      expect(own).toContain('你在本群提到过的个人近况');
+      expect(own.includes(draft)).toBe(status === 'in_progress');
+      expect(await request(characters[1])).not.toContain(draft);
+      const later = { ...row, id: 'decision', timestamp: timestamp + 100, content: '行，那就巷口。' };
+      const peer = { ...later, id: 'suggestion', senderId: 'hui', timestamp: timestamp + 200, content: '不如换成海边。' };
+      useMessageStore.setState({ messages: [row, later, peer] });
+      const recalled = await request();
+      expect(recalled).toContain(later.content);
+      expect(recalled).not.toContain(peer.content);
+      useMessageStore.setState({ messages: [row, { ...later, isDeleted: true }] });
+      expect(await request()).not.toContain(later.content);
+      useMessageStore.setState({ messages: [{ ...row, content: row.content + ' 验证码 123456' }] });
+      expect(await request()).not.toContain('验证码 123456');
+      useMessageStore.setState({ messages: [{ ...row, metadata: { ...row.metadata, withdrawal: { withdrawn: true } } }] });
+      expect(await request()).not.toContain(draft);
+    } finally {
+      useMessageStore.setState(previous, true);
+    }
+  });
+
   it('distinguishes a recorded activity from newer circumstances in the actual model request', async () => {
     const now = Date.now();
     const chat = buildChat({ runtimeEventsV2: [{

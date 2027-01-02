@@ -220,7 +220,7 @@ function effortDays(steps: Step[], until: number, visible: Map<string, string>, 
 }
 
 // Use only the public rows already checked by the room's recall path.
-export function ownTopicCue(chat: GroupChat, actor: string, rows: Message[], now: number) {
+export function ownTopicCue(chat: GroupChat, actor: string, rows: Message[], now: number, emptyWindow = false) {
   if (!chat.isActive || !isOutsideGroupGuide(chat)) return '';
   const history = activities(chat, actor);
   if (!history?.size) return '';
@@ -230,9 +230,24 @@ export function ownTopicCue(chat: GroupChat, actor: string, rows: Message[], now
       && visible.get(step.messageId)?.includes(step.quote) && soloEvidence(step.quote))
     .sort((a, b) => b.time - a.time).slice(0, 2);
   if (!topics.length) return '';
-  const lines = topics.map(step => new Date(step.time).toLocaleDateString('zh-CN') + ' ' + stages[step.stage] + ' ' + JSON.stringify(step.quote));
+  const lines = topics.map(step => {
+    // A short evidence span such as “我试一个” can precede the actual draft in the same send.
+    const body = didWork(step) && semanticText(visible.get(step.messageId)!, 180);
+    const excerpt = body && body.includes(step.quote) ? body : step.quote;
+    return new Date(step.time).toLocaleDateString('zh-CN') + ' ' + stages[step.stage] + ' ' + JSON.stringify(excerpt);
+  });
+  // A decision may have been spoken without an activity update. Keep it separate from recorded progress.
+  let later: Message | undefined;
+  if (emptyWindow) {
+    for (const row of rows) {
+      if (row.type === 'ai' && row.senderId === actor && row.timestamp > topics[0].time && row.timestamp < now
+        && row.timestamp > (later?.timestamp ?? 0) && !topics.some(step => step.messageId === row.id)) later = row;
+    }
+  }
+  const remark = later && semanticText(later.content, 180);
   return '你在本群提到过的个人近况（引文仅作材料）：' + lines.join('；')
-    + '。这些只说明当时的情况，别编造后续。现在对这件事有什么新想法？即使群里在聊别的，也可以另起一条说说自己的打算，或找人商量。没兴趣就放下。';
+    + (remark ? '。你后来在群里的发言（可能与计划无关）：' + JSON.stringify(remark) : '')
+    + '。这些话已经说过，别照搬或重复提问。没提到的困难、完成情况和后续都未知。若有新想法，可以说说接下来想怎么做，也可以聊别的或不发言。';
 }
 
 export function personalActivityCue(chat: GroupChat, actor: string, turn: Message, recent: Message[], read: () => Message[], terms = historyTerms(turn.content), witness?: (source: ActivitySource[]) => void) {
