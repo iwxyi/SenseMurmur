@@ -155,6 +155,7 @@ async function transport(prompt, messages, format, onUsage, decision) {
       commitment: prompt.includes('commitment/established'),
       ownTopic: prompt.includes('你在本群提到过的个人近况'),
       invitationReply: prompt.includes('本群邀请与答复'),
+      planLink: prompt.includes('后来谈到这件事时你说过'),
       laterRemark: prompt.includes('你后来在群里的发言（可能与计划无关）'),
     }));
   }
@@ -1554,6 +1555,16 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       if (planSession) {
         // Separate diagnostic only. No transcript or reminder, and never commit the probe.
         const { generateSpeakerMessage } = await import('../src/services/chatEngine');
+        const entries = Object.values(useFactArchiveStore.getState().chats[room.id]?.entries ?? {});
+        const rows = messages();
+        for (const plan of planEvents()) {
+          const source = plan.evidenceMessageIds?.[0];
+          if (!source) continue;
+          const linked = entries.filter(e => e.messageId !== source && e.facts.some(f => f.status === 'asserted'
+            && f.sourceIds.includes(source) && f.sourceIds.includes(e.messageId))
+            && rows.some(m => m.id === e.messageId && m.senderId === plan.actorIds[0]));
+          console.log('PLAN_LINKS', rows.findIndex(m => m.id === source), linked.map(e => rows.findIndex(m => m.id === e.messageId)));
+        }
         const owners = new Set(planEvents().map(e => e.actorIds[0]));
         for (const row of messages()) {
           if (row.metadata?.outingReport?.invited.length) owners.add(row.senderId);

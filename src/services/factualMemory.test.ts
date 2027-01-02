@@ -25,7 +25,7 @@ vi.mock('../stores/storePersistenceScope', async (importOriginal) => ({
   flushBufferedPersistenceWrites: mocks.flush,
 }));
 
-import { visibleTraceEvidence, captureFactEvidence, currentActivityMessages, callHistoryEvidence, localAssociationSnapshot, peerActivityCue, relatedFactPrompt, warmPrivateHistory, recallHistory, buildDetailedFactPrompt, scheduleFactRecording, scheduleFactTurn, flushFactRecording, listDetailedFacts, listConversationDetailedFacts, recallLocalFacts, setDetailedFactArchived, setDetailedFactDeleted } from './factualMemory';
+import { voluntaryGroupCue, visibleTraceEvidence, captureFactEvidence, currentActivityMessages, callHistoryEvidence, localAssociationSnapshot, peerActivityCue, relatedFactPrompt, warmPrivateHistory, recallHistory, buildDetailedFactPrompt, scheduleFactRecording, scheduleFactTurn, flushFactRecording, listDetailedFacts, listConversationDetailedFacts, recallLocalFacts, setDetailedFactArchived, setDetailedFactDeleted } from './factualMemory';
 import { useFactArchiveStore } from '../stores/useFactArchiveStore';
 import { ApiError } from './api';
 
@@ -634,6 +634,53 @@ describe('detailed fact recording notifications', () => {
     expect((await listConversationDetailedFacts(chat.id)).map((fact) => fact.text)).toEqual([facts[0].text]);
     expect(mocks.warn).not.toHaveBeenCalled();
     expect(mocks.report).not.toHaveBeenCalled();
+  });
+
+  it('retains a choice linked to the original plan beyond unrelated sends, quoting only visible first-person evidence', async () => {
+    const now = Date.now();
+    const actor = message.senderId;
+    const metadata = { memoryAudience: ['user', actor, 'peer'] };
+    const plan = { ...message, metadata, timestamp: now - 10000, content: '想设计一个三人桌游。' };
+    const choice = { ...plan, timestamp: now - 8000, id: 'choice', content: '每轮翻一张公共牌当规则。' };
+    const room: GroupChat = { ...chat, type: 'group', memberIds: [actor, 'peer'], isActive: true, lastMessageAt: now - 1000,
+      runtimeEventsV2: [{ id: 'decision', kind: 'calendar_item_patch', conversationId: chat.id, visibility: 'public',
+        summary: '三人桌游', actorIds: [actor], evidenceMessageIds: [plan.id], createdAt: plan.timestamp,
+        payload: { source: 'actor_activity', calendarItemId: 'game', participantIds: [actor], title: '三人桌游',
+          kind: 'activity', status: 'planned', evidenceText: plan.content } }] };
+    mocks.chats = [room];
+    mocks.messages = [plan, choice, { ...choice, timestamp: now - 3000, id: 'a', content: '咖啡挺香。' },
+      { ...choice, timestamp: now - 1000, id: 'b', content: '有几只鸟。' }];
+    mocks.generate.mockResolvedValueOnce(JSON.stringify({ facts: [{
+      text: plan.content, status: 'asserted', sourceIds: [plan.id],
+    }] })).mockResolvedValueOnce(JSON.stringify({ facts: [{
+      text: '错误摘要，已经制作完成。', status: 'asserted', sourceIds: [choice.id], mergeWith: ['f0'],
+    }] }));
+    for (const row of [plan, choice]) scheduleFactRecording({ api: {} as APIConfig, chat: room, messages: [], message: row, appendEventMessage: vi.fn() });
+    await flushFactRecording();
+    expect(mocks.generate).toHaveBeenCalledTimes(2);
+    const input = JSON.parse(mocks.generate.mock.calls[1][2][0].content);
+    expect(input.personalPlans).toEqual([{ title: '三人桌游', sourceId: plan.id }]);
+    const recall = () => voluntaryGroupCue(room, actor, new Set(['peer']));
+    const cue = await recall();
+    expect(cue).toContain(choice.content);
+    expect(cue).toContain('打算做');
+    expect(cue).not.toContain('制作完成');
+    expect(cue).not.toContain('咖啡');
+    expect(cue).toContain('可能与计划无关');
+    expect(cue).toContain('有几只鸟');
+    const store = useFactArchiveStore.getState();
+    store.setDeletion(room.id, 'choice:0', true, false);
+    expect(await recall()).toBe('');
+    store.setDeletion(room.id, 'choice:0', false, false);
+    expect(await recall()).toContain(choice.content);
+    expect(await voluntaryGroupCue(room, 'peer', new Set([actor]))).toBe('');
+    mocks.messages[1] = { ...choice, content: '改成又一个提议。' };
+    expect(await recall()).not.toContain('改成又一个提议');
+    mocks.messages[1] = { ...choice, isDeleted: true };
+    expect(await recall()).not.toContain(choice.content);
+    mocks.messages[1] = choice;
+    useFactArchiveStore.getState().invalidate([plan.id]);
+    expect(await recall()).toBe('');
   });
 
   it('batches committed bubbles, retaining each source and anchoring on the last cited bubble', async () => {

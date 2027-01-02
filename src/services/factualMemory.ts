@@ -7,7 +7,7 @@ import { measureModel, observed, replyTrace, recordEvidence, type Evidence, type
 import { withBackgroundSlot } from './chatRequestBudget';
 import { invitationReplyCue, sharedCue, circleOpening, outingOpportunity, meetingAccount } from './sharedOuting';
 import { peerBoundary, peerExchange, type ActivitySource } from './experienceEvidence';
-import { ownTopicCue, personalActivityCue, groupInterest, replyTargets, verifiedInspiration } from './personalActivity';
+import { personalPlanSources, ownTopicCue, personalActivityCue, groupInterest, replyTargets, verifiedInspiration } from './personalActivity';
 import { readActiveCompanionshipCareTopicsFromEvents } from './directCompanionshipCare';
 import { formatMemoryPerspectiveText } from './memoryDisclosure';
 import { publishedMomentCue, publishedPosts } from './publishedMomentMemory';
@@ -348,6 +348,7 @@ export function scheduleFactTurn(params: Omit<FactTask, 'message'> & { turn: Mes
       const mergeCandidates = new Map<string, FactMergeCandidate>(candidates.map((candidate, index) => [`f${index}`, {
         ...candidate, fact: { ...candidate.fact, lifecycle: candidate.fact.lifecycle || 'ongoing' },
       }]));
+      const personalPlans = message.type === 'ai' ? personalPlanSources(params.chat, message.senderId, evidence) : [];
       const toInput = ({ id, senderId, senderName, content }: FactEvidence) => ({
         id, speaker: senderName, author: senderId === 'user' ? 'user' : 'role', content,
       });
@@ -359,6 +360,7 @@ export function scheduleFactTurn(params: Omit<FactTask, 'message'> & { turn: Mes
           return [id, author, speaker, content];
         }),
         existingFacts: [...mergeCandidates].map(([ref, { fact }]) => ({ ref, title: fact.title, text: fact.text, status: fact.status, lifecycle: fact.lifecycle, sourceIds: fact.sourceIds })),
+        ...(personalPlans.length ? { personalPlans } : {}),
       }) }];
       const currentEvidence = () => {
         const archive = useFactArchiveStore.getState().chats[params.chat.id];
@@ -370,7 +372,10 @@ export function scheduleFactTurn(params: Omit<FactTask, 'message'> & { turn: Mes
         return observed(generateJsonResponse(params.api, prompt, input,
           { ...(meter && { onUsage: meter.onUsage }), signal, maxTokens: 2000, aiUsage: { type: 'memory_refinement', label: '具体事实记录' } }), meter);
       }, signal);
-      let raw = await generate(FACT_EXTRACTION_PROMPT);
+      const instruction = personalPlans.length ? FACT_EXTRACTION_PROMPT +
+        '\npersonalPlans 是发言人自己已公开的计划。本人首次提出具体计划，即使还在征求意见也按 asserted 记录。本人这次选定或改变做法、动手或放弃时，引用这次决定的原话来源，与同一计划已有的 asserted 事实用 mergeWith 合并，保留最新决定和仍有效的细节。无可合并项时在 sourceIds 同时引用计划的 sourceId。不要把打算当成已完成，也不要把别人的建议当成本人决定。'
+        : FACT_EXTRACTION_PROMPT;
+      let raw = await generate(instruction);
       assertWorkspaceActive(signal);
       if (raw === undefined || !currentEvidence()) return;
       const allowedIds = new Set(evidence.map((source) => source.id));
@@ -385,7 +390,7 @@ export function scheduleFactTurn(params: Omit<FactTask, 'message'> & { turn: Mes
         if (!(error instanceof FactExtractionValidationError)) throw error;
         reportRecoverableWarning({ location: 'memory.fact-record-validation', error,
           message: '详细事实输出未通过校验，正在重试一次。' });
-        raw = await generate(`${FACT_EXTRACTION_PROMPT}\n上次输出校验失败：${error.message}。请依照同一份消息来源重新提取，修正该字段。不要虚构来源或擅自补充事实；无新事实时返回 {"facts":[]}。只返回合法 JSON。`);
+        raw = await generate(`${instruction}\n上次输出校验失败：${error.message}。请依照同一份消息来源重新提取，修正该字段。不要虚构来源或擅自补充事实；无新事实时返回 {"facts":[]}。只返回合法 JSON。`);
         assertWorkspaceActive(signal);
         if (raw === undefined || !currentEvidence()) return;
         facts = parse(raw);
@@ -1078,9 +1083,18 @@ export async function voluntaryGroupCue(chat: GroupChat, actor: string, availabl
   assertWorkspaceActive(workspace);
   signal?.throwIfAborted();
   const rows = await outingRows(chat,actor,now,!recent && Boolean(social),signal);
-  if (recent) return invitationReplyCue(chat, actor, rows, now) || ownTopicCue(chat, actor, rows, now, true);
-  return circleOpening(chat, actor, rows, now, available, groupInterest(chat, actor, now, rows))
-    || invitationReplyCue(chat, actor, rows, now) || ownTopicCue(chat, actor, rows, now);
+  const opening = !recent && circleOpening(chat, actor, rows, now, available, groupInterest(chat, actor, now, rows));
+  return opening || invitationReplyCue(chat, actor, rows, now) || personalTopic(chat, actor, now, recent);
+}
+
+// A merged fact still cites its original plan. Recheck the live public messages, never quote the summary.
+function personalTopic(chat: GroupChat, actor: string, now: number, emptyWindow = false) {
+  if (!chat.runtimeEventsV2?.some(e => e.kind === 'calendar_item_patch' && e.actorIds?.includes(actor))) return '';
+  const rows = currentActivityMessages(chat, actor, now, true, 'discussion');
+  const entries = useFactArchiveStore.getState().chats[chat.id]?.entries;
+  return ownTopicCue(chat, actor, rows, now, emptyWindow, (plan, later) =>
+    !!entries?.[idOf(later)]?.facts.some(fact => fact.status === 'asserted'
+      && fact.sourceIds.includes(idOf(plan)) && fact.sourceIds.includes(idOf(later))));
 }
 
 // Only this speaker's witnessed activity or reciprocal public dialogue in
@@ -1101,7 +1115,7 @@ export async function peerActivityCue(chat: GroupChat, actor: string, turn: Mess
   if (exchange === peerBoundary) return exchange;
   return sharedCue(chat, actor, turn, visible, recent, terms, witness)
     || personalActivityCue(chat, actor, turn, recent, () => visible, terms, witness) || exchange
-    || (!replyTargets(turn).length && !turn.replyDebtTargetIds?.length && !turn.primaryReplyDebtTargetId ? ownTopicCue(chat, actor, visible, turn.timestamp) : '');
+    || (!replyTargets(turn).length && !turn.replyDebtTargetIds?.length && !turn.primaryReplyDebtTargetId ? personalTopic(chat, actor, turn.timestamp) : '');
 }
 
 export async function recallHistory(chat: GroupChat, actorId: string, request: HistoryRequest, facts: RecalledFact[], signal?: AbortSignal,

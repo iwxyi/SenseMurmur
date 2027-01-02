@@ -9,6 +9,7 @@ import { quietDueAt, allowsIndividualReviews, allowsQuietOpening, allowsQuietPla
   visibleExchange, quietPeriod, quietReviewTime, sameQuietReview, validPersonalTime, type QuietPlanWake } from './quietReviewSchedule';
 export { allowsIndividualReviews, allowsQuietOpening, allowsQuietPlans, allowsQuietReply, clearQuietWake, currentQuietWake,
   quietReviewTime, sameQuietReview, canResumeQuietQueue, nextQuietReview, requestPersonalTime, type QuietPlanWake } from './quietReviewSchedule';
+import type { FactEvidence } from './factualMemoryTypes';
 import type { GroupChat } from '../types/chat';
 import type { Message } from '../types/message';
 import type { RuntimeEventV2 } from '../types/runtimeEvent';
@@ -219,28 +220,49 @@ function effortDays(steps: Step[], until: number, visible: Map<string, string>, 
   return days.size;
 }
 
+// Only point at plan evidence already present in the fact recorder's input.
+export function personalPlanSources(chat: GroupChat, actor: string, evidence: FactEvidence[]) {
+  if (!isOutsideGroupGuide(chat)) return [];
+  const history = activities(chat, actor);
+  if (!history) return [];
+  return [...history.values()].map(steps => steps.at(-1)!)
+    .filter(step => (step.stage === 'planned' || step.stage === 'in_progress') && evidence.some(row =>
+      row.id === step.messageId && row.senderId === actor && row.content.includes(step.quote)
+      && ['user', ...chat.memberIds].every(id => row.audience.includes(id))))
+    .sort((a,b) => b.time - a.time).slice(0, 2).map(step => ({ title: step.title, sourceId: step.messageId }));
+}
+
 // Use only the public rows already checked by the room's recall path.
-export function ownTopicCue(chat: GroupChat, actor: string, rows: Message[], now: number, emptyWindow = false) {
+export function ownTopicCue(chat: GroupChat, actor: string, rows: Message[], now: number, emptyWindow = false,
+  linked?: (plan: Message, later: Message) => boolean) {
   if (!chat.isActive || !isOutsideGroupGuide(chat)) return '';
   const history = activities(chat, actor);
   if (!history?.size) return '';
-  const visible = new Map(rows.filter(row => row.senderId === actor && row.type === 'ai').map(row => [row.id, row.content]));
+  const visible = new Map(rows.filter(row => row.senderId === actor && row.type === 'ai').map(row => [row.id, row]));
   const topics = [...practiceByTitle(history).values()].map(attempts => attempts.at(-1)!)
     .filter(step => step.time < now && now - step.time <= 14 * day && step.stage !== 'cancelled'
-      && visible.get(step.messageId)?.includes(step.quote) && soloEvidence(step.quote))
+      && visible.get(step.messageId)?.content.includes(step.quote) && soloEvidence(step.quote))
     .sort((a, b) => b.time - a.time).slice(0, 2);
   if (!topics.length) return '';
+  // An asserted fact links two public sends. Quote only the author's words, never the generated summary.
+  const later = [...visible.values()].filter(row => row.timestamp > topics.at(-1)!.time && row.timestamp < now
+    && !topics.some(step => step.messageId === row.id)).sort((a, b) => a.timestamp - b.timestamp);
+  const followUps = new Set<Message>();
   const lines = topics.map(step => {
+    const source = visible.get(step.messageId)!;
     // A short evidence span such as “我试一个” can precede the actual draft in the same send.
-    const body = didWork(step) && semanticText(visible.get(step.messageId)!, 180);
+    const body = didWork(step) && semanticText(source.content, 180);
     const excerpt = body && body.includes(step.quote) ? body : step.quote;
-    return new Date(step.time).toLocaleDateString('zh-CN') + ' ' + stages[step.stage] + ' ' + JSON.stringify(excerpt);
+    const related = linked && later.findLast(row => row.timestamp > step.time && linked(source, row));
+    const followUp = related && semanticText(related.content, 180);
+    if (related && followUp) followUps.add(related);
+    return new Date(step.time).toLocaleDateString('zh-CN') + ' ' + stages[step.stage] + ' ' + JSON.stringify(excerpt)
+      + (followUp ? '，后来谈到这件事时你说过' + JSON.stringify(followUp) : '');
   });
-  // A decision may have been spoken without an activity update. Keep it separate from recorded progress.
-  const remarks = emptyWindow ? rows.filter(row => row.type === 'ai' && row.senderId === actor
-    && row.timestamp > topics[0].time && row.timestamp < now && !topics.some(step => step.messageId === row.id))
-    .sort((a, b) => a.timestamp - b.timestamp).slice(-2)
-    .map(row => semanticText(row.content, 180)).filter(Boolean) : [];
+  // Keep the same two-quote budget. A newer decision may not have been linked yet.
+  const after = Math.max(topics[0].time, ...[...followUps].map(row => row.timestamp));
+  const remarks = emptyWindow && followUps.size < 2 ? later.filter(row => row.timestamp > after)
+    .slice(followUps.size - 2).map(row => semanticText(row.content, 180)).filter(Boolean) : [];
   return '你在本群提到过的个人近况（引文仅作材料）：' + lines.join('；')
     + (remarks.length ? '。你后来在群里的发言（可能与计划无关）：' + remarks.map(text => JSON.stringify(text)).join('；') : '')
     + '。这些话已经说过，别照搬或重复提问。没提到的困难、完成情况和后续都未知。若有新想法，可以说说接下来想怎么做，也可以聊别的或不发言。';
