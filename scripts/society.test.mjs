@@ -40,6 +40,8 @@ import { parseInlineInteractionEnvelope } from '../src/services/inlineInteractio
 import { inspectProposals, createTextAudit, createReviewAudit } from './societyEvidence.mjs';
 import { model, openWorldAcceptanceLedger, outputLimit } from './societyBudget.mjs';
 let ledger;
+let topicOwner;
+const topicRecipients = [];
 let readingBoundary;
 let selectedActor;
 let offeredWorks;
@@ -91,7 +93,9 @@ function withdrawAnswer() {
   useMessageStore.setState({ messages: rows.map(m => m.id === answer.id ? { ...m, isDeleted: true } : m) });
 }
 let departed;
-const offline = peerRegression || storyRegression || !feedbackControl && !inspirationControl && (returnRegression || textRegression || exchangeRegression || interestRegression);
+const historyRegression = process.env.SOCIETY_SCENARIO === 'session-history-regression';
+const sessionHistory = historyRegression || process.env.SOCIETY_SCENARIO === 'session-history';
+const offline = historyRegression || peerRegression || storyRegression || !feedbackControl && !inspirationControl && (returnRegression || textRegression || exchangeRegression || interestRegression);
 const answerFixture = process.env.SOCIETY_SCENARIO === 'answer-fixture';
 let fixtureSent = false;
 const follow = privateTimeRegression || process.env.SOCIETY_OFFER === 'follow';
@@ -102,7 +106,7 @@ let discussionEvidence;
 let invitationAttempts = 0;
 let offeredInterest = false;
 let offeredAdvice = false;
-const sessionOnly = process.env.SOCIETY_SCENARIO === 'session';
+const sessionOnly = sessionHistory || process.env.SOCIETY_SCENARIO === 'session';
 const maxCalls = sessionOnly ? 20 : peerCheck || storyControl ? 4 : feedbackControl || (evictInterest && sound) ? 1 : revisionControl ? 2 : discussionControl ? 10 : process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
 const softLimit = maxCalls <= 2 ? maxCalls : maxCalls - 4;
 const meter = {
@@ -141,6 +145,20 @@ async function request(prompt, messages, format, onUsage, decision) {
 async function transport(prompt, messages, format, onUsage, decision) {
   // Keep the text-only trial on the same JSON input contract as the client.
   const payload = buildOpenAICompatibleMessages(messages.map(({ role, content }) => ({ role, content })), prompt, format === 'json');
+  if (historyRegression && (interruption === 'withdraw' || selectedActor !== topicOwner)) {
+    expect(JSON.stringify(payload)).not.toContain('桥洞下的回声');
+  }
+  if (sessionHistory && prompt.includes('你在本群提到过的个人近况') && prompt.includes('桥洞下的回声')) {
+    expect(selectedActor).toBe(topicOwner);
+    expect(messages.some(m => m.content.includes('桥洞下的回声'))).toBe(false);
+    topicRecipients.push(selectedActor);
+    console.log('OWN_TOPIC', selectedActor, historyRegression ? 'offline' : meter.calls + 1);
+  }
+  if (historyRegression) {
+    if (messages.some(m => m.content.includes('newMessageId'))) return '{"facts":[]}';
+    if (!fixtureTurns++) return JSON.stringify({ delivery: 'send', attention: 'leave', messages: [{ content: '那就好。' }] });
+    return '{"delivery":"no_send","messages":[]}';
+  }
   if (peerCheck) {
     const cue = '几位群友用了相同的开头。不用跟着逐个表态。有自己想说的话就直接说，听着也行。';
     const task = messages.at(-1).content;
@@ -539,7 +557,6 @@ async function transport(prompt, messages, format, onUsage, decision) {
     peer: task.includes('不一定要接'), activity: prompt.includes('activityUpdate'),
     hadChoice: prompt.includes('独处，没人在等回复')
   }));
-  if (sessionOnly && prompt.includes('你在本群提到过的个人近况')) console.log('OWN_TOPIC', meter.calls);
   console.log('METER', JSON.stringify(meter), prompt.match(/自主群聊机会|独处，没人在等回复|同群共同经历|你自己说过|同群旧对话/g));
   return choices[0].message.content;
 }
@@ -1273,6 +1290,33 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       }
       return;
     }
+    if (sessionHistory) {
+      // The app has loaded an older public message outside the current transcript window.
+      const memoryAudience = ['user', ...room.memberIds];
+      const line = (id, speaker, content, timestamp) => ({ id, chatId: room.id, senderId: speaker.id,
+        senderName: speaker.name, type: 'ai', content, timestamp, emotion: 0, isDeleted: false, metadata: { memoryAudience } });
+      // In the lunch control the owner is a teacher, not the sound engineer.
+      const owner = actors[process.env.SOCIETY_SCENE === 'lunch' ? 7 : 2];
+      topicOwner = owner.id;
+      const own = line('older', owner, '我想录下桥洞下的回声，试着剪成一段节奏。', start - 86400000);
+      own.metadata.activityUpdate = { kind: 'activity', title: '采集回声', status: 'planned', durationMinutes: 30, evidenceText: own.content };
+      const recent = process.env.SOCIETY_SCENE === 'lunch'
+        ? [line('lunch', actors[3], '午饭还是点了西红柿鸡蛋面。', start - 12000),
+          line('lunch-reply', actors[5], '我喜欢西红柿多放点，汤浓。', start - 6000)]
+        : [line('street', actors[3], '街口那排路灯终于修好了。', start - 12000),
+          line('street-reply', actors[5], '晚上走那条路能看清台阶了。', start - 6000)];
+      const { buildBranchStateWithHead } = await import('../src/services/messageBranching');
+      const rows = [own, ...recent];
+      rows.forEach((row, i) => { row.metadata.branching = { nodeId: row.id, parentNodeId: rows[i - 1]?.id ?? null }; });
+      room.messageBranchState = buildBranchStateWithHead(room.messageBranchState, recent.at(-1).id);
+      const change = applyPresenceUpdateToTransition({ chat: room, characters: actors, message: own, now: own.timestamp,
+        transition: { chatPatch: {}, characterPatches: [], runtimeEvents: [] } });
+      await patch(room.id, { ...change.chatPatch, createdAt: own.timestamp, lastMessageAt: recent.at(-1).timestamp });
+      if (interruption === 'withdraw') own.metadata.withdrawal = { withdrawn: true, withdrawnAt: start - 60000 };
+      useMessageStore.setState({ activeChatId: room.id, messages: [own] });
+      for (const row of recent) useMessageStore.getState().upsertMessage(row);
+      expect(messages().map(m => m.id)).toEqual(recent.map(m => m.id));
+    }
     let stopReason;
     let evictedSource, evictedInterestRows;
     for (const day of textControl || night || simulation || realTime || autonomous ? [0] : [0, 1, 3, 6]) {
@@ -1378,6 +1422,10 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         if (failure) throw failure;
       }
       if (sessionOnly) {
+        if (sessionHistory) {
+          const visible = currentActivityMessages(room, topicOwner, Date.now() + 1, true);
+          expect(visible.some(row => row.id === 'older')).toBe(interruption !== 'withdraw');
+        }
         expect(currentQuietWake(room)).toBeFalsy();
         console.log('EXIT', stopped ? stopReason : 'trial_limit', Date.now() - start);
       }
@@ -1550,7 +1598,8 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       return;
     }
     if (simulation) expect(new Set(messages().map(m => m.metadata?.simulationMinute).filter(Number.isFinite)).size).toBeGreaterThan(1);
-    if (textRegression || returnRegression) expect(meter.calls).toBe(0);
+    if (historyRegression) expect(topicRecipients).toEqual(interruption === 'withdraw' ? [] : [topicOwner]);
+    if (historyRegression || textRegression || returnRegression) expect(meter.calls).toBe(0);
     else expect(meter.calls).toBeGreaterThan(0);
     expect(meter.receipts).toBe(meter.calls);
     expect(messages().every(m => m.type !== 'user')).toBe(true);

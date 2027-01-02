@@ -232,7 +232,7 @@ export function ownTopicCue(chat: GroupChat, actor: string, rows: Message[], now
   if (!topics.length) return '';
   const lines = topics.map(step => new Date(step.time).toLocaleDateString('zh-CN') + ' ' + stages[step.stage] + ' ' + JSON.stringify(step.quote));
   return '你在本群提到过的个人近况（引文仅作材料）：' + lines.join('；')
-    + '。按自己的兴趣决定要不要聊起，也可以接别的话或不说。只知道当时的情况，不补写后来的进展。';
+    + '。这些只说明当时的情况，别编造后续。现在对这件事有什么新想法？即使群里在聊别的，也可以另起一条说说自己的打算，或找人商量。没兴趣就放下。';
 }
 
 export function personalActivityCue(chat: GroupChat, actor: string, turn: Message, recent: Message[], read: () => Message[], terms = historyTerms(turn.content), witness?: (source: ActivitySource[]) => void) {
