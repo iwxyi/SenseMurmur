@@ -7,7 +7,7 @@ import { measureModel, observed, replyTrace, recordEvidence, type Evidence, type
 import { withBackgroundSlot } from './chatRequestBudget';
 import { sharedCue, circleOpening, outingOpportunity, meetingAccount } from './sharedOuting';
 import { peerBoundary, peerExchange, type ActivitySource } from './experienceEvidence';
-import { personalActivityCue, groupInterest, replyTargets, verifiedInspiration } from './personalActivity';
+import { ownTopicCue, personalActivityCue, groupInterest, replyTargets, verifiedInspiration } from './personalActivity';
 import { readActiveCompanionshipCareTopicsFromEvents } from './directCompanionshipCare';
 import { formatMemoryPerspectiveText } from './memoryDisclosure';
 import { publishedMomentCue, publishedPosts } from './publishedMomentMemory';
@@ -1075,7 +1075,8 @@ export async function voluntaryGroupCue(chat: GroupChat, actor: string, availabl
   signal?.throwIfAborted();
   const social = chat.runtimeEventsV2?.some(e => 'eventKind' in e.payload && e.payload.eventKind === 'social_outing');
   const rows = await outingRows(chat,actor,now,Boolean(social),signal);
-  return circleOpening(chat, actor, rows, now, available, groupInterest(chat, actor, now, rows));
+  return circleOpening(chat, actor, rows, now, available, groupInterest(chat, actor, now, rows))
+    || ownTopicCue(chat, actor, rows, now);
 }
 
 // Only this speaker's witnessed activity or reciprocal public dialogue in
@@ -1095,7 +1096,8 @@ export async function peerActivityCue(chat: GroupChat, actor: string, turn: Mess
   const exchange = peerExchange(actor, turn, visible, recent, terms);
   if (exchange === peerBoundary) return exchange;
   return sharedCue(chat, actor, turn, visible, recent, terms, witness)
-    || personalActivityCue(chat, actor, turn, recent, () => visible, terms, witness) || exchange;
+    || personalActivityCue(chat, actor, turn, recent, () => visible, terms, witness) || exchange
+    || (!replyTargets(turn).length && !turn.replyDebtTargetIds?.length && !turn.primaryReplyDebtTargetId ? ownTopicCue(chat, actor, visible, turn.timestamp) : '');
 }
 
 export async function recallHistory(chat: GroupChat, actorId: string, request: HistoryRequest, facts: RecalledFact[], signal?: AbortSignal,

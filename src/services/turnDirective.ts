@@ -174,7 +174,6 @@ export function buildTurnDirective(input: BuildTurnDirectiveInput): TurnDirectiv
   return {
     characterDrive: deriveCharacterTurnDrive({
       speaker: input.speaker,
-      counterpart: input.members.find((member) => member.id === targetActorId),
       messages: input.messages,
       innerLife: input.innerLife,
       targetActorId,

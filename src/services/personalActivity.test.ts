@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createTestChat, createTestCharacter } from '../test/fixtures';
 import type { Message } from '../types/message';
 import { applyPresenceUpdateToTransition } from './characterPresence';
@@ -681,4 +681,48 @@ it('keeps the chosen topic and date together without booking a second private ta
   room.scenarioState!.quietPlanWake = { ...wake, claimed: true, claimStage: 'private' };
   expect(quietPlan(room, 'a', wake.at - 1, () => [own], wake)).toBeUndefined();
   expect(quietPlan(room, 'a', wake.at, () => [own], wake)).toMatchObject({ quote: '雨声', reviewKind: 'interest' });
+});
+
+it('offers an optional personal topic only from the speaker’s still-public activity in an active AI group', async () => {
+  const events = example().chat.runtimeEventsV2!;
+  const chat = createTestChat({ type: 'group', memberIds: ['a', 'b', 'c'], isActive: true,
+    lastMessageAt: start + 2 * day, runtimeEventsV2: events.slice(0, 2) });
+  const { peerActivityCue, voluntaryGroupCue } = await import('./factualMemory');
+  const { useMessageStore } = await import('../stores/useMessageStore');
+  const previous = useMessageStore.getState();
+  const turn = { content: '街口的路灯修好了。', type: 'ai', chatId: chat.id, senderId: 'b',
+    timestamp: start + 3 * day, metadata: { memoryAudience: ['user', ...chat.memberIds] } } as Message;
+  const rows = chat.runtimeEventsV2!.map(event => ({
+    ...turn, id: event.evidenceMessageIds?.[0], senderId: 'a', timestamp: event.createdAt,
+    content: (event.payload as { evidenceText: string }).evidenceText,
+  } as Message));
+  const cue = (actor = 'a', message = turn) => peerActivityCue(chat, actor, message, [], ['路灯']);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(turn.timestamp);
+  try {
+    useMessageStore.setState({ messages: rows });
+    expect(await cue()).toContain('薄荷');
+    expect(await voluntaryGroupCue(chat, 'a', new Set(['b']))).toContain('薄荷');
+    expect(await cue('c')).toBe('');
+    expect(await cue('a', { ...turn, addressedTargetIds: ['c'] })).toBe('');
+    expect(await cue('a', { ...turn, replyDebtTargetIds: [], primaryReplyDebtTargetId: 'a' })).toBe('');
+    chat.isActive = false;
+    expect(await cue()).toBe('');
+    chat.isActive = true;
+    chat.memberIds = [...chat.memberIds, 'user'];
+    expect(await cue()).toBe('');
+    chat.memberIds = ['a', 'b', 'c'];
+    useMessageStore.setState({ messages: rows.map(row => ({ ...row, metadata: { memoryAudience: ['a', 'b'] } })) });
+    expect(await cue()).toBe('');
+    useMessageStore.setState({ messages: rows.map(row => ({ ...row, metadata: { ...row.metadata,
+      withdrawal: { withdrawn: true, withdrawnAt: turn.timestamp } } })) });
+    expect(await cue()).toBe('');
+    useMessageStore.setState({ messages: rows.map(row => ({ ...row, isDeleted: true })) });
+    expect(await cue()).toBe('');
+    useMessageStore.setState({ messages: rows });
+    chat.runtimeEventsV2 = events;
+    expect(await cue('a', { ...turn, timestamp: start + 6 * day })).toBe('');
+  } finally {
+    clock.mockRestore();
+    useMessageStore.setState(previous, true);
+  }
 });

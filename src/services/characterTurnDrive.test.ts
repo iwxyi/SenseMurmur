@@ -152,7 +152,7 @@ describe('characterTurnDrive', () => {
     expect(drive.evidence).toContain('shared_relationship_structure');
   });
 
-  it('preserves reciprocal deference without turning scheduler impulse into authority', () => {
+  it('keeps only the speaker’s view of the relationship', () => {
     const subordinate = character('niu', {
       relationships: [{ characterId: 'yan', warmth: 8, competence: 40, trust: 25, threat: 18, attachment: 5, deference: 60 }],
     });
@@ -162,7 +162,6 @@ describe('characterTurnDrive', () => {
     const showOffLife = { ...innerLife, impulse: 'show_off' as const, pressure: 0.72 };
     const drive = deriveCharacterTurnDrive({
       speaker: superior,
-      counterpart: subordinate,
       messages: [{ id: 'm', chatId: 'c', senderId: subordinate.id, senderName: '牛头', emotion: 0, type: 'ai', content: '这趟差事我没办妥。', timestamp: 1, isDeleted: false }],
       innerLife: showOffLife,
       targetActorId: subordinate.id,
@@ -170,13 +169,12 @@ describe('characterTurnDrive', () => {
     });
 
     expect(drive.relationalAction).toBe('situated');
-    expect(drive.stake).toContain("From 牛头's perspective");
-    expect(drive.stake).toContain('deference 60');
+    expect(drive.stake).toContain('Toward 牛头');
+    expect(drive.stake).toContain('deference 0');
     expect(drive.feltReaction).not.toContain('show_off');
   });
 
   it('preserves fast irritation without choosing a controlled resistance performance', () => {
-    const superior = character('yan');
     const subordinate = character('niu', {
       personality: { openness: 50, extroversion: 35, agreeableness: 45, neuroticism: 55, humor: 30, creativity: 40, assertiveness: 38, empathy: 45 },
       behavior: { proactivity: 45, aggressiveness: 30, humorIntensity: 30, empathyLevel: 45, summarizing: 20, offTopic: 10 },
@@ -191,7 +189,6 @@ describe('characterTurnDrive', () => {
     };
     const drive = deriveCharacterTurnDrive({
       speaker: subordinate,
-      counterpart: superior,
       messages: [{ id: 'm', chatId: 'c', senderId: 'yan', senderName: '阎君', emotion: 0, type: 'ai', content: '再去查一遍。', timestamp: 1, isDeleted: false }],
       innerLife: irritatedLife,
       targetActorId: 'yan',

@@ -23,7 +23,6 @@ function relationshipEvidence(relationship: AICharacter['relationships'][number]
 /** Organizes character evidence; present motives and reactions belong to the model. */
 export function deriveCharacterTurnDrive(input: {
   speaker: AICharacter;
-  counterpart?: AICharacter;
   messages: Message[];
   innerLife: InnerLifeProjection;
   targetActorId?: string;
@@ -44,11 +43,8 @@ export function deriveCharacterTurnDrive(input: {
       && message.type !== 'system' && message.type !== 'event' && message.senderId !== speaker.id).at(-1));
   const resolvedTargetId = input.targetActorId || innerLife.activeAffect?.counterpartId || latest?.senderId;
   const relationship = speaker.relationships.find((item) => item.characterId === resolvedTargetId);
-  const reciprocal = input.counterpart && input.counterpart.id === resolvedTargetId
-    ? input.counterpart.relationships.find((item) => item.characterId === speaker.id)
-    : undefined;
   const targetName = input.targetName
-    || (latest && resolvedTargetId === latest.senderId ? latest.senderName : input.counterpart?.name)
+    || (latest && resolvedTargetId === latest.senderId ? latest.senderName : undefined)
     || 'the current person';
   const sharedFacts = (input.sharedRelationshipFacts || []).filter(Boolean).slice(0, 2);
   const addressedMessage = latest as (Message & {
@@ -73,7 +69,6 @@ export function deriveCharacterTurnDrive(input: {
 
   const stake = [
     relationship ? `Toward ${targetName}, ${relationshipEvidence(relationship)}` : '',
-    reciprocal ? `From ${targetName}'s perspective, ${relationshipEvidence(reciprocal)}` : '',
     input.includeRelationshipNote !== false && relationship?.note?.trim() ? `This person's view of ${targetName}: ${relationship.note.trim()}` : '',
     sharedFacts.length ? `Shared facts: ${sharedFacts.join(' / ')}` : '',
     core?.coreDesire ? `Standing desire: ${core.coreDesire}` : '',

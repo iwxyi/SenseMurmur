@@ -4730,7 +4730,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
       }
     })() : '';
   const latest = activeMessages.at(-1);
-  const peerTurn = scope === 'history' && visibleRecall && params.chat.type === 'group' && !contextTurn
+  const peerTurn = !userGuidance && scope === 'history' && visibleRecall && params.chat.type === 'group' && !contextTurn
     && latest?.type === 'ai'
     && decideRecallOpportunity({ turn: latest, messages: activeMessages, explicit: false, publicRoom: true })?.mode === 'open'
     && !activeMessages.some(m => (m.type === 'user' || m.senderId === params.speaker.id)
@@ -4892,7 +4892,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     ? chatVoiceWarmup() : undefined;
   const generate = (onChunk?: (text: string) => void) => generateNonDuplicateResponse({
     warmChatVoice,
-    reading: params.reading, diagnostics, quietGroup: allowNoSend && scope === 'history' && visibleRecall && params.chat.type === 'group'
+    reading: params.reading, diagnostics, quietGroup: !userGuidance && allowNoSend && scope === 'history' && visibleRecall && params.chat.type === 'group'
       && params.chat.isActive && !contextTurn && !userGuidance && Date.now() - params.chat.lastMessageAt >= 6 * 3600000
       && (!latest || latest.type === 'ai' && !latest.replyDebtTargetIds?.length && Date.now() - latest.timestamp >= 6 * 3600000
         && decideRecallOpportunity({turn:latest, messages:activeMessages, explicit:false, publicRoom:true})?.mode === 'open'),

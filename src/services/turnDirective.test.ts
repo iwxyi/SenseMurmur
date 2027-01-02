@@ -178,6 +178,28 @@ describe('turnDirective', () => {
     expect(prompt).not.toContain('Optional attention cue');
   });
 
+  it('grounds the same question in the speaker’s values and trust without exposing reverse ratings', () => {
+    const prompt = (trust: number, reverse: number, value: string) => {
+      const speaker = character('rui', '瑞瑞', {
+        coreProfile: { valuePriority: [value] },
+        relationships: [{ characterId: 'chen', warmth: 45, competence: 30, trust, threat: 0 }],
+      });
+      const peer = character('chen', '陈越', {
+        relationships: [{ characterId: 'rui', warmth: 0, competence: 0, trust: reverse, threat: 0 }],
+      });
+      return buildTurnContextPrompt(buildTurnDirective({
+        chat: chat(), speaker, members: [speaker, peer], messages: [message()], intent, innerLife, turnPlan,
+        conversationMovePlan: { ...movePlan, reason: 'pending_direct_address' },
+      }));
+    };
+    const first = prompt(40, -89, '诚实');
+    expect(first).toContain('trust 40');
+    expect(first).toContain('诚实');
+    expect(first).toBe(prompt(40, 90, '诚实'));
+    expect(prompt(-20, -89, '自由')).toContain('trust -20');
+    expect(prompt(-20, -89, '自由')).toContain('自由');
+  });
+
   it('does not frame an ambient group turn as a reply to the planner target', () => {
     const speaker = character('rui', '瑞瑞', {
       relationships: [{ characterId: 'chen', warmth: 45, competence: 30, trust: 40, threat: 0 }],

@@ -14,6 +14,7 @@ import type { Message } from '../types/message';
 import type { RuntimeEventV2 } from '../types/runtimeEvent';
 import type { MemoryItem } from './memoryTypes';
 import { historyTerms, semanticText } from './memoryHistory';
+import { isOutsideGroupGuide } from './chatMessageSemantics';
 import { recallScope } from './recallScope';
 
 const stages = { planned: '打算做', in_progress: '当时在做', completed: '明确做完了', cancelled: '已取消' };
@@ -216,6 +217,22 @@ function effortDays(steps: Step[], until: number, visible: Map<string, string>, 
     if (didWork(step)) days.add(new Date(step.time).toDateString());
   }
   return days.size;
+}
+
+// Use only the public rows already checked by the room's recall path.
+export function ownTopicCue(chat: GroupChat, actor: string, rows: Message[], now: number) {
+  if (!chat.isActive || !isOutsideGroupGuide(chat)) return '';
+  const history = activities(chat, actor);
+  if (!history?.size) return '';
+  const visible = new Map(rows.filter(row => row.senderId === actor && row.type === 'ai').map(row => [row.id, row.content]));
+  const topics = [...practiceByTitle(history).values()].map(attempts => attempts.at(-1)!)
+    .filter(step => step.time < now && now - step.time <= 14 * day && step.stage !== 'cancelled'
+      && visible.get(step.messageId)?.includes(step.quote) && soloEvidence(step.quote))
+    .sort((a, b) => b.time - a.time).slice(0, 2);
+  if (!topics.length) return '';
+  const lines = topics.map(step => new Date(step.time).toLocaleDateString('zh-CN') + ' ' + stages[step.stage] + ' ' + JSON.stringify(step.quote));
+  return '你在本群提到过的个人近况（引文仅作材料）：' + lines.join('；')
+    + '。按自己的兴趣决定要不要聊起，也可以接别的话或不说。只知道当时的情况，不补写后来的进展。';
 }
 
 export function personalActivityCue(chat: GroupChat, actor: string, turn: Message, recent: Message[], read: () => Message[], terms = historyTerms(turn.content), witness?: (source: ActivitySource[]) => void) {
