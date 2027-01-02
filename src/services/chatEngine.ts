@@ -3642,7 +3642,7 @@ async function generateNonDuplicateResponse(params: {
   const reminder = !eventTask && resolveSessionFamilyKey(params.chat) === 'conversation'
     && (params.chat.type === 'direct' || (groupChat && (initial || revisit)))
     ? directReplyReminder(current, Boolean(initial), params.recallMode, params.casualReaction, perspective, params.pairVoice, revisit) : '';
-  const roomTask = groupChat && !eventTask && !params.guidance
+  const roomTask = groupChat && !eventTask && !params.guidance && (current || !params.allowNoSend)
     ? groupReplyReminder(params.allowNoSend, params.turnPlan?.allowExtraMessages, current?.type === 'ai', params.quietGroup, params.allowPrivateTime) : '';
   const task = eventTask || (roomTask || (reminder && (initial || params.casualReaction || invitesQuestion(current?.content || '')))
     ? '\n' + [roomTask, reminder].filter(Boolean).join('\n') : '');
@@ -4892,7 +4892,7 @@ export async function generateSpeakerMessage(params: GenerateSpeakerMessageParam
     ? chatVoiceWarmup() : undefined;
   const generate = (onChunk?: (text: string) => void) => generateNonDuplicateResponse({
     warmChatVoice,
-    reading: params.reading, diagnostics, quietGroup: !userGuidance && allowNoSend && scope === 'history' && visibleRecall && params.chat.type === 'group'
+    reading: params.reading, diagnostics, quietGroup: allowNoSend && scope === 'history' && visibleRecall && params.chat.type === 'group'
       && params.chat.isActive && !contextTurn && !userGuidance && Date.now() - params.chat.lastMessageAt >= 6 * 3600000
       && (!latest || latest.type === 'ai' && !latest.replyDebtTargetIds?.length && Date.now() - latest.timestamp >= 6 * 3600000
         && decideRecallOpportunity({turn:latest, messages:activeMessages, explicit:false, publicRoom:true})?.mode === 'open'),

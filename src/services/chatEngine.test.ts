@@ -292,6 +292,12 @@ describe('autonomous no-send delivery', () => {
     expect(generateResponseMock).toHaveBeenCalledTimes(2);
     expect(callbacks.onQuiet).toHaveBeenCalledTimes(1);
     expect(generateResponseMock.mock.calls[0][1]).toContain('This is an autonomous opportunity to speak');
+    const task = (generateResponseMock.mock.calls[0][2] as Array<{ content: string }>).at(-1)?.content;
+    if (hasAiHistory) expect(task).toContain('上次的话留作背景');
+    else {
+      expect(task).toContain('从自己的兴趣出发');
+      expect(task).not.toContain('怕冷场');
+    }
   });
 
   it('waits through the remaining speaker cooldown without claiming a refusal or stopping the group', async () => {

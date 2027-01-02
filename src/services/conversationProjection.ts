@@ -248,7 +248,7 @@ function projectWindow(input: ConversationProjectionInput, visible: Message[], l
     const task = options.allowNoSend
       ? `Current turn: ${speakerName || 'the current speaker'}` + (visible.length
         ? ' is reading the group chat. Decide whether you want to say anything. Use the system output contract for your choice.'
-        : '。没有可见的聊天记录。想想此刻自己在意什么，是否想主动和群友聊聊，或留给自己。不要假设之前发生过什么。')
+        : '。没有可见的聊天记录。从自己的兴趣出发，此刻最想和群友聊什么？有想法就直接说出来，也可以不发。不要虚构经历或之前的对话。')
       : speakerName
         ? `Current turn: ${speakerName} is deciding what to send in the room now. Generate only this person's next turn using the system output contract.`
         : "Current turn: generate the current speaker's next turn in the room using the system output contract.";

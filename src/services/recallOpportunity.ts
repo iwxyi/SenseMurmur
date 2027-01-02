@@ -177,8 +177,8 @@ export function groupReplyReminder(canPass: boolean | undefined, canSplit: boole
   }
   return [
     '此刻你在群里。想说的说完就停，半句话也行，不用总结、升华或提问续场。明确要做的事直接给成品。',
-    followingPeer && (canPass ? '群友的话不一定要接。可以只说自己此刻在意的事。' : '接群友的话。'),
-    followingPeer && '别模仿他们的句式、比喻和气泡数。群友的猜测、玩笑别当往事，不补亲历细节。',
+    followingPeer && (canPass ? '群友的话不一定要接。哪句话让你有了自己的想法？可以聊那个细节，也可以说别的。' : '接群友的话。'),
+    followingPeer && '别模仿他们的句式、比喻和气泡数。兴趣不等于亲历，别为了合群编出自己也有过的事。群友的猜测和玩笑也别当往事。',
     canSplit !== false && '想想自己会在哪儿按发送。反应和补充可以分开发，想讲的也可以细说。',
     canPass && '先决定自己现在愿不愿意发消息。若只是换个例子重复群友的意思、附和上一句或怕冷场，' + silentChoice + '你也可以先去忙自己的事，不用报备。',
   ].filter(Boolean).join('');

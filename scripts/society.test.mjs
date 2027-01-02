@@ -102,7 +102,8 @@ let discussionEvidence;
 let invitationAttempts = 0;
 let offeredInterest = false;
 let offeredAdvice = false;
-const maxCalls = peerCheck || storyControl ? 4 : feedbackControl || (evictInterest && sound) ? 1 : revisionControl ? 2 : discussionControl ? 10 : process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
+const sessionOnly = process.env.SOCIETY_SCENARIO === 'session';
+const maxCalls = sessionOnly ? 20 : peerCheck || storyControl ? 4 : feedbackControl || (evictInterest && sound) ? 1 : revisionControl ? 2 : discussionControl ? 10 : process.env.SOCIETY_SCENARIO === 'autonomous' && process.env.SOCIETY_EXTENDED === '1' ? 96 : 40;
 const softLimit = maxCalls <= 2 ? maxCalls : maxCalls - 4;
 const meter = {
   calls: 0,
@@ -538,6 +539,7 @@ async function transport(prompt, messages, format, onUsage, decision) {
     peer: task.includes('不一定要接'), activity: prompt.includes('activityUpdate'),
     hadChoice: prompt.includes('独处，没人在等回复')
   }));
+  if (sessionOnly && prompt.includes('你在本群提到过的个人近况')) console.log('OWN_TOPIC', meter.calls);
   console.log('METER', JSON.stringify(meter), prompt.match(/自主群聊机会|独处，没人在等回复|同群共同经历|你自己说过|同群旧对话/g));
   return choices[0].message.content;
 }
@@ -558,8 +560,9 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
   const audit = createReviewAudit();
   const offers = autonomous && process.env.SOCIETY_OFFER === '1';
   const scheduled = process.env.SOCIETY_SCENARIO === 'scheduled';
-  const start = scheduled ? Date.now() : new Date('2026-12-01T12:00:00+08:00').getTime();
-  if (!scheduled) {
+  const realTime = scheduled || sessionOnly;
+  const start = realTime ? Date.now() : new Date('2026-12-01T12:00:00+08:00').getTime();
+  if (!realTime) {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(start);
   }
@@ -1272,18 +1275,18 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
     }
     let stopReason;
     let evictedSource, evictedInterestRows;
-    for (const day of textControl || night || simulation || scheduled || autonomous ? [0] : [0, 1, 3, 6]) {
-      if (!scheduled) vi.setSystemTime(start + day * 86400000);
+    for (const day of textControl || night || simulation || realTime || autonomous ? [0] : [0, 1, 3, 6]) {
+      if (!realTime) vi.setSystemTime(start + day * 86400000);
       if (day) await runDailyMomentFlow(room.id, ops);
       // Scripted public turns consume no model calls. Let every member pass before the private decision.
-      const rounds = interestRegression ? 36 : textControl ? 5 : night ? 2 : simulation ? 6 : autonomous ? softLimit : scheduled ? 24 : 4;
+      const rounds = interestRegression ? 36 : textControl ? 5 : night ? 2 : simulation ? 6 : autonomous || sessionOnly ? softLimit : scheduled ? 24 : 4;
       for (let i = 0; i < rounds && !stopped && meter.calls < softLimit; i++) {
         if (autonomous && i) {
           const next = Date.now() + backgroundConversationDelayMs(room);
           await advanceUntil(next);
           if (meter.calls >= softLimit) break;
           vi.setSystemTime(next);
-        } else if (!scheduled) vi.setSystemTime(start + day * 86400000 + i * 60000);
+        } else if (!realTime) vi.setSystemTime(start + day * 86400000 + i * 60000);
         else if (i) await new Promise(resolve => setTimeout(resolve, backgroundConversationDelayMs(room)));
         if (textRegression && i >= 3) {
           vi.setSystemTime(start + 86400000 + i * 60000);
@@ -1374,6 +1377,10 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         });
         if (failure) throw failure;
       }
+      if (sessionOnly) {
+        expect(currentQuietWake(room)).toBeFalsy();
+        console.log('EXIT', stopped ? stopReason : 'trial_limit', Date.now() - start);
+      }
       if (scheduled || autonomous) {
         const readForSchedule = (source, actor, before, peers, plan) => {
           const rows = currentActivityMessages(source, actor, before, peers, plan);
@@ -1406,7 +1413,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         console.log('EXIT', stopped ? 'stopped' : 'trial_limit', Date.now() - start);
       }
       await flushFactRecording();
-      if (!simulation && !scheduled && !autonomous && !night && !textControl) await socialTick();
+      if (!simulation && !realTime && !autonomous && !night && !textControl) await socialTick();
       if (failure) throw failure;
       const works = currentGroupTexts(room, actors[0].id);
       console.log('TEXTS', works.map(w => [w.versions.length, new Set(w.versions.map(v => v.author)).size]));
@@ -1556,7 +1563,7 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
       ledger.close();
     }
     console.log('TOTAL', JSON.stringify(meter));
-    if (!scheduled) vi.useRealTimers();
+    if (!realTime) vi.useRealTimers();
     vi.restoreAllMocks();
   }
 }, 600000);

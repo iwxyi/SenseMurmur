@@ -80,9 +80,10 @@ describe('projectConversationForModel', () => {
     const task = (messages: Message[], allowNoSend: boolean) => projectConversationForModel({
       messages, characters: new Map(), options: { chatType: 'group', historyFormat: 'room-record', allowNoSend },
     }).at(-1)?.content;
-    expect(task([], true)).toContain('是否想主动和群友聊聊，或留给自己');
+    expect(task([], true)).toContain('从自己的兴趣出发');
+    expect(task([], true)).toContain('也可以不发');
     expect(task([message({ content: '下午见' })], true)).not.toContain('没有可见的聊天记录');
-    expect(task([], false)).not.toContain('是否想主动');
+    expect(task([], false)).not.toContain('从自己的兴趣出发');
   });
 
   it('keeps topic guidance separate from subsequent human sends by the same sender', () => {

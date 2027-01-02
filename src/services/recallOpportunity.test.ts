@@ -135,6 +135,7 @@ it('respects the delivery options and separates strong from paraphrased callback
 
 it('distinguishes optional peer speech, a quiet reopening and an owed reply', () => {
   expect(groupReplyReminder(true, false, true)).toContain('不一定要接');
+  expect(groupReplyReminder(true, false, true)).toContain('兴趣不等于亲历');
   expect(groupReplyReminder(true, false, true)).toContain('{"delivery":"no_send","messages":[]}');
   expect(groupReplyReminder(false, false, true)).not.toContain('怕冷场');
   expect(groupReplyReminder(true, false, true, true)).toContain('上次的话留作背景');
