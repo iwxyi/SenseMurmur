@@ -154,6 +154,7 @@ async function transport(prompt, messages, format, onUsage, decision) {
       personal: prompt.includes('"writebackChannel":"activityUpdate"'),
       commitment: prompt.includes('commitment/established'),
       ownTopic: prompt.includes('你在本群提到过的个人近况'),
+      invitationReply: prompt.includes('本群邀请与答复'),
       laterRemark: prompt.includes('你后来在群里的发言（可能与计划无关）'),
     }));
   }
@@ -1436,6 +1437,12 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
             textAudit.commit(m);
             const stored = messages().find(x => x.id === m.id);
             expect(stored).toBeDefined();
+            if (planSession && stored.metadata?.outingReport) {
+              const report = stored.metadata.outingReport;
+              const linked = messages().some(row => row.id !== stored.id && row.metadata?.outingReport?.key === report.key
+                && row.metadata.outingReport.invited.includes(stored.senderId));
+              console.log('INVITATION', i, report.state, report.invited.length, linked);
+            }
             if (autonomous) {
               const targets = row => [row.addressedTargetIds, row.primaryAddressedTargetId,
                 row.replyDebtTargetIds, row.primaryReplyDebtTargetId];
@@ -1548,6 +1555,9 @@ it.skipIf(!offline && process.env.SOCIETY_LIVE !== '1')('observes synthetic char
         // Separate diagnostic only. No transcript or reminder, and never commit the probe.
         const { generateSpeakerMessage } = await import('../src/services/chatEngine');
         const owners = new Set(planEvents().map(e => e.actorIds[0]));
+        for (const row of messages()) {
+          if (row.metadata?.outingReport?.invited.length) owners.add(row.senderId);
+        }
         // Earlier plans have had more opportunities to cross a change of topic.
         for (const owner of owners) {
           if (meter.calls >= maxCalls - 2) break;

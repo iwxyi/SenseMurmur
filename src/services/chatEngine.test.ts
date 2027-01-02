@@ -577,6 +577,41 @@ describe('chatEngine streaming preview', () => {
     }
   });
 
+  it('keeps the invitee’s actual answer in the empty-window request without inferring it from a calendar', async () => {
+    const { useMessageStore } = await import('../stores/useMessageStore');
+    const previous = useMessageStore.getState();
+    const time = Date.now() - 10000;
+    const chat = buildChat({ lastMessageAt: time + 1, runtimeEventsV2: [{
+      id: 'pair', conversationId: 'chat-1', kind: 'calendar_item_patch', createdAt: time,
+      actorIds: ['mei'], visibility: 'public', summary: '一起做笔筒',
+      payload: { calendarItemId: 'pencil', kind: 'activity', title: '做笔筒', participantIds: ['mei', 'hui'],
+        participantStates: { mei: 'going', hui: 'invited' }, status: 'planned' },
+    }] });
+    const characters = [buildCharacter('mei', '美羊羊'), buildCharacter('hui', '灰太狼')];
+    const rows = characters.map(({ id, name }, i) => {
+      const content = i ? '行，那就先做最简单的。材料你定。' : '咱俩把最简单的做出来再说。';
+      return { ...buildAiMessage(id, name, content), id: 'reply-' + i, chatId: chat.id, timestamp: time + i,
+        metadata: { memoryAudience: ['user', ...chat.memberIds], outingReport: {
+          key: 'pencil', title: '做笔筒', quote: content, invited: i ? [] : ['hui'], state: 'going' as const,
+        } } };
+    });
+    const request = async () => {
+      generateResponseMock.mockReset().mockResolvedValue('{"delivery":"no_send","messages":[]}');
+      await generateSpeakerMessage({ chat, speaker: characters[0], characters, messages: [], apiConfig: buildProfiles(), allowNoSend: true });
+      const [, prompt, messages] = generateResponseMock.mock.calls[0];
+      expect(JSON.stringify(messages)).not.toContain('Room transcript');
+      return prompt;
+    };
+    try {
+      useMessageStore.setState({ messages: rows });
+      expect(await request()).toContain('"灰太狼"回应"行，那就先做最简单的。材料你定。"');
+      useMessageStore.setState({ messages: [rows[0], { ...rows[1], isDeleted: true }] });
+      expect(await request()).not.toContain(rows[1].content);
+    } finally {
+      useMessageStore.setState(previous, true);
+    }
+  });
+
   it('distinguishes a recorded activity from newer circumstances in the actual model request', async () => {
     const now = Date.now();
     const chat = buildChat({ runtimeEventsV2: [{

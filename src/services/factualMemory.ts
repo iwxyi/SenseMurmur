@@ -5,7 +5,7 @@ import { acceptsGroupText, projectGroupTexts } from './groupText';
 import type { AICharacter, CharacterRelationshipPreset } from '../types/character';
 import { measureModel, observed, replyTrace, recordEvidence, type Evidence, type ReplyTrace } from './replyDiagnostics';
 import { withBackgroundSlot } from './chatRequestBudget';
-import { sharedCue, circleOpening, outingOpportunity, meetingAccount } from './sharedOuting';
+import { invitationReplyCue, sharedCue, circleOpening, outingOpportunity, meetingAccount } from './sharedOuting';
 import { peerBoundary, peerExchange, type ActivitySource } from './experienceEvidence';
 import { ownTopicCue, personalActivityCue, groupInterest, replyTargets, verifiedInspiration } from './personalActivity';
 import { readActiveCompanionshipCareTopicsFromEvents } from './directCompanionshipCare';
@@ -1071,16 +1071,16 @@ export async function voluntaryGroupCue(chat: GroupChat, actor: string, availabl
     || !chat.memberIds.includes(actor) || !available.size) return '';
   // A fresh transcript window is not proof that the room has been quiet.
   const recent = now - chat.lastMessageAt < 6 * 3600000;
-  if (recent && !chat.runtimeEventsV2?.some(e => e.kind === 'calendar_item_patch' && e.actorIds?.includes(actor))) return '';
+  const social = chat.runtimeEventsV2?.some(e => 'eventKind' in e.payload && e.payload.eventKind === 'social_outing');
+  if (recent && !social && !chat.runtimeEventsV2?.some(e => e.kind === 'calendar_item_patch' && e.actorIds?.includes(actor))) return '';
   const workspace = getWorkspaceSignal();
   await ensureArchiveHydrated();
   assertWorkspaceActive(workspace);
   signal?.throwIfAborted();
-  if (recent) return ownTopicCue(chat, actor, currentActivityMessages(chat, actor, now, true), now, true);
-  const social = chat.runtimeEventsV2?.some(e => 'eventKind' in e.payload && e.payload.eventKind === 'social_outing');
-  const rows = await outingRows(chat,actor,now,Boolean(social),signal);
+  const rows = await outingRows(chat,actor,now,!recent && Boolean(social),signal);
+  if (recent) return invitationReplyCue(chat, actor, rows, now) || ownTopicCue(chat, actor, rows, now, true);
   return circleOpening(chat, actor, rows, now, available, groupInterest(chat, actor, now, rows))
-    || ownTopicCue(chat, actor, rows, now);
+    || invitationReplyCue(chat, actor, rows, now) || ownTopicCue(chat, actor, rows, now);
 }
 
 // Only this speaker's witnessed activity or reciprocal public dialogue in

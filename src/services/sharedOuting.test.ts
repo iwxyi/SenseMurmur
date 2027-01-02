@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { createTestChat } from '../test/fixtures';
 import type { Message } from '../types/message';
 import type { SocialEventHintEnvelope } from '../types/runtimeEvent';
-import { meetingAccount, circleOpening, outingWindow, outingReport, sharedCue, sharedDiary, sharedMeetings } from './sharedOuting';
+import { invitationReplyCue, meetingAccount, circleOpening, outingWindow, outingReport, sharedCue, sharedDiary, sharedMeetings } from './sharedOuting';
 import { splitGeneratedRoundMessage } from './generatedMessageSegmenter';
 import { buildBranchStateWithHead } from './messageBranching';
 import { canInspirePost } from './memoryDisclosure';
@@ -28,6 +28,26 @@ function visit(d=0, key='lake') {
     line('c','明天不去了。',d+2,key,'declined'),line('a','我画了半座石桥。',d+day,key),line('b','我画了一只白鹭。',d+day+1,key)];
 }
 const now = start + 135*day;
+
+it('recalls a witnessed reply only for the two parties and keeps withdrawal distinct from attendance', () => {
+  const chat = { ...room, isActive: true };
+  const invite = line('a', '一起做笔筒？', 1, 'pencil', 'invite');
+  const answer = line('b', '材料你定，我随时能开工。', 2, 'pencil', 'going');
+  const decline = line('b', '我这次先退出了。', 3, 'pencil', 'withdrawn');
+  const cue = (rows: Message[], actor = 'a') => invitationReplyCue(chat, actor, rows, start + 10);
+  expect(cue([answer, invite])).toContain('"小乙"回应"材料你定，我随时能开工。"');
+  expect(cue([invite, answer], 'b')).toContain('"小甲"说"一起做笔筒？"');
+  expect(cue([invite, answer], 'c')).toBe('');
+  expect(cue([invite, answer, decline])).toContain(decline.content);
+  expect(cue([invite, answer, decline])).not.toContain(answer.content);
+  expect(cue([invite, { ...answer, content: '我再想想。' }])).toBe('');
+  expect(cue([invite, { ...answer, metadata: { ...answer.metadata, memoryAudience: ['a', 'b'] } }])).toBe('');
+  expect(cue([invite, line('b', '好。', 2, 'unrelated', 'going')])).toBe('');
+  expect(cue([invite, line('b', '好。', 0, 'pencil', 'going')])).toBe('');
+  expect(cue([invite, line('b', '我到了。', 3, 'pencil')])).toBe('');
+  expect(sharedMeetings(chat, 'a', [invite, answer], start + 10)).toEqual([]);
+  expect(invitationReplyCue({ ...chat, memberIds: ['a','b','c','user'] }, 'a', [invite, answer], start + 10)).toBe('');
+});
 
 it('requires separate dated reports and never promotes an invitation, elapsed time or a refusal to attendance', () => {
   const rows = visit();

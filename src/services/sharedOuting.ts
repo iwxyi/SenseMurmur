@@ -8,6 +8,7 @@ import { normalizeSocialEventHints } from '../types/runtimeEvent';
 import type { ActivitySource } from './experienceEvidence';
 import type { MemoryItem } from './memoryTypes';
 import { asksMeetingOpinion, historyTerms, semanticText, type HistoryRequest } from './memoryHistory';
+import { isOutsideGroupGuide } from './chatMessageSemantics';
 import { recallScope } from './recallScope';
 
 const day = 86400000;
@@ -61,7 +62,7 @@ interface Meeting {
 // rows have already passed branch, archive and whole-room audience checks.
 // No cross-room joins. A calendar status or somebody else's claim never
 // substitutes for a participant's own contemporaneous report.
-export function sharedMeetings(chat: GroupChat, actor: string, rows: Message[], now: number) {
+function publicReports(chat: GroupChat, actor: string, rows: Message[], now: number) {
   if (chat.type !== 'group' || chat.deletedAt || !chat.memberIds.includes(actor) || recallScope(chat) !== 'history') return [];
   const reports = rows.filter(m => !m.metadata?.eventRetelling && m.metadata?.outingReport && m.chatId === chat.id && m.type === 'ai'
     && m.senderId !== 'user' && chat.memberIds.includes(m.senderId) && !m.isDeleted && !m.metadata.withdrawal?.withdrawn
@@ -74,13 +75,47 @@ export function sharedMeetings(chat: GroupChat, actor: string, rows: Message[], 
     const p = event.payload as Record<string, unknown>;
     if (typeof p.calendarItemId === 'string' && (p.deleted || p.status === 'cancelled')) cancelled.add(p.calendarItemId);
   }
+  return reports.filter(m => {
+    const r = m.metadata!.outingReport!;
+    return typeof r.key === 'string' && !!r.key && r.key.length <= 128 && !cancelled.has(r.key)
+      && typeof r.quote === 'string' && !!r.quote && m.content.includes(r.quote) && semanticText(r.quote) === r.quote
+      && Array.isArray(r.invited) && typeof r.title === 'string' && (!m.metadata?.visibility || m.metadata.visibility === 'public')
+      && (!m.metadata?.memoryAudience || ['user', ...chat.memberIds].every(id => m.metadata?.memoryAudience?.includes(id)));
+  });
+}
+
+// An invitation and the invitee's own reply establish what was said, not attendance.
+export function invitationReplyCue(chat: GroupChat, actor: string, rows: Message[], now: number) {
+  if (!chat.isActive || !isOutsideGroupGuide(chat)) return '';
+  const invitations = new Map<string, Message>();
+  let cue = '';
+  for (const row of publicReports(chat, actor, rows, now)) {
+    if (now - row.timestamp > 14 * day) continue;
+    const report = row.metadata!.outingReport!;
+    const invite = invitations.get(report.key);
+    if (!invite) {
+      if (report.invited.length && (report.state === 'invited' || report.state === 'going')) invitations.set(report.key, row);
+      continue;
+    }
+    const original = invite.metadata!.outingReport!;
+    if (row.timestamp <= invite.timestamp || row.senderId === invite.senderId || !original.invited.includes(row.senderId)
+      || (actor !== invite.senderId && actor !== row.senderId) || !['going','declined','withdrawn'].includes(report.state)) continue;
+    const peer = actor === invite.senderId ? row : invite;
+    const name = peer.senderName && peer.senderName !== peer.senderId && semanticText(peer.senderName, 32);
+    if (!name) continue;
+    const who = JSON.stringify(name);
+    cue = '本群邀请与答复（仅作回忆）：' + (actor === invite.senderId ? '你' : who) + '说' + JSON.stringify(original.quote)
+      + '，' + (actor === row.senderId ? '你' : who) + '回应' + JSON.stringify(report.quote)
+      + '。以答复原话为准，不能据此认定已经到场或完成。';
+  }
+  return cue;
+}
+
+export function sharedMeetings(chat: GroupChat, actor: string, rows: Message[], now: number) {
+  const reports = publicReports(chat, actor, rows, now);
   const groups = new Map<string, { title: string; invited: Set<string>; attending: Map<string, Message>; declined: Set<string> }>();
   for (const m of reports) {
     const r = m.metadata!.outingReport!;
-    if (typeof r.key !== 'string' || !r.key || r.key.length > 128 || cancelled.has(r.key) || typeof r.quote !== 'string'
-      || !r.quote || !m.content.includes(r.quote) || semanticText(r.quote) !== r.quote || !Array.isArray(r.invited)
-      || typeof r.title !== 'string' || (m.metadata?.visibility && m.metadata.visibility !== 'public')
-      || (m.metadata?.memoryAudience && !['user', ...chat.memberIds].every(id => m.metadata?.memoryAudience?.includes(id)))) continue;
     let group = groups.get(r.key);
     if (!group) {
       if (!r.invited.length || !r.title || semanticText(r.title, 40) !== r.title || !['going','invited'].includes(r.state)) continue;
