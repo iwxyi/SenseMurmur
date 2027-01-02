@@ -1032,48 +1032,59 @@ function choiceConsequenceHasEvidence(choice: NonNullable<NonNullable<GroupChat[
   });
 }
 
-export function storyBeatSummary(conversation: GroupChat, message: Pick<Message, 'content' | 'type' | 'metadata'>) {
+interface StoryBeatSummary {
+  summary: string;
+  // Omitted only for older output without an explicit response field.
+  quotedResponse?: boolean;
+}
+
+export function storyBeatSummary(conversation: GroupChat, message: Pick<Message, 'content' | 'type' | 'metadata'>): StoryBeatSummary {
   const blocks = getVisibleStoryBlocks(message, Number.MAX_SAFE_INTEGER);
   const text = blocks.map(block => block.text).join(' ');
   const opening = text.slice(0, 72);
   const choice = conversation.scenarioState?.selectedChoice;
-  if (conversation.scenarioState?.phase === 'branch' && choice && text.length > 72) {
-    const line = text.split(/(?<=[。！？!?；;\n])/u).find(part => choiceConsequenceHasEvidence(choice, part));
-    // A reply can precede the visible action that connects it to the choice.
+  if (conversation.scenarioState?.phase === 'branch' && choice) {
     const memory = message.metadata?.storyAssets?.chapterMemory;
     const quote = typeof memory === 'string' ? memory.trim() : '';
-    if (quote && quote.length <= 96 && blocks.some(block => block.text.includes(quote))) {
-      if (choiceConsequenceHasEvidence(choice, quote)) return quote;
-      const context = line?.trim();
-      if (context && context.length + quote.length + 1 <= 96) {
-        const at = text.indexOf(quote);
-        const anchor = text.indexOf(context);
-        if (at + quote.length <= anchor) return quote + '…' + context;
-        if (anchor + context.length <= at) return context + '…' + quote;
-      }
+    // The narrator selects the response. A refusal need not repeat the words of the request.
+    const quoted = message.type === 'ai' && quote.length > 0 && quote.length <= 96
+      && blocks.some(block => block.text.includes(quote));
+    if (memory !== undefined && !quoted) return { summary: opening || '剧情推进', quotedResponse: false };
+    if (quoted && (text.length <= 72 || choiceConsequenceHasEvidence(choice, quote))) {
+      return { summary: quote, quotedResponse: true };
     }
-    const complete = opening.match(/^.*[。！？!?；;][”’」』]?/u)?.[0];
-    if (complete && choiceConsequenceHasEvidence(choice, complete)) return complete;
-    if (line) return compactStoryAssetText(line, 96);
+    const line = text.split(/(?<=[。！？!?；;\n])/u).find(part => choiceConsequenceHasEvidence(choice, part))?.trim();
+    if (quoted) {
+      // Keep a short visible action alongside the reply when both fit.
+      if (line && line.length + quote.length + 1 <= 96) {
+        const at = text.indexOf(quote);
+        const anchor = text.indexOf(line);
+        if (at + quote.length <= anchor) return { summary: quote + '…' + line, quotedResponse: true };
+        if (anchor + line.length <= at) return { summary: line + '…' + quote, quotedResponse: true };
+      }
+      return { summary: quote, quotedResponse: true };
+    }
+    if (text.length > 72) {
+      const complete = opening.match(/^.*[。！？!?；;][”’」』]?/u)?.[0];
+      if (complete && choiceConsequenceHasEvidence(choice, complete)) return { summary: complete };
+      if (line) return { summary: compactStoryAssetText(line, 96) };
+    }
   }
-  return opening || '剧情推进';
+  return { summary: opening || '剧情推进' };
 }
 
-export function updateChoiceHistoryOutcome(conversation: GroupChat, outcome: string, storyAssets?: StoryAssetPatch) {
+export function updateChoiceHistoryOutcome(conversation: GroupChat, beat: StoryBeatSummary, storyAssets?: StoryAssetPatch) {
   const history = conversation.scenarioState?.choiceHistory || [];
-  const compactOutcome = compactStoryAssetText(outcome, 96);
+  const compactOutcome = compactStoryAssetText(beat.summary, 96);
   if (!history.length || !compactOutcome || conversation.scenarioState?.phase !== 'branch') return history;
-  const selectedEpoch = Number(conversation.scenarioState?.selectedChoiceEpoch || 0);
-  let targetIndex = -1;
-  for (let index = history.length - 1; index >= 0; index -= 1) {
-    const choiceEpoch = Number(history[index].choiceEpoch || 0);
-    if ((!selectedEpoch || choiceEpoch === selectedEpoch) && !history[index].outcome) {
-      targetIndex = index;
-      break;
-    }
-  }
-  if (targetIndex === -1) return history;
-  if (!choiceConsequenceHasEvidence(history[targetIndex], compactOutcome)) return history;
+  const selected = conversation.scenarioState.selectedChoice;
+  const selectedEpoch = conversation.scenarioState.selectedChoiceEpoch ?? selected?.choiceEpoch;
+  if (selected?.choiceEpoch != null && selected.choiceEpoch !== selectedEpoch) return history;
+  const targetIndex = history.findLastIndex(choice =>
+    (!selected?.branchId || choice.branchId === selected.branchId)
+    && (selectedEpoch == null || choice.choiceEpoch === selectedEpoch));
+  if (targetIndex === -1 || history[targetIndex].outcome) return history;
+  if (!(beat.quotedResponse ?? choiceConsequenceHasEvidence(history[targetIndex], compactOutcome))) return history;
   return history.map((choice, index) => (index === targetIndex ? {
     ...choice,
     outcome: compactOutcome,

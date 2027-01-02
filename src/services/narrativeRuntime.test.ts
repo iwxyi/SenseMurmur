@@ -702,12 +702,12 @@ describe('narrativeRuntime', () => {
       lastChoiceLabels: ['追问停电记录'],
     }));
 
-    const updatedHistory = updateChoiceHistoryOutcome(choiceChat, '护士承认停电时有人进入档案室。', assets);
+    const updatedHistory = updateChoiceHistoryOutcome(choiceChat, { summary: '护士承认停电时有人进入档案室。' }, assets);
     expect(updatedHistory[0]).toEqual(expect.objectContaining({
       outcome: '护士承认停电时有人进入档案室。',
       impact: expect.stringContaining('关系变化：清晨的旧医院走廊里，护士承认停电时有人进入档案室'),
     }));
-    expect(updateChoiceHistoryOutcome(choiceChat, '雨声沿着屋檐落下，众人沉默地望向窗外。', {
+    expect(updateChoiceHistoryOutcome(choiceChat, { summary: '雨声沿着屋檐落下，众人沉默地望向窗外。' }, {
       ...assets,
       clues: [],
       stakes: [],

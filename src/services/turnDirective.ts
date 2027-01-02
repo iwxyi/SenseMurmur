@@ -13,7 +13,7 @@ import { resolveSessionFamilyKey } from './sessionEngineKeys';
 import { canChooseGroupAttention } from './quietReviewSchedule';
 import type { DirectorIntent } from './directorIntent';
 import { sanitizeUserFacingText } from './displayTextSanitizer';
-import { isPendingConversationItem } from './conversationContinuity';
+import { conversationEvidence, isPendingConversationItem } from './conversationContinuity';
 
 export interface TurnDirective {
   characterDrive: CharacterTurnDrive;
@@ -204,7 +204,7 @@ export function buildTurnDirective(input: BuildTurnDirectiveInput): TurnDirectiv
       .filter((item) => !item.participantIds.length || item.participantIds.includes(input.speaker.id)
         || item.participantIds.includes(targetActorId || '') || `continuity:${item.key}` === input.directorIntent?.targetLineId)
       .sort((a, b) => Number(isPendingConversationItem(b)) - Number(isPendingConversationItem(a)) || b.updatedAt - a.updatedAt)
-      .slice(0, 6).map((item) => sanitizeUserFacingText(`${item.kind}/${item.status}: ${item.summary}; spoken evidence: ${item.evidenceText}`, input.members)),
+      .slice(0, 6).map((item) => sanitizeUserFacingText(`${item.kind}/${item.status}: ${item.summary}; spoken evidence: ${conversationEvidence(item, input.members)}`, input.members)),
     requiredChange: describeRequiredChange(input, Boolean(narrativePressure)),
     userConstraint: describeUserConstraint(input.userGuidance),
     situationalConstraints,
@@ -220,7 +220,7 @@ export function buildTurnContextPrompt(directive: TurnDirective | null | undefin
     directive.roomAtmosphere?.length ? `Room: ${directive.roomAtmosphere.join(' ')}` : '',
     directive.narrativePressure || '',
     directive.continuityEvidence?.length
-      ? `Recorded matters: ${directive.continuityEvidence.join(' / ')}. Newer visible speech takes precedence over these records.` : '',
+      ? `Recorded matters: ${directive.continuityEvidence.join(' / ')}. Newer visible speech takes precedence over these records. A promise belongs to the person who made it. You decide how it affects your own next move.` : '',
     directive.addressedNeed
       ? `There is an addressed request${directive.targetName ? ` involving ${directive.targetName}` : ''}.` : '',
     directive.userConstraint ? `User request: ${directive.userConstraint}.` : '',

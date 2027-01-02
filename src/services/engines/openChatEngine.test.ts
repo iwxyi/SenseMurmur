@@ -365,6 +365,9 @@ describe('openChatEngine.onMessageCommitted', () => {
     });
     const next = applyResultToChat(chat, result);
     expect(next.worldState.conversationContinuity?.items[0].sourceMessageIds).toEqual(['evidence']);
+    const { buildConversationContinuityContext } = await import('../conversationContinuity');
+    expect(buildConversationContinuityContext(next, [{ id: 'a', name: '甲' }, { id: 'b', name: '乙' }]))
+      .toContain('甲「我会站在你这边」');
     expect(next.worldState.conversationContinuity?.settledAt).toBe(20);
     expect(next.worldState.structuredRoomState?.alliances).toEqual([['a', 'b']]);
     expect(readRuntimeEvents(result).filter((event) => event.evidenceMessageIds?.includes('evidence'))

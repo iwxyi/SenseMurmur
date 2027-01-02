@@ -239,6 +239,24 @@ describe('turnDirective', () => {
     expect(after).not.toContain('Recorded open question');
   });
 
+  it('keeps the speaker of a first-person promise and of the later response beyond recent history', () => {
+    const room = chat();
+    const members = [character('rui', '瑞瑞'), character('chen', '陈越')];
+    const remember = (senderId: string, content: string, status: 'established' | 'resolved') => {
+      const row = message({ id: status, senderId, content, metadata: { conversationUpdate: { items: [{
+        key: 'borrow', kind: 'commitment', status, summary: '借书', participantIds: ['chen', 'rui'], evidenceText: content,
+      }] } } });
+      room.worldState = { ...room.worldState, conversationContinuity: applyConversationUpdate(room, row, null).continuity };
+    };
+    const later = () => buildTurnContextPrompt(buildTurnDirective({ chat: room, speaker: members[1], members,
+      messages: [], intent, innerLife, conversationMovePlan: movePlan, turnPlan }));
+    remember('rui', '明天我把书带来', 'established');
+    expect(later()).toContain('瑞瑞「明天我把书带来」');
+    remember('chen', '我收到书了', 'resolved');
+    expect(later()).toContain('陈越「我收到书了」');
+    expect(later()).not.toContain('明天我把书带来');
+  });
+
   it('retains an older unfulfilled commitment as background until fulfillment', () => {
     const room = chat({ worldState: { ...DEFAULT_CONVERSATION_WORLD_STATE,
       conversationContinuity: { items: [{ key: 'book', kind: 'commitment', status: 'established',

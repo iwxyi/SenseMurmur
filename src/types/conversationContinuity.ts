@@ -13,6 +13,8 @@ export interface ConversationItemUpdate {
 }
 
 export interface ConversationItem extends ConversationItemUpdate {
+  // Assigned by the commit path. Participants can include people other than the speaker.
+  evidenceSpeakerId?: string;
   sourceMessageIds: string[];
   updatedAt: number;
 }

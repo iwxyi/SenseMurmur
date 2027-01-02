@@ -2736,6 +2736,27 @@ describe('chatEngine streaming preview', () => {
     expect(message.metadata?.contextText).toContain('别靠太近。');
   });
 
+  it.each(['不行，这是母亲唯一留下的东西。', null])('carries the narrator’s response through generation and branch commit (%s)', async chapterMemory => {
+    const { STORY_ENGINE } = await import('./engines/storyEngine');
+    const choice = { branchId: 'loan', label: '阿梅向同伴借手札', choiceEpoch: 2 };
+    const chat = buildChat({ memberIds: ['narrator', 'mei', 'hui'], mode: 'scripted_play',
+      sessionKind: { family: 'conversation', scenarioId: 'story-reader', surfaceProfile: 'hybrid', topology: 'group' },
+      scenarioState: { phase: 'branch', selectedChoice: choice, selectedChoiceEpoch: 2, choiceHistory: [choice] } });
+    const characters = [buildCharacter('narrator', '旁白'), buildCharacter('mei', '阿梅'), buildCharacter('hui', '小灰')];
+    generateResponseMock.mockReset().mockResolvedValue(JSON.stringify({ content: '', storyAssets: { chapterMemory },
+      storyEvents: [
+        { type: 'narration', actorId: 'narrator', text: longStorySection('阿梅向同伴借手札。') },
+        { type: 'speech', actorId: 'hui', actorName: '小灰', text: chapterMemory ?? '你先等等。' },
+      ] }));
+    const message = await generateSpeakerMessage({ chat, speaker: characters[0], characters,
+      messages: [buildUserMessage('继续推进', 1)], apiConfig: buildProfiles() });
+    expect(message.metadata?.storyAssets?.chapterMemory).toBe(chapterMemory);
+    const result = await STORY_ENGINE.onMessageCommitted({ conversation: chat, characters, message });
+    const outcome = result.chatPatch.scenarioState?.choiceHistory?.[0].outcome;
+    if (chapterMemory) expect(outcome).toContain(chapterMemory);
+    else expect(outcome).toBeUndefined();
+  });
+
   it('commits storyEvents as blocks and choice metadata', async () => {
     generateResponseMock.mockReset();
     generateResponseMock.mockResolvedValue(JSON.stringify({

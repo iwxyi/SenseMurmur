@@ -293,7 +293,8 @@ function onMessageCommitted(params: {
   message: Pick<Message, 'content' | 'type' | 'senderId' | 'metadata'>;
 }) {
   if (!isPublicStoryMessage(params.message)) throw new Error('非公开消息不能推进故事。');
-  const summary = storyBeatSummary(params.conversation, params.message);
+  const beat = storyBeatSummary(params.conversation, params.message);
+  const { summary } = beat;
   const currentBeatPlan = resolveStoryBeatPlan(params.conversation);
   const readerRole = resolveStoryReaderRole(params.conversation);
   const rawModelChoices = normalizeStoryChoiceSuggestions(params.message.metadata?.storyChoices);
@@ -346,7 +347,7 @@ function onMessageCommitted(params: {
   const chapterUpdate = getStoryChapterUpdateFromEvents(storyEvents);
   const nextEpoch = getCurrentChoiceEpoch({ ...params.conversation, scenarioState: { ...(params.conversation.scenarioState || {}), branches: normalized.branches } });
   const previousChoiceHistory = params.conversation.scenarioState?.choiceHistory || [];
-  const nextChoiceHistory = updateChoiceHistoryOutcome(params.conversation, summary, storyAssets);
+  const nextChoiceHistory = updateChoiceHistoryOutcome(params.conversation, beat, storyAssets);
   const selectedEpoch = Number(params.conversation.scenarioState?.selectedChoiceEpoch || 0);
   const branchConsequenceTurn = params.conversation.scenarioState?.phase === 'branch';
   const resolvingSelectedChoice = branchConsequenceTurn

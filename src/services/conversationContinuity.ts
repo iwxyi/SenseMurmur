@@ -1,6 +1,6 @@
 import type { GroupChat } from '../types/chat';
 import type { Message } from '../types/message';
-import type { ConversationUpdate, ConversationItemUpdate } from '../types/conversationContinuity';
+import type { ConversationItem, ConversationUpdate, ConversationItemUpdate } from '../types/conversationContinuity';
 import type { RoomStateSnapshotV2 } from '../types/runtimeEvent';
 import { resolveSessionFamilyKey } from './sessionEngineKeys';
 import { sanitizeUserFacingText } from './displayTextSanitizer';
@@ -79,7 +79,7 @@ export function applyConversationUpdate(chat: GroupChat, message: Pick<Message, 
     return { continuity: previous, room, changedItems: [] };
   }
   const now = message.timestamp || Date.now();
-  const members = new Set([...chat.memberIds, 'user']);
+  const members = new Set(chat.memberIds);
   const supports = (evidence: string) => message.content.includes(evidence);
   const items = new Map((previous?.items || []).map((item) => [item.key, item]));
   const changedItems = update.items.filter((item) => supports(item.evidenceText)
@@ -87,7 +87,7 @@ export function applyConversationUpdate(chat: GroupChat, message: Pick<Message, 
     && (items.has(item.key) || (item.status !== 'resolved' && item.status !== 'retracted')));
   for (const item of changedItems) {
     const existing = items.get(item.key);
-    items.set(item.key, { ...item, updatedAt: now,
+    items.set(item.key, { ...item, evidenceSpeakerId: message.senderId, updatedAt: now,
       sourceMessageIds: Array.from(new Set([...(existing?.sourceMessageIds || []), ...(message.id ? [message.id] : [])])).slice(-8) });
   }
   let nextRoom = room;
@@ -122,6 +122,11 @@ export function applyConversationUpdate(chat: GroupChat, message: Pick<Message, 
   return { continuity, room: nextRoom, changedItems };
 }
 
+export function conversationEvidence(item: ConversationItem, members: Array<{ id: string; name: string }>) {
+  const speaker = members.find(member => member.id === item.evidenceSpeakerId);
+  return sanitizeUserFacingText(speaker ? `${speaker.name}「${item.evidenceText}」` : item.evidenceText, members);
+}
+
 export function buildConversationContinuityContext(chat: GroupChat, members: Array<{ id: string; name: string }>) {
   if (!usesConversationContinuity(chat)) return '';
   const items = chat.worldState?.conversationContinuity?.items || [];
@@ -131,5 +136,5 @@ export function buildConversationContinuityContext(chat: GroupChat, members: Arr
     ? participantIds.map((id) => members.find((member) => member.id === id)?.name || (id === 'user' ? 'User' : 'Unknown member')).join(', ')
     : 'roomwide';
   return [...current, ...history.slice(0, 16)].map((item) =>
-    `[${item.key}] ${item.kind}/${item.status}: ${sanitizeUserFacingText(item.summary, members)}; participants: ${participantLabel(item.participantIds)}; evidence: ${sanitizeUserFacingText(item.evidenceText, members)}`).join('\n');
+    `[${item.key}] ${item.kind}/${item.status}: ${sanitizeUserFacingText(item.summary, members)}; participants: ${participantLabel(item.participantIds)}; evidence: ${conversationEvidence(item, members)}`).join('\n');
 }

@@ -358,7 +358,7 @@ function normalizeStoryAssets(value: InlineStoryAssets | null | undefined): Stor
     ...(value.clues != null ? { clues: value.clues } : {}),
     ...(value.stakes != null ? { stakes: value.stakes } : {}),
     ...(value.relationshipShifts != null ? { relationshipShifts: value.relationshipShifts } : {}),
-    ...(value.chapterMemory != null ? { chapterMemory: value.chapterMemory } : {}),
+    ...(value.chapterMemory !== undefined ? { chapterMemory: value.chapterMemory } : {}),
     ...(value.storyGoal != null ? { storyGoal: value.storyGoal } : {}),
     ...(value.storySituation != null ? { storySituation: value.storySituation } : {}),
   };

@@ -133,9 +133,20 @@ describe('conversation continuity commit boundary', () => {
       { ...item, key: 'unsent', evidenceText: '明天攻城' },
       { ...item, key: 'stranger', participantIds: ['outsider'] },
     ] }), null);
-    expect(result.continuity?.items).toEqual([{ ...item, updatedAt: 10, sourceMessageIds: ['sent'] }]);
+    expect(result.continuity?.items).toEqual([{ ...item, evidenceSpeakerId: 'a', updatedAt: 10, sourceMessageIds: ['sent'] }]);
     expect(projectNarrativeLines({ chat: { ...chat(), worldState: { ...chat().worldState, conversationContinuity: result.continuity } }, messages: [] })
       .some((line) => line.id === 'continuity:role')).toBe(false);
+  });
+
+  it('keeps an outside guide out of the cast, including public relationship changes', () => {
+    const update: ConversationUpdate = { items: [{ ...item, participantIds: ['a', 'user'] }],
+      room: { addAlliances: [['a', 'user']], evidenceText: item.evidenceText } };
+    const outside = applyConversationUpdate(chat(), message(update), null);
+    expect(outside.changedItems).toEqual([]);
+    expect(outside.room?.alliances).toEqual([]);
+    const inside = applyConversationUpdate({ ...chat(), memberIds: ['a', 'user'] }, message(update), null);
+    expect(inside.changedItems).toHaveLength(1);
+    expect(inside.room?.alliances).toEqual([['a', 'user']]);
   });
 
   it('preserves omitted open matters and resolves only an existing stable key', () => {

@@ -521,6 +521,25 @@ describe('STORY_ENGINE', () => {
       expect.objectContaining({ code: 'choice_consequence_unresolved' }));
   });
 
+  it.each(['short', 'late', 'invented', 'other branch', 'other epoch'])('retains a visibly quoted refusal without keyword overlap (%s)', async mode => {
+    const chat = buildStoryChat();
+    const choice = { branchId: 'borrow', label: '晴禾向许墨借手札', choiceEpoch: 3 };
+    const previous = mode === 'other branch' ? { ...choice, branchId: 'elsewhere' } : choice;
+    chat.scenarioState = { phase: 'branch', selectedChoice: choice,
+      selectedChoiceEpoch: mode === 'other epoch' ? 4 : 3, choiceHistory: [previous] };
+    const reply = '不行，这是母亲唯一留下的东西。';
+    const content = (mode === 'late' ? '窗外雨声渐紧。'.repeat(18) : '') + (mode === 'invented' ? '屋里很静。' : reply);
+    const result = await STORY_ENGINE.onMessageCommitted({ conversation: chat, characters: [],
+      message: { type: 'ai', senderId: 'narrator', content, metadata: { storyAssets: { chapterMemory: reply } } } });
+    const state = result.chatPatch.scenarioState;
+    if (mode === 'short' || mode === 'late') {
+      expect(state?.choiceHistory?.[0].outcome).toBe(reply);
+      const next = STORY_ENGINE.buildGenerationPromptContext?.({ conversation: { ...chat, scenarioState: state },
+        characters: [], messages: [], speaker: { id: 'narrator', name: '旁白' } as never });
+      expect(next?.additionalConstraints).toContainEqual(expect.stringContaining('outcome=' + reply));
+    } else expect(state?.choiceHistory).toEqual([previous]);
+  });
+
   it('ends the branch record at the last complete sentence when the next gesture is cut off', async () => {
     const chat = buildStoryChat();
     const choice = { branchId: 'borrow', label: '晴禾向许墨借手札', prompt: '晴禾想借手札回家辨认植物', choiceEpoch: 2 };
@@ -544,7 +563,9 @@ describe('STORY_ENGINE', () => {
     expect(state?.choiceHistory?.[0].outcome).toContain(terms);
     expect(state?.chapterMemory).toContain(terms);
     const invented = '许墨把手札送给晴禾。';
-    expect((await commit(invented)).chatPatch.scenarioState?.choiceHistory?.[0].outcome).not.toContain(invented);
+    const rejected = (await commit(invented)).chatPatch.scenarioState;
+    expect(rejected?.choiceHistory?.[0].outcome).toBeUndefined();
+    expect(rejected?.storyProtocolDiagnostics).toContainEqual(expect.objectContaining({ code: 'choice_consequence_unresolved' }));
   });
 
   it('keeps a quoted condition that precedes the first visible handover', async () => {

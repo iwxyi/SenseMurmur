@@ -278,7 +278,7 @@ export interface StoryAssetMetadata {
   clues?: string[];
   stakes?: string[];
   relationshipShifts?: string[];
-  chapterMemory?: string;
+  chapterMemory?: string | null;
   storyGoal?: string;
   storySituation?: string;
 }
